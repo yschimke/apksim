@@ -26,6 +26,12 @@ needs mounted when isolating an untrusted APK.
 Standalone Linux tarballs (no Docker required): `scripts/package-linux-release.sh VERSION [OUTDIR]`
 writes `apksim-<VERSION>-linux-<arch>.tar.gz` and `<name>.SHA256SUMS`.
 
+## Offline Provisioning
+
+- `apksim --flatten-framework [ANDROID_ALL_JAR [OUT_JAR]]` — pre-flattens `android-all` into
+  `work/runtime/android-all-flat.jar` offline for immutable CI/VM images.
+- `apksim --train-aot` (alias for `--train`) — pre-trains the Leyden AOT cache (`work/app.aot`).
+
 ## Wire Protocol (v1)
 
 - **Control channel (`ApksimClient`):** line-oriented UTF-8 over loopback TCP (`--control PORT`),

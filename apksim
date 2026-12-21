@@ -261,7 +261,18 @@ EOF
     exit 0 ;;
   # Builds the startup cache now, in the foreground (an installed release otherwise builds it in the background on
   # its first launch).
-  --train) shift; exec "$ROOT/scripts/train.sh" "$@" ;;
+  --train|--train-aot) shift; exec "$ROOT/scripts/train.sh" "$@" ;;
+  # Offline framework-jar trampoline flattener for immutable CI/VM image baking (#1050).
+  --flatten-framework)
+    shift
+    source "$ROOT/scripts/jdk.sh"
+    ALL_JAR="${1:-$(ls "$ROOT"/work/runtime/lib/android-all-instrumented-*.jar 2>/dev/null | sort -V | tail -1 || true)}"
+    OUT_JAR="${2:-$ROOT/work/runtime/android-all-flat.jar}"
+    [[ -n "$ALL_JAR" && -f "$ALL_JAR" ]] || { echo "apksim --flatten-framework: android-all-instrumented-*.jar not found" >&2; exit 2; }
+    CP="$(ls "$ROOT"/work/runtime/lib/*.jar | tr '\n' ':')"
+    exec "$JDK/bin/java" -XX:+UseSerialGC -Xmx2g -XX:TieredStopAtLevel=1 \
+      -cp "$ROOT/work/apksim.jar:$CP" dev.apksim.FrameworkFlattener \
+      "$ALL_JAR" "$OUT_JAR" "$ROOT/work/apksim.jar" "$ROOT/work/runtime/lib" ;;
   # The JVM's -XX:OnError, run inside its crash handler (below): the crash report's signal, library and function, and
   # the first frames of its native and Java stacks, on this process's stderr (issue 523). awk only: it runs while the
   # JVM dies. FILE is the report (the launcher's -XX:ErrorFile); STATUS the exit the JVM is about to make (abort: 134).
