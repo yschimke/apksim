@@ -471,6 +471,7 @@ public class Host {
           looper.idle();
         }
         looperNanos += System.nanoTime() - looperStart - (hw.recordNanos - recordedBefore);  // recordIfRunning's part
+        if (Plugins.ACTIVE) Plugins.onCycle(SimClock.currentTimeMillis(), SystemClock.elapsedRealtime());
         updateActivityStack();
         // Something started the app (perhaps an activity that is gone already): from here on it is as any launch.
         if (background && !AppInfo.noActivity() && (!stack.isEmpty() || lastFinished != null)) {
@@ -1675,6 +1676,7 @@ public class Host {
   }
 
   private static void exit(int code, String reason) {
+    if (Plugins.ACTIVE) Plugins.onShutdown();
     Exits.log(code, reason);
     SlotDevice.flush();
     ClassCache.flush();
@@ -3841,7 +3843,12 @@ public class Host {
       }
       default -> {
         String r = controls.run(a);
-        return r != null ? r : "unknown command: " + a[0];
+        if (r != null) return r;
+        if (Plugins.ACTIVE) {
+          r = Plugins.runCommand(a);
+          if (r != null) return r;
+        }
+        return "unknown command: " + a[0];
       }
     }
     return "ok";

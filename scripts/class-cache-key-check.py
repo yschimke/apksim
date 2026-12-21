@@ -46,6 +46,7 @@ ALLOWED = {
         "dev/apksim/MappedClassPath": "decodes the name a class path URL asks for (decodePercent): which class is looked"
                                       " up, not how it is translated",
         "dev/apksim/MockMakers": "rewrites a resource the app's class loader serves, not a class",
+        "dev/apksim/Plugins": "opt-in appPackages delegation when Plugins.ACTIVE (false on ordinary launches; plugin classes are not translated or cached)",
         "dev/apksim/ReplacedClasses": "names of classes not to load ahead",
         "dev/apksim/Splits": "which APKs' DEX files there are (a set of splits): each is keyed by its own CRC",
         "dev/apksim/Storage": "names temporary files",

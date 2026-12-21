@@ -1031,6 +1031,7 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcast(Intent intent) {
+      if (Plugins.ACTIVE && Plugins.interceptBroadcast(intent)) return;
       super.sendBroadcast(intent);
       RemoteBroadcasts.sent(self, intent, null);
     }
@@ -1038,6 +1039,7 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcast(Intent intent, String receiverPermission) {
+      if (Plugins.ACTIVE && Plugins.interceptBroadcast(intent)) return;
       super.sendBroadcast(intent, receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
@@ -1045,6 +1047,7 @@ public final class TestActivities {
     @Implementation(minSdk = 33)  // TIRAMISU (not a constant in the instrumented jar)
     @Override
     protected void sendBroadcast(Intent intent, String receiverPermission, Bundle options) {
+      if (Plugins.ACTIVE && Plugins.interceptBroadcast(intent)) return;
       super.sendBroadcast(intent, receiverPermission, options);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
@@ -1052,6 +1055,7 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcastAsUser(Intent intent, android.os.UserHandle user) {
+      if (Plugins.ACTIVE && Plugins.interceptBroadcast(intent)) return;
       super.sendBroadcastAsUser(intent, user);
       RemoteBroadcasts.sent(self, intent, null);
     }
@@ -1059,6 +1063,7 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcastAsUser(Intent intent, android.os.UserHandle user, String receiverPermission) {
+      if (Plugins.ACTIVE && Plugins.interceptBroadcast(intent)) return;
       super.sendBroadcastAsUser(intent, user, receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
@@ -1066,6 +1071,7 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendOrderedBroadcast(Intent intent, String receiverPermission) {
+      if (Plugins.ACTIVE && Plugins.interceptBroadcast(intent)) return;
       super.sendOrderedBroadcast(intent, receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
@@ -1363,6 +1369,7 @@ public final class TestActivities {
         if (Boolean.getBoolean("apksim.experimental.gmsWearable")) {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }
+        if (Plugins.ACTIVE) Plugins.onInstall(app);
         try {
           InstallState.beforeApplicationOnCreate(app);
         } catch (Throwable crash) {
@@ -1387,6 +1394,9 @@ public final class TestActivities {
         throw new IllegalStateException(e.getCause());
       } catch (ReflectiveOperationException e) {
         throw new IllegalStateException(e);
+      }
+      if (Plugins.ACTIVE && (testRun() ? !RunnerApplication.probing : instance)) {
+        Plugins.onAppCreated(app);
       }
     }
 

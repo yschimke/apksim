@@ -161,6 +161,7 @@ public final class LocationSim {
       copy.setProvider(p);
       shadow.simulateLocation(copy);
     }
+    if (Plugins.ACTIVE) Plugins.onLocation(l);
     observed(l);
   }
 

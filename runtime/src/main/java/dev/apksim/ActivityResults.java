@@ -169,6 +169,9 @@ final class ActivityResults {
       System.err.println("[apksim] file picker waiting (" + mime + "): answer with `pick FILE...` or `pick cancel`");
       return;
     }
+    if (Plugins.ACTIVE && Plugins.handleActivityResult(requester.get(), intent, (code, data) -> deliver(r, code, data))) {
+      return;
+    }
     System.err.println("[apksim] no activity for " + intent + ": answered RESULT_CANCELED");
     deliver(r, Activity.RESULT_CANCELED, null);
   }
