@@ -71,8 +71,7 @@ public final class WhsService {
     ExternalBinders.register(
         COMPONENT,
         WhsService::matches,
-        intent -> binder(),
-        false);
+        intent -> binder());
   }
 
   private static boolean matches(Intent intent) {

@@ -202,6 +202,7 @@ public class Host {
     w = app.getResources().getDisplayMetrics().widthPixels;
     h = app.getResources().getDisplayMetrics().heightPixels;
     hw = new HwRenderer(app, w, h);
+    if (Boolean.getBoolean("apksim.experimental.gmsLocation")) FusedLocationPilot.install(app);
     controls = new DeviceControls(app, stack, w, h, this::resizeDisplay);
     // A folding device starts in its natural orientation, as a `device` switch to it leaves the display: Robolectric
     // counts a display wider than tall (the Galaxy Z TriFold's inner one) as ROTATION_90, which turned its skin's cutout
@@ -3274,6 +3275,7 @@ public class Host {
       }
       case "selftest" -> {
         if (a.length == 2 && a[1].equals("gpu")) return dev.apksim.gpu.GpuFallbackCheck.run(app);
+        if (a.length == 2 && a[1].equals("external-binders")) return ExternalBinders.selftest(app);
         // selftest [file]: libwebrtc's native scaler (19 arguments: stack arguments must be translated; needs an APK with
         // libwebrtc), and with a file, MediaCodec as media players use it: H.264 (.h264) or HEVC (.h265) to a Surface,
         // AAC (.aac, ADTS) or MP3 (.mp3) through AudioTrack to the speakers.

@@ -39,8 +39,7 @@ public final class WeatherProviderBinder {
     ExternalBinders.register(
         COMPONENT,
         WeatherProviderBinder::matches,
-        intent -> binder(),
-        false);
+        intent -> binder());
   }
 
   private static boolean matches(Intent intent) {

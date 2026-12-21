@@ -294,7 +294,7 @@ public final class Plugins {
     LOCATION_OBSERVERS.clear();
     EXTRA_ACTIVITIES.clear();
     EXTRA_SERVICES.clear();
-    ExternalBinders.resetPlugins();
+    ExternalBinders.resetConnections();
     currentApp = null;
   }
 
@@ -439,12 +439,12 @@ public final class Plugins {
 
       @Override
       public void addBoundService(Predicate<Intent> matcher, BoundServiceHandler handler) {
-        ExternalBinders.register(null, matcher, handler, true);
+        ExternalBinders.register(null, matcher, handler == null ? null : handler::onBind);
       }
 
       @Override
       public void addBoundService(ComponentName component, Predicate<Intent> matcher, BoundServiceHandler handler) {
-        ExternalBinders.register(component, matcher, handler, true);
+        ExternalBinders.register(component, matcher, handler == null ? null : handler::onBind);
       }
 
       @Override

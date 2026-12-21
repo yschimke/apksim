@@ -260,6 +260,22 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
 
   @Implementation
   @Override
+  protected android.content.pm.ResolveInfo resolveService(android.content.Intent intent, int flags) {
+    android.content.pm.ResolveInfo base = super.resolveService(intent, flags);
+    if (base != null || (!dev.apksim.ExternalBinders.hasEntries() && !dev.apksim.Plugins.ACTIVE)) return base;
+    if (dev.apksim.ExternalBinders.hasEntries()) {
+      android.content.pm.ResolveInfo ri = dev.apksim.ExternalBinders.resolveService(intent);
+      if (ri != null) return ri;
+    }
+    if (dev.apksim.Plugins.ACTIVE) {
+      java.util.List<android.content.pm.ResolveInfo> ext = dev.apksim.Plugins.extraServices(intent);
+      if (!ext.isEmpty()) return ext.get(0);
+    }
+    return null;
+  }
+
+  @Implementation
+  @Override
   protected java.util.List<android.content.pm.ResolveInfo> queryIntentServices(
       android.content.Intent intent, int flags) {
     java.util.List<android.content.pm.ResolveInfo> base = super.queryIntentServices(intent, flags);
@@ -275,26 +291,39 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     return appendExternalServices(intent, base);
   }
 
-  @Implementation
-  @Override
-  protected android.content.pm.ResolveInfo resolveService(android.content.Intent intent, int flags) {
-    android.content.pm.ResolveInfo base = super.resolveService(intent, flags);
-    if (base != null || (!dev.apksim.ExternalBinders.hasEntries && !dev.apksim.Plugins.ACTIVE)) return base;
-    java.util.List<android.content.pm.ResolveInfo> ext = appendExternalServices(intent, java.util.List.of());
-    return ext.isEmpty() ? null : ext.get(0);
-  }
-
   private static java.util.List<android.content.pm.ResolveInfo> appendExternalServices(
       android.content.Intent intent, java.util.List<android.content.pm.ResolveInfo> base) {
-    if (!dev.apksim.ExternalBinders.hasEntries && !dev.apksim.Plugins.ACTIVE) return base;
-    java.util.List<android.content.pm.ResolveInfo> fromBinders = dev.apksim.ExternalBinders.resolveServices(intent);
+    if (!dev.apksim.ExternalBinders.hasEntries() && !dev.apksim.Plugins.ACTIVE) return base;
+    java.util.List<android.content.pm.ResolveInfo> fromBinders =
+        dev.apksim.ExternalBinders.hasEntries()
+            ? dev.apksim.ExternalBinders.queryIntentServices(intent)
+            : java.util.List.of();
     java.util.List<android.content.pm.ResolveInfo> fromPlugins =
         dev.apksim.Plugins.ACTIVE ? dev.apksim.Plugins.extraServices(intent) : java.util.List.of();
     if (fromBinders.isEmpty() && fromPlugins.isEmpty()) return base;
-    java.util.List<android.content.pm.ResolveInfo> merged = new java.util.ArrayList<>(base.size() + fromBinders.size() + fromPlugins.size());
-    merged.addAll(base);
-    merged.addAll(fromBinders);
-    merged.addAll(fromPlugins);
+    java.util.List<android.content.pm.ResolveInfo> merged = new java.util.ArrayList<>(
+        (base != null ? base.size() : 0) + fromBinders.size() + fromPlugins.size());
+    java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+    if (base != null) {
+      for (android.content.pm.ResolveInfo ri : base) {
+        merged.add(ri);
+        if (ri != null && ri.serviceInfo != null) {
+          seen.add(ri.serviceInfo.packageName + "/" + ri.serviceInfo.name);
+        }
+      }
+    }
+    for (android.content.pm.ResolveInfo ri : fromBinders) {
+      if (ri != null && ri.serviceInfo != null
+          && seen.add(ri.serviceInfo.packageName + "/" + ri.serviceInfo.name)) {
+        merged.add(ri);
+      }
+    }
+    for (android.content.pm.ResolveInfo ri : fromPlugins) {
+      if (ri != null && ri.serviceInfo != null
+          && seen.add(ri.serviceInfo.packageName + "/" + ri.serviceInfo.name)) {
+        merged.add(ri);
+      }
+    }
     return merged;
   }
 
