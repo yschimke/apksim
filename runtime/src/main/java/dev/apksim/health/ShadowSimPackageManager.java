@@ -263,18 +263,49 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
 
   @Implementation
   @Override
-  protected java.util.List<android.content.pm.ResolveInfo> queryIntentServices(android.content.Intent intent, int flags) {
-    java.util.List<android.content.pm.ResolveInfo> base = super.queryIntentServices(intent, flags);
-    if (!dev.apksim.ExternalBinders.hasEntries()) return base;
-    return mergeExternalServices(base, dev.apksim.ExternalBinders.queryIntentServices(intent));
+  protected android.content.pm.ResolveInfo resolveService(android.content.Intent intent, int flags) {
+    android.content.pm.ResolveInfo base = super.resolveService(intent, flags);
+    if (base != null || (!dev.apksim.ExternalBinders.hasEntries() && !dev.apksim.Plugins.ACTIVE)) return base;
+    if (dev.apksim.ExternalBinders.hasEntries()) {
+      android.content.pm.ResolveInfo ri = dev.apksim.ExternalBinders.resolveService(intent);
+      if (ri != null) return ri;
+    }
+    if (dev.apksim.Plugins.ACTIVE) {
+      java.util.List<android.content.pm.ResolveInfo> ext = dev.apksim.Plugins.extraServices(intent);
+      if (!ext.isEmpty()) return ext.get(0);
+    }
+    return null;
   }
 
-  private static java.util.List<android.content.pm.ResolveInfo> mergeExternalServices(
-      java.util.List<android.content.pm.ResolveInfo> base,
-      java.util.List<android.content.pm.ResolveInfo> extra) {
-    if (extra.isEmpty()) return base;
+  @Implementation
+  @Override
+  protected java.util.List<android.content.pm.ResolveInfo> queryIntentServices(
+      android.content.Intent intent, int flags) {
+    java.util.List<android.content.pm.ResolveInfo> base = super.queryIntentServices(intent, flags);
+    return appendExternalServices(intent, base);
+  }
+
+  @Implementation(minSdk = 33)
+  @Override
+  protected java.util.List<android.content.pm.ResolveInfo> queryIntentServices(
+      android.content.Intent intent,
+      @org.robolectric.annotation.ClassName("android.content.pm.PackageManager$ResolveInfoFlags") Object flags) {
+    java.util.List<android.content.pm.ResolveInfo> base = super.queryIntentServices(intent, flags);
+    return appendExternalServices(intent, base);
+  }
+
+  private static java.util.List<android.content.pm.ResolveInfo> appendExternalServices(
+      android.content.Intent intent, java.util.List<android.content.pm.ResolveInfo> base) {
+    if (!dev.apksim.ExternalBinders.hasEntries() && !dev.apksim.Plugins.ACTIVE) return base;
+    java.util.List<android.content.pm.ResolveInfo> fromBinders =
+        dev.apksim.ExternalBinders.hasEntries()
+            ? dev.apksim.ExternalBinders.queryIntentServices(intent)
+            : java.util.List.of();
+    java.util.List<android.content.pm.ResolveInfo> fromPlugins =
+        dev.apksim.Plugins.ACTIVE ? dev.apksim.Plugins.extraServices(intent) : java.util.List.of();
+    if (fromBinders.isEmpty() && fromPlugins.isEmpty()) return base;
     java.util.List<android.content.pm.ResolveInfo> merged = new java.util.ArrayList<>(
-        (base != null ? base.size() : 0) + extra.size());
+        (base != null ? base.size() : 0) + fromBinders.size() + fromPlugins.size());
     java.util.Set<String> seen = new java.util.LinkedHashSet<>();
     if (base != null) {
       for (android.content.pm.ResolveInfo ri : base) {
@@ -284,12 +315,143 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
         }
       }
     }
-    for (android.content.pm.ResolveInfo ri : extra) {
+    for (android.content.pm.ResolveInfo ri : fromBinders) {
+      if (ri != null && ri.serviceInfo != null
+          && seen.add(ri.serviceInfo.packageName + "/" + ri.serviceInfo.name)) {
+        merged.add(ri);
+      }
+    }
+    for (android.content.pm.ResolveInfo ri : fromPlugins) {
       if (ri != null && ri.serviceInfo != null
           && seen.add(ri.serviceInfo.packageName + "/" + ri.serviceInfo.name)) {
         merged.add(ri);
       }
     }
     return merged;
+  }
+
+  private static final java.util.Map<String, java.util.Map<String, PackageManager.Property>> SYNTHETIC_PROPERTIES =
+      new java.util.concurrent.ConcurrentHashMap<>();
+  private static volatile String cachedManifestApk;
+  private static volatile java.util.Map<String, PackageManager.Property> cachedManifestProperties;
+
+  /** Registers a synthetic {@code <property>} for a package (e.g. DWF face format version). */
+  public static void registerSyntheticProperty(String packageName, String propertyName, String value) {
+    if (packageName == null || propertyName == null) return;
+    SYNTHETIC_PROPERTIES
+        .computeIfAbsent(packageName, k -> new java.util.concurrent.ConcurrentHashMap<>())
+        .put(propertyName, makeProperty(propertyName, packageName, null, value));
+  }
+
+  public static void clearSyntheticProperties() {
+    SYNTHETIC_PROPERTIES.clear();
+  }
+
+  @Implementation(minSdk = 31)
+  protected PackageManager.Property getProperty(String propertyName, String packageName)
+      throws PackageManager.NameNotFoundException {
+    if (propertyName == null || packageName == null) {
+      throw new PackageManager.NameNotFoundException("property or package is null");
+    }
+    java.util.Map<String, PackageManager.Property> synth = SYNTHETIC_PROPERTIES.get(packageName);
+    if (synth != null && synth.containsKey(propertyName)) return synth.get(propertyName);
+    android.app.Application app = RuntimeEnvironment.getApplication();
+    if (app != null && packageName.equals(app.getPackageName())) {
+      PackageManager.Property p = loadManifestProperties(packageName).get(propertyName);
+      if (p != null) return p;
+    }
+    throw new PackageManager.NameNotFoundException(propertyName + " not found in " + packageName);
+  }
+
+  @Implementation(minSdk = 31)
+  protected PackageManager.Property getProperty(String propertyName, android.content.ComponentName component)
+      throws PackageManager.NameNotFoundException {
+    if (propertyName == null || component == null) {
+      throw new PackageManager.NameNotFoundException("property or component is null");
+    }
+    String pkg = component.getPackageName();
+    String key = component.getClassName() + "#" + propertyName;
+    java.util.Map<String, PackageManager.Property> synth = SYNTHETIC_PROPERTIES.get(pkg);
+    if (synth != null) {
+      if (synth.containsKey(key)) return synth.get(key);
+      if (synth.containsKey(propertyName)) return synth.get(propertyName);
+    }
+    android.app.Application app = RuntimeEnvironment.getApplication();
+    if (app != null && pkg.equals(app.getPackageName())) {
+      java.util.Map<String, PackageManager.Property> props = loadManifestProperties(pkg);
+      PackageManager.Property p = props.get(key);
+      if (p == null) p = props.get(propertyName);
+      if (p != null) return p;
+    }
+    throw new PackageManager.NameNotFoundException(propertyName + " not found on " + component);
+  }
+
+  private static java.util.Map<String, PackageManager.Property> loadManifestProperties(String pkg) {
+    String apk = System.getProperty("apksim.apk", "");
+    if (apk.equals(cachedManifestApk) && cachedManifestProperties != null) {
+      return cachedManifestProperties;
+    }
+    java.util.Map<String, PackageManager.Property> map = new java.util.HashMap<>();
+    String cacheDir = System.getProperty("apksim.cache");
+    if (cacheDir != null) {
+      Path manifest = Path.of(cacheDir, "AndroidManifest.xml");
+      if (java.nio.file.Files.isRegularFile(manifest)) {
+        try {
+          var dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+          dbf.setNamespaceAware(true);
+          org.w3c.dom.Document doc = dbf.newDocumentBuilder().parse(manifest.toFile());
+          org.w3c.dom.NodeList nodes = doc.getElementsByTagName("property");
+          for (int i = 0; i < nodes.getLength(); i++) {
+            if (!(nodes.item(i) instanceof org.w3c.dom.Element el)) continue;
+            String name = attr(el, "name");
+            if (name == null || name.isEmpty()) continue;
+            String value = attr(el, "value");
+            String res = attr(el, "resource");
+            String className = null;
+            if (el.getParentNode() instanceof org.w3c.dom.Element parent) {
+              String tag = parent.getTagName();
+              if ("activity".equals(tag) || "service".equals(tag) || "receiver".equals(tag) || "provider".equals(tag)) {
+                String cn = attr(parent, "name");
+                if (cn != null && cn.startsWith(".")) cn = pkg + cn;
+                className = cn;
+              }
+            }
+            PackageManager.Property prop = makeProperty(name, pkg, className, value != null ? value : res);
+            if (className != null) map.put(className + "#" + name, prop);
+            else map.put(name, prop);
+          }
+        } catch (Exception ignored) {
+        }
+      }
+    }
+    cachedManifestApk = apk;
+    cachedManifestProperties = map;
+    return map;
+  }
+
+  private static String attr(org.w3c.dom.Element el, String local) {
+    String v = el.getAttributeNS("http://schemas.android.com/apk/res/android", local);
+    if (v != null && !v.isEmpty()) return v;
+    v = el.getAttribute("android:" + local);
+    if (v != null && !v.isEmpty()) return v;
+    v = el.getAttribute(local);
+    return (v != null && !v.isEmpty()) ? v : null;
+  }
+
+  private static PackageManager.Property makeProperty(String name, String pkg, String className, String rawValue) {
+    if (rawValue != null) {
+      if ("true".equalsIgnoreCase(rawValue) || "false".equalsIgnoreCase(rawValue)) {
+        return new PackageManager.Property(name, Boolean.parseBoolean(rawValue), pkg, className);
+      }
+      try {
+        return new PackageManager.Property(name, Integer.parseInt(rawValue), false, pkg, className);
+      } catch (NumberFormatException ignored) {
+      }
+      try {
+        return new PackageManager.Property(name, Float.parseFloat(rawValue), pkg, className);
+      } catch (NumberFormatException ignored) {
+      }
+    }
+    return new PackageManager.Property(name, rawValue == null ? "" : rawValue, pkg, className);
   }
 }

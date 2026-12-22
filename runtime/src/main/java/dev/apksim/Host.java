@@ -236,6 +236,11 @@ public class Host {
     try {
       if (replay == null) {
         LaunchBroadcasts.send(app);  // --broadcast: after Application.onCreate, before the first activity
+        if (System.getProperty("apksim.tile") != null
+            || System.getProperty("apksim.watchface") != null
+            || Boolean.getBoolean("apksim.wearLauncher")) {
+          dev.apksim.wear.WearServices.startLaunchHosts(app);
+        }
         // -Dapksim.deps: the app's start (launch to here) is a span of its own, kept for `deps start` (crawl.py
         // --record-deps, docs/crawl.md); the first activity's span begins now.
         if (dev.apksim.dex.Probes.ON) dev.apksim.dex.Probes.endStartSpan();
@@ -483,6 +488,7 @@ public class Host {
           looper.idle();
         }
         looperNanos += System.nanoTime() - looperStart - (hw.recordNanos - recordedBefore);  // recordIfRunning's part
+        if (Plugins.ACTIVE) Plugins.onCycle(SimClock.currentTimeMillis(), SystemClock.elapsedRealtime());
         updateActivityStack();
         if (stack.isEmpty()) {
           if (events != null) events.sample(null, List.of());
@@ -1520,6 +1526,7 @@ public class Host {
   }
 
   private static void exit(int code, String reason) {
+    if (Plugins.ACTIVE) Plugins.onShutdown();
     Exits.log(code, reason);
     SlotDevice.flush();
     ClassCache.flush();
@@ -3313,6 +3320,19 @@ public class Host {
           saveFrame(option ? a[2] : a[1], display, raw);
         }
       }
+      case "stem" -> {
+        // stem [primary|1|2|3]: hardware watch stem buttons (KEYCODE_STEM_PRIMARY, KEYCODE_STEM_1/2/3).
+        String which = a.length > 1 ? a[1].toLowerCase(java.util.Locale.ROOT) : "primary";
+        int code = switch (which) {
+          case "primary", "0" -> KeyEvent.KEYCODE_STEM_PRIMARY;
+          case "1" -> KeyEvent.KEYCODE_STEM_1;
+          case "2" -> KeyEvent.KEYCODE_STEM_2;
+          case "3" -> KeyEvent.KEYCODE_STEM_3;
+          default -> -1;
+        };
+        if (code < 0) return "error: usage: stem [primary|1|2|3]";
+        pendingScript.add(new SimWindow.Event(SimWindow.KEY, 0, 0, code));
+      }
       case "restart" -> {
         return restart(a.length > 1 ? a[1] : null);
       }
@@ -3537,9 +3557,17 @@ public class Host {
         // Draws a frame now even if nothing changed (a frame stream that just started needs the current screen).
         for (View r : rootViews()) r.invalidate();
       }
+      case "watch", "whs", "tile", "complication", "watchface", "launcher" -> {
+        return dev.apksim.wear.WearServices.command(app, a);
+      }
       default -> {
         String r = controls.run(a);
-        return r != null ? r : "unknown command: " + a[0];
+        if (r != null) return r;
+        if (Plugins.ACTIVE) {
+          r = Plugins.runCommand(a);
+          if (r != null) return r;
+        }
+        return "unknown command: " + a[0];
       }
     }
     return "ok";

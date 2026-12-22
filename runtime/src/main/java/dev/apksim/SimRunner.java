@@ -489,6 +489,8 @@ public class SimRunner extends RobolectricTestRunner {
         com.google.android.wearable.compat.WearableActivityController.reset();
       }
       if (isLoaded(loader, "dev.apksim.FusedLocationPilot")) resetExperimentalPilot("dev.apksim.FusedLocationPilot");
+      if (Plugins.ACTIVE) Plugins.onReset();
+      if (isLoaded(loader, "dev.apksim.wear.WearServices")) dev.apksim.wear.WearServices.reset();
       if (mediaCodecInstalled) {
         mediaCodecInstalled = false;
         dev.apksim.video.ShadowSimMediaCodec.resetInstalled();
@@ -603,6 +605,7 @@ public class SimRunner extends RobolectricTestRunner {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.widget.Editor",
           "dev.apksim.Snapshot$ShadowSteadyCaret", false);
     }
+    if (Plugins.ACTIVE) Plugins.addFrameworkShadows(builder);
   }
 
   private static final String[][] BASE_SHADOWS = {
