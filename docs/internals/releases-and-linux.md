@@ -297,6 +297,20 @@ Colima shares only the home folder with its VM, so mount folders under it (`work
 (`apksim:ci` and `apksim:latest` are shared). Releases publish the image as `ghcr.io/aglose/apksim:VERSION`, both architectures under one tag (`release.yml`
 promotes main's candidates, `ghcr.io/aglose/apksim-candidate:amd64` and `:arm64`, to `VERSION-amd64` and `VERSION-arm64` and joins them, then checks each in parallel legs; see "Releases from candidates"; `:latest` moves on publishing), with `instrument.py`, `snapshot.py` and `drive.py` on its `PATH` for other
 repositories' CI (`--entrypoint instrument.py`, `--entrypoint snapshot.py`). `.github/actions/linux-build` is the Linux build both workflows share.
+**Tarball without Docker** (issue 1050, `scripts/package-linux.sh`, docs/linux-docker.md "Without Docker"): `docker
+cp` of `/opt/apksim` and the JRE out of a created, never started, container. Built from the image and not from a checkout
+so that there is one recipe for the Linux natives (FFmpeg's decoders and their checks are in the Dockerfile only) and an
+arm64 image packages on amd64. `find_java` takes `work/jdk.path` on Linux only with `work/release` beside it, ahead of
+`JAVA_HOME`: a host's JDK 21 or 25 there would fail or ignore the startup cache. `train.sh` hashes with `sha256sum` where
+Perl's `shasum` is missing. glibc 2.38 comes from `libelfloader.so` and `apksim-client` (built on Ubuntu 24.04); the rest
+needs 2.35. Checked by `package-linux-check.sh` in release.yml's `check` job (`app` leg, both architectures).
+`linux-dist` makes the released ones, from the promoted digests (or, when the tag builds everything, the `image`
+artifacts), beside notarization. It runs nothing from the image, so a flaky launch cannot hold a release, but a tarball
+that cannot be made does: no draft, and no image tags. The draft jobs add the two hashes to `SHA256SUMS` after
+notarization, because `notarize-release.sh` rewrites that file with the Mac's; `ci.yml`'s anchor downloads check only
+the lines of the files they fetch. A manual run with `promote` makes the tarballs and attaches nothing.
+Not done: `apksim use` and `install.sh` on Linux (both name the Mac tarball), a background
+training on the first launch as on a Mac, fonts `fonts.xml` never names (~107 MB; `package-release.sh` drops them).
 
 ## Cloud Run sample
 

@@ -60,6 +60,45 @@ On a Mac this needs a Docker engine: `brew install colima docker docker-buildx`,
 `colima start --vm-type vz --vz-rosetta --cpu 4 --memory 8` (Rosetta for the amd64 image; the arm64 one needs none). The build script runs Homebrew's buildx
 directly, so `~/.docker/config.json` needs no plugin entry.
 
+## Without Docker
+
+For hosts that run no containers (a CI runner without Docker, or a tool that starts apksim itself), a release has the
+same launcher, runtime and JRE as a tarball for each architecture: `apksim-VERSION-linux-x64.tar.gz` and
+`apksim-VERSION-linux-arm64.tar.gz`, with their hashes in the release's `SHA256SUMS`. Releases made before the tarballs
+were added have only the image.
+
+```bash
+V=VERSION ARCH=x64   # a release's version; ARCH=arm64 on arm64
+URL=https://github.com/aglose/apksim/releases/download/v$V
+curl -fLO "$URL/apksim-$V-linux-$ARCH.tar.gz" && curl -fLO "$URL/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf "apksim-$V-linux-$ARCH.tar.gz" -C /opt
+"/opt/apksim-$V-linux-$ARCH/apksim" --headless --control 7400 app.apk
+```
+
+`scripts/package-linux.sh apksim:dev 0.0.0-dev dist` makes one from an image you built. It copies the files out and runs
+nothing, so either architecture packages on any Linux host.
+
+It is about 400 MB, and 645 MB unpacked. It needs glibc 2.38 or later (Ubuntu 24.04, Debian 13, Fedora 39), Bash, and
+Python 3 for the scripts. It needs no JDK, and uses its own JRE whatever `JAVA_HOME` says (`APKSIM_JAVA` names
+another). It never fetches anything to launch an APK.
+
+- **State.** The install can be read-only. The startup cache, class caches and app data go to
+  `${XDG_STATE_HOME:-~/.local/state}/apksim`, or to `APKSIM_HOME`.
+- **Startup cache.** It holds the folder's path, so it is not in the tarball. Build it once where the tarball is unpacked:
+  `apksim --train --headless app.apk` needs no network and works with any APK. To bake it into a machine image, set
+  `APKSIM_HOME` to a folder of the image, train, and launch with the same `APKSIM_HOME`. Without it launches work and are
+  slower.
+- **System libraries the image installs and a tarball cannot bring**, all optional: Mesa for offscreen GLES (`libegl1
+  libgles2 libegl-mesa0 libgl1-mesa-dri`, with `EGL_PLATFORM=surfaceless` set), and for `apksim serve` the encoders
+  (`libopenh264-7 libvpx9 libopus0`).
+- **No sandbox**, as in the image, where the container is the boundary. Here the APK runs with your user's rights: run
+  only APKs you trust, or start apksim inside a sandbox of your own.
+
+`scripts/package-linux-check.sh TARBALL APK OUT [IMAGE]` runs a tarball as a separate project would: from a read-only
+folder, with no network and no JDK, driven by a client that shares no code with apksim. With IMAGE it runs the same
+client on the image and fails unless both draw the same pixels.
+
 ## Run
 
 ```bash

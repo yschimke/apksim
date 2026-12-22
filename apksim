@@ -160,7 +160,16 @@ find_java() {
       JAVA="$jh/bin/java"
     fi
   else
-    JAVA="${APKSIM_JAVA:-${JAVA_HOME:+$JAVA_HOME/bin/}java}"
+    # A packaged release brings its JRE (scripts/package-linux.sh), which the host's JAVA_HOME must not replace: another
+    # version may not run apksim, and would not take the startup cache. The image and a checkout have no such file.
+    JAVA="${APKSIM_JAVA:-}"
+    if [[ -z "$JAVA" && -f "$ROOT/work/release" && -f "$ROOT/work/jdk.path" ]]; then
+      local jh=""
+      read -r jh < "$ROOT/work/jdk.path" || true
+      [[ -n "$jh" && "$jh" != /* ]] && jh="$ROOT/$jh"
+      [[ -n "$jh" && -x "$jh/bin/java" ]] && JAVA="$jh/bin/java"
+    fi
+    JAVA="${JAVA:-${JAVA_HOME:+$JAVA_HOME/bin/}java}"
   fi
 }
 # Resolves LIBS (space-free symlink to work/runtime/lib) and base CP (without trailing colon).

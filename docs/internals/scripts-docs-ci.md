@@ -344,7 +344,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `libvp9enc.so` with `vp9enc_check.c`; `libaudioenc.so` with `native/linux/opusenc_check.c`: a tone per channel decoded
   back with libopus within 0.5% of its pitch, 1 dB of its level and 30 dB SINAD, each packet's TOC, the rate on noise,
   `OPUSENC_MIN_SNR=99` failing, only JNI exports and no libopus linked; serve-and-beam.md "Opus"), `network-check.sh` and
-  `network-fixture.py` (record, replay and conditions against the test app, see "Network"), `package-release.sh`,
+  `package-linux.sh` (the Linux image's files as a tarball) and `package-linux-check.sh` with `package-linux-client.py` (the tarball run offline by an outside client, its frame against the image's), `network-fixture.py` (record, replay and conditions against the test app, see "Network"), `package-release.sh`,
   `sign-macos-check.py` (offline tests for ticket retries, header detection, submission failures, entitlements and what signing may take away),
   `sign-macos.py` and `notarize-release.sh` (Developer ID signing, notarization and verification, releases-and-linux.md),
   `release-local.sh` (a release's signing, draft and Homebrew cask on the owner's Mac; the same file, "Signing on the owner's Mac";
