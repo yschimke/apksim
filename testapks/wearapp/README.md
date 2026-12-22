@@ -15,7 +15,7 @@ with the wear-sdk activity ambient API. Both activities use Wear Compose's own
 
 The check launches a fresh watch, scrolls away from the first row, enters ambient,
 wakes to the same frame and scrolls back. It saves PNGs and control replies at each
-step. The app also has three tiles, drawn by apksim's tile host:
+step. The app also has four tiles, drawn by apksim's tile host:
 
 ```sh
 scripts/build-tile-host.sh
