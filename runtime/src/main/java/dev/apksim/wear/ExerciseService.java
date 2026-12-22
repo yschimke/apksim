@@ -517,7 +517,7 @@ final class ExerciseService extends HealthServices.Service {
   /** Steps, metres or calories: they count while the exercise is active. */
   void add(HealthData.Type type, double amount) {
     synchronized (this) {
-      if (state != ACTIVE) return;
+      if (state != ACTIVE || !TOTALS.contains(type)) return;
       count(type, amount);
       tell(update());
     }
@@ -532,6 +532,7 @@ final class ExerciseService extends HealthServices.Service {
 
   /** A fix, or null when the device lost its location. */
   void located(Location l) {
+    double covered = 0;
     synchronized (this) {
       boolean moved = (fix == null) != (l == null);
       fix = l;
@@ -544,7 +545,10 @@ final class ExerciseService extends HealthServices.Service {
           if (from != null) {
             double metres = from.distanceTo(l);
             double seconds = Math.max(1, (l.getElapsedRealtimeNanos() - from.getElapsedRealtimeNanos()) / 1e9);
-            if (metres > 0 && metres <= MAX_SPEED * seconds) count(HealthData.DISTANCE, metres);
+            if (metres > 0 && metres <= MAX_SPEED * seconds) {
+              covered = metres;
+              count(HealthData.DISTANCE, metres);
+            }
           }
           from = l;
         }
@@ -552,6 +556,7 @@ final class ExerciseService extends HealthServices.Service {
       }
     }
     outbox.send();
+    if (covered > 0) HealthServices.addToDay(HealthData.DISTANCE, covered);
   }
 
   // ---- events ----

@@ -5,14 +5,18 @@ import androidx.health.services.client.ExerciseUpdateCallback
 import androidx.health.services.client.HealthServices
 import androidx.health.services.client.MeasureCallback
 import androidx.health.services.client.data.Availability
+import androidx.health.services.client.data.ComparisonType
 import androidx.health.services.client.data.DataPointContainer
 import androidx.health.services.client.data.DataType
+import androidx.health.services.client.data.DataTypeCondition
 import androidx.health.services.client.data.DeltaDataType
 import androidx.health.services.client.data.ExerciseConfig
 import androidx.health.services.client.data.ExerciseLapSummary
 import androidx.health.services.client.data.ExerciseState
 import androidx.health.services.client.data.ExerciseType
 import androidx.health.services.client.data.ExerciseUpdate
+import androidx.health.services.client.data.PassiveGoal
+import androidx.health.services.client.data.PassiveListenerConfig
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CopyOnWriteArrayList
@@ -98,6 +102,23 @@ class HealthServicesTest {
     apksim("sensor steps +30")
     apksim("whs distance 21")
     hears("ACTIVE 0 0.0", "ACTIVE 30 0.0", "ACTIVE 30 21.0")
+  }
+
+  @Test
+  fun passiveOnce() = passive()
+
+  @Test
+  fun passiveAgain() = passive()
+
+  private fun passive() {
+    PassiveService.heard = heard
+    client.passiveMonitoringClient.setPassiveListenerServiceAsync(PassiveService::class.java, PassiveListenerConfig(
+      setOf(DataType.STEPS_DAILY), false,
+      setOf(PassiveGoal(DataTypeCondition(DataType.STEPS_DAILY, 100L, ComparisonType.GREATER_THAN_OR_EQUAL))), emptySet()))
+    apksim("sensor steps +60")
+    hears("60 today")
+    apksim("sensor steps +50")
+    hears("60 today", "110 today", "goal")
   }
 
   /** Never unregistered: the next test must not hear this one's either. */

@@ -12,6 +12,7 @@ import dev.apksim.ExternalBinders;
 import dev.apksim.LocationSim;
 import dev.apksim.Sensors;
 import java.util.ArrayDeque;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Supplier;
 import org.robolectric.RuntimeEnvironment;
@@ -36,6 +37,8 @@ public final class HealthServices {
   private static volatile boolean present;
   private static MeasureService measure;
   private static ExerciseService exercise;
+  private static PassiveService passive;
+  private static final Today today = new Today();
   private static Location fix;
   private static float heartRate, steps;  // as last heard
 
@@ -48,6 +51,7 @@ public final class HealthServices {
     registered = true;
     register("hs.measureclient.BIND", "MeasureService", HealthServices::measure);
     register("hs.exerciseclient.BIND", "ExerciseService", HealthServices::exercise);
+    register("hs.passiveclient.BIND", "PassiveMonitoringService", HealthServices::passive);
     heartRate = Sensors.heartRate();
     steps = Sensors.steps();
     Sensors.onBody(HealthServices::bodyChanged);
@@ -76,14 +80,21 @@ public final class HealthServices {
     return exercise;
   }
 
+  private static synchronized IBinder passive() {
+    if (passive == null) passive = new PassiveService(today);
+    return passive;
+  }
+
   /** `sensor heart-rate`, `sensor steps` or `sensor reset`. */
   private static void bodyChanged() {
     MeasureService m;
     ExerciseService e;
+    PassiveService p;
     float bpm = Sensors.heartRate(), before, walked;
     synchronized (HealthServices.class) {
       m = measure;
       e = exercise;
+      p = passive;
       before = heartRate;
       heartRate = bpm;
       walked = Sensors.steps() - steps;
@@ -93,6 +104,7 @@ public final class HealthServices {
     if (Float.compare(bpm, before) != 0) {
       if (m != null) m.heartRateChanged();
       if (e != null) e.heartRateChanged(Float.isNaN(bpm) != Float.isNaN(before));
+      if (p != null) p.heartRateChanged();
     }
     if (walked > 0) add(HealthData.STEPS, walked);
   }
@@ -107,17 +119,28 @@ public final class HealthServices {
     if (e != null) e.located(l);
   }
 
+  /** Steps, metres, calories or floors: for the exercise in progress, and for the day. */
   private static void add(HealthData.Type type, double amount) {
     ExerciseService e;
     synchronized (HealthServices.class) {
       e = exercise;
     }
     if (e != null) e.add(type, amount);
+    addToDay(type, amount);
+  }
+
+  static void addToDay(HealthData.Type type, double amount) {
+    PassiveService p;
+    synchronized (HealthServices.class) {
+      today.add(type, amount);
+      p = passive;
+    }
+    if (p != null) p.did(type, amount);
   }
 
   /**
-   * whs: the exercise in progress. whs distance METRES | whs calories KCAL: covered or burned now, on top of what there
-   * was (steps are `sensor steps +N`, and a moving `location` covers distance by itself).
+   * whs: the exercise in progress and the day. whs distance METRES | calories KCAL | floors N: covered, burned or climbed
+   * now, on top of what there was (steps are `sensor steps +N`, and a moving `location` covers distance by itself).
    */
   public static String command(String[] a) {
     if (a.length == 1) {
@@ -125,11 +148,14 @@ public final class HealthServices {
       synchronized (HealthServices.class) {
         e = exercise;
       }
-      return e == null ? "exercise none" : e.describe();
+      return (e == null ? "exercise none" : e.describe()) + String.format(Locale.ROOT,
+          " | today steps=%d distance=%.1fm calories=%.1fkcal floors=%.1f", Math.round(today.total(HealthData.STEPS)),
+          today.total(HealthData.DISTANCE), today.total(HealthData.CALORIES), today.total(HealthData.FLOORS));
     }
     HealthData.Type type = a.length != 3 ? null : switch (a[1]) {
       case "distance" -> HealthData.DISTANCE;
       case "calories" -> HealthData.CALORIES;
+      case "floors" -> HealthData.FLOORS;
       default -> null;
     };
     double amount = -1;
@@ -138,7 +164,7 @@ public final class HealthServices {
     } catch (NumberFormatException e) {
       // answered below
     }
-    if (!(amount >= 0 && amount <= 1e9)) return "error: usage: whs [distance METRES | calories KCAL]";
+    if (!(amount >= 0 && amount <= 1e9)) return "error: usage: whs [distance METRES | calories KCAL | floors N]";
     add(type, amount);
     return "ok";
   }
@@ -152,6 +178,8 @@ public final class HealthServices {
     present = false;
     if (measure != null) measure.close();
     if (exercise != null) exercise.close();
+    if (passive != null) passive.close();
+    today.clear();
     fix = null;
     Sensors.onBody(null);
     LocationSim.onFix(null);
