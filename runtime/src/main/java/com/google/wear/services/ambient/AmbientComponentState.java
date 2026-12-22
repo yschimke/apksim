@@ -11,6 +11,21 @@ public final class AmbientComponentState {
     return new ActivityStateRegistry();
   }
 
+  public static WatchFaceStateRegistry makeWatchFaceStateRegistry() {
+    return new WatchFaceStateRegistry();
+  }
+
+  /** A watch face stays registered while hidden, so its visibility is only remembered. */
+  public static final class WatchFaceStateRegistry {
+    volatile boolean visible = true;
+
+    private WatchFaceStateRegistry() {}
+
+    public void onVisibilityChanged(boolean visible) {
+      this.visible = visible;
+    }
+  }
+
   public static final class ActivityStateRegistry {
     // A listener can destroy its controller during a lifecycle callback.
     final CopyOnWriteArrayList<WearableActivityController> controllers = new CopyOnWriteArrayList<>();

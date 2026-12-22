@@ -1310,6 +1310,9 @@ public final class TestActivities {
         if (Boolean.getBoolean("apksim.experimental.gmsLocation")) {
           SimRunner.installExperimentalPilot("dev.apksim.FusedLocationPilot", app);
         }
+        if (Device.peek().watch() || System.getProperty("apksim.dwfRuntime") != null) {
+          dev.apksim.wear.WearServices.install(app);
+        }
         if (Plugins.ACTIVE) Plugins.onInstall(app);
         try {
           InstallState.beforeApplicationOnCreate(app);

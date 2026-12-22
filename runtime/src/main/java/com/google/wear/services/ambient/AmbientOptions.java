@@ -1,7 +1,9 @@
 package com.google.wear.services.ambient;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import com.google.wear.services.ambient.AmbientComponentState.ActivityStateRegistry;
+import com.google.wear.services.ambient.AmbientComponentState.WatchFaceStateRegistry;
 import com.google.wear.services.ambient.AmbientManager.AmbientComponentListener;
 import com.google.wear.services.ambient.AmbientManager.AmbientTransitionListener;
 
@@ -14,6 +16,12 @@ public final class AmbientOptions {
     this.activity = activity;
     this.registry = registry;
     this.listener = listener;
+  }
+
+  /** A watch face has no activity: the manager keeps its controller ({@link AmbientManager#dispatchAmbient}). */
+  public static AmbientOptions makeWatchFaceOptions(ComponentName watchFace, WatchFaceStateRegistry registry,
+      AmbientComponentListener listener, AmbientTransitionListener transitions) {
+    return new AmbientOptions(null, null, listener);
   }
 
   public static AmbientOptions makeActivityOptions(Activity activity, ActivityStateRegistry registry,
