@@ -678,3 +678,7 @@ rows after rotary input and compares the PNG before ambient with the restored fr
 flag, both and neither.
 The CI `build` job builds the fixture once (sharing Gradle's cache) and uploads it as `wearapp`; both the `linux` and `linux-arm64` `app` legs download it and require it with `SMOKE_WEAR=required`. It also runs
 the modern activity when the runtime includes AmbientManager.
+
+`scripts/build-tile-host.sh` builds the tile host APK (wear-tiles.md) and `scripts/wear-tile-check.sh APK OUT [IMAGE]` drives the
+fixture's tiles with it; `wear-tile-pixels.py` reads its screenshot. The `build` job puts the APK in the `wearapp`
+artifact, as the image does not ship it, and `ci-smoke.sh` names it with `WEAR_TILE_HOST`.

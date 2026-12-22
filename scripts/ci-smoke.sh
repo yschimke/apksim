@@ -77,6 +77,12 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then
   if [[ -f "$ROOT/runtime/src/main/java/com/google/wear/services/ambient/AmbientManager.java" ]]; then
     WEAR_MODERN=1 "$ROOT/scripts/wear-check.sh" "$wear" "$OUT/wear-modern" "$IMAGE"
   fi
+  # CI's build job puts the tile host beside the fixture; in a checkout it is where build-tile-host.sh left it.
+  tiles="$ROOT/testapks/wearapp/build/outputs/apk/wear-tile-host.apk"
+  [[ -f "$tiles" ]] || tiles="$ROOT/work/runtime/wear-tile-host.apk"
+  if [[ -f "$tiles" || "${SMOKE_WEAR:-}" == required ]]; then
+    WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-tile-check.sh" "$wear" "$OUT/wear-tile" "$IMAGE"
+  fi
 fi
 # scripts/conformance.py reads `am instrument` output and tables two runs (docs/conformance.md); no device needed.
 python3 "$ROOT/scripts/conformance-check.py"

@@ -68,7 +68,7 @@ command or issue number, `grep -rn NAME docs/internals docs`.
 - `storage-and-device.md`: data slots, /sdcard, Settings, `DevicePaths`, `SysFiles`.
 - `adb.md`: "adb device". `serve-and-beam.md`: "apksim serve", `apksim beam`, "MCP server".
 - `recording.md`: the flight recorder, `apksim replay`, journeys, `--coverage`, `--record-profile`.
-- `fold-and-skins.md`: folding devices, skins. `external-binders.md`: `ExternalBinders`.
+- `wear-tiles.md`: the `tile` command, the tile host APK. `fold-and-skins.md`: folding devices, skins. `external-binders.md`: `ExternalBinders`.
 - `external-service-trace-note.md`: the Google Play services pilots (`WearablePilot`, `FusedLocationPilot`).
 - `native.md`: the ELF loader and the bionic shim.
 - `scripts-docs-ci.md`: every script and what it checks, the documentation site, the CI jobs and legs.

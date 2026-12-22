@@ -16,5 +16,9 @@ android {
 dependencies {
   implementation("androidx.activity:activity-compose:1.13.0")
   implementation("androidx.wear.compose:compose-foundation:1.7.2")
+  // Not the tile host's versions (wear-tile-host/): an app's own copy is any.
+  implementation("androidx.wear.tiles:tiles:1.5.0")
+  implementation("androidx.wear.protolayout:protolayout:1.3.0")
+  implementation("com.google.guava:guava:33.2.1-android")
   compileOnly("com.google.android.wearable:wearable:2.9.0")
 }

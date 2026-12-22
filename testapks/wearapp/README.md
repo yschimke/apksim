@@ -15,4 +15,11 @@ with the wear-sdk activity ambient API. Both activities use Wear Compose's own
 
 The check launches a fresh watch, scrolls away from the first row, enters ambient,
 wakes to the same frame and scrolls back. It saves PNGs and control replies at each
-step. Pass a Linux image as the third argument to test it instead of the local runtime.
+step. The app also has three tiles, drawn by apksim's tile host:
+
+```sh
+scripts/build-tile-host.sh
+scripts/wear-tile-check.sh "$apk" work/wear-tile
+```
+
+Pass a Linux image as the third argument to test it instead of the local runtime.
