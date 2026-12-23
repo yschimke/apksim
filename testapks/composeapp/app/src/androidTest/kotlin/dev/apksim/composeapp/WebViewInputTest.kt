@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.os.SystemClock
 import android.text.InputType
 import android.view.InputDevice
@@ -563,6 +564,24 @@ class WebViewInputTest {
     drag(100f, 300f, 100f, 50f)
     assertEquals("nothing to scroll", 0, scrollY())
     assertFalse(onMain { web.canScrollVertically(1) })
+  }
+
+  /** As high as its page, as far as there is room, or as wide as it: what is drawn is where the page has scrolled to. */
+  @Test fun aViewWithThePagesSizeShowsWhereItIs() {
+    for (width in listOf(MATCH_PARENT, WRAP_CONTENT)) page("", setUp = {
+      (it.web.parent as ViewGroup).removeView(it.web)
+      it.setContentView(FrameLayout(it).apply { addView(it.web, FrameLayout.LayoutParams(width, WRAP_CONTENT)) })
+    }) {
+      load("<body style='margin:0'><div style='width:200px;height:1000px;background:#f00'></div><div style='width:200px;height:2000px;background:#00f'></div>")
+      fun colour() = onMain {
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        web.draw(Canvas(bitmap).apply { translate(-web.scrollX - 20f, -web.scrollY - 20f) })
+        bitmap.getPixel(0, 0).also { bitmap.recycle() }
+      }
+      waitFor("the top, width $width") { colour() == Color.RED }
+      onMain { web.scrollTo(0, (1500 * density).toInt()) }
+      waitFor("further down, width $width") { colour() == Color.BLUE }
+    }
   }
 
   /** A page that shows a dialog of its own keeps what is behind it still; an app may move it all the same. */

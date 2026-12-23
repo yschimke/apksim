@@ -1475,23 +1475,38 @@ final class Chromium implements Engine {
         return;
       }
       long mine = looking = ++looks;
+      if (openWidth > 0 || openHeight && !tall) {  // laid out for another size than the view's
+        send("Page.getLayoutMetrics", null, at -> {
+          if (looking != mine) return;
+          JSONObject seen = at.result().optJSONObject("cssVisualViewport");
+          boolean scrolls = seen != null && (!openHeight || tall);  // without a height of its own the page is all in the view
+          shoot(mine, w, h, json("x", seen == null ? 0 : seen.optDouble("pageX", 0), "y", scrolls ? seen.optDouble("pageY", 0) : 0,
+              "width", css(w), "height", css(h), "scale", 1), forced, input);
+        });
+      } else {
+        shoot(mine, w, h, null, forced, input);
+      }
+      // Chromium forgets one that another document or size comes in between, and a page whose script waits for Java cannot be drawn.
+      after(3000, () -> {
+        if (looking != mine) return;
+        looked();
+        force |= forced;
+        schedule();
+      });
+    }
+
+    /** `clip`: what of the document, where that is not the page's own window. */
+    private void shoot(long mine, int w, int h, JSONObject clip, boolean forced, long input) {
       JSONObject p = json("format", "png", "optimizeForSpeed", true);
-      if (openHeight || openWidth > 0) {
+      if (clip != null) {
         Browser.put(p, "captureBeyondViewport", true);
-        Browser.put(p, "clip", json("x", 0, "y", 0, "width", css(w), "height", css(h), "scale", 1));
+        Browser.put(p, "clip", clip);
       }
       send("Page.captureScreenshot", p, true, a -> {
         if (looking != mine) return;
         looked();
         if (a.data() != null && w == width && h == height) picture(a.data(), w, h, forced, input);
         else if (forced) force = true;
-        schedule();
-      });
-      // Chromium forgets one that another document or size comes in between, and a page whose script waits for Java cannot be drawn.
-      after(3000, () -> {
-        if (looking != mine) return;
-        looked();
-        force |= forced;
         schedule();
       });
     }
