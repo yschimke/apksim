@@ -1,0 +1,141 @@
+# Publishes this fork's Linux build as a GitHub release: a tarball per architecture that runs without Docker or a JDK
+# (scripts/package-linux.sh), so that another project can pin it by tag and SHA-256.
+# - packaging/fork-linux-release holds the version. A push to main that changes it publishes `linux-VERSION`: the
+#   tarballs, LICENSE and SHA256SUMS. It is a prerelease, never marked latest, and an existing tag is never replaced.
+# - Beside what aglose's image has, a tarball holds the fork's plugins (--plugin ID), the experimental ones and the tile
+#   host (--tile).
+# - On an agent/ branch the same change builds and checks the tarballs without publishing.
+# - x64 is published even when arm64 fails.
+name: linux-release
+on:
+  push:
+    branches: [main, 'agent/**']
+    paths: ['packaging/fork-linux-release', '.github/workflows/linux-release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    if: github.repository != 'aglose/apksim'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          V="$(cat packaging/fork-linux-release)"
+          [[ "$V" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "not a version: $V" >&2; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/linux-build
+        with:
+          flatten: 'false'
+      - name: Plugins and tile host
+        run: |
+          set -euo pipefail
+          JAVA_HOME="$JAVA_HOME_17_X64" scripts/build-tile-host.sh
+          for p in plugins/*/META-INF/apksim-plugin.properties; do
+            p="${p#plugins/}"; scripts/build-plugin.sh "${p%%/*}"
+          done
+          mkdir -p extras/work/runtime
+          cp work/runtime/wear-tile-host.apk extras/work/runtime/
+          cp -R work/plugins work/experimental extras/work/
+          find extras -type f | sort
+          # One tar, since an artifact leaves out hidden files (work/runtime/lib/.stamp) by default.
+          tar -cf inputs.tar extras work/apksim.jar work/runtime/lib testapks/composeapp/app/build/outputs/apk/debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inputs
+          path: inputs.tar
+          retention-days: 3
+
+  tarball:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      VERSION: fork-${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: inputs
+      - run: tar -xf inputs.tar && rm inputs.tar
+      # Without a startup cache: it fits one folder, so the tarball has none.
+      - name: Image
+        run: scripts/docker-build.sh apksim:fork --platform "linux/${{ matrix.arch }}" --build-arg TRAIN=0 --build-arg "VERSION=$VERSION"
+      - name: Tarball
+        run: scripts/package-linux.sh apksim:fork "$VERSION" dist --with extras
+      - name: Check it without Docker
+        run: |
+          scripts/package-linux-check.sh dist/apksim-*.tar.gz testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk \
+            package-linux apksim:fork
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: package-linux-${{ matrix.arch }}
+          path: package-linux
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [build, tarball]
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: release
+          merge-multiple: true
+      - run: |
+          set -euo pipefail
+          tag="linux-$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already published: change packaging/fork-linux-release for a new one"
+            exit 0
+          fi
+          [[ -f "release/apksim-fork-$VERSION-linux-x64.tar.gz" ]] || { echo "no x64 tarball" >&2; exit 1; }
+          cp LICENSE release/
+          (cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          printf '%s\n' \
+            "The Linux build of the $GITHUB_REPOSITORY fork at $GITHUB_SHA, built by \`linux-release.yml\`. **This is not a release of [aglose/apksim](https://github.com/aglose/apksim)**, whose releases are there." \
+            "" \
+            "Unpack a tarball and run \`apksim-fork-$VERSION-linux-x64/apksim --headless --control 7400 APP.apk\`. It needs no Docker and no JDK. It also holds the fork's plugins (\`--plugin ID\`) and the Wear tile host (\`--tile\`)." \
+            "" \
+            "The first launches are slower until \`apksim --train --headless APP.apk\` has built a startup cache on the machine it runs on." > notes.md
+          gh release create "$tag" release/* --target "$GITHUB_SHA" --title "Linux build $VERSION (fork)" --notes-file notes.md \
+            --prerelease --latest=false

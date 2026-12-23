@@ -2,20 +2,22 @@
 # Packages the Linux image's own apksim as a tarball that runs without Docker: the launcher, the runtime and the JRE,
 # copied out of a built image, so a tarball and the image of one version hold the same files and the Dockerfile's checks
 # of the native libraries cover both. Nothing in the image is run: an arm64 image packages on an amd64 host.
-# Usage: scripts/package-linux.sh IMAGE VERSION [OUTDIR] [--testapp APK]
+# Usage: scripts/package-linux.sh IMAGE VERSION [OUTDIR] [--testapp APK] [--with DIR]
 #   e.g. scripts/docker-build.sh apksim:dev && scripts/package-linux.sh apksim:dev 0.0.0-dev
 # Writes OUTDIR/apksim-VERSION-linux-ARCH.tar.gz (ARCH: x64 or arm64; default OUTDIR: dist) and prints its SHA-256.
 # --testapp names the test app that ships beside the release: its hash goes in, and `apksim --train` without an APK
 # downloads and checks it, as on a Mac. The startup cache is not in the tarball: it fits one folder, so it is built
 # where the tarball is unpacked (docs/linux-docker.md "Without Docker").
+# --with adds the files of DIR, laid out as in an install (work/plugins/ID/ID.jar), which the image does not have.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-usage() { echo "usage: package-linux.sh IMAGE VERSION [OUTDIR] [--testapp APK]" >&2; exit 2; }
+usage() { echo "usage: package-linux.sh IMAGE VERSION [OUTDIR] [--testapp APK] [--with DIR]" >&2; exit 2; }
 fail() { echo "package-linux.sh: $*" >&2; exit 1; }
-TESTAPP="" ARGS=()
+TESTAPP="" WITH="" ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --testapp) [[ $# -ge 2 ]] || usage; TESTAPP="$2"; shift 2 ;;
+    --with) [[ $# -ge 2 ]] || usage; WITH="$2"; shift 2 ;;
     -*) usage ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -24,6 +26,7 @@ done
 IMAGE="${ARGS[0]}" VERSION="${ARGS[1]}" OUTDIR="${ARGS[2]:-$ROOT/dist}"
 [[ "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]] || fail "not a version: $VERSION"
 [[ -z "$TESTAPP" || -f "$TESTAPP" ]] || fail "no such file: $TESTAPP"
+[[ -z "$WITH" || -d "$WITH" ]] || fail "no such folder: $WITH"
 tar --version 2>/dev/null | grep -q 'GNU tar' || fail "needs GNU tar"
 
 IMAGE_ARCH="$(docker image inspect -f '{{.Architecture}}' "$IMAGE")"
@@ -55,6 +58,7 @@ for f in apksim LICENSE NOTICE THIRD-PARTY-NOTICES.md scripts/train.sh scripts/d
 done
 [[ "$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$D/work/jre/release")" == 24 ]] \
   || fail "$IMAGE's JRE is not 24 (the startup cache needs 24)"
+if [[ -n "$WITH" ]]; then cp -R "$WITH/." "$D/"; fi
 printf 'work/jre\n' > "$D/work/jdk.path"  # find_java in the launcher, relative to its folder
 printf '%s\n' "$VERSION" > "$D/work/release"
 if [[ -n "$TESTAPP" ]]; then sha256sum < "$TESTAPP" | cut -d' ' -f1 > "$D/work/testapp.sha256"; fi

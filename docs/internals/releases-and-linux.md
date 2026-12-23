@@ -277,6 +277,15 @@ A push to `main` that changes those files publishes it, and a published tag is n
 getting the client's change onto `main`. A pull request builds the jar and publishes nothing. The workflow only builds:
 `scripts/client-check.sh` is what runs the client against apksim.
 
+## The fork's Linux build
+`.github/workflows/linux-release.yml` (it does nothing in aglose/apksim) publishes a prerelease `linux-VERSION` with a
+tarball for x64 and one for arm64, so another project can pin this fork by tag and SHA-256. To publish, get a change of
+`packaging/fork-linux-release` (the version, a date) onto `main`. On an `agent/` branch the same change builds and checks
+the tarballs only. They are the image's files (`package-linux.sh`) plus the plugins, the experimental ones and the tile
+host (`--with DIR`); `package-linux-check.sh` runs one offline from a read-only folder and compares its pixels with the
+image's. There is no startup cache in it: `apksim --train --headless APK` builds one where it is unpacked. The CJK
+fonts (about 107 MB unpacked) stay in, since without them such text would draw differently.
+
 ## Linux / Docker
 `docker/Dockerfile` builds a headless image for linux/amd64 (`scripts/docker-build.sh`; Colima with Rosetta on this
 Mac) or linux/arm64 (`scripts/docker-build.sh TAG --platform linux/arm64`: native in Colima here, no Rosetta).
