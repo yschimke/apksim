@@ -1,6 +1,7 @@
 package dev.apksim.wearablefixture;
 
 import static dev.apksim.wearablefixture.Waits.await;
+import static dev.apksim.wearablefixture.Waits.failure;
 import static dev.apksim.wearablefixture.Waits.until;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -178,6 +179,16 @@ public final class PairedTest {
         assertEquals("hello", onPeer("ask-echo", "/service/echo", "hello"));  // the peer opens one to this app's service
         Events.await(SyncService.events, "SyncService opened /service/echo from phone-1",
                 "SyncService input 0 0", "SyncService output 0 0", "SyncService closed /service/echo 2 5");
+    }
+
+    /** With scripts/wearable-leaving-node.py as the peer: the last bytes are never sent, so the task fails. */
+    @Test
+    public void peerLeavesBeforeTheFileIsSent() throws Exception {
+        ChannelClient channels = Wearable.getChannelClient(context);
+        File file = new File(context.getCacheDir(), "sent");
+        Files.write(file.toPath(), new byte[300_000]);
+        ChannelClient.Channel channel = await(channels.openChannel(peer, "/leaves"));
+        assertEquals(8, failure(channels.sendFile(channel, Uri.fromFile(file))));
     }
 
     private static String withoutLifecycle(String events) {

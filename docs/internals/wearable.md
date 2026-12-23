@@ -65,9 +65,10 @@ as guesses are those android-simulator does not settle either.
 - **Ending:** closing the output ends the peer's input, with `onOutputClosed` here and `onInputClosed` there. Closing the channel tells of
   each side still open, then of the channel (3 here, 2 on the peer, 1 when the peer left). A stream still open then throws
   `ChannelIOException` with the reason: the reader's once it has read what had arrived, the writer's at its next write.
-- **Files:** `sendFile` ends when the last byte is written to the socket, `receiveFile` at once, and `onInputClosed` comes when the file is
-  written. That holds when the sender closes the channel right after, so the channel's own end is then told last. A file that
-  cannot be written ends the input with 3 and 8, also when the sender had sent it all, and so the channel if it is still open.
+- **Files:** `sendFile` ends when the last byte is written to the socket, and fails with 8 when the peer leaves before that.
+  `receiveFile` ends at once, and `onInputClosed` comes when the file is written. That holds when the sender closes the channel
+  right after, so the channel's own end is then told last. A file that cannot be written ends the input with 3 and 8, also when
+  the sender had sent it all, and so the channel if it is still open.
 - **An input taken late:** the normal end of an input is told only once the app has it all, so an app that never takes it is not told.
   When the peer closes a channel whose input came whole, `getInputStream` or `receiveFile` still works. An app that has not taken it,
   or not read a stream to its end, a second after the close is told of the output's and the channel's end then, and of the
