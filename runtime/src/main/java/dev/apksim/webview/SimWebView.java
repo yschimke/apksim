@@ -756,9 +756,11 @@ final class SimWebView {
     synchronized (this) {
       if (destroyed) {
         if (target != null) target.recycle();
-        else if (spare != null) spare.recycle();
+        if (spare != null && spare != target) spare.recycle();
         return;
       }
+      // An engine that decodes a picture gives a bitmap of its own; the spare one's pixels are not left to the collector.
+      if (target != null && spare != null && spare != target) spare.recycle();
       back = target == null ? spare : target;
     }
     if (target == null) {  // the page's next look sends another
