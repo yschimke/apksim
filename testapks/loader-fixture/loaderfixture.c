@@ -1529,8 +1529,9 @@ static const char *check_properties(void) {
   if (__system_property_find("apksim.no.such.property") != NULL) FAIL("an absent property was found");
   char got[PROP_VALUE_MAX];
   int len = __system_property_get("ro.build.version.sdk", got);
+  if (len != (int)strlen(got) || atoi(got) != android_get_device_api_level()) FAIL("ro.build.version.sdk is '%s' (%d)", got, len);
   const prop_info *pi = __system_property_find("ro.build.version.sdk");
-  if (!pi) return len == 0 ? "ok" : "ro.build.version.sdk: __system_property_get has a value find does not find";
+  if (!pi) return "ro.build.version.sdk: __system_property_get has a value find does not find";
   int calls = 0;
   __system_property_read_callback(pi, on_prop, &calls);
   if (calls != 1) FAIL("the read callback ran %d times", calls);

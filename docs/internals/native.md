@@ -45,6 +45,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `aNativeMethodsArrayDoesNotInitializeItsClass`, `findClassDoesNotWaitForAnotherThreadsInitializer` and
   `aSubclassIsNotUsableWhileItsBaseRegistersItsNatives` (`onloadfixture.c`), and `DexLoadingTest`'s
   `aLoadersLibraryPathIsLookedIn` and `aNativeMethodCalledByJniOnLoadFindsItsOwnLoadersClasses` (`pluginfixture.c`).
+- `GetFieldID` (`s_get_field_id`, same file) finds `java.io.FileDescriptor`'s number by ART's name, `descriptor`, which
+  is `fd` in the JDK. A library that looked it up in `JNI_OnLoad` got none and ended the process (Material Files'
+  `libsyscall.so`: "Failed to find field 'descriptor' 'I'"). The class's other field on a device, `ownerId`, has no
+  counterpart and is still not found. `DescriptorOwnershipTest.nativeCodeReadsTheNumberFromTheField`.
 - `System.load(path)` from the app's own code loads the file there when it is a library of this machine's and not one of
   the extracted ones; anything else is looked up in the APK by its file name, as all paths were before.
 - `JNI_OnLoad` runs at a library's first `System.load`/`loadLibrary`, even when it is already in the process as another
@@ -252,9 +256,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   to it is looked for by its descriptor (F_GETPATH), not only in the names just read, which a rename meanwhile can leave out. IN_Q_OVERFLOW comes as soon as an event is lost, in the room kept for it, since there may be no later event. *Not done*: IN_OPEN, IN_ACCESS and IN_CLOSE_NOWRITE never come; changes in quick succession can be
   told as one (a file made and deleted between two looks is not told at all; two files that swap names are told as two moves); a `truncate` by path is followed by an IN_CLOSE_WRITE, which Linux does not send; writes to a file by another
   process are closed at once as far as IN_CLOSE_WRITE goes; at most 4,096 watched files and folders in the process have a descriptor (`MAX_FILES`), and past that a file is followed by name only: its writes, closes and changed attributes are not told; so is a symlink or a pipe always, and one moved to another watched folder is an IN_DELETE there and an IN_MOVED_TO here, not a pair; a `dup` of the fd is a plain socket. `inotifyfixture.c` / `InotifyTest`; an earlier version of the same source as a program (`-DMAIN`) passed on a Linux 6.8 kernel, 3 of 3 runs.
-- Also for Flutter (Mac only): `__system_property_find` answers NULL for every name, as `__system_property_get`
-  answers "" (no property has a value; Linux's shim did so already), and `__system_property_read_callback`/`_read` take
-  the NULL (before, the stub's -1 came back as a pointer); `sched_setaffinity` succeeds and changes nothing,
+- System properties (`bionic_common.c`, both hosts): `ro.build.version.sdk` is "37", as `android_get_device_api_level`
+  says, through `__system_property_get`, `_find`, `_read` and `_read_callback`. Every other name is absent ("" and NULL),
+  which the readers take. It was absent too but for a Mac with `APKSIM_AAUDIO=1`, and a library that cannot read it may
+  refuse to go on: MapLibre's `JNI_OnLoad` logged "cannot read the Android API level" and registered no methods. The
+  others stay absent: the device's identity is per instance and Java's (`DeviceIdentity`). *Not done*: from API 26 that
+  library registers `@CriticalNative` methods, which take no `JNIEnv` and no class, and here every native method gets
+  both, so its arguments are two places off (StreetComplete 65.1 ends in `NativeMemory`'s allocation).
+- Also for Flutter (Mac only): `sched_setaffinity` succeeds and changes nothing,
   `sched_getaffinity` gives every CPU, `__sched_cpucount` (CPU_COUNT) counts them, `pthread_getschedparam` gives
   SCHED_OTHER (Linux's 0) at 0; `__openat_2`, `lseek64`, `malloc_usable_size` (`malloc_size`), and `__gnu_strerror_r`
   (Mac and Linux, issue 801: translates Android errno with `a2d_errno` on macOS, unlike host `strerror` fallthrough,
@@ -428,7 +437,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   load as a DT_NEEDED, with stubs (the APK's own copy first). Before, every name gave a handle. EGL and GLES keep
   theirs (`dlsym` finds `glGetString` and `eglGetCurrentContext`, and the other `gl*` functions once Java has a real context: rendering.md "GLES"; with native EGL every function the library has). `libcfixture.c` `dlopen`,
   `unimplemented`.
-- On macOS, `APKSIM_AAUDIO=1` exposes `libaaudio.so` and reports SDK 37 to native property queries so Oboe can
+- On macOS, `APKSIM_AAUDIO=1` exposes `libaaudio.so` so Oboe can
   open a shared output callback stream. `native/aaudio.c` adapts mono/stereo PCM16 or float blocks to the default
   AudioUnit output, with the unit muted. The first non-silent block is logged before volume control. This path
   needs an output device. Recording, blocking writes and OpenSL ES are unsupported. The launcher sends

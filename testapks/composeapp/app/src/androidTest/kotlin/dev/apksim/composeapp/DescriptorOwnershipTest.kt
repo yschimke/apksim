@@ -69,6 +69,14 @@ class DescriptorOwnershipTest {
     assertEquals(0, FdFixture.close(fd))
   }
 
+  /** ART's class has the number in `descriptor`, the host JDK's in `fd`: a missing field ends the process. */
+  @Test
+  fun nativeCodeReadsTheNumberFromTheField() {
+    val pfd = readOnly(file("field", "abcdef"))
+    assertEquals(pfd.fd, FdFixture.descriptor(pfd.fileDescriptor))
+    pfd.close()
+  }
+
   @Test
   fun aDetachedDescriptorIsNoLongerItsParcelFileDescriptors() {
     val pfd = readOnly(file("detached", "abcdef"))
