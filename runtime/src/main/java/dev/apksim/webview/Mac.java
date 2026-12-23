@@ -8,11 +8,17 @@ import android.view.View;
 import android.webkit.ValueCallback;
 import dev.apksim.Host;
 import dev.apksim.HostOs;
+import dev.apksim.ShadowSimCookieManager;
+import dev.apksim.ShadowSimCookieManager.Cookie;
+import dev.apksim.net.PageProxy;
 import java.lang.ref.Cleaner;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -26,9 +32,13 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class Mac {
   private Mac() {}
 
+  /** The version of the WebView package an app finds (InstallState), and pages in the user agent. */
+  public static final String CHROMIUM = "130.0.6723.102";
+
   static final int EV_STATE = 1, EV_STARTED = 2, EV_COMMITTED = 3, EV_FINISHED = 4, EV_ERROR = 5, EV_POLICY = 6, EV_BRIDGE = 7, EV_EVAL = 8,
       EV_FRAME = 9, EV_SIZE = 10, EV_DIALOG = 11, EV_CRASHED = 12, EV_BLOCKED = 13, EV_STOPPED = 14, EV_INPUT = 15,
-      EV_PAGE = 16, EV_COPIED = 17, EV_SAME = 18, EV_TAKE_FOCUS = 19, EV_STILL = 20, EV_PLACE = 21;
+      EV_PAGE = 16, EV_COPIED = 17, EV_SAME = 18, EV_TAKE_FOCUS = 19, EV_STILL = 20, EV_PLACE = 21, EV_RESOURCE = 22,
+      EV_HTTP_ERROR = 23, EV_FAILED_PART = 24;
 
   static final int GOES_MAIN = 1, GOES_REDIRECT = 2, GOES_GESTURE = 4, GOES_HISTORY = 8, GOES_NEW_WINDOW = 16;
 
@@ -37,6 +47,13 @@ public final class Mac {
 
   /** What a @JavascriptInterface call's prompt() begins with: not something a page says by accident. */
   static final String BRIDGE = "apksim-bridge-" + Long.toHexString(new java.security.SecureRandom().nextLong()) + ":";
+
+  /** --no-network: names only a mapped host or a recording answers, and this Mac's loopback without TLS. */
+  static final boolean NO_NETWORK = Boolean.getBoolean("apksim.noNetwork");
+
+  /** Pages' way to the web, once one of them has needed it ({@link #open}). */
+  static volatile PageProxy proxy;
+  private static boolean opening;
 
   private static Boolean available;
   /** What shows the pages, once {@link #start} has found that something can. */
@@ -81,6 +98,56 @@ public final class Mac {
     cleaner = Cleaner.create(r -> daemon(r, "apksim-webview-cleaner"));
     daemon(Mac::events, "apksim-webview").start();
     return available = true;
+  }
+
+  /**
+   * Before the first thing of an app's pages that may need the web: they have no network until then, and an app that never
+   * gets here has neither the proxy's threads nor its keys. What is asked of pages after this waits until they have it.
+   */
+  static synchronized void open() {
+    boolean first = !opening;
+    opening = true;
+    if (first) engine.opening();
+    shareCookies();  // after opening, before what is loaded next
+    if (!first) return;
+    daemon(() -> {
+      try {
+        PageProxy p = startProxy();
+        p.leafKey();
+        proxy = p;
+        engine.open(p, null);
+      } catch (Exception | LinkageError e) {
+        engine.open(null, String.valueOf(e));
+      }
+    }, "apksim-webview-open").start();
+  }
+
+  /** The process's one, from its first call on. WebKit goes to this Mac's own addresses without it, Chromium does not. */
+  static PageProxy startProxy() throws java.io.IOException {
+    return PageProxy.start(NO_NETWORK, engine::onlyItsOwn, !HostOs.MAC);
+  }
+
+  /** Before a page that may have cookies, which it can without a network too. */
+  static synchronized void shareCookies() {
+    left = true;
+    ShadowSimCookieManager.share(engine.cookies());
+  }
+
+  /** How long CookieManager waits for WebKit's cookies, which take under 1 ms, before it answers with those it saw last. */
+  static final int COOKIES_MS = 250;
+  private static java.util.concurrent.ExecutorService saver;
+  /** Whether WebKit has cookies since the last reset. */
+  private static boolean left;
+
+  /** A web page has loaded: what it set is written down, by a thread that may wait for WebKit. */
+  static synchronized void saveCookies() {
+    if (saver == null) saver = java.util.concurrent.Executors.newSingleThreadExecutor(r -> daemon(r, "apksim-webview-cookies"));
+    saver.execute(ShadowSimCookieManager::pageLoaded);
+  }
+
+  /** Whether pages have the web by now, or will before what is asked of them next. */
+  static synchronized boolean opened() {
+    return opening;
   }
 
   private static Thread daemon(Runnable r, String name) {
@@ -170,6 +237,12 @@ public final class Mac {
       if (v != null) v.end();
     }
     evaluations.clear();
+    if (proxy != null) proxy.closeConnections();
+    synchronized (Mac.class) {
+      if (HostOs.MAC && proxy == null && !left) return;  // Chromium has a folder of its own from the first page on
+      left = false;
+    }
+    engine.reset();
   }
 
   /** On the bridge thread: with a Looper, as Chromium's has, or a @JavascriptInterface method could show no Toast. */
@@ -232,6 +305,47 @@ public final class Mac {
     }
   }
 
+  /** WebKit's cookies, for CookieManager, which has the same. */
+  private static final ShadowSimCookieManager.Pages COOKIES = new ShadowSimCookieManager.Pages() {
+    @Override public boolean set(Cookie c) {
+      return send(false, c);
+    }
+
+    @Override public void delete(Cookie c) {
+      send(true, c);
+    }
+
+    @Override public void accept(boolean accept) {
+      nativeAcceptCookies(accept);
+    }
+
+    @Override public void filled() {
+      nativeCookiesFilled();
+    }
+
+    @Override public All all() {
+      String[] f = nativeCookies(COOKIES_MS);
+      if (f == null) return null;
+      boolean lost = f.length % 8 == 1;
+      if (lost) {
+        System.err.println("[apksim] webview: WebKit's network process ended, and pages' cookies with it: they have those CookieManager saw last");
+      }
+      List<Cookie> all = new ArrayList<>();
+      for (int i = lost ? 1 : 0; i + 8 <= f.length; i += 8) {
+        String domain = f[i + 2];
+        boolean host = !domain.startsWith(".");
+        all.add(new Cookie(f[i], f[i + 1], (host ? domain : domain.substring(1)).toLowerCase(Locale.ROOT), host, f[i + 3], !f[i + 4].isEmpty(), !f[i + 5].isEmpty(),
+            f[i + 6], f[i + 7].isEmpty() ? Cookie.SESSION : Long.parseLong(f[i + 7])));
+      }
+      return new All(all, lost);
+    }
+
+    private boolean send(boolean gone, Cookie c) {
+      return nativeCookie(gone, c.name(), c.value(), c.hostOnly() ? c.domain() : "." + c.domain(), c.path(), c.secure(), c.httpOnly(), c.sameSite().equals("none") ? "" : c.sameSite(),
+          c.expiresAt() == Cookie.SESSION ? 0 : c.expiresAt() / 1000.0);
+    }
+  };
+
   /** webview.m's pages. */
   private static final class WebKit implements Engine {
     @Override public Event next() {
@@ -248,6 +362,36 @@ public final class Mac {
           nativeFree(n[5], n[6]);
         }
       });
+    }
+
+    @Override public void opening() {
+      nativeOpening();
+    }
+
+    @Override public void open(PageProxy p, String why) {
+      try {
+        if (why == null) {
+          byte[] key = p.leafKey().getEncoded();
+          nativeOpen(null, p.port(), p.user(), p.password(), java.util.Arrays.copyOfRange(key, key.length - 65, key.length), NO_NETWORK,
+              NO_NETWORK ? PageProxy.answeredAddresses().toArray(String[]::new) : null);
+          return;
+        }
+      } catch (java.io.IOException | RuntimeException e) {
+        why = String.valueOf(e);
+      }
+      nativeOpen(why, 0, "", "", new byte[0], true, null);
+    }
+
+    @Override public boolean onlyItsOwn(String host) {
+      return nativeOnlyItsOwn(host);
+    }
+
+    @Override public void reset() {
+      nativeReset();
+    }
+
+    @Override public ShadowSimCookieManager.Pages cookies() {
+      return COOKIES;
     }
 
     @Override public void frameDone(long id) {
@@ -274,8 +418,9 @@ public final class Mac {
       nativeTransparent(id, transparent);
     }
 
-    @Override public void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark) {
-      nativeLoad(id, token, data, mime, base, userAgent, script, javaScript, dark);
+    @Override public void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
+        long form, boolean anew) {
+      nativeLoad(id, token, data, mime, base, userAgent, script, javaScript, dark, form, anew);
     }
 
     @Override public void stop(long id, long token, boolean say) {
@@ -321,6 +466,24 @@ public final class Mac {
 
   private static native boolean nativeInit(String bridgePrefix, String ruleDir, String pageKey, String pageScript, String watchScript, boolean testPages);
 
+  private static native void nativeOpening();
+
+  private static native void nativeOpen(String why, int port, String user, String password, byte[] leafPoint, boolean noNetwork, String[] answered);
+
+  private static native void nativeReset();
+
+  private static native boolean nativeOnlyItsOwn(String host);
+
+  /** `domain` begins with a dot unless it is that host alone; `expires`: seconds since 1970, 0 for none. False: WebKit has no such cookie. */
+  private static native boolean nativeCookie(boolean gone, String name, String value, String domain, String path, boolean secure, boolean httpOnly, String sameSite, double expires);
+
+  private static native void nativeAcceptCookies(boolean accept);
+
+  private static native void nativeCookiesFilled();
+
+  /** name, value, domain, path, "1" if secure, "1" if HttpOnly, SameSite, milliseconds since 1970 or "", of each; null before nativeCookiesFilled is through, or after `ms`; one more, first: the process that had those of before has ended. */
+  private static native String[] nativeCookies(int ms);
+
   private static native Object[] nativeNextEvent();
 
   private static native void nativeFree(long address, long length);
@@ -338,8 +501,13 @@ public final class Mac {
 
   private static native void nativeTransparent(long id, boolean transparent);
 
-  /** base null: `data` is a data: URL, in ASCII. EV_PLACE with `token` follows if it was a move in the page there. */
-  private static native void nativeLoad(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark);
+  /**
+   * base null: `data` is the address. data null: the page there is, from its server again. EV_PLACE with `token` follows if it was a
+   * move in the page there. `form`: what is sent to the address is what the page posted, by the decision on that; 0: nothing.
+   * `anew`: the app takes the page there for gone, so this is no move in it.
+   */
+  private static native void nativeLoad(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
+      long form, boolean anew);
 
   /** EV_STOPPED with `token` follows. */
   private static native void nativeStop(long id, long token, boolean say);

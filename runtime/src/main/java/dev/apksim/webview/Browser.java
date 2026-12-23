@@ -59,6 +59,11 @@ final class Browser {
   private final Runnable gone;
   private volatile boolean closed;
 
+  /** Its way to the web: PageProxy's port, and the key of that one's certificates, as Chromium wants it named. */
+  record Way(int port, String key) {
+    static final Way NONE = new Way(1, "");  // nothing listens there
+  }
+
   static Path profile() throws IOException {
     String scratch = System.getenv("APKSIM_SCRATCH");
     if (scratch == null || scratch.isEmpty()) scratch = System.getProperty("java.io.tmpdir");
@@ -66,14 +71,14 @@ final class Browser {
   }
 
   /** `gone`: it has ended by itself. */
-  Browser(File binary, float density, Path profile, Executor on, Events events, Runnable gone) throws IOException {
+  Browser(File binary, float density, Path profile, Way way, Executor on, Events events, Runnable gone) throws IOException {
     this.density = density;
     this.on = on;
     this.events = events;
     this.gone = gone;
     log = profile.resolve("browser.log");
     List<String> command = new ArrayList<>(List.of("/bin/sh", "-c", "exec \"$0\" \"$@\" 3<&0 4>&1 </dev/null >&2"));
-    command.addAll(command(binary, density, profile, System.getProperty("user.name", "").equals("root")));
+    command.addAll(command(binary, density, profile, way, System.getProperty("user.name", "").equals("root")));
     ProcessBuilder b = new ProcessBuilder(command).redirectError(log.toFile());
     for (String own : List.of("LD_LIBRARY_PATH", "LD_PRELOAD", "JAVA_TOOL_OPTIONS")) b.environment().remove(own);
     process = b.start();
@@ -85,18 +90,20 @@ final class Browser {
 
   /**
    * One process for all pages of an origin's (no site isolation, as in Android's WebView), which also keeps each page's frames in
-   * its one session. And no network: names are not looked up and the proxy is a port nothing listens on, for whatever does not come
-   * through Fetch, where {@link Chromium} refuses it (sockets, WebRTC, prefetching).
+   * its one session. It looks no name up and goes to PageProxy for every address, this machine's own too. That one wants a password, which
+   * {@link Chromium} gives once the app's pages have the web: until then whatever does not come through Fetch, where it is refused, ends there
+   * (sockets, prefetching). A certificate is good if the machine's roots say so, or if its key is the proxy's.
    */
-  private static List<String> command(File binary, float density, Path profile, boolean root) {
+  private static List<String> command(File binary, float density, Path profile, Way way, boolean root) {
     List<String> c = new ArrayList<>(List.of(binary.getPath(), "--headless", "--remote-debugging-pipe", "--user-data-dir=" + profile,
         "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-sync", "--disable-component-update", "--disable-default-apps",
         "--disable-extensions", "--disable-dev-shm-usage", "--password-store=basic", "--mute-audio", "--hide-scrollbars", "--disable-smooth-scrolling",
         "--touch-events=enabled", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
         "--force-color-profile=srgb", "--force-device-scale-factor=" + density, "--block-new-web-contents", "--disable-site-isolation-trials",
         "--disable-features=IsolateOrigins,site-per-process,IsolateSandboxedIframes,SuppressDifferentOriginSubframeJSDialogs,Translate,MediaRouter,OptimizationHints",
-        "--proxy-server=socks5://127.0.0.1:1", "--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"));
+        "--proxy-server=http://127.0.0.1:" + way.port(), "--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+        "--ignore-certificate-errors-spki-list=" + way.key(), "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--test-third-party-cookie-phaseout"));  // no cookies of other sites, as Android has it by default
     if (root || "1".equals(System.getenv("APKSIM_CHROMIUM_NO_SANDBOX"))) c.add("--no-sandbox");  // it does not start as root with it
     c.add("about:blank");
     return c;

@@ -1039,6 +1039,10 @@ final class DeviceControls {
     if (SharedFrames.active()) SharedFrames.placeholder(screen, w, h);
   }
 
+  String hiddenBy() {
+    return hiddenBy;
+  }
+
   private String hide(String why) {
     return hide(why, true);
   }

@@ -44,6 +44,7 @@ import org.robolectric.annotation.ConscryptMode;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.annotation.SQLiteMode;
+import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
@@ -999,7 +1000,7 @@ public class Host {
     }
     String name = intent.getComponent().getClassName();
     if (controls.hidden()) controls.show();
-    while (shadowOf(app).getNextStartedActivity() != null) {
+    while (nextStart() != null) {
       // Starts not yet acted on belong to the activities being dropped.
     }
     ActivityController<? extends Activity> top = stack.peek();
@@ -1624,6 +1625,8 @@ public class Host {
     if (repeat.type() != SimWindow.CHAR) committingRun = null;
     else if (committingRun == null) committingRun = runNeedsCommit();
     if (committingRun != null && now - lastInput < KEY_ANSWER_NANOS && waitsForKey((char) repeat.value(), repeat.y() == SimWindow.PASTED)) return null;
+    if (repeat.type() == SimWindow.KEY && textUnanswered && now - lastInput < KEY_ANSWER_NANOS && !types((int) repeat.value(), (int) repeat.x())
+        && mayAnswerKeysLate(keyTarget(rootViews()))) return null;
     SimWindow.Event e = pendingScript.poll();
     if (e.type() == AFTER_INPUT) {
       answer(afterInput.poll().cmd);
@@ -2099,13 +2102,25 @@ public class Host {
     }
   }
 
+  /**
+   * The next start the app asked for, or null. Robolectric keeps each in two lists, one after the other: the intents, then
+   * the same with the request code (-1 for a plain start). An app may start from any thread, so this reads the list written
+   * last: a start found in the first one alone was taken for a plain one, and the app never heard of its result.
+   */
+  private ShadowActivity.IntentForResult nextStart() {
+    ShadowActivity.IntentForResult start = shadowOf(app).getNextStartedActivityForResult();
+    if (start != null) shadowOf(app).getNextStartedActivity();  // one from the other list too, which nothing reads
+    return start;
+  }
+
   private void updateActivityStack() throws Exception {
-    Intent next;
+    ShadowActivity.IntentForResult start;
     ActivityResults results = controls.results();
-    while ((next = shadowOf(app).getNextStartedActivity()) != null) {
+    while ((start = nextStart()) != null) {
+      Intent next = start.intent;
       ActivityController<? extends Activity> asking = stack.isEmpty() ? null : stack.peek();
       Activity requester = asking == null ? null : asking.get();
-      boolean forResult = results.claim(requester, next);
+      boolean forResult = requester != null && start.requestCode >= 0;
       ComponentName c = next.getComponent();
       // Delivered by the system for another app (SystemLink): the token its result goes back under.
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
@@ -2192,6 +2207,12 @@ public class Host {
   }
 
   // ---------------------------------------------------------------- input
+
+  /** "home" or "lock" while that screen is in front of the app, else null. */
+  static String hiddenBy() {
+    Host h = current;
+    return h == null || h.controls == null ? null : h.controls.hiddenBy();
+  }
 
   @SuppressWarnings("unchecked")
   static List<View> rootViews() {
@@ -2824,6 +2845,7 @@ public class Host {
     sendKeyEvent(root, keyboardEvent(now, KeyEvent.ACTION_DOWN, code, meta));
     sendKeyEvent(root, keyboardEvent(now, KeyEvent.ACTION_UP, code, meta));
     keyUnanswered = true;
+    textUnanswered = types(code, meta);
     focusUnsettled = movesFocus(code, focusOf(keyTarget(rootViews())));
     for (int i = modifiers.length - 1; i >= 0; i--) {
       if ((meta & masks[i]) == 0) continue;
@@ -2902,6 +2924,20 @@ public class Host {
    * still tells of the field before, so FlightRecorder took the first letters of a password for a name's.
    */
   private boolean focusUnsettled;
+
+  /**
+   * Whether the last input put text in a field, which such a view may not have in yet: a key that types nothing waits then.
+   * Flutter's engine asks Dart about a letter and puts it in on the answer, but Dart moves the caret at once, and told the
+   * engine of the text without the letter (an arrow right after Enter took the line break away).
+   */
+  private boolean textUnanswered;
+
+  /** Whether a key puts a character in a text field: not Tab, nor a shortcut. */
+  private static boolean types(int code, int meta) {
+    if ((meta & (KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_META_ON)) != 0) return false;
+    if (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) return true;
+    return KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).get(code, meta) >= ' ';
+  }
 
   /** Tab and Enter, and the arrows in a view with widgets of its own (Flutter): in a game they are its controls, and the letters after them may not wait. */
   private static boolean movesFocus(int code, View focused) {
@@ -2982,10 +3018,12 @@ public class Host {
       if (Character.isLowSurrogate(ch)) {
         commitText(root, new String(new char[] {hi, ch}), now, pasted);
         keyUnanswered = false;
+        textUnanswered = true;
         return;
       }
       commitText(root, String.valueOf(hi), now, pasted);
     }
+    textUnanswered = true;
     KeyEvent[] events = keysOf(ch);
     if (hasMappedKey(events) && !commitsForLateKeys(ch, pasted)) {
       for (KeyEvent k : events) {

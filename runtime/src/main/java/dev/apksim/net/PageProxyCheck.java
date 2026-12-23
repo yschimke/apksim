@@ -122,6 +122,7 @@ final class PageProxyCheck {
       case "record" -> record(Path.of(args[1]));
       case "replay" -> replay(Path.of(args[1]));
       case "nonetwork" -> noNetwork();
+      case "everything" -> everything();
       default -> throw new IllegalArgumentException(args[0]);
     }
     String said = log.toString(StandardCharsets.UTF_8);
@@ -134,8 +135,8 @@ final class PageProxyCheck {
 
   private static void live() throws Exception {
     Net.configure();
-    proxy = PageProxy.start(false, h -> h.equals("hsts.localhost"));
-    check(proxy == PageProxy.start(true, h -> true), "a second start is the same proxy");
+    proxy = PageProxy.start(false, h -> h.equals("hsts.localhost"), false);
+    check(proxy == PageProxy.start(true, h -> true, false), "a second start is the same proxy");
     int h1 = tls(servers, "h1.localhost", null, PageProxyCheck::http1), h2 = tls(servers, "h2.localhost", "h2", (s, in, out) -> H2RuleCheck.serve(s));
     int plain = serve(PageProxyCheck::http1);
     HttpClient page = page(proxy.leafKey());
@@ -449,7 +450,7 @@ final class PageProxyCheck {
     System.setProperty("apksim.networkHost", "shop.test=127.0.0.1:" + shop);
     System.setProperty("apksim.networkInspect", "true");
     Net.configure();
-    proxy = PageProxy.start(false, h -> h.equals("hsts.localhost"));
+    proxy = PageProxy.start(false, h -> h.equals("hsts.localhost"), false);
     HttpClient page = page(proxy.leafKey());
     String a = "https://h1.localhost:" + h1, b = "https://h2.localhost:" + h2;
     same("200 HTTP_1_1 /a", () -> get(page, a + "/a"), "http/1.1 while recording");
@@ -496,7 +497,7 @@ final class PageProxyCheck {
     String[] ports = Files.readString(dir.resolve("ports")).split(" ");
     System.setProperty("apksim.network", "replay:" + dir.resolve("pages.har"));
     Net.configure();
-    proxy = PageProxy.start(true, h -> true);
+    proxy = PageProxy.start(true, h -> true, false);
     HttpClient page = page(proxy.leafKey());
     String a = "https://h1.localhost:" + ports[0], b = "https://h2.localhost:" + ports[1];
     same("200 HTTP_1_1 /a", () -> get(page, a + "/a"), "the recording answers, no server there");
@@ -509,13 +510,46 @@ final class PageProxyCheck {
     same("HTTP/1.1 502 Bad Gateway BLOCKED", () -> refused("shop.test", 443), "with --network-unmatched fetch: it would be looked up, so not without a network");
   }
 
+  /** For a browser that sends all it asks for here, plain http by address. */
+  private static void everything() throws Exception {
+    int plain = serve(PageProxyCheck::http1);
+    Net.configure();
+    proxy = PageProxy.start(false, h -> false, true);
+    String at = "http://127.0.0.1:" + plain, password = "Proxy-Authorization: Basic " + basic(proxy.password()) + "\r\n";
+    same("HTTP/1.1 407 Proxy Authentication Required", () -> whole("GET " + at + "/a HTTP/1.1\r\n\r\n").get(0), "no password");
+    same("HTTP/1.1 407 Proxy Authentication Required", () -> whole("GET http://" + PageProxy.HELLO + "/ HTTP/1.1\r\n\r\n").get(0), "nor for the proxy's own host");
+    same("HTTP/1.1 204 No Content", () -> whole("GET http://" + PageProxy.HELLO + "/ HTTP/1.1\r\n" + password + "\r\n").get(0), "which answers itself");
+    java.util.List<String> page = whole("GET " + at + "/a HTTP/1.1\r\nHost: 127.0.0.1\r\n" + password + "\r\n");
+    check(page.get(0).startsWith("HTTP/1.1 200") && String.join("\n", page).contains("/a"), "plain http by address, at one of this machine's own: " + page);
+    page = whole("POST " + at + "/sum HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n" + password + "\r\nform");
+    check(String.join("\n", page).contains(sum("form".getBytes())), "a POST has its body: " + page);
+    same("200 /b", () -> http(tunnel("127.0.0.1:" + plain), "/b"), "a CONNECT to this machine's own address");
+    java.util.List<String> two = whole("GET " + at + "/a HTTP/1.1\r\nHost: 127.0.0.1\r\n" + password + "\r\nGET " + at + "/second HTTP/1.1\r\nHost: 127.0.0.1\r\n" + password + "\r\n");
+    check(!String.join("\n", two).contains("/second"), "a second request on the connection is not passed on: " + two);
+  }
+
+  /** What comes back for `request`, until the end, a reset or a second of nothing (the server here keeps its connections). */
+  private static java.util.List<String> whole(String request) throws IOException {
+    java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+    try (Socket s = new Socket(InetAddress.getLoopbackAddress(), proxy.port())) {
+      s.setSoTimeout(1000);
+      s.getOutputStream().write(request.getBytes(StandardCharsets.ISO_8859_1));
+      s.getInputStream().transferTo(all);
+    } catch (java.net.SocketException | java.net.SocketTimeoutException e) {
+      // what has come counts
+    }
+    java.util.List<String> lines = all.toString(StandardCharsets.ISO_8859_1).lines().toList();
+    return lines.isEmpty() ? java.util.List.of("nothing") : lines;
+  }
+
   private static void noNetwork() throws Exception {
     int shop = tls(servers, "shop.test", null, PageProxyCheck::http1), local = tls(servers, "a.localhost", null, PageProxyCheck::http1);
     int plain = serve(PageProxyCheck::http1);
     String address = "127.0.0.1:" + plain;
-    System.setProperty("apksim.networkHost", "shop.test=127.0.0.1:" + shop + ",my_app.test=127.0.0.1:" + shop + "," + NO_LOOKUP + ".test=" + address + ",2001:db8::1=" + address + ",203.0.113.5=" + address);
+    System.setProperty("apksim.networkHost", "shop.test=127.0.0.1:" + shop + ",my_app.test=127.0.0.1:" + shop + "," + NO_LOOKUP + ".test=" + address + ",2001:db8::1=" + address + ",203.0.113.5=" + address + ",127.0.0.9=" + address);
     Net.configure();
-    proxy = PageProxy.start(true, h -> true);
+    check(PageProxy.answeredAddresses().equals(java.util.List.of("2001:db8::1", "203.0.113.5")), "the mapped addresses in digits, not this Mac's: " + PageProxy.answeredAddresses());
+    proxy = PageProxy.start(true, h -> true, false);
     HttpClient page = page(proxy.leafKey());
     same("200 HTTP_1_1 /a", () -> get(page, "https://shop.test/a"), "a mapped host, never carried untouched");
     same("200 /b", () -> http(tunnel(NO_LOOKUP + ".test:80"), "/b"), "a mapped host is not looked up");

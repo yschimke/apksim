@@ -1,6 +1,8 @@
 package dev.apksim.webview;
 
 import android.graphics.Bitmap;
+import dev.apksim.ShadowSimCookieManager;
+import dev.apksim.net.PageProxy;
 
 /**
  * What shows the pages: {@link Mac}'s WKWebViews, or {@link Chromium} on Linux (docs/internals/webview.md). Every call is
@@ -34,7 +36,8 @@ interface Engine {
 
   void transparent(long id, boolean transparent);
 
-  void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark);
+  void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
+      long form, boolean anew);
 
   void stop(long id, long token, boolean say);
 
@@ -56,6 +59,22 @@ interface Engine {
 
   void answer(long call, String result);
 
+  /** Pages are about to have the web: what is asked of them from here on waits for {@link #open}. */
+  void opening();
+
+  /** Pages reach the web through this proxy; `why` there is none, else null. On a thread that may wait. */
+  void open(PageProxy proxy, String why);
+
+  /** Whether pages take only the server's own certificate for a host. */
+  default boolean onlyItsOwn(String host) {
+    return false;
+  }
+
+  /** The next page finds nothing that the ones before have kept. */
+  void reset();
+
+  /** The cookies pages have. */
+  ShadowSimCookieManager.Pages cookies();
 
   /** The longest message a page's prompt() may bring here whole; 0: any. JsBridge sends a longer call in pieces. */
   default int longestPrompt() {
