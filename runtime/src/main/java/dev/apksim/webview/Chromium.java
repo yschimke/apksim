@@ -522,6 +522,7 @@ final class Chromium implements Engine {
     private boolean tall;      // a view that asks the page for its height has less than that: the page has the view's
     private boolean blank;     // stopped before its body: Chromium draws nothing of it
     private final List<Runnable> afterLook = new ArrayList<>();
+    private boolean relayout;  // in afterLook: the page still has its old size
 
     Page(long id) {
       this.id = id;
@@ -612,8 +613,23 @@ final class Chromium implements Engine {
     }
 
     /** As webview.m's applyLayout: where the view asks the page for its size, laid out for next to no height and the display's width. */
+    /**
+     * Not while a picture is being taken: Chromium puts the size back that it had when it began, and all later ones have the old size.
+     * After it, then, with what follows from the page's size.
+     */
     void layout() {
-      looked();
+      if (looking != 0) {
+        if (!relayout) {
+          afterLook.add(() -> {
+            relayout = false;
+            layout();
+            measure();
+            changed();
+          });
+        }
+        relayout = true;
+        return;
+      }
       send("Emulation.setDeviceMetricsOverride", json("width", css(openWidth > 0 ? openWidth : width), "height", openHeight && !tall ? 1 : css(height),
           "deviceScaleFactor", (double) density, "mobile", false), null);
     }
@@ -660,6 +676,7 @@ final class Chromium implements Engine {
     }
 
     void measure() {
+      if (relayout) return;
       facts((t, w, h) -> {
         if (openHeight && tall != h > css(height)) {  // from the size it has with next to no height, which is what the view asks for
           tall = !tall;

@@ -281,7 +281,8 @@ What differs from webview.m, and why:
   none of which ends inside a surrogate pair. An answer for a page that has gone is dropped: it would close the next page's dialog.
 - **Pictures** are PNG from `Page.captureScreenshot`, at the same pace as a Mac's. Chromium never answers one that a navigation or a new size comes between: after 3 s it
   is asked again. To take one of a page whose density is not the browser's own it scales the page for a moment, and a click in that moment
-  came to half its place: so the browser is started with the display's density (`Browser.density`), and a click waits where it differs. A document that `window.stop()` ended before its
+  came to half its place: so the browser is started with the display's density (`Browser.density`), and a click waits where it differs.
+  A new size waits for the picture on its way (`layout`): sent during it, Chromium put the old size back after it, for good. A document that `window.stop()` ended before its
   `<body>` is never drawn at all: a transparent picture stands for it (`blank`).
 - **A view that asks the page for its height** is laid out 1 CSS pixel high, as on a Mac, but Chromium has no second viewport to scroll in: a page longer than the view
   gets the view's height once it has said how long it is (`tall`).
