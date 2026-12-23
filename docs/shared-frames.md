@@ -55,4 +55,4 @@ be open, each with its own file and its own copy of each frame. With none, nothi
 - The bare display: no system bars, and no round mask on a watch.
 - A phone's four frames are 23 MB of the folder's disk or, in a tmpfs, of memory.
 - A host in another container needs the folder mounted at the same path in both.
-- Checked by `scripts/client-check.sh`, so far on Linux x86-64 only.
+- Checked by `scripts/client-check.sh`, on Linux x86-64 and on Apple Silicon.
