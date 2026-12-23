@@ -2166,7 +2166,9 @@ final class Chromium implements Engine {
       if (gone) Browser.put(j, "expires", 1);
       else if (c.expiresAt() != Cookie.SESSION) Browser.put(j, "expires", c.expiresAt() / 1000.0);
       b.send("", "Storage.setCookies", json("cookies", new JSONArray().put(j)), a -> {
-        if (a.error() != null && !gone) refused.add(c);
+        if (a.error() == null || gone) return;
+        refused.removeIf(c::replaces);
+        refused.add(c);
       });
     }
 
@@ -2230,7 +2232,9 @@ final class Chromium implements Engine {
         } else if (!filled) {
           answer.complete(null);
         } else if (browser == null) {
-          answer.complete(new All(List.copyOf(kept), false));
+          List<Cookie> all = new ArrayList<>(kept);
+          all.addAll(refused);
+          answer.complete(new All(all, false));
         } else {
           browser.send("", "Storage.getCookies", null, a -> {
             List<Cookie> all = a.error() != null ? null : cookies(a.result());
