@@ -465,6 +465,31 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeAwaitLog(JNIEnv *env, jcl
   pthread_mutex_unlock(&log_lock);
 }
 
+// System properties. Native code has one value here, the API level, which android_get_device_api_level also gives:
+// a library that finds none may refuse to load (MapLibre's JNI_OnLoad then registers no methods). Any other name is
+// absent: "" from __system_property_get, NULL from __system_property_find. The readers also take that NULL, which a
+// caller should not pass them.
+typedef struct { const char *name, *value; } Property;
+static const Property properties[] = {{"ro.build.version.sdk", "37"}};
+static const Property *s_system_property_find(const char *name) {
+  for (size_t i = 0; name && i < sizeof properties / sizeof properties[0]; i++) {
+    if (!strcmp(properties[i].name, name)) return &properties[i];
+  }
+  return NULL;
+}
+static int s_system_property_read(const Property *p, char *name, char *value) {
+  const char *text = p ? p->value : "";
+  if (name) strcpy(name, p ? p->name : "");  // the caller's PROP_NAME_MAX (32) and PROP_VALUE_MAX (92) bytes
+  if (value) strcpy(value, text);
+  return (int)strlen(text);
+}
+static int s_system_property_get(const char *name, char *value) {
+  return s_system_property_read(s_system_property_find(name), NULL, value);
+}
+static void s_system_property_read_callback(const Property *p, void (*callback)(void *, const char *, const char *, uint32_t), void *cookie) {
+  if (p && callback) callback(cookie, p->name, p->value, 0);
+}
+
 typedef struct { const char *name; void *fn; } Entry;
 #define E(a, b) {a, (void *)b}
 void *common_lookup(const char *name) {
@@ -475,6 +500,8 @@ void *common_lookup(const char *name) {
       E("__android_log_is_loggable", s_log_is_loggable), E("__android_log_is_loggable_len", s_log_is_loggable_len),
       E("__android_log_set_minimum_priority", s_log_set_minimum), E("__android_log_get_minimum_priority", s_log_get_minimum),
       E("getenv", s_getenv),
+      E("__system_property_get", s_system_property_get), E("__system_property_find", s_system_property_find),
+      E("__system_property_read", s_system_property_read), E("__system_property_read_callback", s_system_property_read_callback),
   };
   for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
     if (!strcmp(table[i].name, name)) return table[i].fn;

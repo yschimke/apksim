@@ -47,4 +47,10 @@ JNIEXPORT jint JNICALL F(write)(JNIEnv *env, jobject self, jint fd, jbyteArray b
   return w >= 0 ? (jint)w : -e;
 }
 
+/** The number in a FileDescriptor, from the field ART's class keeps it in; -1 and the exception when it is not found. */
+JNIEXPORT jint JNICALL F(descriptor)(JNIEnv *env, jobject self, jobject descriptor) {
+  jfieldID field = (*env)->GetFieldID(env, (*env)->FindClass(env, "java/io/FileDescriptor"), "descriptor", "I");
+  return field ? (*env)->GetIntField(env, descriptor, field) : -1;
+}
+
 JNIEXPORT jint JNICALL F(close)(JNIEnv *env, jobject self, jint fd) { return close(fd) == 0 ? 0 : -errno; }
