@@ -21,7 +21,12 @@ class SecondActivity : Activity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    callbacks += "create"
     createdWith = intent.getStringExtra("from")
+    if (intent.getBooleanExtra("redirect", false)) {  // a trampoline: nothing of its screen is made
+      finish()
+      return
+    }
     val depth = intent.getIntExtra("depth", 1)
     taps = savedInstanceState?.getInt("taps") ?: 0
     val label = TextView(this).apply {
@@ -81,24 +86,43 @@ class SecondActivity : Activity() {
     outState.putInt("taps", taps)
   }
 
+  override fun onStart() {
+    super.onStart()
+    callbacks += "start"
+  }
+
+  override fun onPostCreate(savedInstanceState: Bundle?) {
+    super.onPostCreate(savedInstanceState)
+    callbacks += "postCreate"
+  }
+
   override fun onResume() {
     super.onResume()
+    callbacks += "resume"
     resumed = true
+  }
+
+  override fun onPause() {
+    super.onPause()
+    callbacks += "pause"
   }
 
   override fun onStop() {
     super.onStop()
+    callbacks += "stop"
     android.util.Log.i("Stack", "onStop depth ${intent.getIntExtra("depth", 1)}")
   }
 
   override fun onDestroy() {
     super.onDestroy()
+    callbacks += "destroy"
     android.util.Log.i("Stack", "onDestroy depth ${intent.getIntExtra("depth", 1)}")
   }
 
   companion object {
     @Volatile var createdWith: String? = null
     @Volatile var resumed = false
+    val callbacks: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()  // of every instance, in order
     private val COLOURS = intArrayOf(Color.rgb(140, 30, 30), Color.rgb(30, 110, 40), Color.rgb(30, 50, 140), Color.rgb(120, 90, 20))
   }
 }

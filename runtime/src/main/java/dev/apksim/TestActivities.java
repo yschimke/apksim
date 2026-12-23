@@ -526,6 +526,32 @@ public final class TestActivities {
       return window != null ? window.getCurrentFocus() : null;
     }
 
+    /**
+     * As ActivityStarter does with START_FLAG_ONLY_IF_NEEDED: nothing starts, and the caller keeps the intent, when it
+     * is the activity the intent is for and an instance on top takes such an intent; any other start is an ordinary
+     * one. Activity's own asks ActivityTaskManager, not Instrumentation, so the start was lost and the app was told it
+     * had happened.
+     */
+    @Implementation
+    protected boolean startActivityIfNeeded(Intent intent, int requestCode, Bundle options) {
+      if (realActivity.getParent() != null) {
+        throw new UnsupportedOperationException("startActivityIfNeeded can only be called from a top-level activity");
+      }
+      if (wouldGetItself(intent)) return false;
+      android.net.Uri referrer = realActivity.onProvideReferrer();
+      if (referrer != null) intent.putExtra(Intent.EXTRA_REFERRER, referrer);
+      realActivity.startActivityForResult(intent, requestCode, options);
+      return true;
+    }
+
+    private boolean wouldGetItself(Intent intent) {
+      ActivityInfo info = intent.resolveActivityInfo(realActivity.getPackageManager(), 0);
+      if (info == null || !info.packageName.equals(realActivity.getPackageName())) return false;
+      String name = info.targetActivity != null ? info.targetActivity : info.name;
+      return name.equals(realActivity.getClass().getName())
+          && (info.launchMode != ActivityInfo.LAUNCH_MULTIPLE || (intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0);
+    }
+
     /** The app says its screen is complete, which ends the start of a Baseline Profile being recorded. */
     @Implementation
     @Override
