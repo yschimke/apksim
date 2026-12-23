@@ -1209,6 +1209,8 @@ fi
 # Where a GLES library may be (Gl.libraryDir): the launch's own environment, not the one its standby was started with.
 [[ " ${EXTRA[*]+"${EXTRA[*]}"} " == *" -Dapksim.gles.dir="* ]] || EXTRA+=("-Dapksim.gles.dir=${APKSIM_GLES_DIR:-}")
 EXTRA+=("-Dapksim.gles.sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" "-Dapksim.gles.installed=$VERSIONS/gles")
+# The browser a WebView's pages are shown with (ChromiumPath). A standby has looked for its own already: the launch goes cold.
+[[ "$OS" == Linux && -n "${APKSIM_CHROMIUM:-}" && " ${EXTRA[*]+"${EXTRA[*]}"} " != *" -Dapksim.webview.chromium="* ]] && EXTRA+=("-Dapksim.webview.chromium=$APKSIM_CHROMIUM")
 # Always pass the preview policy, even on a warm hand-off from a caller with a different setting.
 EXTRA+=("-Dapksim.canvasPreview=${APKSIM_CANVAS_PREVIEW:-local}")
 # A test run is headless; a --window typed on the command line (not APKSIM_WINDOW or a saved option) shows its screen in a

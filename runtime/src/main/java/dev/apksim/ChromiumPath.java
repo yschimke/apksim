@@ -31,7 +31,11 @@ public final class ChromiumPath {
   private static File look() {
     String given = System.getProperty("apksim.webview.chromium");
     if (given == null || given.isBlank()) given = System.getenv("APKSIM_CHROMIUM");
-    if (given != null && !given.isBlank()) return runs(new File(given));
+    if (given != null && !given.isBlank()) {
+      File f = runs(new File(given));
+      if (f == null) System.err.println("[apksim] webview: " + given + " (APKSIM_CHROMIUM) is no program that can be run: a WebView stays empty");
+      return f;
+    }
     String path = System.getenv("PATH");
     String[] dirs = path == null ? new String[0] : path.split(File.pathSeparator);
     for (String name : NAMES) {

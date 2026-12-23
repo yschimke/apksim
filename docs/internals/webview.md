@@ -8,7 +8,7 @@ WebView work; issue 916 has the wider design). Before, `android.webkit.WebView` 
 what it was given and loaded nothing. On Linux a Chromium that is on the machine does the same ("Linux" below), and without one Linux, like `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
 (`ShadowKnownGaps$ShadowAnnouncedWebView`), which says so once.
 
-**Pages have no network, files or dialogs yet,** and each of these says so when an app meets it. Touches, scrolling and typing
+**Pages have no network or dialogs yet, nor files on a Mac** (on Linux they have the app's own), and each of these says so when an app meets it. Touches, scrolling and typing
 work ("Input" below, the next part of issue 916).
 Back, downloads, cookies and message ports are missing without a word ("Not done" below).
 
@@ -263,7 +263,8 @@ there is no page. A tap and a key do give a page that right, and the clipboard i
 ## Linux
 `Chromium` drives a headless Chromium over the DevTools protocol, on a pipe (`Browser`: no port anybody else could reach), with
 everything on one thread, `apksim-webview-chromium`. One process for all of an app's pages, started at the first page and ended 10 s after the
-last. `ChromiumPath` finds it: `-Dapksim.webview.chromium`, `APKSIM_CHROMIUM`, the `PATH`, Playwright's folders.
+last. It ends by `Browser.close`, and the next one has the same profile folder, so `localStorage` and databases last as long as the app, as on a Mac; session cookies do not. `ChromiumPath` finds it: `-Dapksim.webview.chromium`, `APKSIM_CHROMIUM` (the launcher
+passes it on, and such a launch takes no standby), the `PATH`, Playwright's folders. One that is named and cannot be run is said on stderr.
 That class is outside the package, as `SimRunner` asks it at every launch on Linux: the shadows are installed only if there is a browser.
 
 What differs from webview.m, and why:
@@ -276,7 +277,8 @@ What differs from webview.m, and why:
 - **Text is served at its base address**, by `Fetch.fulfillRequest`, so its origin is the real one. At `about:blank`, or a scheme Chromium does
   not know, there is no request to answer: the text is written into an empty document (`write`), so `location.href` is `about:blank` there.
 - **The scripts** are `Page.addScriptToEvaluateOnNewDocument`'s, WATCH in an isolated world with a binding in place of WebKit's message handler. The
-  bridge is `prompt()` as on a Mac, but Chromium cuts a dialog's text at 10,240 characters: longer calls come in pieces (`Engine.longestPrompt`).
+  bridge is `prompt()` as on a Mac, but Chromium cuts a dialog's text at 10,240 characters: longer calls come in pieces (`Engine.longestPrompt`),
+  none of which ends inside a surrogate pair. An answer for a page that has gone is dropped: it would close the next page's dialog.
 - **Pictures** are PNG from `Page.captureScreenshot`, at the same pace as a Mac's. Chromium never answers one that a navigation or a new size comes between: after 3 s it
   is asked again. To take one of a page whose density is not the browser's own it scales the page for a moment, and a click in that moment
   came to half its place: so the browser is started with the display's density (`Browser.density`), and a click waits where it differs. A document that `window.stop()` ended before its
@@ -312,7 +314,7 @@ processes hold about 390 MB (resident, shared pages counted more than once). Not
   `WebViewClient` a page's own navigation starts no other app, as it would on a device.
 - `doUpdateVisitedHistory`'s `isReload` is always false. No page can go wrong after its commit yet; with web addresses the
   error would bring a second `onPageStarted`.
-- Network addresses, `file:`, `content:`, `file:///android_asset/`, `shouldInterceptRequest`, custom headers: known gap
+- Network addresses, `file:`, `content:`, `file:///android_asset/` and `file:///android_res/` on a Mac, `shouldInterceptRequest`, custom headers: known gap
   `webview-network`. The next step needs them to go through apksim's own network layer, for the tap and `--no-network`.
 - Known gap `webview-input`: pickers for date, time, colour and files, pinch zoom, and selecting text with a long press (no handles,
   no copy and paste menu). `alert`, `confirm`, `prompt`: `webview-dialogs`, each answered as dismissed.

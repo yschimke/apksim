@@ -85,10 +85,10 @@ final class JsBridge {
     return b.append("})();").toString();
   }
 
-  /** Where the engine cuts a long prompt() short: all but the last piece goes ahead, each marked with a '+'. */
+  /** Where the engine cuts a long prompt() short: all but the last piece goes ahead, each marked with a '+'. None ends in half a character. */
   private static String pieces() {
     int most = Mac.engine == null ? 0 : Mac.engine.longestPrompt();
-    return most == 0 ? "" : "while(t.length>" + most + "){p.call(window,B+'+'+t.slice(0," + most + "));t=t.slice(" + most + ");}";
+    return most == 0 ? "" : "while(t.length>" + most + "){var n=" + most + ",c=t.charCodeAt(n-1);if(c>=55296&&c<56320)n--;p.call(window,B+'+'+t.slice(0,n));t=t.slice(n);}";
   }
 
   /** A call from a page ({l, o, m, a}), on the bridge thread: the answer for the script, {v: value}, {} or {e: message}. */

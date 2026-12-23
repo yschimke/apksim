@@ -52,6 +52,7 @@ final class Chromium implements Engine {
   private final Map<Long, Page> calls = new HashMap<>();  // @JavascriptInterface calls in progress
   private Browser browser;
   private long next = 1, idle;
+  private java.nio.file.Path profile;  // one for every browser of this process: what pages keep is there when the next one starts
   private String copied;  // the last text a page copied, and how often one has
   private long copies;
 
@@ -87,7 +88,10 @@ final class Chromium implements Engine {
   }
 
   private Browser browser(float density) throws IOException {
-    if (browser == null) browser = new Browser(binary, density, this::run, this::event, this::ended);
+    if (browser == null) {
+      if (profile == null) profile = Browser.profile();
+      browser = new Browser(binary, density, profile, this::run, this::event, this::ended);
+    }
     return browser;
   }
 
@@ -224,7 +228,9 @@ final class Chromium implements Engine {
   @Override public void answer(long call, String result) {
     run(() -> {
       Page p = calls.remove(call);
-      if (p != null) p.dialog(result);
+      if (p == null || p.bridgeCall != call) return;  // its page has gone, and its dialog with it: another page's may be open
+      p.bridgeCall = 0;
+      p.dialog(result);
     });
   }
 
@@ -503,6 +509,7 @@ final class Chromium implements Engine {
     private long touchedAt = Long.MIN_VALUE / 2;
     private String composed = "";
     private final StringBuilder bridged = new StringBuilder();  // the first pieces of a long call
+    private long bridgeCall;  // the one whose dialog is open, 0: none
 
     boolean shown, force, frameOut;
     private boolean armed;
@@ -556,8 +563,11 @@ final class Chromium implements Engine {
 
     void open(Browser b) {
       b.send("", "Target.createTarget", json("url", "about:blank", "width", css(width), "height", css(height), "newWindow", true), made -> {
-        if (gone) return;
         target = made.result().optString("targetId");
+        if (gone) {
+          if (!target.isEmpty()) b.send("", "Target.closeTarget", json("targetId", target), null);
+          return;
+        }
         b.send("", "Target.attachToTarget", json("targetId", target, "flatten", true), at -> {
           if (gone) {
             b.send("", "Target.closeTarget", json("targetId", target), null);
@@ -1019,7 +1029,9 @@ final class Chromium implements Engine {
         case "Fetch.requestPaused" -> paused(p);
         case "Page.frameNavigated" -> {
           JSONObject f = p.optJSONObject("frame");
-          if (f != null && f.optString("id").equals(target)) committed(f.optString("loaderId"), f.optString("url") + f.optString("urlFragment"));
+          if (f == null || !f.optString("id").equals(target)) return;
+          bridged.setLength(0);
+          committed(f.optString("loaderId"), f.optString("url") + f.optString("urlFragment"));
         }
         case "Page.navigatedWithinDocument" -> {
           if (main) {
@@ -1043,6 +1055,7 @@ final class Chromium implements Engine {
         }
         case "Network.webSocketCreated" -> emit(Mac.EV_BLOCKED, id, 0, 0, 0, p.optString("url"));
         case "Page.javascriptDialogOpening" -> dialog(p);
+        case "Page.javascriptDialogClosed" -> bridgeCall = 0;
         case "Inspector.targetCrashed" -> {
           forget();
           browser.send("", "Target.closeTarget", json("targetId", target), null);
@@ -1232,6 +1245,7 @@ final class Chromium implements Engine {
         return;
       }
       long call = next++;
+      bridgeCall = call;
       calls.put(call, this);
       emit(Mac.EV_BRIDGE, id, call, 0, 0, bridged + said);
       bridged.setLength(0);

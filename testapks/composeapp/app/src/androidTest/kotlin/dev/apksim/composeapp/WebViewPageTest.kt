@@ -417,6 +417,29 @@ class WebViewPageTest {
     assertEquals("gone from the next page", "\"undefined\"", evaluate(web, "typeof calc"))
   }
 
+  /** An engine may hand a long call over in pieces: none of them ends in half a character, wherever the text begins. */
+  @Test fun aLongCallKeepsItsCharacters() {
+    val web = web()
+    onMain { web.addJavascriptInterface(Calculator(), "calc") }
+    load(web, "<p>text</p>")
+    for (first in listOf("", "a")) {
+      assertEquals("true", evaluate(web, "(function() { var t = '$first' + '\\ud83d\\ude00'.repeat(20000); return calc.echo(t) === t })()"))
+    }
+  }
+
+  /** What a page keeps is there for the next one as long as the app runs, however long there is no page in between. */
+  @Test fun whatAPageKeepsOutlivesItsView() {
+    val first = web()
+    load(first, "<p>keeps</p>", "https://keeps.invalid/")
+    evaluate(first, "localStorage.setItem('kept', 'yes'); 0")
+    onMain { first.destroy() }
+    Thread.sleep(12_000)  // on Linux the browser ends 10 s after the last page
+    val second = web()
+    load(second, "<p>reads</p>", "https://keeps.invalid/")
+    assertEquals("\"yes\"", evaluate(second, "localStorage.getItem('kept')"))
+    evaluate(second, "localStorage.clear(); 0")
+  }
+
   // ---------------------------------------------------------------- the view
 
   private fun near(colour: Int, want: Int) = listOf<(Int) -> Int>(Color::red, Color::green, Color::blue).all { abs(it(colour) - it(want)) <= 24 }

@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,7 +20,7 @@ import org.json.JSONObject;
 /**
  * A headless Chromium of its own for {@link Chromium}, driven over its DevTools protocol on a pipe
  * (--remote-debugging-pipe): no port that another process could connect to, and it ends by itself when this process does.
- * Its profile is a folder deleted with it. Answers and events are handed to one thread, the caller's `on`.
+ * Its profile is a folder in the run's scratch, the caller's, so that the next browser has what pages kept. Answers and events are handed to one thread, the caller's `on`.
  */
 final class Browser {
   /** An event of the page whose session it is ("" for the browser's own). */
@@ -52,7 +51,6 @@ final class Browser {
   final float density;
   private final Process process;
   private final OutputStream out;
-  private final Path profile;
   private final Path log;
   private final Map<Integer, Asked> asked = new ConcurrentHashMap<>();
   private final AtomicInteger ids = new AtomicInteger();
@@ -61,15 +59,18 @@ final class Browser {
   private final Runnable gone;
   private volatile boolean closed;
 
+  static Path profile() throws IOException {
+    String scratch = System.getenv("APKSIM_SCRATCH");
+    if (scratch == null || scratch.isEmpty()) scratch = System.getProperty("java.io.tmpdir");
+    return Files.createTempDirectory(Files.createDirectories(Path.of(scratch)), "webview-");
+  }
+
   /** `gone`: it has ended by itself. */
-  Browser(File binary, float density, Executor on, Events events, Runnable gone) throws IOException {
+  Browser(File binary, float density, Path profile, Executor on, Events events, Runnable gone) throws IOException {
     this.density = density;
     this.on = on;
     this.events = events;
     this.gone = gone;
-    String scratch = System.getenv("APKSIM_SCRATCH");
-    if (scratch == null || scratch.isEmpty()) scratch = System.getProperty("java.io.tmpdir");
-    profile = Files.createTempDirectory(Files.createDirectories(Path.of(scratch)), "webview-");
     log = profile.resolve("browser.log");
     List<String> command = new ArrayList<>(List.of("/bin/sh", "-c", "exec \"$0\" \"$@\" 3<&0 4>&1 </dev/null >&2"));
     command.addAll(command(binary, density, profile, System.getProperty("user.name", "").equals("root")));
@@ -191,24 +192,16 @@ final class Browser {
     }
   }
 
-  /** Ends it, and its folder. */
+  /** Ends it, once it has written what pages keep. */
   void close() {
     closed = true;
+    send("", "Browser.close", null, null);
     try {
-      out.close();
-    } catch (IOException e) {
-      // it has ended
-    }
-    process.destroy();
-    try {
+      if (process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) return;
+      process.destroy();
       if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly().waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
     } catch (InterruptedException e) {
       process.destroyForcibly();
-    }
-    try (var files = Files.walk(profile)) {
-      files.sorted(Comparator.reverseOrder()).forEach(f -> f.toFile().delete());
-    } catch (IOException | java.io.UncheckedIOException e) {
-      // the run's scratch folder is deleted too
     }
   }
 

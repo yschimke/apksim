@@ -741,20 +741,29 @@ final class SimWebView {
    * next one may come after `done`: once this one is on screen, or it would be copied over it.
    */
   void picture(long id, int w, int h, long input, Engine.Picture pixels, Runnable done) {
-    Bitmap target;
+    Bitmap spare;
     synchronized (this) {
       if (destroyed) return;
-      if (back != null && (back.getWidth() != w || back.getHeight() != h)) {
-        back.recycle();
-        back = null;
-      }
-      target = pixels.into(back);
-      if (target == null) {  // the page's next look sends another
-        done.run();
+      spare = back;
+      back = null;
+      pictures++;
+    }
+    if (spare != null && (spare.getWidth() != w || spare.getHeight() != h)) {
+      spare.recycle();
+      spare = null;
+    }
+    Bitmap target = pixels.into(spare);  // not in the lock, which a draw of the main thread takes: a PNG takes a while
+    synchronized (this) {
+      if (destroyed) {
+        if (target != null) target.recycle();
+        else if (spare != null) spare.recycle();
         return;
       }
-      back = target;
-      pictures++;
+      back = target == null ? spare : target;
+    }
+    if (target == null) {  // the page's next look sends another
+      done.run();
+      return;
     }
     Mac.onMain(() -> {
       if (page == null || page.id() != id) return;
