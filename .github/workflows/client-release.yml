@@ -1,0 +1,62 @@
+# Publishes the JVM client (client/, apksim-launcher.jar) as a GitHub release of the fork that has this file, so that
+# another project's build can pin it by tag and SHA-256 without checking apksim out.
+# - A push to main that changes the client publishes `client-HASH` (scripts/client-tag.sh): apksim-launcher.jar, LICENSE
+#   and SHA256SUMS. It is a prerelease, never marked latest, and an existing tag is never replaced. So a new release is
+#   cut by getting the client's change onto main.
+# - Pull requests that change it build the jar without publishing.
+name: client-release
+on:
+  push:
+    branches: [main]
+    paths: ['client/src/**', 'scripts/build-client.sh', 'scripts/client-tag.sh', '.github/workflows/client-release.yml']
+  pull_request:
+    paths: ['client/src/**', 'scripts/build-client.sh', 'scripts/client-tag.sh', '.github/workflows/client-release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  client:
+    if: github.repository != 'aglose/apksim'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 24
+      - name: Build
+        run: |
+          set -euo pipefail
+          scripts/build-client.sh
+          mkdir -p release
+          cp work/dist/apksim-launcher.jar LICENSE release/
+          (cd release && sha256sum apksim-launcher.jar LICENSE | tee SHA256SUMS)
+      - name: Publish
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$(scripts/client-tag.sh)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already published"
+            exit 0
+          fi
+          gh release create "$tag" release/* \
+            --target "$GITHUB_SHA" \
+            --title "JVM client ${tag#client-} (fork build)" \
+            --notes "The JVM client (\`apksim-launcher.jar\`) of the $GITHUB_REPOSITORY fork at $GITHUB_SHA, built by \`client-release.yml\`. Not a release of [aglose/apksim](https://github.com/aglose/apksim), and not apksim itself: it starts and drives an apksim that is already installed." \
+            --prerelease \
+            --latest=false
