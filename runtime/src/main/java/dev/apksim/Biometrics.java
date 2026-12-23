@@ -75,8 +75,11 @@ final class Biometrics {
         finish(pending, op);
         return "ok";
       }
-      default -> {
+      case "", "status" -> {
         return (enrolled ? "enrolled" : "not enrolled") + (pending == null ? "" : "; prompt showing: " + pending.title());
+      }
+      default -> {
+        return "usage: biometrics [status|enroll|unenroll|toggle|auto|match|nomatch|cancel]";
       }
     }
   }

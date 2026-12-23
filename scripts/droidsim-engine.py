@@ -314,8 +314,11 @@ class Engine:
             raise Refused("error: the app has drawn nothing yet")
 
     def run(self, line):
-        """The answer to one control command."""
+        """The answer to one control command; to `checked COMMAND`, after `ok` or `failed` (Answers.java)."""
         a = line.split()
+        if a and a[0] == "checked":
+            answer = self.run(" ".join(a[1:])) if len(a) > 1 else "usage: checked COMMAND"
+            return ("failed " if answer.startswith(("error: ", "usage: ", UNSUPPORTED)) else "ok ") + answer
         command = getattr(self, "do_" + a[0], None) if a and re.match(r"^[a-z]+$", a[0]) else None
         if not command:
             return UNSUPPORTED

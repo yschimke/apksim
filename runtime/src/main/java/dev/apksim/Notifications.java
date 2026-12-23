@@ -127,7 +127,7 @@ final class Notifications {
         manager.cancelAll();
         return "ok";
       }
-      default -> {
+      case "list", "status" -> {
         if (all.isEmpty()) return "none";
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < all.size(); i++) {
@@ -136,6 +136,9 @@ final class Notifications {
           out.append(i + 1).append(": ").append(title(n)).append(" — ").append(text(n));
         }
         return out.toString();
+      }
+      default -> {
+        return "usage: notifications [list | open N|KEY|last | clear | watch | shell | action KEY N | dismiss KEY]";
       }
     }
   }

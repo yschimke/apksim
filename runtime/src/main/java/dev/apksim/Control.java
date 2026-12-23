@@ -21,6 +21,7 @@ final class Control {
     final String[] args;
     private final CountDownLatch done = new CountDownLatch(1);
     private String result = "ok";
+    private boolean failed;
 
     Pending(String[] args) {
       this.args = args;
@@ -29,6 +30,12 @@ final class Control {
     void finish(String r) {
       result = r;
       done.countDown();
+    }
+
+    /** For a command that threw, whatever its answer says ({@link Answers} reads the others). */
+    void fail(String r) {
+      failed = true;
+      finish(r);
     }
 
     String await() throws InterruptedException {
@@ -72,6 +79,15 @@ final class Control {
           }
         }
         String[] args = line.trim().split("\\s+");
+        // checked COMMAND: the answer after a word that says how it went, `ok ANSWER` or `failed ANSWER` (Answers).
+        boolean checked = args[0].equals("checked");
+        if (checked) {
+          args = java.util.Arrays.copyOfRange(args, 1, args.length);
+          if (args.length == 0 || args[0].equals("checked") || args[0].equals("stream") || args[0].endsWith("watch")) {
+            out.println("failed error: usage: checked COMMAND, one that answers with a line");
+            continue;
+          }
+        }
         if (args[0].equals("stream")) {
           // stream [QUALITY] [CODEC [KBPS] [still]] [bars]: this connection becomes a stream of frames (FrameStream)
           // until it closes: JPEG, or the first supported video codec from CODEC (e.g. `h264`, `vp9`, `vp9,h264`);
@@ -132,19 +148,20 @@ final class Control {
           } catch (Exception e) {
             reply = "error: " + e;
           }
-          out.println(oneLine(reply));
+          out.println(answer(args, reply, checked));
           continue;
         }
         // The streams above and replies to provider requests already in flight are instance plumbing.
         // Keep those links up even if a control client claims writes. Gate everything else, including tabshell.
         String decision = leases.admit(client, args);
         if (decision != null) {
-          out.println(decision);
+          // A refusal is not the command's answer, which Answers knows; `claim status` is.
+          out.println(checked && decision.startsWith("error: ") ? "failed " + decision : answer(args, decision, checked));
           continue;
         }
         if (args[0].equals("tabshell")) {
           // tabshell: an adb shell line from a browser tab (TabShell), run here: its commands wait for Host's loop.
-          out.println(oneLine(TabShell.run(args)));
+          out.println(answer(args, TabShell.run(args), checked));
           continue;
         }
         if (args.length > 1 && args[0].equals("network") && (args[1].equals("rule") || args[1].equals("detail")) && dev.apksim.net.Net.inspecting()) {
@@ -158,7 +175,7 @@ final class Control {
           } catch (RuntimeException e) {
             reply = "error: " + e;  // as Host's loop answers a command that throws; the connection stays
           }
-          out.println(oneLine(reply));
+          out.println(answer(args, reply, checked));
           continue;
         }
         if (args[0].equals("ui")) {
@@ -167,17 +184,23 @@ final class Control {
           // Not logged as a `control` line: a client following the screen asks ten times a second.
           String reply = Inspect.fromControl(args);
           if (reply != null) {
-            out.println(oneLine(reply));
+            out.println(answer(args, reply, checked));
             continue;
           }
         }
         Pending p = new Pending(args);
         submit(p);
-        out.println(oneLine(p.await()));
+        String reply = p.await();
+        out.println(p.failed && checked ? "failed " + oneLine(reply) : answer(args, reply, checked));
       }
     } catch (IOException | InterruptedException | RuntimeException e) {
       // The client went away (or sent a bad stream request).
     }
+  }
+
+  private static String answer(String[] args, String reply, boolean checked) {
+    String line = oneLine(reply);
+    return checked ? (Answers.failed(args, line) ? "failed " : "ok ") + line : line;
   }
 
   private static boolean waited(String id) {

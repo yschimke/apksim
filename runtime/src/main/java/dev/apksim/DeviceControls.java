@@ -543,6 +543,7 @@ final class DeviceControls {
       case "memory" -> {
         // memory [moderate|low|critical]: what the system sends when the device runs short.
         String level = a.length > 1 ? a[1] : "critical";
+        if (!level.matches("moderate|low|critical")) return "usage: memory [moderate|low|critical]";
         int trim = switch (level) {
           case "moderate" -> ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE;
           case "low" -> ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW;
@@ -801,7 +802,7 @@ final class DeviceControls {
       }
       case "debug" -> {
         // debug layout on|off: Developer options' "Show layout bounds" (views and Compose).
-        if (a.length < 3 || !a[1].equals("layout")) return "usage: debug layout on|off|toggle";
+        if (a.length < 3 || !a[1].equals("layout") || !a[2].matches("on|off|toggle")) return "usage: debug layout on|off|toggle";
         boolean on = a[2].equals("toggle") ? !layoutBounds : a[2].equals("on");
         layoutBounds = on;
         SimWindow.setMenuState(TAG_LAYOUT_BOUNDS, on);

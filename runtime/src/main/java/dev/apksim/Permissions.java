@@ -149,9 +149,12 @@ final class Permissions {
         seen = null;
         return "ok";
       }
-      default -> {
+      case "", "status" -> {
         String waiting = pending == null ? "none" : String.join(", ", shortNames(Arrays.asList(pending.requestedPermissions)));
         return "waiting: " + waiting + "; granted: " + (granted.isEmpty() ? "none" : String.join(", ", shortNames(granted)));
+      }
+      default -> {
+        return "usage: permission [status | allow | deny | grant NAME... | revoke NAME... | reset]";
       }
     }
   }
