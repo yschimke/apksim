@@ -3103,7 +3103,7 @@ public class Host {
   private boolean deferRaster() {
     return !firstFrame && Boolean.getBoolean("apksim.lazyRaster")
         && !SimWindow.displayAvailable() && !FrameStream.active() && !FlightRecorder.screen
-        && !SharedSurface.active();
+        && !SharedSurface.active() && !SharedFrames.active();
   }
 
   private void flushRaster() {

@@ -6,6 +6,8 @@ import dev.apksim.client.ApksimInfo;
 import dev.apksim.client.ApksimInstance;
 import dev.apksim.client.ApksimLaunch;
 import dev.apksim.client.ApksimLogLine;
+import dev.apksim.client.ApksimRawFrame;
+import dev.apksim.client.ApksimRawFrames;
 import dev.apksim.client.ApksimShellResult;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -77,6 +79,7 @@ public class ClientCheck {
     if (args.length > 0) {
       launches(Path.of(args[0]), Path.of(args[1]));
       frames(Path.of(args[0]), Path.of(args[1]));
+      rawFrames(Path.of(args[0]), Path.of(args[1]));
     }
     badLaunchers();
     badApps();
@@ -302,6 +305,97 @@ public class ClientCheck {
     check("a stream ends with the app and says how", ended.startsWith("the app has ended (exit 0"), ended);
     String after = failure(app::frames);
     check("a stream asked for after the end says the same", after.startsWith("the app has ended (exit 0"), after);
+  }
+
+  private static int[] argb(ApksimRawFrame frame) {
+    int[] pixels = new int[frame.width() * frame.height()];
+    frame.copyTo(pixels);
+    return pixels;
+  }
+
+  private static int[] argb(byte[] png) throws IOException {
+    var image = ImageIO.read(new ByteArrayInputStream(png));
+    return image.getRGB(0, 0, image.getWidth(), image.getHeight(), null, 0, image.getWidth());
+  }
+
+  /** The newest frame once nothing more comes for a second. */
+  private static ApksimRawFrame last(ApksimRawFrames frames) throws Exception {
+    ApksimRawFrame last = null;
+    for (ApksimRawFrame f; (f = frames.next(Duration.ofSeconds(1))) != null; ) last = f;
+    return last;
+  }
+
+  /** The files a stream shares with the app, by either side: none outlives being mapped. */
+  private static List<Path> frameFiles() throws IOException {
+    try (var all = Files.walk(Path.of(System.getProperty("java.io.tmpdir")), 2)) {
+      return all.filter(f -> f.getFileName().toString().startsWith("frames-")).toList();
+    } catch (java.io.UncheckedIOException e) {
+      return List.of(); // another program's folder
+    }
+  }
+
+  /** What a window on this computer does: the screen's own pixels, shared. */
+  private static void rawFrames(Path launcher, Path apk) throws Exception {
+    ApksimInstance app = ApksimLaunch.of(launcher, apk).options("--headless", "--device", "tablet").start();
+    ApksimRawFrames open;
+    try (app) {
+      app.command("settle");
+      ApksimRawFrames frames = app.rawFrames();
+      ApksimRawFrame still = last(frames);
+      check("a still screen is shared at once", still != null, "no frame");
+      int w = still.width(), h = still.height();
+      still.pixels().get(new byte[still.pixels().remaining()]); // a caller's read must not cost the frame, or a later one, its pixels
+      check("and is the screen, pixel for pixel", Arrays.equals(argb(still), argb(app.screenshot())), "another picture");
+      Duration age = Duration.between(still.presented(), Instant.now());
+      check("a raw frame says when it was presented", !age.isNegative() && age.toSeconds() < 20, age);
+      check("nothing is left of its file", frameFiles().isEmpty(), frameFiles());
+
+      try (ApksimRawFrames second = app.rawFrames(); ApksimFrames jpegs = app.frames()) {
+        app.command("rotate right");
+        app.command("settle");
+        ApksimRawFrame turned = last(frames);
+        check("a turned display is shared at its new size", turned != null && turned.width() == h && turned.height() == w, turned);
+        check("and is that screen", Arrays.equals(argb(turned), argb(app.screenshot())), "another picture");
+        ApksimRawFrame too = last(second);
+        check("and so for a second stream", too != null && Arrays.equals(argb(too), argb(turned)), too);
+        check("beside a JPEG one", until(jpegs, f -> f.deviceWidth() == h) != null, "no frame");
+      }
+
+      // A caller that holds a frame and takes no other, while the app draws many more than there are buffers.
+      ApksimRawFrame held = last(frames);
+      if (held == null) {
+        app.command("redraw");
+        held = frames.next(Duration.ofSeconds(10));
+      }
+      int[] before = argb(held);
+      for (int i = 0; i < 5; i++) {
+        app.command("rotate left");
+        app.command("settle");
+        app.command("rotate right");
+        app.command("settle");
+        for (int k = 0; k < 10; k++) app.command("redraw");
+      }
+      check("a frame that is held is not drawn into", Arrays.equals(argb(held), before), "it changed");
+      app.command("home");
+      app.command("settle");
+      ApksimRawFrame home = last(frames);
+      check("a slow reader gets the last screen, and can tell it missed some", home != null && home.number() > held.number() + 1
+          && !Arrays.equals(argb(home), before), home);
+      app.command("resume");
+      app.command("settle");
+      ApksimRawFrame back = last(frames);
+      check("and what comes after it", back != null && Arrays.equals(argb(back), argb(app.screenshot())), back);
+
+      frames.close();
+      String closed = failure(() -> frames.next(Duration.ofSeconds(5)));
+      check("a closed raw stream says so", closed.equals("the frame stream is closed"), closed);
+      for (int i = 0; i < 50 && !streamThreads(app).isEmpty(); i++) Thread.sleep(100);
+      check("the last raw stream closed, its threads are gone", streamThreads(app).isEmpty(), streamThreads(app));
+      open = app.rawFrames();
+      check("one opened after all were closed starts with the screen", open.next(Duration.ofSeconds(10)) != null, "no frame");
+    }
+    String ended = failure(() -> { while (true) open.next(Duration.ofSeconds(10)); });
+    check("a raw stream ends with the app and says how", ended.startsWith("the app has ended (exit 0"), ended);
   }
 
   private static void launches(Path launcher, Path apk) throws Exception {
