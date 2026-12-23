@@ -27,7 +27,7 @@ import android.os.ParcelUuid
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -105,8 +105,8 @@ class BleTest {
   }
 
   private class Scan : ScanCallback() {
-    val results: MutableList<Pair<Int, ScanResult>> = Collections.synchronizedList(mutableListOf())
-    val batches: MutableList<List<ScanResult>> = Collections.synchronizedList(mutableListOf())
+    val results: MutableList<Pair<Int, ScanResult>> = CopyOnWriteArrayList()
+    val batches: MutableList<List<ScanResult>> = CopyOnWriteArrayList()
     @Volatile var failed = 0
     @Volatile var onMain = true
     override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -122,10 +122,11 @@ class BleTest {
 
   /** Records every GATT callback (API 33 signatures) as a line, and the thread each came on. */
   private open class Recorder : BluetoothGattCallback() {
-    val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    /** Read by the test while callbacks add to it, on their own thread. */
+    val events: MutableList<String> = CopyOnWriteArrayList()
     @Volatile var thread: Thread? = null
-    fun has(prefix: String) = synchronized(events) { events.any { it.startsWith(prefix) } }
-    fun count(prefix: String) = synchronized(events) { events.count { it.startsWith(prefix) } }
+    fun has(prefix: String) = events.any { it.startsWith(prefix) }
+    fun count(prefix: String) = events.count { it.startsWith(prefix) }
     private fun add(e: String) { thread = Thread.currentThread(); events += e }
     override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) = add("state $status $newState")
     override fun onServicesDiscovered(g: BluetoothGatt, status: Int) = add("discovered $status ${g.services.size}")
@@ -222,7 +223,7 @@ class BleTest {
     scanner.stopScan(scan)
 
     val action = "dev.apksim.composeapp.BLE_SCAN"
-    val got = Collections.synchronizedList(mutableListOf<ScanResult>())
+    val got = CopyOnWriteArrayList<ScanResult>()
     val receiver = object : BroadcastReceiver() {
       override fun onReceive(c: Context, intent: Intent) {
         @Suppress("DEPRECATION")
@@ -327,7 +328,7 @@ class BleTest {
   @Test
   fun b_cTheDeprecatedCallbacksAndAHandler() {
     shell("apksim ble add heart-rate")
-    val events = Collections.synchronizedList(mutableListOf<String>())
+    val events = CopyOnWriteArrayList<String>()
     var mainOnly = true
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     val cb = object : BluetoothGattCallback() {
@@ -523,7 +524,7 @@ class BleTest {
   @Test
   fun d_aBonding() {
     shell("apksim ble add heart-rate")
-    val states = Collections.synchronizedList(mutableListOf<Int>())
+    val states = CopyOnWriteArrayList<Int>()
     val receiver = object : BroadcastReceiver() {
       override fun onReceive(c: Context, intent: Intent) {
         states += intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
@@ -570,7 +571,7 @@ class BleTest {
     val file = java.io.File(context.cacheDir, "slow-bond.json")
     file.writeText("""[{"address": "C0:FF:EE:00:00:71", "latencyMs": 1000}]""")
     shell("apksim ble add ${file.absolutePath}")
-    val states = Collections.synchronizedList(mutableListOf<Int>())
+    val states = CopyOnWriteArrayList<Int>()
     val receiver = object : BroadcastReceiver() {
       override fun onReceive(c: Context, intent: Intent) {
         states += intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
@@ -593,7 +594,7 @@ class BleTest {
     val file = java.io.File(context.cacheDir, "slow-bond.json")
     file.writeText("""[{"address": "C0:FF:EE:00:00:72", "latencyMs": 1000}]""")
     shell("apksim ble add ${file.absolutePath}")
-    val states = Collections.synchronizedList(mutableListOf<Int>())
+    val states = CopyOnWriteArrayList<Int>()
     val receiver = object : BroadcastReceiver() {
       override fun onReceive(c: Context, intent: Intent) {
         states += intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
