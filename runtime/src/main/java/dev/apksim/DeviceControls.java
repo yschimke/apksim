@@ -714,7 +714,7 @@ final class DeviceControls {
         }
         boolean[] told = new boolean[1];
         Crashes.app(() -> {
-          told[0] = com.google.android.wearable.compat.WearableActivityController.setAmbient(
+          told[0] = dev.apksim.wear.WatchState.setAmbient(  // activities, and watch faces and callbacks
               on, flags.contains("burnin"), flags.contains("lowbit"));
         });
         return told[0] ? "ok" : "ok (no activity has ambient mode enabled)";

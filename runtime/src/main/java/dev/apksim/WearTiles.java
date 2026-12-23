@@ -45,7 +45,7 @@ import org.robolectric.Shadows;
  * as they do any screen, an activity the tile opens goes above it, and Back returns. Nothing here is loaded before the
  * command is used. docs/internals/wear-tiles.md.
  */
-final class WearTiles {
+public final class WearTiles {
   private static final String ACTION = "androidx.wear.tiles.action.BIND_TILE_PROVIDER";
   private static final String UPDATE_ACTION = "androidx.wear.tiles.action.BIND_UPDATE_REQUESTER";
   private static final String TILE = "dev.apksim.tile";
@@ -110,6 +110,13 @@ final class WearTiles {
         return "usage: tile [status | list | show COMPONENT | refresh | remove]";
       }
     }
+  }
+
+  /** The app's tiles, in its manifest's order. */
+  public static List<ComponentName> components(Application app) {
+    List<ComponentName> out = new ArrayList<>();
+    for (ServiceInfo s : tiles(app)) out.add(name(s));
+    return out;
   }
 
   private static List<ServiceInfo> tiles(Application app) {

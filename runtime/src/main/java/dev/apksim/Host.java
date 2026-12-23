@@ -232,6 +232,11 @@ public class Host {
     try {
       if (replay == null) {
         LaunchBroadcasts.send(app);  // --broadcast: after Application.onCreate, before the first activity
+        if (System.getProperty("apksim.tile") != null || System.getProperty("apksim.watchface") != null
+            || Boolean.getBoolean("apksim.wearLauncher")) {
+          dev.apksim.wear.WearServices.device(controls::run);
+          dev.apksim.wear.WearServices.startLaunchHosts(app);
+        }
         // -Dapksim.deps: the app's start (launch to here) is a span of its own, kept for `deps start` (crawl.py
         // --record-deps, docs/crawl.md); the first activity's span begins now.
         if (dev.apksim.dex.Probes.ON) dev.apksim.dex.Probes.endStartSpan();
@@ -3840,6 +3845,10 @@ public class Host {
         // Draws a frame now even if nothing changed (a frame stream that just started needs the current screen).
         for (View r : rootViews()) r.invalidate();
         controls.streamHidden();  // nothing draws in the background
+      }
+      case "watch", "complication", "watchface", "launcher" -> {
+        dev.apksim.wear.WearServices.device(controls::run);
+        return dev.apksim.wear.WearServices.command(app, a);
       }
       default -> {
         String r = controls.run(a);
