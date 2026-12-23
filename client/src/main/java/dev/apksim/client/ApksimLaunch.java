@@ -36,6 +36,7 @@ public final class ApksimLaunch {
   final Path apk;
   final List<String> options = new ArrayList<>();
   Consumer<String> output = line -> {};
+  Consumer<ApksimLogLine> log; // null: the app keeps none for it
   Duration readyTimeout = Duration.ofSeconds(60);
   Duration commandTimeout = Duration.ofSeconds(70);
   Function<Command, ProcessBuilder> processBuilder = command -> new ProcessBuilder(command.arguments());
@@ -64,6 +65,16 @@ public final class ApksimLaunch {
   /** Told each line the launcher and the app print, from a thread of the client's. */
   public ApksimLaunch output(Consumer<String> lines) {
     output = Objects.requireNonNull(lines);
+    return this;
+  }
+
+  /**
+   * Told each line of the app's log once its control port is open, a moment before the app starts, as {@code adb logcat} would show it, in order and from one thread
+   * of the client's. They are the app's alone, where {@link #output} has the launcher's lines too. Without this call the
+   * app keeps no log for the client.
+   */
+  public ApksimLaunch log(Consumer<ApksimLogLine> lines) {
+    log = Objects.requireNonNull(lines);
     return this;
   }
 

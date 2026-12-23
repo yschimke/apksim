@@ -35,7 +35,7 @@ final class AdbLog {
 
   private static final int CAPACITY = 20_000;
   private static final ArrayDeque<Line> ring = new ArrayDeque<>();
-  private static long seq;  // lines ever added; the ring holds the last ring.size() of them
+  private static volatile long seq;  // lines ever added; the ring holds the last ring.size() of them
   private static volatile PrintStream delegate;
   private static PrintStream tee;
   private static final long PID = ProcessHandle.current().pid();
@@ -191,6 +191,11 @@ final class AdbLog {
     }
     return new Line(level, tag, String.format(java.util.Locale.ROOT, "%s %5d %5d %c %-8s: %s", stamp, PID, tid, level, tag, msg), wall, msg, tid,
         epochNanos);
+  }
+
+  /** As {@link #next}, without the lock or the native lines still queued: for a process that is ending. */
+  static long written() {
+    return seq;
   }
 
   /** The sequence number the next line will get. */
