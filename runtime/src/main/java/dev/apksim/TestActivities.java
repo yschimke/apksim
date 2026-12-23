@@ -537,7 +537,7 @@ public final class TestActivities {
       if (realActivity.getParent() != null) {
         throw new UnsupportedOperationException("startActivityIfNeeded can only be called from a top-level activity");
       }
-      if (wouldGetItself(intent)) return false;
+      if (requestCode < 0 && wouldGetItself(intent)) return false;
       android.net.Uri referrer = realActivity.onProvideReferrer();
       if (referrer != null) intent.putExtra(Intent.EXTRA_REFERRER, referrer);
       realActivity.startActivityForResult(intent, requestCode, options);
@@ -545,6 +545,7 @@ public final class TestActivities {
     }
 
     private boolean wouldGetItself(Intent intent) {
+      if ((intent.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TASK) != 0) return false;  // made again
       ActivityInfo info = intent.resolveActivityInfo(realActivity.getPackageManager(), 0);
       if (info == null || !info.packageName.equals(realActivity.getPackageName())) return false;
       String name = info.targetActivity != null ? info.targetActivity : info.name;

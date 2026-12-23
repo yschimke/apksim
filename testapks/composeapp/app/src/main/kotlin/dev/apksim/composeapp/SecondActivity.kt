@@ -23,7 +23,8 @@ class SecondActivity : Activity() {
     super.onCreate(savedInstanceState)
     callbacks += "create"
     createdWith = intent.getStringExtra("from")
-    if (intent.getBooleanExtra("redirect", false)) {  // a trampoline: nothing of its screen is made
+    if (intent.getBooleanExtra("redirect", false) || savedInstanceState != null && intent.getBooleanExtra("once", false)) {
+      // A trampoline: nothing of its screen is made.
       finish()
       return
     }
@@ -89,6 +90,7 @@ class SecondActivity : Activity() {
   override fun onStart() {
     super.onStart()
     callbacks += "start"
+    if (intent.getBooleanExtra("finishInStart", false)) finish()
   }
 
   override fun onPostCreate(savedInstanceState: Bundle?) {
@@ -124,6 +126,35 @@ class SecondActivity : Activity() {
     @Volatile var resumed = false
     val callbacks: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()  // of every instance, in order
     private val COLOURS = intArrayOf(Color.rgb(140, 30, 30), Color.rgb(30, 110, 40), Color.rgb(30, 50, 140), Color.rgb(120, 90, 20))
+  }
+}
+
+/**
+ * apksim://redirect: starts SecondActivity and finishes in onCreate. A device then calls neither onStart nor onStop,
+ * and an app that undoes in onStop what it did in onStart (a receiver) crashes if only the second comes (ci-smoke.sh).
+ */
+class RedirectActivity : Activity() {
+  private var started = false
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    startActivity(Intent(this, SecondActivity::class.java).putExtra("from", "redirect"))
+    finish()
+  }
+
+  override fun onStart() {
+    super.onStart()
+    started = true
+  }
+
+  override fun onStop() {
+    super.onStop()
+    check(started) { "onStop without onStart" }
+  }
+
+  override fun onDestroy() {
+    super.onDestroy()
+    android.util.Log.i("Stack", "redirect destroyed, started $started")
   }
 }
 

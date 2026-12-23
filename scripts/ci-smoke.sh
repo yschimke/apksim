@@ -377,6 +377,13 @@ signin="$(drive nodes | grep -oE 'text="signin: [^"]*"')"
 echo "Sign-in (strict): $signin"
 [[ "$signin" == 'text="signin: code=strict7 (instances 1, new intents 3)"' ]] \
   || { echo "a strict sign-in saw a resume before the redirect's intent" >&2; exit 1; }
+# An activity that starts another and finishes in onCreate is not stopped either: it throws if onStop comes without
+# onStart, which ends the app.
+drive 'open apksim://redirect' 'wait 1500' >/dev/null
+redirect="$(drive activity)"
+echo "Redirect: $redirect"
+[[ "$redirect" == *SecondActivity ]] || { echo "an activity that finished in onCreate did not hand over" >&2; exit 1; }
+drive back >/dev/null
 # Activity.recreate() relaunches the activity (issue 410: Robolectric's ActivityController.recreate threw in
 # windowFocusChanged, exit 10); twice in a row is one relaunch, and one from the new activity's onCreate runs after.
 recreated() { drive nodes | grep -oE 'text="recreate: [^"]*"'; }

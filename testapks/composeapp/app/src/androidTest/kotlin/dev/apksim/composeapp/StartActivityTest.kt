@@ -70,6 +70,33 @@ class StartActivityTest {
     }
   }
 
+  private fun callbacksOf(intent: Intent, act: (ActivityScenario<SecondActivity>) -> Unit = {}): List<String> {
+    SecondActivity.callbacks.clear()
+    ActivityScenario.launch<SecondActivity>(intent).use { scenario ->
+      act(scenario)
+      InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+      for (i in 1..50) if (scenario.state != Lifecycle.State.DESTROYED) Thread.sleep(100)
+      assertEquals(Lifecycle.State.DESTROYED, scenario.state)
+    }
+    return SecondActivity.callbacks.toList()
+  }
+
+  private fun second() = Intent(InstrumentationRegistry.getInstrumentation().targetContext, SecondActivity::class.java)
+
+  /** One that finishes in onStart is not resumed. */
+  @Test
+  fun anActivityThatFinishesInOnStartIsNotResumed() {
+    assertEquals(listOf("create", "start", "postCreate", "stop", "destroy"), callbacksOf(second().putExtra("finishInStart", true)))
+  }
+
+  /** Nor is one started that finishes as it is made again. */
+  @Test
+  fun anActivityThatFinishesAsItIsRecreatedIsNotStarted() {
+    val all = callbacksOf(second().putExtra("once", true)) { s -> s.onActivity { it.recreate() } }
+    assertEquals(listOf("create", "destroy"), all.takeLast(2))
+    assertEquals(listOf("create", "start", "postCreate", "resume", "pause", "stop", "destroy", "create", "destroy"), all)
+  }
+
   /** NEW_TASK | CLEAR_TASK (an app restarting itself): a new instance comes up and the old one is destroyed. */
   @Test
   fun aClearTaskStartRecreatesTheActivity() {

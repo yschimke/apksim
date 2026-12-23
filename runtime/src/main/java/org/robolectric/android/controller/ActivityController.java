@@ -144,9 +144,17 @@ public class ActivityController<T extends Activity>
     return component.isDestroyed();
   }
 
-  /** apksim: whether this activity finished in onCreate, and so is not started (change 5). */
+  /** apksim: whether onStart was called on this instance, whatever was asked of the controller since (change 5). */
+  private boolean started;
+
+  /** apksim: whether this activity finished in onCreate, and so is neither started nor stopped (change 5). */
   private boolean finishedInCreate() {
-    return currentState == LifecycleState.CREATED && component.isFinishing();
+    return !started && component.isFinishing();
+  }
+
+  /** apksim: whether this activity finished before it was resumed, and so is not resumed or shown (change 5). */
+  private boolean finishedUnresumed() {
+    return component.isFinishing() && !component.isResumed();
   }
 
   public static <T extends Activity> ActivityController<T> of(
@@ -194,6 +202,7 @@ public class ActivityController<T extends Activity>
         getIntent(), activityOptions, lastNonConfigurationInstances, overrideConfig);
     shadowActivity.attachController(this);
     attached = true;
+    started = false;
     return this;
   }
 
@@ -239,6 +248,7 @@ public class ActivityController<T extends Activity>
 
   public ActivityController<T> start() {
     if (finishedInCreate()) return this;  // apksim, change 5
+    started = true;
     // Start and stop are tricky cases. Unlike other lifecycle methods such as
     // Instrumentation#callActivityOnPause calls Activity#performPause, Activity#performStop calls
     // Instrumentation#callActivityOnStop internally so the dependency direction is the opposite.
@@ -268,7 +278,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> resume() {
-    if (component.isFinishing()) return this;  // apksim, change 5
+    if (finishedUnresumed()) return this;  // apksim, change 5
     invokeWhilePaused(
         () -> {
           if (RuntimeEnvironment.getApiLevel() <= O_MR1) {
@@ -282,6 +292,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> postResume() {
+    if (finishedUnresumed()) return this;  // apksim, change 5
     invokeWhilePaused(() -> activityReflector.onPostResume());
     return this;
   }
@@ -295,7 +306,7 @@ public class ActivityController<T extends Activity>
     if (RuntimeEnvironment.getApiLevel() < Q) {
       return this;
     }
-    if (isTop && !component.isResumed()) return this;  // apksim, change 5: it finished before it was resumed
+    if (isTop && finishedUnresumed()) return this;  // apksim, change 5
     invokeWhilePaused(
         () ->
             activityReflector.performTopResumedActivityChanged(
@@ -304,7 +315,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> visible() {
-    if (component.isFinishing() && !component.isResumed()) return this;  // apksim, change 5
+    if (finishedUnresumed()) return this;  // apksim, change 5
     // apksim: its idles are inside the transition (change 3), as handleResumeActivity makes the window visible in the
     // launch's own message: a finish() in onResume waits until the window is shown and focused.
     inTransition(
@@ -338,6 +349,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> windowFocusChanged(boolean hasFocus) {
+    if (finishedUnresumed() && getViewRoot() == null) return this;  // apksim, change 5: visible() showed nothing
     // apksim: its idles are inside the transition (change 3), as visible()'s.
     inTransition(
         () -> {
@@ -363,7 +375,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> pause() {
-    if (destroyedAlready()) return this;  // apksim, change 4
+    if (destroyedAlready() || finishedInCreate()) return this;  // apksim, changes 4 and 5
     transition(
         () -> {
           getInstrumentation().callActivityOnPause(component);
@@ -703,6 +715,11 @@ public class ActivityController<T extends Activity>
 
             // Create lifecycle
             getInstrumentation().callActivityOnCreate(recreatedActivity, outState);
+            if (recreatedActivity.isFinishing()) {  // apksim, change 5
+              currentState = LifecycleState.CREATED;
+              return;
+            }
+            started = true;
 
             if (RuntimeEnvironment.getApiLevel() <= O_MR1) {
 
@@ -714,6 +731,10 @@ public class ActivityController<T extends Activity>
 
             getInstrumentation().callActivityOnRestoreInstanceState(recreatedActivity, outState);
             activityReflector.onPostCreate(outState);
+            if (recreatedActivity.isFinishing()) {  // apksim, change 5
+              currentState = LifecycleState.STARTED;
+              return;
+            }
             if (RuntimeEnvironment.getApiLevel() <= O_MR1) {
               activityReflector.performResume();
             } else {

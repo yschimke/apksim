@@ -82,7 +82,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   finishes every activity that was in the stack (issue 892: one more per app restart); CLEAR_TOP alone on a standard
   activity finishes it and those above it, then makes it again; a no-history activity (FLAG_ACTIVITY_NO_HISTORY or
   android:noHistory) finishes once an opaque start covers it (a see-through one leaves it paused). Not done: one
-  stopped later (`home`, or an opaque start over the see-through one), which a device also finishes; `ci-smoke.sh` checks it on `apksim://signin`; an activity that finishes in onCreate, a redirect trampoline, is not arranged in `Host.start`, so the one below stays paused until the pending start's onNewIntent, and it gets onDestroy next, with no onStart, onPostCreate, onResume or window, as ActivityThread leaves them out (`ActivityController`'s change 5: AnkiDroid's main screen returns early for its introduction and crashed in onPostCreate; `StartActivityTest.anActivityThatFinishesInOnCreateIsNotStarted`), issue 435: `apksim://signin?strict=1` cancels on a resume with no callback).
+  stopped later (`home`, or an opaque start over the see-through one), which a device also finishes; `ci-smoke.sh` checks it on `apksim://signin`; an activity that finishes in onCreate, a redirect trampoline, is not arranged in `Host.start`, so the one below stays paused until the pending start's onNewIntent, issue 435: `apksim://signin?strict=1` cancels on a resume with no callback).
+  An activity that finishes in onCreate gets onDestroy next, with no onStart, onPostCreate, onResume or window, as
+  ActivityThread leaves them out (`ActivityController`'s change 5): AnkiDroid's main screen returns early for its
+  introduction and crashed in onPostCreate. `StartActivityTest`; `apksim://redirect` in `ci-smoke.sh`.
   `Activity.startActivityIfNeeded` is a start like the others (`ShadowSimActivity`), but false, with nothing started, for
   an intent the caller itself would get. It went to ActivityTaskManager, whose stand-in lost it and answered success, so
   AnkiDroid's launcher activity finished and the app ended. Not done: `startNextMatchingActivity` still says there is none.
