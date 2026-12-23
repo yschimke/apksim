@@ -230,6 +230,12 @@ in a ViewOverlay of the window's root view, so it shows in `shot` (it does not f
 `outline on` is called again). No speech engine: utterances are text only. Simplified: no
 TalkBack sort of siblings by position, no gestures, headings/links navigation or reading controls. Test runs (`adb shell apksim`) do not
 route it yet.
+`battery [LEVEL] [ac|usb|wireless|unplugged] [saver on|off]` (`Battery`): sets what is given and answers with the whole,
+`battery: 9%, unplugged, saver off`. The sticky ACTION_BATTERY_CHANGED, BatteryManager and `isPowerSaveMode` follow, and
+the broadcasts a device sends with it: POWER_CONNECTED/DISCONNECTED and CHARGING/DISCHARGING with the charger, BATTERY_LOW at 15% unplugged, BATTERY_OKAY
+at 20% again (AOSP's levels), POWER_SAVE_MODE_CHANGED. A charger turns battery saver off, and it does not go on while on one, as on a device.
+Full and unplugged at launch and at each test's setup; `restart` keeps it. Not done: the drawn status bar's icon stays full, jobs with a charging or
+battery-not-low constraint do not wait for it (`jobs run ID`), battery saver changes nothing else, `dumpsys battery`.
 `thermal [none|light|moderate|severe|critical|emergency|shutdown]` (`Thermal`, issue 149): PowerManager's thermal status,
 NONE at launch; `addThermalStatusListener(Executor, listener)` registers (Robolectric's shadow covered only the one-argument
 overload, and the real one threw "Thermal status listener failed to set"), is called at once with the status and again on
