@@ -737,6 +737,10 @@ final class DeviceControls {
         // Events are posted to each listener's own looper, so a listener's exception is that looper's, not this command's.
         return Sensors.command(a);
       }
+      case "battery" -> {
+        // battery [LEVEL] [ac|usb|wireless|unplugged] [saver on|off] (Battery).
+        return Battery.command(app, a);
+      }
       case "thermal" -> {
         // thermal [none|light|moderate|severe|critical|emergency|shutdown]: PowerManager's thermal status (Thermal).
         // A listener's exception is the app's crash (Crashes), not a command error; bad arguments answer error: as usual.

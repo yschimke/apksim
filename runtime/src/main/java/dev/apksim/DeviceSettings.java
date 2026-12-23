@@ -28,7 +28,7 @@ final class DeviceSettings {
    * launch's airplane mode would outlive the network that had it. {@code --setting} of one is still applied.
    */
   static final Set<String> LIVE = Set.of("global/airplane_mode_on", "global/wifi_on", "global/mobile_data",
-      "global/zen_mode", "global/adb_enabled", "secure/ui_night_mode");
+      "global/zen_mode", "global/adb_enabled", "global/low_power", "secure/ui_night_mode");
 
   /** AOSP's keyboard: the one keyboard of this device, as Settings names it. */
   static final String INPUT_METHOD = "com.android.inputmethod.latin/.LatinIME";
