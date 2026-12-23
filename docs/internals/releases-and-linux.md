@@ -202,6 +202,15 @@ started at the merge, let alone its legs, can be much faster; a build started *b
 - **Not done:** the images still compile FFmpeg on every build (~64 s on amd64, in the candidate's critical path);
   the untagged candidate and dry-run images stay in their ghcr packages (nothing deletes old versions).
 
+## The fork's client release
+`.github/workflows/client-release.yml` publishes the JVM client (`client/`, `apksim-launcher.jar`, 17 KB) as a GitHub
+release of a fork, never of aglose/apksim, so that another project's build can pin it by tag and SHA-256 without checking
+apksim out. The tag is `client-HASH`: `scripts/client-tag.sh` hashes the committed `client/src` and
+`scripts/build-client.sh`. The release holds the jar, `LICENSE` and `SHA256SUMS`, and is a prerelease, never marked latest.
+A push to `main` that changes those files publishes it, and a published tag is never replaced, so a new release is cut by
+getting the client's change onto `main`. A pull request builds the jar and publishes nothing. The workflow only builds:
+`scripts/client-check.sh` is what runs the client against apksim.
+
 ## Linux / Docker
 `docker/Dockerfile` builds a headless image for linux/amd64 (`scripts/docker-build.sh`; Colima with Rosetta on this
 Mac) or linux/arm64 (`scripts/docker-build.sh TAG --platform linux/arm64`: native in Colima here, no Rosetta).
