@@ -113,6 +113,15 @@
                 <data android:scheme="apksim" android:host="media" />
             </intent-filter>
         </activity>
+        <!-- apksim://webview[?url=URL]: a WebView with a page from memory (scripts/webview-check.py). -->
+        <activity android:name=".WebViewActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="webview" />
+            </intent-filter>
+        </activity>
         <!-- apksim://bitmaps: framework View drawing of scaled bitmaps (GpuBitmaps). -->
         <activity android:name=".ViewBitmapsActivity" android:exported="true">
             <intent-filter>
@@ -480,6 +489,15 @@
                 <data android:scheme="apksim" android:host="recreate" />
             </intent-filter>
         </activity>
+        <!-- apksim://permissions: a runtime permission asked for by a framework Fragment with no view, and by the activity. -->
+        <activity android:name=".PermissionsActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="permissions" />
+            </intent-filter>
+        </activity>
         <!-- apksim://injected: constructor-injected Activity created via AppComponentFactory (issue 867). It has no
              no-argument constructor on purpose, so lint's Instantiatable check (which does not see the factory) is off. -->
         <activity android:name=".InjectedActivity" android:exported="true" tools:ignore="Instantiatable">
@@ -584,6 +602,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="apksim" android:host="software" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://nativepace: how soon the main thread runs native code's descriptor and frame callbacks
+             (scripts/native-pace-check.py). -->
+        <activity android:name=".NativePaceActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="nativepace" />
             </intent-filter>
         </activity>
         <!-- apksim://stack: SecondActivity over whatever is running ("Deeper" stacks more), for stack checks. -->

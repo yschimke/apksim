@@ -14,6 +14,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
@@ -34,6 +35,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * A screen-reading server run with `am instrument -w dev.apksim.uiserver/.UiServer &`, as the Android CLI runs its
@@ -42,6 +45,8 @@ import java.util.Locale;
  * connections from the shell user (adb). One request per line:
  * <ul>
  *   <li>{@code texts}: every text and content description in the windows, one per line, then an empty line;</li>
+ *   <li>{@code nodes STRATEGY}: how many nodes the windows have, walked with that prefetching strategy (API 33), or
+ *       {@code IllegalArgumentException};</li>
  *   <li>{@code tap X Y}: a tap at screen pixels X,Y through UiAutomation, then {@code ok};</li>
  *   <li>{@code key CODE META [3]}: a key press through UiAutomation, with 3 through its hidden overload of three
  *       arguments (Maestro 2.13), then {@code true} or {@code false}, what the injection answered;</li>
@@ -51,8 +56,12 @@ import java.util.Locale;
  *       back upper-cased, read and written with Os.poll, recvfrom and sendto, and the connection closes;</li>
  *   <li>{@code sockets NAME}: {@code ok}, or what went wrong in that check of a connection within this process
  *       ({@link #sockets});</li>
+ *   <li>{@code crash-handler}: the process's default uncaught-exception handler;</li>
  *   <li>{@code finish}: {@code ok}, and the instrumentation finishes.</li>
  * </ul>
+ * With {@code -e how HOW} it is one of the servers that do not end by themselves when it is stopped: {@code slow-start}
+ * (status 100, then two seconds in onCreate), {@code accept} ({@link #acceptOnly}), {@code pool} (the same in a pool of one
+ * thread, with a second task queued), {@code poll} ({@link #pollOnly}) or {@code handler} ({@link #ownHandler}).
  */
 public class UiServer extends MonitoringInstrumentation {
   static final String SOCKET = "dev.apksim.uiserver";
@@ -63,10 +72,23 @@ public class UiServer extends MonitoringInstrumentation {
   /** More bytes than a loopback connection holds unread, on a Mac and on Linux. */
   private static final int MUCH = 16 << 20;
   private volatile boolean finished;
+  private String how;
 
   @Override
   public void onCreate(Bundle arguments) {
     super.onCreate(arguments);
+    how = arguments.getString("how", "");
+    if (how.equals("slow-start")) {
+      sendStatus(100, new Bundle());
+      long end = System.nanoTime() + 2_000_000_000L;
+      while (System.nanoTime() < end) {
+        try {
+          Thread.sleep(50);
+        } catch (InterruptedException e) {
+          Log.w(SOCKET, "the main thread was interrupted");
+        }
+      }
+    }
     start();
   }
 
@@ -86,7 +108,24 @@ public class UiServer extends MonitoringInstrumentation {
           setResultData("version=" + version + " socket=" + SOCKET);
         }
       }, new IntentFilter(GET_INFO), Context.RECEIVER_EXPORTED);
+      if (how.equals("handler")) {
+        ownHandler();
+        sendStatus(200, new Bundle());
+        return;
+      }
       sendStatus(200, new Bundle());
+      if (how.equals("pool")) {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        for (int i = 0; i < 2; i++) pool.execute(() -> acceptOnly(server));
+        return;
+      }
+      if (how.equals("accept") || how.equals("poll")) {
+        new Thread(() -> {
+          if (how.equals("accept")) acceptOnly(server);
+          else pollOnly(server);
+        }, "uiserver-" + how).start();
+        return;
+      }
       while (!finished) {
         StructPollfd p = new StructPollfd();
         p.fd = server.getFileDescriptor();
@@ -110,6 +149,49 @@ public class UiServer extends MonitoringInstrumentation {
     }
   }
 
+  /** Ends with an exception nothing catches when its socket is closed. */
+  private static void acceptOnly(LocalServerSocket server) {
+    try {
+      while (true) server.accept().close();
+    } catch (IOException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** Sets a crash handler of its own and never finishes; once stopped, it logs whose the default is then. */
+  private static void ownHandler() {
+    Thread.UncaughtExceptionHandler app = Thread.getDefaultUncaughtExceptionHandler();
+    Thread.setDefaultUncaughtExceptionHandler((t, e) -> Log.e(SOCKET, "uncaught", e));
+    new Thread(() -> {
+      try {
+        Thread.sleep(Long.MAX_VALUE);
+      } catch (InterruptedException stopped) {
+        SystemClock.sleep(500);
+        Thread.UncaughtExceptionHandler now = Thread.getDefaultUncaughtExceptionHandler();
+        Log.i(SOCKET, "default handler after the stop: " + (now == app ? "the app's" : now));
+      }
+    }, "uiserver-handler").start();
+  }
+
+  /** Goes on polling whatever happens, until poll says something else than that a connection waits. */
+  private static void pollOnly(LocalServerSocket server) {
+    StructPollfd p = new StructPollfd();
+    p.fd = server.getFileDescriptor();
+    p.events = (short) OsConstants.POLLIN;
+    while (true) {
+      try {
+        if (Os.poll(new StructPollfd[] {p}, 1000) == 0) continue;
+        if (p.revents != OsConstants.POLLIN) {
+          Log.i(SOCKET, "poll of a closed server: " + (p.revents == OsConstants.POLLNVAL ? "POLLNVAL" : p.revents));
+          return;
+        }
+        server.accept().close();
+      } catch (Exception e) {
+        // Tries again.
+      }
+    }
+  }
+
   private void serve(LocalSocket client) {
     try (client) {
       BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
@@ -123,6 +205,16 @@ public class UiServer extends MonitoringInstrumentation {
             for (String s : texts()) out.println(s);
             out.println();
           }
+          case "nodes" -> {
+            int strategy = Integer.parseInt(a[1]);
+            try {
+              int n = 0;
+              for (AccessibilityWindowInfo w : getUiAutomation().getWindows()) n += count(w.getRoot(strategy), strategy);
+              out.println(n);
+            } catch (IllegalArgumentException e) {
+              out.println("IllegalArgumentException");
+            }
+          }
           case "tap" -> {
             tap(Float.parseFloat(a[1]), Float.parseFloat(a[2]));
             out.println("ok");
@@ -135,6 +227,7 @@ public class UiServer extends MonitoringInstrumentation {
             return;
           }
           case "sockets" -> out.println(sockets(a[1]));
+          case "crash-handler" -> out.println(Thread.getDefaultUncaughtExceptionHandler());
           case "finish" -> {
             out.println("ok");
             finished = true;
@@ -232,21 +325,25 @@ public class UiServer extends MonitoringInstrumentation {
     return java.util.Arrays.equals(got[0], data) ? "ok" : "other bytes came";
   }
 
-  /** An error after some bytes went: how many did. */
+  /** An error after some bytes went: how many did, which is what the peer read or more. */
   private static String sendPart(LocalSocket client, LocalSocket server) throws Exception {
-    byte[] data = new byte[MUCH];
+    int part = 8 << 20;
+    byte[] data = new byte[2 * MUCH];
+    FileDescriptor from = server.getFileDescriptor();
     Thread reader = new Thread(() -> {
       try {
-        server.getInputStream().readNBytes(1 << 20);
+        // As fast as the sender, which a send(2) of everything then keeps busy until the connection ends.
+        byte[] b = new byte[128 << 10];
+        for (int left = part; left > 0; ) left -= Os.recvfrom(from, b, 0, Math.min(left, b.length), 0, null);
         server.close();
-      } catch (IOException e) {
+      } catch (ErrnoException | IOException e) {
         // Told by the count.
       }
     });
     reader.start();
     int n = Os.sendto(client.getFileDescriptor(), data, 0, data.length, MSG_NOSIGNAL, null, 0);
     reader.join(10_000);
-    return n >= 1 << 20 && n < data.length ? "ok" : "sent " + n;
+    return n >= part && n < data.length ? "ok" : "sent " + n;
   }
 
   /** With MSG_DONTWAIT, sendto takes what there is room for, though nobody reads. */
@@ -377,6 +474,13 @@ public class UiServer extends MonitoringInstrumentation {
     if (n.getText() != null) out.add(n.getText().toString());
     if (n.getContentDescription() != null) out.add(n.getContentDescription().toString());
     for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), out);
+  }
+
+  private static int count(AccessibilityNodeInfo n, int strategy) {
+    if (n == null) return 0;
+    int c = 1;
+    for (int i = 0; i < n.getChildCount(); i++) c += count(n.getChild(i, strategy), strategy);
+    return c;
   }
 
   private void tap(float x, float y) {

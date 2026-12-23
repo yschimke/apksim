@@ -7,21 +7,56 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 WebRTC (libwebrtc in the APK) works end to end: `bionic_net.c` translates sockets and emulates the netlink
 interface dump; `HostNetworks` shows the host's interfaces to ConnectivityManager (libwebrtc ignores unnamed ones);
 `SimVideoDecoderFactory` adds H.264 (`VtH264Decoder`: VideoToolbox, `native/videotoolbox.m`; on Linux libavcodec, below); `SimEglRenderer`
-draws frames without GL into TextureViews via `ShadowSimTextureView` and `VideoSurfaces`. The translator substitutes
+draws frames without GL into TextureViews and SurfaceViews via `VideoSurfaces` ("WebRTC's renderer" below). The translator substitutes
 these for `DefaultVideoDecoderFactory` and `EglRenderer` (`MethodTranslator.SUBSTITUTES`). `runtime/stubs/` holds
 compile-only org.webrtc signatures: never give a stub field an initializer, javac inlines constants. Code that runs
 for every app (startup, shadows) must not touch a class that references org.webrtc: APKs without libwebrtc then fail
 to start (NoClassDefFoundError). `VideoToolbox` holds the natives for both paths and references no APK library.
 `scripts/train.sh` trains on the test app, so a regression like that shows up there as a failed stage.
 
-On ImageReader surfaces, the direct framework post is followed by ShadowNativeSurface's listener filter.
-If the runtime lacks SurfaceNatives.nativeLockCanvas, an RGBA_8888 reader takes the software bitmap through
-the same bounded image queue as the fake camera. The reader keeps premultiplied RGBA bytes. A full queue
-or a concurrent close drops the incoming frame. SurfaceCanvasTest checks notification, pixels and queue reuse.
+A Surface leads to one of two consumers, whoever draws into it (`SurfaceTarget`: a Canvas, HWUI, native EGL, a codec, the
+fake camera): an app's ImageReader, or a SurfaceTexture, shown by a view (`VideoSurfaces`) or read by the app.
+- *ImageReader* (`ShadowSimImageReader`): an app's reader hands out the frames queued in it, and null when there is none.
+  Robolectric's gave an Image whenever it was asked, so `acquireLatestImage`, which acquires until there is no more, never
+  returned. Each RGB or PRIVATE image is a `GraphicFrame`, a direct buffer that a `HardwareBuffer` (`ShadowSimHardwareBuffer`),
+  a Bitmap (`Bitmap.wrapHardwareBuffer`: a copy, `ShadowSimBitmap`) and native code's `AHardwareBuffer` share. A frame of a Canvas or the camera is dropped
+  while every buffer is queued or acquired; HWUI, EGL and codecs (into YUV_420_888 too), which a device makes wait there, lose their oldest queued frame
+  instead, so the last one drawn is what the app gets. The listener's call for the frame that went stands for the new one while it is
+  still to come or running: an app that acquires once a call got null for each frame dropped. A listener that returned without taking an image is called
+  again (it may only have been busy, and would hear of no other frame), so one that leaves its images to another thread can still find none there,
+  which `acquireNextImage` may answer on a device too. Calls are counted for each listener: those a quit thread never made say nothing to the next one.
+  The readers HWUI itself renders into here (`ShadowSimImageReader.raster`, and those Robolectric's shadows
+  make) stay the native ones.
+- *Plane bytes*: a Canvas's and the camera's images are R, G, B, A (premultiplied), as on a device. HWUI's, EGL's and a codec's are in a Bitmap's
+  order, blue first on a Mac: apps read them with `Bitmap.copyPixelsFromBuffer`, which takes that order here
+  (`RenderingUpgradeTest`). An app that reads those bytes itself has red and blue exchanged. Not done: a device's order for both.
+- *Frame memory*: `GraphicFrame` keeps the last three buffers let go for the next frames of their size, also those whose bytes an app was given
+  (`Image.getPlanes`, `AHardwareBuffer_lock`): a closed Image's plane then shows a later frame, and on a device it is not to be read at all. Only a buffer
+  nobody was given is ever freed; another one goes with the garbage collector, told to `NativeMemory`. Left to it each time, a 1280x720 RGBA reader
+  read at 60 fps went from 170 MB to 3.1 GB and back; now it stays at 150-165 MB.
+- *Timestamps*: a codec's picture has its presentation time (`releaseOutputBuffer(index, true)`), or the time the app gave, and the camera's the
+  request's SENSOR_TIMESTAMP, in a reader and in a SurfaceTexture alike; what a Canvas, HWUI or EGL drew has the time it was posted.
+- *SurfaceTexture* (`ShadowSimSurfaceTexture`): one no view shows queues up to three frames, calls the listener, and `updateTexImage` puts the oldest in the
+  app's texture (native.md "External textures"; without a GLES library it only moves the queue). `getTransformMatrix` is the identity until there is a
+  frame, then a device's upside-down one. It was all zeroes, which Flutter's engine inverts, and ended the app on.
+- *HardwareRenderer* (`ShadowSimHardwareRenderer`; `lockHardwareCanvas` is one): `setSurface` on a consumer's Surface draws into a native reader of
+  apksim's, and each synced frame is copied to the consumer. The app's draws go through HWUI's CPU pipeline. A view keeps the picture it
+  shows, so its frames take turns in a `PicturePool` (four, under the pins below; `EglWindow` has one too). A new Bitmap for each made
+  `apksim://nativegl?draw=hardware` collect garbage 126 times in 45 s, the footprint going between 199 and 265 MB; now it collects
+  nothing and stays at 232 MB.
+- *HardwareBuffers left open* go with the garbage collector (HardwareBuffer's `finalize` calls `close`), and each new one is reported to
+  `NativeMemory` (which counts those of 300,000 bytes or more; smaller ones wait for the next collection): the framework's registry reports only what has a native free function, and these have none. An app that closes none of
+  120 buffers of 4 MB a second went past 5 GB; now it stays below 270 MB.
+- *lockCanvas* (`ShadowSimSurface`; `SurfaceHolder`'s and `TextureView`'s too): a reader or lone SurfaceTexture gets a copy of a Bitmap the
+  Surface keeps, so what is outside a dirty rectangle stays; a view's has the pool below. `nativeLockCanvas` returns the Surface's own handle, as on a
+  device (with another the framework logs a warning at every post), so the `nativeRelease` that ends `unlockCanvasAndPost` is told from the Surface's (`POSTED`).
+- *Checks*: `SurfaceProducerTest` (every producer into a reader and a SurfaceTexture), `SurfaceCanvasTest`, `CameraTest`, and `scripts/native-gl-check.py` for
+  the holder's canvases, as a test run has Robolectric's holder.
+- *Not done*: a producer never waits for a free buffer (an encoder's Surface excepted: "Encoders", *Room*); `ImageWriter`; YUV `HardwareBuffer`s; a hardware Bitmap is an immutable ARGB_8888 one.
 
 A software producer can lock the Surface of a registered texture. `ShadowSimSurface` uses the buffer
 size or the view size, widens the dirty region to the full frame and publishes on unlock through `VideoSurfaces`.
-This lets Rive Android 11.10.0 draw through its Canvas fallback after its native EGL probe fails.
+This lets Rive Android 11.10.0 draw through its Canvas fallback after its native EGL probe fails (looked at before native code had EGL: `nativegl.c`; not again since).
 View draws and bitmap copies pin the selected picture for the duration of the call. Hardware display lists and
 `Picture` recordings can still read the bitmap after draw returns. Keep the two latest distinct recorded frames
 pinned across producer updates, since HWUI can rasterize the preceding frame while the next is being recorded.
@@ -34,7 +69,7 @@ A direct JNI worker can enter lock before layout or during teardown, even before
 the canvas width even if lock threw. Return a private 1x1 discard canvas in that case and recycle it on unlock.
 Java callers still get the normal exception when locking a released surface. `SurfaceCanvasTest` covers Java
 release, slow reads, resizing and deferred rasterization. It does not exercise the direct JNI late lock.
-Hardware canvas locks remain unsupported.
+A hardware canvas is a HardwareRenderer's (above).
 
 Recorded video: `ShadowSimMediaCodec` lists `apksim.avc.decoder` (H.264) and `apksim.hevc.decoder` (HEVC Main/Main10),
 both on VideoToolbox, and `apksim.aac.decoder` / `apksim.mp3.decoder` on AudioToolbox (`native/audio.m`) in
@@ -96,7 +131,7 @@ a SurfaceTexture's Surface with no view, of the encoder's size. Every producer e
   encoder's stream (`mTimestampOffset`), so it lines up with sound an app times by that clock; the two clocks are unrelated here. A picture without one (a Canvas has no way to give it) has the time it came, on
   `System.nanoTime`'s clock. One not later than the picture before is dropped (GraphicBufferSource's `calculateCodecTimestamp_l`).
 - *Room*: with 16 packets waiting, a swap, `lockCanvas` or a post waits until the app takes some, as a producer does for a buffer
-  on a device; stderr says so after 5 s. The camera drops its frame instead. A decoder's `releaseOutputBuffer` into the Surface
+  on a device; stderr says so after 5 s. The camera drops its frame instead, and so does WebRTC's renderer, which draws on the thread that brings the frame. A decoder's `releaseOutputBuffer` into the Surface
   never waits: the packets of an app that shows pictures and takes none pile up.
 - *Size*: a window's buffers are of the encoder's size. One made on a persistent Surface that no encoder has taken yet is 1x1,
   as a BufferQueue's default, and gets the size with its first swap after one takes it; what it showed until then is not encoded, where a device has that picture.
@@ -108,11 +143,11 @@ a SurfaceTexture's Surface with no view, of the encoder's size. Every producer e
   refuses it with a line that names the option.
 - Not done: `eglSwapBuffers` still succeeds on the Surface of a released encoder, where a device gives EGL_BAD_SURFACE; `repeat-previous-frame-after`, `max-fps-to-encoder`, `capture-rate`, `time-offset-us`, a suspension from a given time
   (`drop-start-time-us`). An app that passes its source through OpenGL as an external texture (`SurfaceTexture.updateTexImage`: Media3's
-  Transformer on a video, CameraX's effects) still draws nothing, by rendering.md "Window surfaces" (issue 1146). CameraX's VideoCapture was not tried.
+  Transformer on a video, CameraX's effects) has those textures, in Java's GLES too (native.md "External textures"), but neither library was tried. CameraX's VideoCapture was not tried.
 
 Not done: HE-AAC, multichannel AAC and Opus encoders, and encoders of other types. `MediaCodecsTest`: tones by pitch, level and
 channel, pictures by colour after a muxer and a retriever, bit rates on noise, key frames, every listed setting opened, and an input
-Surface, a codec's own and a persistent one, drawn into by OpenGL, a Canvas, a decoder and native code. On
+Surface, a codec's own and a persistent one, drawn into by OpenGL, a Canvas, a decoder and native code, and a decoder's rotation in a view. On
 the image it checks libavcodec's, OpenH264's and libopus's halves, in `mac-native` the Mac's. Not compared with a device.
 In async mode (Media3's default) Robolectric's start hands the app one input buffer and gives each back only when the
 output it became is released, so a player had one picture in flight and ExoPlayer decoded ~40 a second: a 1080p60
@@ -132,7 +167,7 @@ by VideoToolbox at the view's size, up or down (3 pooled Bitmaps of that size pe
 1:1 (a new view size is taken once it has held for 10 pictures, so a window drag does not replace the pool on
 every picture): a 640x360 clip in a 1600x900 view had Skia's upscale at ~40% of raster time (raster 9.4 → 5.9 ms on average,
 `apksim://bitmaps?video=1` on `--device tablet`; `-Dapksim.videoAtViewSize=false` keeps the picture's size when
-smaller); audio ones
+smaller; the format's rotation: "Rotation" below); audio ones
 carry 16-bit PCM. `ShadowSimAudioTrack` plays AudioTrack PCM (16-bit, 8-bit, float) on the Mac's default output
 through a CoreAudio AudioUnit (on Linux a `VirtualOut` clock, nothing played), and its playback head moves only as frames are played: Robolectric's counts everything
 written as played at once, which would let ExoPlayer's audio clock race. Stream volume (issue 755): each track plays at its own gain
@@ -244,10 +279,60 @@ copy, or swscale for the full range many cameras send). Without B-frames a pictu
 with them libwebrtc drops those that arrive out of capture order (two B-frames: ~9 of 25 a second drawn, the picture
 right). `SimEglRenderer` converts with `i420ToRgba`, which Linux also lacked, so no codec's frames could be drawn there.
 `native/linux/avdecoder_linux.c` keeps up to 8 idle scalers, one taken per conversion, so streams of different sizes
-neither wait for each other nor rebuild theirs. Checked by `scripts/webrtc-check.py` on `testapks/composeapp/webrtc`
-(test-app.md), in ci-smoke's app leg. The build stage runs
-`native/linux/avdecoder_check.c` on `testapks/media-fixture/clip.h264` (B-frames, pts, size, colours, the I420 conversions, a reset; `.h265`
+neither wait for each other nor rebuild theirs. FFmpeg 7.1.5's swscale writes in blocks, so two kinds of picture are
+converted between padded buffers and their own columns copied out. RGB at the picture's own size, when the width is no
+multiple of 16: the x86 code wrote up to 60 bytes past the end (the heap was corrupt and the process crashed, seen in
+CI with WebRTC frames of odd shapes) or left out the last 1 to 7 columns, the NEON code left out the last column of an
+odd width. And anything less than 16 pixels wide, I420 included: up to 14 bytes past a plane's end. Scaled output of
+16 or more needs none of it. A 1080x1920 picture takes 0.6 ms on arm64 (1.4 ms before) and 0.9 ms on x86_64 under
+Rosetta (0.6 ms before). Checked by `scripts/webrtc-check.py` on `testapks/composeapp/webrtc` (test-app.md), in
+ci-smoke's app leg. The build stage runs `native/linux/avdecoder_check.c` on `testapks/media-fixture/clip.h264`
+(B-frames, pts, size, colours, the I420 conversions, a reset, and `check_widths`: every pixel, and the bytes after
+them, at 70 widths and in five formats; `.h265`
 too when HEVC is built, else it checks HEVC does not open).
+Rotation (`MediaFormat.KEY_ROTATION`, which MediaExtractor and Media3 set from the container: a phone records upright video as a
+landscape picture to be turned by 90). In AOSP (android16-release, read, not compared with a device) a decoder never turns pixels: it
+gives the Surface's buffers a transform (SurfaceUtils.cpp's `setNativeWindowRotation`, Codec2's CCodecBufferChannel.cpp), and whoever
+reads the buffers decides:
+- *A view* shows them turned: SurfaceFlinger for a SurfaceView, HWUI for a TextureView (`getBitmap` and PixelCopy too). So does
+  `Decoder.draw` when a view shows the Surface: the picture is converted at the view's size, with the sides swapped for 90 and 270, into
+  one kept Bitmap (`unturned`), and that is drawn turned into the pooled one, which the view still blits 1:1. Turning as the
+  view draws would need no copy, but the raster thread then samples every pixel. Media3 leaves the turn to the decoder (it only swaps the
+  size it reports), so its views and a `TextureView` or `SurfaceView` of the app's own need nothing else. Flutter's video_player in a
+  platform view gives ExoPlayer a SurfaceView's Surface, the same way, but was not run.
+- *MediaSync* hands each buffer on with its transform (MediaSync.cpp's `renderOneBufferItem_l`): turned when its output is a view's.
+- *An encoder's input Surface* takes the buffers as decoded: GraphicBufferSource.cpp never reads the transform. Here too, and the app
+  says how to turn the new movie (`setOrientationHint`).
+- *An ImageReader* gives the pixels as decoded (the transform is a hidden field of the Image), and *a SurfaceTexture an app reads itself* has them
+  so in its texture, with the turn in `getTransformMatrix`. Here both get them unturned too, as no view shows them. Not done: the turn in the matrix, so an
+  app that draws such a texture by its matrix shows the video on its side.
+
+A value that is no multiple of 90 is no turn, and -90 is 270, as there. Cost, a 1080x1920 clip at 60 a second through ExoPlayer in an 822x1461 view on a
+busy M-series Mac: 5.2 ms a picture on the player's thread with a rotation of 90 against 1.6 ms for the same clip coded upright, none dropped; no difference on the raster thread.
+`MediaCodecsTest` checks these by pixels: a TextureView for each angle, MediaSync, an encoder's Surface and an ImageReader (not a SurfaceTexture an app reads itself); `TurnedVideoActivity` of
+`replaced-class-fixture` has a SurfaceView, which has a surface only in a running instance. `VideoView`
+has no picture to turn (MediaPlayer draws none).
+WebRTC's renderer (`SimEglRenderer`, in place of `EglRenderer`) shows a frame as the original's matrices do (read in the bytecode of
+stream-webrtc-android 1.3.10: `renderFrameOnRenderThread`, `VideoFrameDrawer.drawFrame`; not compared with a device), the same for every
+target: turned clockwise by `VideoFrame.getRotation()`, cut around its middle to `setLayoutAspectRatio` (0: not cut), mirrored
+(`setMirror`, `setMirrorVertically`) as it is then seen, and stretched to the target. A `FrameListener` gets all of the frame, turned
+and mirrored, not cut. Targets are what `VideoSurfaces.textureOf` knows: a TextureView's SurfaceTexture, or a Surface of one, of a
+SurfaceView (`createEglSurface(Surface)`, which `SurfaceEglRenderer` calls for libwebrtc's own `SurfaceViewRenderer`; that view was
+empty before), of an encoder, which gets the frame's time when `init` asked for it, or of an ImageReader or a SurfaceTexture the app
+reads itself (`SurfaceTarget`; Flutter's flutter_webrtc draws into such ones). Those last two get pictures of exactly their buffers'
+size, as from an EGL surface, and `clearImage` sends them one of its colour. Overloads call each other only where the
+original's do, as an app's subclass may override one to call another (`createEglSurface(SurfaceTexture)` with a Surface it makes). Cut and scaled down to the view by libyuv, with
+the sides swapped for 90 and 270; a turn or a mirroring is one more draw through a kept Bitmap (`unturned`, as a decoder's), and a frame
+that needs neither costs what it did.
+An app that turns or mirrors its view itself has frames without the rotation, or would be turned twice on a device too; a stream
+without a rotation in a view with no layout ratio is drawn as before. `scripts/webrtc-check.py` checks all of it by pixels on the
+`webrtc` module's `webrtc://views`, that case and an ImageReader's image too, and that a SurfaceTexture the app reads itself gets each frame with its time, that `clearImage` and `releaseEglSurface`'s callback come after a frame
+being drawn (as on the original's one render thread; without the wait it covered what the app drew next), and a stream sent with a rotation in a `SurfaceViewRenderer`.
+Not done: flutter_webrtc itself was not run on this (its app needs a second peer); the local camera's frames, held in a GL texture (`TextureBuffer`): with
+`--camera fake` a `Camera2Capturer` starts, but its `SurfaceTextureHelper` hears of no frame, and with `--gles on` `SurfaceTextureHelper.create`
+gives null (`generateTexture: GLES20 error: 1280`, an invalid enum: probably the external texture; both tried once, by hand). Once such frames do arrive, their `toI420` needs a real EGL
+(flutter_webrtc's camera was flat green without one, on another branch); an app's own `GlDrawer`; `setFpsReduction` and `pauseVideo`; `clearImage`'s colour on a view, and `clearImage` on an encoder's Surface (no picture, where a device's gets one). In a test
+run (`--instrument`) a SurfaceView has no surface, so a `SurfaceViewRenderer` shows nothing there.
 Control commands: `video` (decoded/drawn counts, surfaces, `codecsConfigured` (all video codecs so far), each view's own `pictures=N` and `no codec attached` until a codec (configured with it or moved to it) or a publisher reaches it; MediaCodec counters with decode/draw ms, the video decoders
 MediaCodecList lists (`listed`), and each live
 codec's output: a view size, or `untracked` when the player moved it to its own placeholder surface, i.e. it has no
@@ -347,12 +432,10 @@ sweeping across every 2 s, frame number and time, a black triangle at the top; o
 (SENSOR_TIMESTAMP, 3A converged, the request's modes echoed) on the callback's handler or executor, then
 onCaptureSequenceCompleted/Aborted as sequences end. Timestamps are SystemClock.elapsedRealtimeNanos, kept strictly
 increasing (the simulated clock may stand still in a test run): CameraX pairs Images with results by timestamp.
-Targets: an ImageReader's Surface (Robolectric's native Surface shadow names its reader) gets an Image from
-`ShadowSimImageReader` (a subclass of Robolectric's native ImageReader shadow; readers fed by neither the camera nor the software
-Canvas fallback, including HWUI's, stay on Robolectric's native path): YUV_420_888 as a device's NV21-backed planes (Y, then U and V views of one interleaved
-buffer, pixel stride 2, direct ByteBuffers for native readers), JPEG, RGBA_8888, or PRIVATE without planes, under the
+Targets: an ImageReader's Surface gets an Image from `ShadowSimImageReader` ("Video" above): YUV_420_888 as a device's NV21-backed planes (Y, then U and V views of one interleaved
+buffer, pixel stride 2, direct ByteBuffers for native readers), JPEG, RGBA_8888, or PRIVATE without planes (its `getHardwareBuffer` has the pixels), under the
 reader's maxImages (a frame with no free buffer is dropped, as the camera stalls on a device). A TextureView's or
-SurfaceView's Surface gets a picture through `VideoSurfaces`, as video does, and an encoder's (`InputSurface`) one of its own size, timed on `System.nanoTime`'s clock ("Encoders"; `OutputConfiguration.setTimestampBase` is not read). Orientation follows the device: an
+SurfaceView's Surface gets a picture through `VideoSurfaces`, as video does, an encoder's (`InputSurface`) one of its own size, timed on `System.nanoTime`'s clock ("Encoders"; `OutputConfiguration.setTimestampBase` is not read), and a SurfaceTexture no view shows a copy for its `updateTexImage`. Orientation follows the device: an
 ImageReader's buffer is the scene turned so that the rotation apps compute ((sensor + display) mod 360 front, (sensor -
 display) back) makes it upright; a TextureView shows the buffer as the camera's transform turns it (mirrored for the
 front camera) and CameraX's PreviewView corrects for the display with the view's transform, which `ShadowSimTextureView`

@@ -169,6 +169,10 @@ broadcast granting the test app's `SharedProvider` URI, answered by the peer's b
 the test app's own `SamplePickerActivity` has (ACTION_PICK), as a button on the peer's main screen does.
 `apksim://labels` opens `LabelsActivity`: elements described by lines, named by a hint only, or by the same word in different ways, for `tap-text`
 (`ui-inspect-check.py`).
+`apksim://webview` opens `WebViewActivity`: a page from memory, green with a colour in each corner, and lines for what its clients
+heard, a `@JavascriptInterface` call's answer and `evaluateJavascript`'s; `?url=URL` loads that address instead, `?input` a long page
+with a button, four fields and a list that scrolls, which says what it was given, and `?link=URL` a green page that
+is a link there (`&hidden`: the view is not shown; `&throws`: the app throws when asked about it; `webview-check.py`).
 `apksim://timer` opens `TimerActivity`: a 60 s CountDownTimer, SystemClock's drift from the wall clock, counts of
 onUserInteraction, touches and keys, a "Sleep worker" (SystemClock.sleep on a thread) and "Sleep on main" (an uptime
 deadline waited for with SystemClock.sleep); `scripts/timer-check.py
@@ -282,8 +286,8 @@ profile of `scripts/device-profile.py` stays for any other file name. The conver
 profile pays one `[[ -r ]]` test for the default file (`$APKSIM_DEVICE_PROFILE`, else `$XDG_CONFIG_HOME` or
 `~/.config/apksim/device.json`), which is expanded as `--device-profile` first. Serve (`SERVE` set) and a standby's own
 boot read none. `--location LAT,LNG` is new for it: `-Dapksim.location` (whitelisted for warm launches), applied when
-`LocationSim` is built, as `location LAT LNG` does. The refresh rate is only a cap: the display always reports its
-host rate. Checked by `scripts/device-profile-json-check.py` (converter cases, then headless launches: a profile, the
+`LocationSim` is built, as `location LAT LNG` does. The refresh rate is only a cap: the display always reports 120 Hz
+(host.md "Rules"). Checked by `scripts/device-profile-json-check.py` (converter cases, then headless launches: a profile, the
 env and file defaults, the command line beating them, `wear` round, `auto` in car mode with the automotive feature; the
 last needs `adb`). Not done: Skin kinds and the serve device menu know `wear` and `auto` as device names only, not as a
 skin's `kind`; `auto` has no car services (no `CarService`, vehicle properties, car app library), its bars are not

@@ -1,5 +1,7 @@
 package dev.apksim.composeapp
 
+import android.graphics.SurfaceTexture
+import android.hardware.HardwareBuffer
 import android.view.Surface
 
 /**
@@ -22,11 +24,18 @@ object EglFixture {
   external fun offscreen(): String
 
   /**
+   * Multisampled framebuffers resolved, drawn on and resolved again (with a depth test and without), invalidated ones and
+   * an invalidated texture that is then sampled, with the context's bindings and errors as they were after each.
+   */
+  external fun multisampled(): String
+
+  /**
    * Two frames into a window surface on [surface] (ANativeWindow_fromSurface, eglCreateWindowSurface, eglSwapBuffers):
    * blue with the top left quarter red. "ok WIDTHxHEIGHT" with the window's size, or [width] x [height] when given
-   * (ANativeWindow_setBuffersGeometry). [alpha] is what its pixels have in the alpha channel.
+   * (ANativeWindow_setBuffersGeometry). [alpha] is what its pixels have in the alpha channel. [samples] are asked for,
+   * and one where no config has them.
    */
-  external fun window(surface: Surface, width: Int = 0, height: Int = 0, alpha: Float = 1f): String
+  external fun window(surface: Surface, width: Int = 0, height: Int = 0, alpha: Float = 1f, samples: Int = 1): String
 
   /** One 32x24 frame drawn in software (ANativeWindow_lock, unlockAndPost): green with the top left quarter red. [rgbx]: into RGBX_8888. */
   external fun software(surface: Surface, rgbx: Boolean = false): String
@@ -45,6 +54,12 @@ object EglFixture {
    * "ok N", N of them met the swap under way.
    */
   external fun destroyedWhileSwapping(surface: Surface, frames: Int): String
+
+  /**
+   * [rounds] times the display's last user ends it on another thread during an eglSwapBuffers: "ok N", N of them met the
+   * swap under way. Only where nobody else in the process has the display, as [users].
+   */
+  external fun endedWhileSwapping(surface: Surface, rounds: Int): String
 
   /**
    * Two users of the EGL display: one's eglTerminate leaves the other's context and window surface working, "ok". With
@@ -76,4 +91,19 @@ object EglFixture {
 
   /** Stops and frees the renderer: "ok", or what its thread failed with. */
   external fun stop(renderer: Long): String
+
+  /**
+   * [buffer] (blue with the top left quarter red) as an AHardwareBuffer, an EGLImage and a GL_TEXTURE_EXTERNAL_OES
+   * texture sampled with samplerExternalOES, on a unit that has a 2D texture too; and a buffer written by the CPU.
+   */
+  external fun external(buffer: HardwareBuffer): String
+
+  /**
+   * Programs whose sampler is external or not by a macro, an array, a comment or a branch of the preprocessor; draws and
+   * queries by an extension's names; a program from a binary: "ok", or every one that sampled the wrong texture.
+   */
+  external fun externalPrograms(): String
+
+  /** The frame in [texture]'s queue (the same picture) in a texture it is attached to, sampled through its matrix. */
+  external fun surfaceTexture(texture: SurfaceTexture): String
 }

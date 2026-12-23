@@ -216,6 +216,48 @@ class NativeLoaderTest {
     assertEquals("ok", LoaderFixture.check("rtldNext"))
   }
 
+  // An import is the library's own, or that of one it needs, directly or not: never that of a library the app loaded
+  // beside it (apksim took the newest definition in any library, a variable for a function among them).
+  @Test fun importsAreLookedUpInWhatTheLibraryNeeds() {
+    ScopeFixture.load()
+    assertEquals("ok", ScopeFixture.check())
+  }
+
+  // The libraries one load brings are one group: a weak import of one finds a function of another, which it does not say
+  // that it needs, because the library that was asked for needs both.
+  @Test fun aLoadsLibrariesFindEachOther() {
+    ScopeFixture.loadRoot()
+    assertEquals(2, ScopeFixture.childsAnswer())
+  }
+
+  // An import that is not weak, of a function no library of the group has: a device refuses to load the library. Here a
+  // library the app loaded before answers (999; a stub would answer -1), for the apps that leave out a DT_NEEDED.
+  @Test fun aStrongImportFallsBackToTheAppsOtherLibraries() {
+    assumeTrue(System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") })
+    ScopeFixture.loadOther()
+    ScopeFixture.loadStray()
+    assertEquals(999, ScopeFixture.callWhatIsNotNeeded())
+  }
+
+  // A function's name may be a variable's in a library that is needed (folly's pointers named as jemalloc's functions):
+  // neither the call nor the question whether the function is there finds it. A device would jump into the variable.
+  @Test fun aCallIsNeverBoundToAVariable() {
+    assumeTrue(System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") })
+    ScopeFixture.load()
+    ScopeFixture.loadLoose()
+    assertEquals(-1, ScopeFixture.callWhatIsData())
+    // Only its address is asked for, but the import says it is a function's.
+    assertFalse(ScopeFixture.hasTyped())
+  }
+
+  // The limit of that: an address of which the file does not say what it is of is a variable's as well as a function's
+  // (the relocations are the same), and has to be found, as on a device.
+  @Test fun anAddressAloneMayBeAVariables() {
+    ScopeFixture.load()
+    ScopeFixture.loadLoose()
+    assertTrue(ScopeFixture.hasShown())
+  }
+
   // SoLoader (React Native) makes a File of ApplicationInfo.nativeLibraryDir (apksim left it null: a
   // NullPointerException in Application.onCreate) and names libraries with System.mapLibraryName (the host's
   // libNAME.dylib here before). A library found there loads by path, as SoLoader loads it.
@@ -484,6 +526,15 @@ class NativeLoaderTest {
 
   // setpriority on a thread of the process succeeds, as on a device (Flutter's engine logs a failure otherwise).
   @Test fun setpriorityOnOwnThreadsSucceeds() = assertEquals("ok", LoaderFixture.check("priority"))
+
+  // Flutter's debug engine: Dart lets go of the pages of a snapshot it reads again later.
+  @Test fun aLibrarysConstantsOutlastMadvise() = assertEquals("ok", LoaderFixture.check("dontNeed"))
+
+  // An allocator that gives back part of a static arena counts on zeros there. macOS keeps what any such memory held.
+  @Test fun aLibrarysUninitialisedDataIsZeroAfterMadvise() {
+    assumeTrue(!mac)
+    assertEquals("ok", LoaderFixture.check("dontNeedZeroes"))
+  }
 
   // What Dart's event handler and Rust's mio need first (every Flutter app aborted at pipe2): pipe2's flags, eventfd's
   // counter, epoll level-triggered, edge-triggered and one-shot, and the API-26 system property calls.
@@ -869,6 +920,49 @@ class NativeLoaderTest {
     } finally {
       thread.quitSafely()
     }
+  }
+
+  // The NDK's AChoreographer, by dlsym as engines look for it: 20 frames in a row with increasing vsync times on
+  // CLOCK_MONOTONIC, a delayed callback, a vsync callback with its timeline, the refresh rate. On a native thread's
+  // looper, which no Java call was made on, and then on the main thread's and a HandlerThread's.
+  @Test fun aNativeThreadsChoreographerRunsFrameCallbacks() {
+    assertEquals("ok", LoaderFixture.check("choreographerThread"))
+    val displays = InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(android.hardware.display.DisplayManager::class.java)
+    val hz = displays.getDisplay(android.view.Display.DEFAULT_DISPLAY).refreshRate
+    assertEquals("the refresh rate it was told", hz, 1_000_000f / LoaderFixture.check("choreographerPeriod").toInt(), 1f)
+  }
+
+  @Test fun theMainThreadsChoreographerRunsFrameCallbacks() {
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    choreographer { instrumentation.runOnMainSync(it) }
+  }
+
+  @Test fun aHandlerThreadsChoreographerRunsFrameCallbacks() {
+    val thread = android.os.HandlerThread("choreographer-fixture").apply { start() }
+    try {
+      choreographer { android.os.Handler(thread.looper).post(it) }
+    } finally {
+      thread.quitSafely()
+    }
+  }
+
+  private fun choreographer(run: (Runnable) -> Unit) {
+    fun there(name: String): String {
+      val latch = java.util.concurrent.CountDownLatch(1)
+      var r = ""
+      run { r = LoaderFixture.check(name); latch.countDown() }
+      assertTrue("$name never ran", latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      return r
+    }
+    assertEquals("ok", there("choreographerStart"))
+    val end = System.nanoTime() + 10_000_000_000L
+    var result = LoaderFixture.check("choreographerResult")
+    while (result.startsWith("waiting") && System.nanoTime() < end) {
+      Thread.sleep(10)
+      result = LoaderFixture.check("choreographerResult")
+    }
+    assertEquals("ok", there("choreographerStop"))
+    assertEquals("ok", result)
   }
 
   private fun awaitHits(want: String) {

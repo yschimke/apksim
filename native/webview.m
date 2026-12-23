@@ -1,0 +1,1666 @@
+// android.webkit.WebView's pages on the Mac's WKWebView (dev.apksim.webview; docs/internals/webview.md). Loaded when
+// an app first loads a page, never before.
+//
+// Each Android WebView has a WKWebView in a window of its own that is never seen (far off every screen, transparent),
+// so a page lays out, runs its timers and paints as a visible one, headless or not. Its picture reaches the app as
+// snapshots: BGRA pixels (Skia's order on macOS), copied into the Bitmap WebView.onDraw draws, so HWUI, `shot` and
+// `record` see a page as they see any view.
+//
+// Threads. WKWebView and its delegates belong to the AppKit main thread. Java only queues blocks there and never waits
+// for one; what WebKit reports goes into a queue that one Java thread (apksim-webview) empties in nativeNextEvent. So
+// neither main thread waits for the other. A page's script that calls a @JavascriptInterface method is stopped inside
+// prompt() until Java answers, which is how the call returns a value. Where a page wants to go waits the same way for
+// Java's answer (EV_POLICY, nativeDecide): WebKit holds the navigation, not this thread.
+//
+// Network. WebKit loads in helper processes that launchd starts, outside the launcher's sandbox: `--no-network` does
+// not hold for them, nor does the network tap see them. Until pages have the network through apksim's own layer they
+// have none: see `closed` below, which refuses to make a page unless every part of that is in place.
+#import <Cocoa/Cocoa.h>
+#import <Network/Network.h>
+#import <WebKit/WebKit.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+#import <Carbon/Carbon.h>  // DisableSecureEventInput
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <jni.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+enum {                 // the same numbers in Mac.java
+  EV_STATE = 1,        // progress | title
+  EV_STARTED = 2,      // of: | url
+  EV_COMMITTED = 3,    // 1: a load of the app's | url
+  EV_FINISHED = 4,     // content width, height (CSS px) | url, title
+  EV_ERROR = 5,        // code, of:, 1: before its page was there | url, domain, description
+  EV_POLICY = 6,       // decision, GOES_ flags | url, method: answered by nativeDecide
+  EV_BRIDGE = 7,       // call | json
+  EV_EVAL = 8,         // callback | json
+  EV_FRAME = 9,        // width, height, EV_INPUT's count when it was taken (pixels: BGRA premultiplied, freed by nativeFree)
+  EV_SIZE = 10,        // content width, height (CSS px)
+  EV_DIALOG = 11,      // | alert, confirm or prompt
+  EV_CRASHED = 12,      // 1: no page could be made | why
+  EV_BLOCKED = 13,      // | url
+  EV_STOPPED = 14,      // nativeStop's token | url
+  EV_INPUT = 15,        // token, 0 or the count of times no input was left | answer
+  EV_PAGE = 16,         // | a message of PageScripts.WATCH's, JSON
+  EV_COPIED = 17,       // | text the page copied
+  EV_SAME = 18,         // the count EV_INPUT gave, when the picture taken since is the one there was
+  EV_TAKE_FOCUS = 19,   // 1: backwards
+  EV_STILL = 20,        // no new picture for a second
+  EV_PLACE = 21,        // nativeLoad's token, whose load was a move to a #place in the page | url
+};
+
+enum { GOES_MAIN = 1, GOES_REDIRECT = 2, GOES_GESTURE = 4, GOES_HISTORY = 8, GOES_NEW_WINDOW = 16 };  // EV_POLICY's, as in Mac.java
+
+@interface Ev : NSObject {
+ @public
+  int type;
+  long long view;
+  long long n[3];
+  void *pixels;
+  size_t pixelBytes;
+}
+@property(strong) NSArray<NSString *> *strs;
+@end
+@implementation Ev
+@end
+
+static NSCondition *queueLock;
+static NSMutableArray<Ev *> *queue;
+
+static void push(Ev *e) {
+  [queueLock lock];
+  [queue addObject:e];
+  [queueLock signal];
+  [queueLock unlock];
+}
+
+static void emit(int type, long long view, long long a, long long b, long long c, NSArray<NSString *> *strs) {
+  Ev *e = [Ev new];
+  e->type = type;
+  e->view = view;
+  e->n[0] = a;
+  e->n[1] = b;
+  e->n[2] = c;
+  e.strs = strs;
+  push(e);
+}
+
+// Not the GCD main queue: with a window the main thread is inside [NSApp run] (simwindow.m).
+static void onMain(dispatch_block_t block) {
+  CFRunLoopRef main = CFRunLoopGetMain();
+  CFRunLoopPerformBlock(main, kCFRunLoopCommonModes, block);
+  CFRunLoopWakeUp(main);
+}
+
+static void onMainAfter(double seconds, dispatch_block_t block) {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0),
+                 ^{ onMain(block); });
+}
+
+static NSString *str(JNIEnv *env, jstring s) {
+  if (!s) return nil;
+  jsize n = (*env)->GetStringLength(env, s);
+  const jchar *c = (*env)->GetStringChars(env, s, NULL);
+  NSString *r = [NSString stringWithCharacters:c length:n];
+  (*env)->ReleaseStringChars(env, s, c);
+  return r;
+}
+
+// Not absoluteString first: that has "%23" for the '#' of a data: or about: address, and `fragment` is nil there.
+static NSString *urlString(NSURL *u) {
+  return (u ? [[NSString alloc] initWithData:u.absoluteURL.dataRepresentation encoding:NSUTF8StringEncoding] : nil) ?: u.absoluteString ?: @"";
+}
+
+// ---------------------------------------------------------------- no network
+
+// What WebKit can reach something with that a content rule list does not cover, or uses a service of the Mac's: turned
+// off by name. A page then finds no RTCPeerConnection (which sends UDP whatever the rules say), no speech recognition
+// (a server of Apple's, and the microphone), no speech, no notifications. The rules do hold for a SharedWorker (seen on
+// macOS 26), but it does not run in the page they were given to; Android's WebView has neither it nor navigator.share.
+//
+// The second half is what a page may do with a touch, on the Mac's screen: ask for its clipboard with a menu, open a date,
+// time or colour picker (such a field takes text instead) or a <datalist>'s list, show a video over other windows.
+static NSArray<NSString *> *offFeatures(void) {
+  return @[@"PeerConnectionEnabled", @"WebTransportEnabled", @"MediaDevicesEnabled", @"LinkDNSPrefetchEnabled", @"LinkPreconnect",
+           @"LinkPreconnectEarlyHintsEnabled", @"SpeechRecognitionEnabled", @"SpeechSynthesisAPIEnabled", @"NotificationsEnabled",
+           @"SharedWorkerEnabled", @"WebShareEnabled", @"PrivateClickMeasurementEnabled",
+           @"DOMPasteAccessRequestsEnabled", @"InputTypeDateEnabled", @"InputTypeTimeEnabled", @"InputTypeDateTimeLocalEnabled", @"InputTypeMonthEnabled",
+           @"InputTypeWeekEnabled", @"InputTypeColorEnabled", @"DataListElementEnabled", @"PictureInPictureAPIEnabled", @"AllowsPictureInPictureMediaPlayback",
+           @"FullScreenEnabled"];
+}
+
+static NSArray *webkitFeatures(void) {
+  SEL list = NSSelectorFromString(@"_features");
+  return [WKPreferences respondsToSelector:list] ? ((NSArray * (*)(id, SEL))objc_msgSend)([WKPreferences class], list) : @[];
+}
+
+// Nil when the features are off, or the name of one that is not: each one this WebKit has must read back as off, and it
+// must have those that reach the network past the rule list, so a WebKit that renames them stops pages rather than open
+// them. WebTransport is asked for where it was seen (macOS 26): an older WebKit may not have it at all. DNS prefetching
+// has no such switch on macOS 27.2: namesAreKept() asks about it there.
+static NSString *featureLeftOn(WKPreferences *p) {
+  SEL set = NSSelectorFromString(@"_setEnabled:forFeature:"), get = NSSelectorFromString(@"_isEnabledForFeature:");
+  if (![p respondsToSelector:set] || ![p respondsToSelector:get]) return @"any feature";
+  NSMutableSet *left = [NSMutableSet setWithArray:@[@"PeerConnectionEnabled", @"LinkPreconnect"]];
+  if (@available(macOS 26.0, *)) [left addObject:@"WebTransportEnabled"];
+  for (id f in webkitFeatures()) {
+    NSString *key = [f valueForKey:@"key"];
+    if (![offFeatures() containsObject:key]) continue;
+    ((void (*)(id, SEL, BOOL, id))objc_msgSend)(p, set, NO, f);
+    if (((BOOL (*)(id, SEL, id))objc_msgSend)(p, get, f)) return key;
+    [left removeObject:key];
+  }
+  return left.anyObject;
+}
+
+static WKWebsiteDataStore *dataStore;
+static WKContentRuleList *ruleList;
+static NSArray<NSString *> *testSchemes;  // TestPages', or nil
+static NSString *whyNot;  // no page can be made: the reason, said once by Java
+static BOOL ready;
+static NSMutableArray<dispatch_block_t> *waiting;
+
+// Runs `block` once it is known whether a page can be shut off from the network. Three things do that, in the order
+// they matter: a content rule list that blocks every address but data:, blob: and about: (WebKit applies it to
+// documents, subresources, fetch, workers, WebSockets and media); the features above; and a proxy nothing listens on,
+// for what WebKit's network process would do by itself (it exempts this machine's own addresses, so it is not enough).
+// Where WebKit has no feature for DNS prefetching (macOS 27.2), the proxy stands in for it: namesAreKept().
+static void whenReady(dispatch_block_t block) {
+  if (ready) {
+    block();
+    return;
+  }
+  [waiting addObject:[block copy]];
+}
+
+static void pagesAreReady(void) {
+  if (ready) return;
+  ready = YES;
+  NSArray<dispatch_block_t> *run = [waiting copy];
+  [waiting removeAllObjects];
+  for (dispatch_block_t b in run) b();
+}
+
+// <link rel=dns-prefetch> sends a name the page chose to the Mac's DNS server, and WebKit on macOS 27.2 has no
+// LinkDNSPrefetchEnabled to turn off (-[WKPreferences _setDNSPrefetchingEnabled:] is there and does nothing). The rule
+// list stops it, and so does a data store with a proxy, which this one has. WebKit can be asked about the second, so it
+// is, in place of the switch: no page is made unless it says that names cannot be looked up. WebKit's network process
+// answers, and when that ends first every question still open is answered NO. So a store without a proxy is asked right
+// after, of the same process: its YES says that the NO before it was an answer.
+static void namesAreKept(void) {
+  for (id f in webkitFeatures()) {
+    if ([[f valueForKey:@"key"] isEqual:@"LinkDNSPrefetchEnabled"]) {
+      pagesAreReady();
+      return;
+    }
+  }
+  NSString *no = @"this macOS's WebKit cannot be told to keep a page from looking up names";
+  SEL ask = NSSelectorFromString(@"_canPrefetchDNSForTesting:");
+  if (![dataStore respondsToSelector:ask]) {
+    whyNot = no;
+    pagesAreReady();
+    return;
+  }
+  void (*canPrefetch)(id, SEL, void (^)(BOOL)) = (void (*)(id, SEL, void (^)(BOOL)))objc_msgSend;
+  __block BOOL can = YES;
+  canPrefetch(dataStore, ask, ^(BOOL answer) { can = answer; });
+  canPrefetch([WKWebsiteDataStore nonPersistentDataStore], ask, ^(BOOL answered) {
+    if (!answered) whyNot = @"WebKit's network process ended before it said whether it looks up names";
+    else if (can) whyNot = no;
+    pagesAreReady();
+  });
+  onMainAfter(20, ^{  // no answer is not a no
+    if (!ready) whyNot = @"WebKit did not say within 20 s whether it looks up names";
+    pagesAreReady();
+  });
+}
+
+static void closeNetwork(NSString *ruleDir) {
+  if (@available(macOS 14.0, *)) {
+    nw_proxy_config_t none = nw_proxy_config_create_socksv5(nw_endpoint_create_host("127.0.0.1", "1"));
+    nw_proxy_config_set_failover_allowed(none, false);
+    dataStore.proxyConfigurations = @[none];
+  } else {
+    whyNot = @"pages need macOS 14 or later";
+  }
+  // One rule per scheme: WebKit's expressions have no alternation.
+  NSString *allow = @",{\"trigger\":{\"url-filter\":\"^%@:\"},\"action\":{\"type\":\"ignore-previous-rules\"}}";
+  NSMutableString *rules = [@"[{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"block\"}}" mutableCopy];
+  for (NSString *s in [@[@"data", @"blob", @"about"] arrayByAddingObjectsFromArray:testSchemes ?: @[]]) [rules appendFormat:allow, s];
+  [rules appendString:@"]"];
+  // In the run's scratch folder: the default store is in ~/Library, which the launcher's sandbox keeps from this process.
+  WKContentRuleListStore *store = [WKContentRuleListStore storeWithURL:[NSURL fileURLWithPath:ruleDir isDirectory:YES]];
+  [store compileContentRuleListForIdentifier:@"apksim-no-network" encodedContentRuleList:rules
+                           completionHandler:^(WKContentRuleList *list, NSError *error) {
+    ruleList = list;
+    if (!list) whyNot = [NSString stringWithFormat:@"the rules that keep a page off the network did not compile: %@", error.localizedDescription];
+    if (whyNot) pagesAreReady();
+    else namesAreKept();
+  }];
+}
+
+// ---------------------------------------------------------------- memory
+
+// With its first page WebKit asks which of the Mac's sharing services take an image or a selection, for a menu no page
+// here has. AppKit loads them all and draws their icons, which cost 10 MB for good in about every other run (Core Image
+// brings Metal's compiler cache in). WebKit asks from a background queue; anybody else's question is answered as ever.
+static void noSharingServices(void) {
+  SEL ask = NSSelectorFromString(@"getSharingServicesForItems:mask:completion:");
+  Method m = class_getClassMethod(NSSharingService.class, ask);
+  if (!m) return;
+  typedef void (^Done)(NSArray *);
+  void (*real)(id, SEL, NSArray *, NSUInteger, Done) = (void (*)(id, SEL, NSArray *, NSUInteger, Done))method_getImplementation(m);
+  method_setImplementation(m, imp_implementationWithBlock(^(id self, NSArray *items, NSUInteger mask, Done done) {
+    if (NSThread.isMainThread) real(self, ask, items, mask, done);
+    else if (done) done(@[]);
+  }));
+}
+
+// ---------------------------------------------------------------- a page
+
+// WebKit paints and runs timers at full rate only for a page it takes for visible and active.
+@interface WebHostWindow : NSWindow
+@end
+@implementation WebHostWindow
+- (BOOL)isKeyWindow { return YES; }
+- (BOOL)isMainWindow { return YES; }
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (void)addChildWindow:(NSWindow *)child ordered:(NSWindowOrderingMode)place {}  // WebKit's lists and bubbles: AppKit would put them on a screen
+@end
+
+// What WebKit asks about text input, which AppKit's own object would pass to the Mac's input methods and to its keyboard
+// layout. Here a key does what Java said it does (`command`), whatever the Mac's keyboard is set to. WebKit collects it, sends the
+// page its keydown, and does it if the page lets it.
+@interface PageInputContext : NSObject {
+ @public
+  __weak WKWebView *web;
+  NSString *command;  // "@selector:", or text to type
+}
+@end
+@implementation PageInputContext
+- (void)handleEventByInputMethod:(NSEvent *)e completionHandler:(void (^)(BOOL))done { done(NO); }
+- (void)handleEvent:(NSEvent *)e completionHandler:(void (^)(BOOL))done { done(NO); }  // a mouse event
+- (BOOL)handleEventByInputMethod:(NSEvent *)e { return NO; }
+- (BOOL)handleEvent:(NSEvent *)e { return NO; }
+- (BOOL)handleEventByKeyboardLayout:(NSEvent *)e {
+  if (command.length > 1 && [command hasPrefix:@"!"]) return NO;  // nativeKey's, once the page has left the key alone
+  if (command.length > 1 && [command hasPrefix:@"@"]) [(id)web doCommandBySelector:NSSelectorFromString([command substringFromIndex:1])];
+  else if (command.length) [(id<NSTextInputClient>)web insertText:command replacementRange:NSMakeRange(NSNotFound, 0)];
+  return YES;
+}
+// For a password field WebKit has turned on secure keyboard entry just before this call: a switch of the whole Mac, that
+// keeps other apps from its keyboard. No key of the Mac's comes here.
+- (void)setAllowedInputSourceLocales:(NSArray *)locales {
+  if (locales) DisableSecureEventInput();
+}
+- (NSArray *)allowedInputSourceLocales { return nil; }
+// Anything else a WebKit asks of an NSTextInputContext is left undone.
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)s { return [super methodSignatureForSelector:s] ?: [NSTextInputContext instanceMethodSignatureForSelector:s]; }
+- (void)forwardInvocation:(NSInvocation *)call {
+  NSUInteger n = call.methodSignature.methodReturnLength;
+  if (!n) return;
+  void *zero = calloc(1, n);
+  [call setReturnValue:zero];
+  free(zero);
+}
+@end
+
+@interface PageWebView : WKWebView {
+ @public
+  PageInputContext *context;
+}
+@end
+@implementation PageWebView
+- (NSTextInputContext *)_web_superInputContext {
+  if (!context) {
+    context = [PageInputContext new];
+    context->web = self;
+  }
+  return (NSTextInputContext *)context;
+}
+@end
+
+// The Mac's clipboard is not the page's: WebKit asks for it by name, in this process, and gets this one. What a page
+// copied goes on to Java, and is the simulated device's clipboard.
+static NSPasteboard *pageClipboard;
+static NSInteger clipboardSeen;
+static long long clipboardView;  // the page that last had input: who else could have copied
+
+static NSString *copied;  // the last text a page copied, and how often one has
+static uint64_t copies;
+
+static void setPageClipboard(NSString *text) {
+  if (!pageClipboard) pageClipboard = [NSPasteboard pasteboardWithUniqueName];
+  [pageClipboard clearContents];
+  if (text.length) [pageClipboard setString:text forType:NSPasteboardTypeString];
+  clipboardSeen = pageClipboard.changeCount;
+}
+
+// Nothing stays in it: it is the Mac's pasteboard server that keeps it, past this process.
+static void collectCopied(void) {
+  if (!pageClipboard || pageClipboard.changeCount == clipboardSeen) return;
+  NSString *text = [pageClipboard stringForType:NSPasteboardTypeString];
+  if (text) {
+    copied = text;
+    copies++;
+    emit(EV_COPIED, clipboardView, 0, 0, 0, @[text]);
+  }
+  setPageClipboard(nil);
+}
+
+static BOOL fromWebKit(void *caller) {
+  Dl_info i;
+  if (!dladdr(caller, &i) || !i.dli_fname) return NO;
+  return strstr(i.dli_fname, "/WebKit.framework/") || strstr(i.dli_fname, "/WebCore.framework/");
+}
+
+static void replace(Method m, id (^make)(IMP real)) {
+  if (m) method_setImplementation(m, imp_implementationWithBlock(make(method_getImplementation(m))));
+}
+
+static void unhandledKey(NSEvent *e);
+static BOOL ofAPage(NSView *view) { return [view.window isKindOfClass:WebHostWindow.class]; }
+
+// What WebKit does with input reaches past its view into the app, and from there the Mac: each of these is kept back for
+// a page, and is as ever for the rest of the process (apksim's window). Seen on macOS 26: a key a page has no use for is sent
+// to the app again, typing hides the mouse pointer, a form that is not filled in shows a bubble, <select> a menu.
+static void keepInputIn(void) {
+  replace(class_getClassMethod(NSPasteboard.class, @selector(pasteboardWithName:)), ^id(IMP real) {
+    return ^NSPasteboard *(id self, NSString *name) {
+      if (![name isEqualToString:NSPasteboardNameGeneral] || !fromWebKit(__builtin_return_address(0)))
+        return ((NSPasteboard * (*)(id, SEL, NSString *))real)(self, @selector(pasteboardWithName:), name);
+      if (!pageClipboard) setPageClipboard(nil);
+      onMainAfter(0.05, ^{ collectCopied(); });  // a page's own copy, which nothing tells of when it is done
+      return pageClipboard;
+    };
+  });
+  replace(class_getInstanceMethod(NSApplication.class, @selector(sendEvent:)), ^id(IMP real) {
+    return ^(NSApplication *self, NSEvent *e) {
+      if ((e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp) && [e.window isKindOfClass:WebHostWindow.class]) unhandledKey(e);
+      else ((void (*)(id, SEL, NSEvent *))real)(self, @selector(sendEvent:), e);
+    };
+  });
+  replace(class_getClassMethod(NSCursor.class, @selector(setHiddenUntilMouseMoves:)), ^id(IMP real) {
+    return ^(id self, BOOL hidden) {
+      if (!fromWebKit(__builtin_return_address(0))) ((void (*)(id, SEL, BOOL))real)(self, @selector(setHiddenUntilMouseMoves:), hidden);
+    };
+  });
+  replace(class_getInstanceMethod(NSCursor.class, @selector(set)), ^id(IMP real) {
+    return ^(id self) {
+      if (!fromWebKit(__builtin_return_address(0))) ((void (*)(id, SEL))real)(self, @selector(set));
+    };
+  });
+  replace(class_getInstanceMethod(NSPopover.class, @selector(showRelativeToRect:ofView:preferredEdge:)), ^id(IMP real) {
+    return ^(id self, NSRect rect, NSView *view, NSRectEdge edge) {
+      if (!ofAPage(view)) ((void (*)(id, SEL, NSRect, NSView *, NSRectEdge))real)(self, @selector(showRelativeToRect:ofView:preferredEdge:), rect, view, edge);
+    };
+  });
+  replace(class_getClassMethod(NSMenu.class, @selector(popUpContextMenu:withEvent:forView:)), ^id(IMP real) {
+    return ^(id self, NSMenu *menu, NSEvent *e, NSView *view) {
+      if (!ofAPage(view)) ((void (*)(id, SEL, NSMenu *, NSEvent *, NSView *))real)(self, @selector(popUpContextMenu:withEvent:forView:), menu, e, view);
+    };
+  });
+  // <select>'s menu, which PageScripts.PAGE prevents before it comes to this.
+  SEL popUp = NSSelectorFromString(@"popUpMenu:atLocation:width:forView:withSelectedItem:withFont:withFlags:withOptions:");
+  replace(class_getInstanceMethod(NSClassFromString(@"NSCocoaMenuImpl") ?: NSClassFromString(@"NSCarbonMenuImpl"), popUp), ^id(IMP real) {
+    return ^(id self, NSMenu *menu, NSPoint at, CGFloat width, NSView *view, NSInteger item, NSFont *font, NSUInteger flags, id options) {
+      if (!ofAPage(view))
+        ((void (*)(id, SEL, NSMenu *, NSPoint, CGFloat, NSView *, NSInteger, NSFont *, NSUInteger, id))real)(self, popUp, menu, at, width, view, item, font, flags, options);
+    };
+  });
+  // The Mac's spelling correction, smart quotes and text replacements would change what is typed. In this process only.
+  NSMutableDictionary *own = [[NSUserDefaults.standardUserDefaults volatileDomainForName:NSArgumentDomain] mutableCopy] ?: [NSMutableDictionary dictionary];
+  for (NSString *k in @[@"WebAutomaticSpellingCorrectionEnabled", @"WebAutomaticQuoteSubstitutionEnabled", @"WebAutomaticDashSubstitutionEnabled",
+                        @"WebAutomaticLinkDetectionEnabled", @"WebAutomaticTextReplacementEnabled", @"WebContinuousSpellCheckingEnabled", @"WebGrammarCheckingEnabled",
+                        @"WebSmartInsertDeleteEnabled"]) own[k] = @NO;
+  [NSUserDefaults.standardUserDefaults setVolatileDomain:own forName:NSArgumentDomain];
+}
+
+@interface SimWebView : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+- (void)dropped;
+@end
+
+static NSMutableDictionary<NSNumber *, SimWebView *> *views;
+static NSString *bridgePrefix;
+static NSString *pageKey, *pageScript, *watchScript;  // PageScripts.java
+static long long nextCall = 1;
+static NSMutableDictionary<NSNumber *, void (^)(NSString *)> *calls;   // @JavascriptInterface calls in progress
+static NSMutableDictionary<NSNumber *, NSNumber *> *callOwner;         // call -> view
+
+static void appendJson(NSMutableString *out, id v);
+
+// Refusing a navigation makes the system's WebKit print a backtrace of this thread to stderr
+// (WebFramePolicyListenerProxy::ignore, macOS 26), which reads like a crash in the app's log. The refusal runs with
+// stderr on a pipe; what was written meanwhile goes on to the real stderr but for the backtrace's frames.
+static void refusing(dispatch_block_t refuse) {
+  int fds[2];
+  fflush(stderr);
+  int saved = dup(STDERR_FILENO);
+  if (saved < 0 || pipe(fds) != 0) {
+    if (saved >= 0) close(saved);
+    refuse();
+    return;
+  }
+  fcntl(fds[0], F_SETFL, O_NONBLOCK);
+  fcntl(fds[1], F_SETFL, O_NONBLOCK);  // a full pipe drops, rather than stop the main thread
+  dup2(fds[1], STDERR_FILENO);
+  close(fds[1]);
+  refuse();
+  fflush(stderr);
+  dup2(saved, STDERR_FILENO);
+  close(saved);
+  NSMutableData *said = [NSMutableData data];
+  char buf[4096];
+  for (ssize_t n; (n = read(fds[0], buf, sizeof buf)) > 0;) [said appendBytes:buf length:(NSUInteger)n];
+  close(fds[0]);
+  NSString *text = said.length ? [[NSString alloc] initWithData:said encoding:NSUTF8StringEncoding] : nil;
+  if (!text) {
+    fwrite(said.bytes, 1, said.length, stderr);
+    return;
+  }
+  NSRegularExpression *frame = [NSRegularExpression regularExpressionWithPattern:@"^\\d+\\s+0x[0-9a-f]+ " options:0 error:NULL];
+  for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+    if (line.length && ![frame firstMatchInString:line options:0 range:NSMakeRange(0, line.length)]) fprintf(stderr, "%s\n", line.UTF8String);
+  }
+}
+
+static NSString *withoutFragment(NSURL *u) {
+  NSString *s = urlString(u);
+  NSRange hash = [s rangeOfString:@"#"];
+  return hash.location == NSNotFound ? s : [s substringToIndex:hash.location];
+}
+
+// The page's title and size. The height of a page shorter than the view is what its content takes, not the view's; one
+// laid out for no height (openHeight) says it itself. %@: the height it is laid out for.
+static NSString *const PAGE_FACTS = @"(function(){var d=document.documentElement,b=document.body;if(!d)return[document.title,0,0];"
+    "var y=window.scrollY,h=d.scrollHeight;if(h<=%@)h=Math.max(d.getBoundingClientRect().bottom,b?b.getBoundingClientRect().bottom:0)+y;"
+    "if(window.apksimScrolled)apksimScrolled();return[document.title,d.scrollWidth,Math.ceil(h)]})()";
+
+// A script in the page as Android evaluates one: not as if the user had touched the page. WKWebView's public
+// evaluateJavaScript: counts as a touch, and with one a page may write the Mac's clipboard and open menus on its screen.
+static SEL evaluateSelector(void) {
+  return NSSelectorFromString(@"_evaluateJavaScript:asAsyncFunction:withSourceURL:withArguments:forceUserGesture:inFrame:inWorld:completionHandler:");
+}
+
+static void evaluateAs(BOOL touch, WKWebView *web, NSString *script, WKContentWorld *world, void (^then)(id result, NSError *error)) {
+  ((void (*)(id, SEL, NSString *, BOOL, NSURL *, NSDictionary *, BOOL, WKFrameInfo *, WKContentWorld *, void (^)(id, NSError *)))objc_msgSend)(
+      web, evaluateSelector(), script, NO, nil, nil, touch, nil, world, then);
+}
+
+static void evaluate(WKWebView *web, NSString *script, WKContentWorld *world, void (^then)(id result, NSError *error)) {
+  evaluateAs(NO, web, script, world, then);
+}
+
+// Only with -Dapksim.webview.testPages=true (webview-check.py): pages that take their time, which none from memory does.
+//   apksim-test-hang://x      never answers. A scheme of its own: WebKit gives the next task of one this one's request
+//   apksim-test://page?ms=N   a page, after N ms
+//   apksim-test://to?URL      a redirect there
+//   apksim-test://crash       ends the page's process
+@interface TestPages : NSObject <WKURLSchemeHandler>
+@end
+@implementation TestPages
+- (void)webView:(WKWebView *)w startURLSchemeTask:(id<WKURLSchemeTask>)task {
+  NSURL *url = task.request.URL;
+  if ([url.host isEqualToString:@"crash"]) {
+    pid_t page = ((pid_t (*)(id, SEL))objc_msgSend)(w, NSSelectorFromString(@"_webProcessIdentifier"));
+    if (page > 1) kill(page, SIGKILL);
+  } else if ([url.host isEqualToString:@"to"]) {
+    NSURLRequest *to = [NSURLRequest requestWithURL:[NSURL URLWithString:url.query]];
+    NSURLResponse *from = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:302 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Location": url.query}];
+    ((void (*)(id, SEL, id, id, void (^)(NSURLRequest *)))objc_msgSend)(task, NSSelectorFromString(@"_willPerformRedirection:newRequest:completionHandler:"), from, to, ^(NSURLRequest *r) {
+      if (r) [self answer:task of:r.URL];
+    });
+  } else if ([url.host isEqualToString:@"page"]) {
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    onMainAfter(parts.queryItems.firstObject.value.doubleValue / 1000, ^{ [self answer:task of:url]; });
+  }
+}
+- (void)answer:(id<WKURLSchemeTask>)task of:(NSURL *)url {
+  @try {
+    [task didReceiveResponse:[[NSURLResponse alloc] initWithURL:url MIMEType:@"text/html" expectedContentLength:-1 textEncodingName:@"utf-8"]];
+    [task didReceiveData:[[NSString stringWithFormat:@"<title>%@</title><p>%@</p>", url.path, url.absoluteString] dataUsingEncoding:NSUTF8StringEncoding]];
+    [task didFinish];
+  } @catch (NSException *stopped) {  // meanwhile: WebKit raises
+  }
+}
+- (void)webView:(WKWebView *)w stopURLSchemeTask:(id<WKURLSchemeTask>)task {}
+@end
+
+static void sayWhatSafeBrowsingIsAsked(void) {
+  SEL ask = NSSelectorFromString(@"lookUpURL:isMainFrame:hasHighConfidenceOfSafety:completionHandler:");
+  Method m = class_getInstanceMethod(NSClassFromString(@"SSBLookupContext"), ask);
+  fprintf(stderr, "[apksim] webview: Safe Browsing is %swatched\n", m ? "" : "not ");
+  replace(m, ^id(IMP real) {
+    return ^(id self, NSURL *url, BOOL main, BOOL safe, id done) {
+      fprintf(stderr, "[apksim] webview: Safe Browsing was asked about %s\n", urlString(url).UTF8String);
+      ((void (*)(id, SEL, NSURL *, BOOL, BOOL, id))real)(self, ask, url, main, safe, done);
+    };
+  });
+}
+
+typedef void (^Answer)(NSString *answer);
+
+// Goes with a navigation, and so tells when WebKit has let go of it.
+@interface Dropped : NSObject {
+ @public
+  long long view;
+}
+@end
+@implementation Dropped
+- (void)dealloc {
+  long long ident = view;
+  onMain(^{ [views[@(ident)] dropped]; });
+}
+@end
+
+@implementation SimWebView {
+ @public
+  long long ident;
+  PageWebView *web;
+  WebHostWindow *window;
+  NSMutableArray<dispatch_block_t> *inputs;  // on their way to the page, one at a time
+  BOOL inputRunning, keyUnhandled, focused;
+  long long inputDone, inputShown;           // how often no input was left; the one the last picture was taken after
+  int widthPx, heightPx;
+  float density;
+  BOOL javaScript, destroyed;
+  NSMapTable<WKNavigation *, NSString *> *appLoads;  // the app's own loads WebKit still has (weak), and their addresses
+  NSMapTable<WKNavigation *, NSNumber *> *pageLoads;  // where the page went itself, and Java's decision on it
+  __weak WKNavigation *newest;  // the last of them
+  void (^appLoad)(SimWebView *v);  // loads it; nil once it is there
+  int drops;                       // how often WebKit has let go of it since the page last asked to go somewhere
+  long long loadToken;             // Java's, to know which it was
+  NSString *address;
+  BOOL fromText, thereFromText;    // it is loadDataWithBaseURL's; and so is the page there
+  WKUserScript *place;             // adds its #place, which it was asked for without (nativeLoad)
+  NSArray *unsaid;                 // a page that came although the load had been given up: address, `of:`, whether of the app's
+  __weak WKNavigation *coming;  // the page's next document: `newest`, or where the page itself was let go
+  BOOL starting;                // it has neither committed nor failed yet
+  BOOL begun;                   // but it has started, so WebKit can be asked to stop it
+  dispatch_block_t held;        // the load that takes its place once it has done either
+  uint64_t waits;               // how often one has waited for that
+  NSMutableDictionary<NSNumber *, void (^)(BOOL allow)> *decisions;  // navigations WebKit holds until Java has answered
+  int openWidth;    // pixels to lay the page out for where the view's width is the page's own; 0: the view's
+  BOOL openHeight;  // the view's height is the page's own
+  BOOL shown, snapshotting, frameOut, timerArmed, forceFrame;
+  CFAbsoluteTime changedAt;
+  uint64_t lastHash, lookTurn, frames;
+  long long contentWidth, contentHeight;
+}
+
+- (CGFloat)scale { return density > 0 ? density : 1; }
+
+- (NSRect)pageFrame { return NSMakeRect(0, 0, MAX(1, widthPx / self.scale), MAX(1, heightPx / self.scale)); }
+
+// The page's devicePixelRatio is the Android display's density, whatever screen the Mac has, or none.
+- (void)applyDensity {
+  SEL s = NSSelectorFromString(@"_setOverrideDeviceScaleFactor:");
+  if ([web respondsToSelector:s]) ((void (*)(id, SEL, CGFloat))objc_msgSend)(web, s, self.scale);
+}
+
+// The size a page is laid out for: the view's, but where the view asks the page for its size. There a page that asks
+// back (100vh and a line more, height: 100% and a margin) would grow with every answer, so it is laid out for next to no
+// height, as Chromium does for a WebView with wrap_content, and for the display's width.
+- (void)applyLayout {
+  SEL mode = NSSelectorFromString(@"_setLayoutMode:"), size = NSSelectorFromString(@"_setFixedLayoutSize:");
+  if (![web respondsToSelector:mode] || ![web respondsToSelector:size]) return;  // it grows as far as SimWebView.viewport lets it
+  BOOL fixed = openWidth > 0 || openHeight;
+  ((void (*)(id, SEL, NSUInteger))objc_msgSend)(web, mode, fixed ? 1 : 0);  // _WKLayoutModeFixedSize, _WKLayoutModeViewSize
+  if (!fixed) return;
+  NSSize own = self.pageFrame.size;
+  CGSize to = CGSizeMake(openWidth > 0 ? openWidth / self.scale : own.width, openHeight ? 1 : own.height);
+  // WebKit passes on only a size that is another, and forgets it in the page's process when the mode changes or the
+  // page gets a new process, as it may with each load: so another one first, and all of it again at every commit.
+  ((void (*)(id, SEL, CGSize))objc_msgSend)(web, size, CGSizeMake(to.width, to.height + 1));
+  ((void (*)(id, SEL, CGSize))objc_msgSend)(web, size, to);
+}
+
+// What a page can read of the app: its user agent, and the app's theme, not the Mac's, for prefers-color-scheme.
+- (void)applyAgent:(NSString *)userAgent dark:(BOOL)dark {
+  web.customUserAgent = userAgent;
+  web.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+}
+
+// The reason no page can be made, or nil.
+- (NSString *)create {
+  if (whyNot) return whyNot;
+  WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+  cfg.websiteDataStore = dataStore;
+  cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll;
+  cfg.preferences.fraudulentWebsiteWarningEnabled = NO;  // it asks a service of the Mac's about each address, even a base URL
+  for (NSString *s in testSchemes) [cfg setURLSchemeHandler:[TestPages new] forURLScheme:s];
+  NSString *on = featureLeftOn(cfg.preferences);
+  if (on) return [NSString stringWithFormat:@"this macOS's WebKit cannot be told to turn %@ off", on];
+  if (![WKWebView instancesRespondToSelector:evaluateSelector()]) return @"this macOS's WebKit runs an app's scripts only as if the user had touched the page";
+  [cfg.userContentController addContentRuleList:ruleList];
+  cfg.preferences.tabFocusesLinks = YES;  // Tab stops at links and buttons, as Chromium's does
+  [cfg.userContentController addScriptMessageHandler:self contentWorld:WKContentWorld.defaultClientWorld name:@"apksim"];
+  // Only an author's own ::-webkit-scrollbar is drawn: the Mac's scroll bars take room when a mouse is plugged in, Android's none.
+  Class sheet = NSClassFromString(@"_WKUserStyleSheet");
+  SEL make = NSSelectorFromString(@"initWithSource:forMainFrameOnly:"), add = NSSelectorFromString(@"_addUserStyleSheet:");
+  if ([sheet instancesRespondToSelector:make] && [cfg.userContentController respondsToSelector:add]) {
+    id bars = ((id(*)(id, SEL, NSString *, BOOL))objc_msgSend)([sheet alloc], make, @"::-webkit-scrollbar{width:0;height:0}", NO);
+    ((void (*)(id, SEL, id))objc_msgSend)(cfg.userContentController, add, bars);
+  }
+  inputs = [NSMutableArray array];
+  web = [[PageWebView alloc] initWithFrame:self.pageFrame configuration:cfg];
+  web.navigationDelegate = self;
+  web.UIDelegate = self;
+  web.allowsMagnification = NO;
+  appLoads = [NSMapTable weakToStrongObjectsMapTable];
+  pageLoads = [NSMapTable weakToStrongObjectsMapTable];
+  decisions = [NSMutableDictionary dictionary];
+  [self applyDensity];
+  [self applyLayout];
+  SEL mute = NSSelectorFromString(@"_setPageMuted:");
+  if ([web respondsToSelector:mute]) ((void (*)(id, SEL, NSUInteger))objc_msgSend)(web, mute, 1);  // no sound from the Mac
+  // A window off every screen is occluded, and WebKit stops painting for one.
+  SEL occlusion = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
+  if ([web respondsToSelector:occlusion]) ((void (*)(id, SEL, BOOL))objc_msgSend)(web, occlusion, NO);
+  window = [[WebHostWindow alloc] initWithContentRect:NSOffsetRect(self.pageFrame, -30000, -30000) styleMask:NSWindowStyleMaskBorderless
+                                              backing:NSBackingStoreBuffered defer:NO];
+  window.releasedWhenClosed = NO;
+  window.alphaValue = 0;
+  window.ignoresMouseEvents = YES;
+  window.excludedFromWindowsMenu = YES;
+  window.hasShadow = NO;
+  window.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorStationary;
+  window.contentView = web;
+  [window orderBack:nil];
+  [window makeFirstResponder:nil];  // until the view has the focus
+  [web addObserver:self forKeyPath:@"estimatedProgress" options:0 context:NULL];
+  [web addObserver:self forKeyPath:@"title" options:0 context:NULL];
+  return nil;
+}
+
+- (void)resizeTo:(int)w height:(int)h density:(float)d {
+  widthPx = w;
+  heightPx = h;
+  if (d != density) {
+    density = d;
+    [self applyDensity];
+  }
+  [window setFrame:NSOffsetRect(self.pageFrame, -30000, -30000) display:NO];
+  web.frame = self.pageFrame;
+  [self applyLayout];
+  forceFrame = YES;
+  [self measure];
+  [self changed];
+}
+
+- (void)destroy {
+  if (destroyed) return;
+  destroyed = YES;
+  held = nil;
+  [views removeObjectForKey:@(ident)];
+  if (views.count == 0 && pageClipboard) {
+    [pageClipboard releaseGlobally];
+    pageClipboard = nil;
+  }
+  // WebKit raises if a completion handler it gave out is dropped uncalled.
+  for (NSNumber *k in [callOwner allKeysForObject:@(ident)]) {
+    void (^done)(NSString *) = calls[k];
+    [calls removeObjectForKey:k];
+    [callOwner removeObjectForKey:k];
+    done(nil);
+  }
+  [self decideAll];
+  if (web) {
+    [web removeObserver:self forKeyPath:@"estimatedProgress"];
+    [web removeObserver:self forKeyPath:@"title"];
+  }
+  web.navigationDelegate = nil;
+  web.UIDelegate = nil;
+  [web.configuration.userContentController removeAllScriptMessageHandlers];
+  [inputs removeAllObjects];
+  [web stopLoading];
+  window.contentView = nil;
+  [window close];
+  web = nil;
+  window = nil;
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+  if (destroyed) return;
+  emit(EV_STATE, ident, lround(web.estimatedProgress * 100), 0, 0, @[web.title ?: @""]);
+  [self changed];
+}
+
+- (void)facts:(void (^)(NSString *title, long long w, long long h))then {
+  long long view = ident;
+  NSString *script = [NSString stringWithFormat:PAGE_FACTS, openHeight ? @"0" : @"window.innerHeight"];
+  evaluate(web, script, WKContentWorld.defaultClientWorld, ^(id r, NSError *error) {
+    if (!views[@(view)]) return;
+    BOOL ok = [r isKindOfClass:[NSArray class]] && [r count] == 3;
+    then(ok ? [r[0] description] : @"", ok ? [r[1] longLongValue] : 0, ok ? [r[2] longLongValue] : 0);
+  });
+}
+
+// The page's size again, for Java when it is another.
+- (void)measure {
+  [self facts:^(NSString *title, long long cw, long long ch) {
+    if (cw == self->contentWidth && ch == self->contentHeight) return;
+    self->contentWidth = cw;
+    self->contentHeight = ch;
+    emit(EV_SIZE, self->ident, cw, ch, 0, nil);
+  }];
+}
+
+// ---------------------------------------------------------------- navigation
+
+// A load of the app's own, by the navigation nativeLoad was given for it: it may start one before WebKit has asked about
+// the last, or while the page is on its way elsewhere. A WebKit that does not name the navigation is asked by address.
+- (BOOL)isAppLoad:(WKNavigationAction *)action {
+  SEL s = NSSelectorFromString(@"_mainFrameNavigation");
+  if (![action respondsToSelector:s])
+    return action.navigationType == WKNavigationTypeOther && [appLoads.objectEnumerator.allObjects containsObject:urlString(action.request.URL)];
+  WKNavigation *navigation = ((WKNavigation * (*)(id, SEL))objc_msgSend)(action, s);
+  return navigation && [appLoads objectForKey:navigation];
+}
+
+static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
+  @try {
+    return [[action valueForKey:name] boolValue];
+  } @catch (NSException *e) {
+    return NO;
+  }
+}
+
+// Where the page goes: Java is asked (SimWebView.policy), and WebKit holds the navigation until nativeDecide. Not asked:
+// the app's own loads but for a redirect of one, a place in the document it already is, and a frame's about:blank or srcdoc.
+// WebKit opens a connection as soon as it is allowed one, whatever the rules say of the load after it.
+- (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)action preferences:(WKWebpagePreferences *)preferences
+    decisionHandler:(void (^)(WKNavigationActionPolicy, WKWebpagePreferences *))decisionHandler {
+  preferences.allowsContentJavaScript = javaScript;
+  NSURL *url = action.request.URL;
+  NSString *scheme = url.scheme.lowercaseString ?: @"";
+  BOOL main = !action.targetFrame || action.targetFrame.isMainFrame;
+  BOOL redirect = flag(action, @"_isRedirect"), gesture = !redirect && flag(action, @"_isUserInitiated");  // as on Android
+  BOOL mine = main && !redirect && [self isAppLoad:action];
+  if (main && !mine) drops = 0;
+  BOOL again = action.navigationType == WKNavigationTypeReload || action.navigationType == WKNavigationTypeFormSubmitted
+      || action.navigationType == WKNavigationTypeFormResubmitted;
+  BOOL inPage = !again && [urlString(url) containsString:@"#"] && [withoutFragment(url) isEqualToString:withoutFragment(main ? w.URL : action.targetFrame.request.URL)];
+  BOOL script = [scheme isEqualToString:@"javascript"], empty = !main && [scheme isEqualToString:@"about"];
+  if (action.targetFrame && !action.shouldPerformDownload && (mine || inPage || script || empty)) {
+    decisionHandler(WKNavigationActionPolicyAllow, preferences);
+    return;
+  }
+  // A download is no navigation to an app: it would hear of it in its DownloadListener. And with a load of the app's on
+  // its way the page there was goes nowhere by itself, only by a touch.
+  if (action.shouldPerformDownload || (main && !redirect && !gesture && starting && coming && coming == newest)) {
+    refusing(^{ decisionHandler(WKNavigationActionPolicyCancel, preferences); });
+    return;
+  }
+  SEL s = NSSelectorFromString(@"_mainFrameNavigation");
+  WKNavigation *navigation = main && [action respondsToSelector:s] ? ((WKNavigation * (*)(id, SEL))objc_msgSend)(action, s) : nil;
+  long long decision = nextCall++;
+  __weak SimWebView *me = self;  // which keeps the block
+  decisions[@(decision)] = ^(BOOL allow) {
+    if (!allow) {
+      refusing(^{ decisionHandler(WKNavigationActionPolicyCancel, preferences); });
+      return;
+    }
+    SimWebView *v = main && !redirect ? me : nil;
+    if (v) {
+      [v over];
+      if (navigation) [v->pageLoads setObject:@(decision) forKey:navigation];
+      [v comes:navigation];
+    }
+    decisionHandler(WKNavigationActionPolicyAllow, preferences);
+    [v expect:navigation to:url];
+  };
+  int flags = (main ? GOES_MAIN : 0) | (redirect ? GOES_REDIRECT : 0) | (gesture ? GOES_GESTURE : 0)
+      | (action.navigationType == WKNavigationTypeBackForward ? GOES_HISTORY : 0) | (action.targetFrame ? 0 : GOES_NEW_WINDOW);
+  emit(EV_POLICY, ident, decision, flags, 0, @[urlString(url), action.request.HTTPMethod ?: @"GET"]);
+}
+
+// Java's answer, or that of whatever ended the wait for it: WebKit raises for a decision that is answered twice, or never.
+- (void)decide:(long long)decision allow:(BOOL)allow {
+  void (^answer)(BOOL) = decisions[@(decision)];
+  [decisions removeObjectForKey:@(decision)];
+  if (answer) answer(allow);
+}
+
+- (void)decideAll {
+  for (NSNumber *k in decisions.allKeys) [self decide:k.longLongValue allow:NO];
+}
+
+- (void)comes:(WKNavigation *)navigation {
+  coming = navigation;
+  starting = YES;
+  begun = NO;
+}
+
+// Which one it is, for Java: the decision that let it go, 0 for a load of the app's, -1 where nobody can say.
+- (long long)of:(WKNavigation *)navigation {
+  if (!navigation) return -1;
+  NSNumber *decision = [pageLoads objectForKey:navigation];
+  return [appLoads objectForKey:navigation] ? 0 : decision ? decision.longLongValue : -1;
+}
+
+// WebKit has let go of a load of the app's. Before it started that is all WebKit says when the page before goes elsewhere in
+// the milliseconds in which it decides on the load: so it is loaded again. One it drops while the page asks for nothing (a base URL
+// it has no page for, `javascript:`) is an error in the end. Not after so many tries in all: on a busy Mac a page that never
+// rests cost a load more than a hundred.
+- (void)dropped {
+  if (!starting || begun || coming) return;
+  void (^again)(SimWebView *) = appLoad;
+  if (again && !held && ++drops < 100) {
+    again(self);
+    return;
+  }
+  [self settled];
+  if (again && !held) [self failed:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil] of:0 at:address before:YES];
+}
+
+// A page that was let go may stay after all, and WebKit does not say so: it called window.stop() meanwhile, or asked to go
+// elsewhere and the app would not let it. Its process tells of a load shortly after it has answered a script that came with it.
+- (void)expect:(WKNavigation *)navigation to:(NSURL *)url {
+  long long view = ident;
+  onMainAfter(0.25, ^{
+    SimWebView *v = views[@(view)];
+    if (!v || ![v awaits:navigation]) return;
+    if (v.loads) {
+      [v expect:navigation to:url];
+      return;
+    }
+    evaluate(v->web, @"0", WKContentWorld.defaultClientWorld, ^(id r, NSError *error) {
+      onMainAfter(0.25, ^{
+        SimWebView *v = views[@(view)];
+        if (!v || ![v awaits:navigation]) return;
+        if (v.loads) {
+          [v expect:navigation to:url];
+          return;
+        }
+        BOOL last = !v->held;
+        [v settled];
+        if (last) [v failed:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil] of:[v of:navigation] at:urlString(url) before:YES];
+      });
+    });
+  });
+}
+
+- (BOOL)awaits:(WKNavigation *)navigation { return starting && !begun && coming == navigation; }
+
+- (BOOL)loads {
+  SEL other = NSSelectorFromString(@"_provisionalWebProcessIdentifier");
+  return web.loading || ([web respondsToSelector:other] && ((pid_t (*)(id, SEL))objc_msgSend)(web, other));
+}
+
+// The rule list blocked a load inside a page (an image, a fetch, a socket). WebKit's own name for this is private; without
+// it only the page notices.
+- (void)_webView:(WKWebView *)w contentRuleListWithIdentifier:(NSString *)identifier performedAction:(id)action forURL:(NSURL *)url {
+  emit(EV_BLOCKED, ident, 0, 0, 0, @[urlString(url)]);
+}
+
+// Loads come one at a time: asked for a second while it decides on the first, WebKit drops the first with a backtrace on
+// stderr that `refusing` cannot catch. Asked for it once the first has started but not committed, with a new process on
+// its way for the first's origin, WebKit commits the first and drops the second without a word. So the first is stopped as
+// soon as it has started, and the second held until WebKit has said that the first failed, or that it committed all the
+// same. The last one held counts.
+- (void)load:(dispatch_block_t)next {
+  [self decideAll];  // what the page before still asks for
+  if (!starting) {
+    next();
+    return;
+  }
+  BOOL first = !held;
+  held = next;
+  if (!first) return;
+  if (begun) [web stopLoading];
+  [self release:20 of:++waits];
+}
+
+// stopLoading(), or a load Java refused. Asked in the same turn as the load, WebKit stops and never says so, or does not
+// stop: so it takes its turn as a load does, and says itself that it was done. `token` is Java's, to know which it was.
+// `say`: a page that had come by then all the same is the app's to hear of, as it is there now.
+- (void)stop:(long long)token say:(BOOL)say {
+  __weak SimWebView *me = self;  // which keeps the block
+  [self load:^{
+    SimWebView *v = me;
+    if (!v) return;
+    v->newest = nil;  // what WebKit still says of the load is of no load the app waits for
+    if (say && v->unsaid) {
+      emit(EV_STARTED, v->ident, [v->unsaid[1] longLongValue], token, 0, @[v->unsaid[0]]);
+      emit(EV_COMMITTED, v->ident, [v->unsaid[2] boolValue], 0, 0, @[v->unsaid[0]]);
+    }
+    v->unsaid = nil;
+    emit(EV_STOPPED, v->ident, token, 0, 0, @[urlString(v->web.URL)]);
+    [v->web stopLoading];
+    [v facts:^(NSString *title, long long cw, long long ch) {  // its title too: no end of the page's own tells it now
+      SimWebView *v = me;
+      if (!v) return;
+      emit(EV_STATE, v->ident, 0, 0, 0, @[title]);
+      emit(EV_SIZE, v->ident, v->contentWidth = cw, v->contentHeight = ch, 0, nil);
+    }];
+    v->forceFrame = YES;
+    [v changed];
+  }];
+}
+
+// Should WebKit never say so: once it has no load any more, or after `seconds` at most. Sooner would lose the load on a
+// Mac too busy to start a process.
+- (void)release:(int)seconds of:(uint64_t)wait {
+  long long view = ident;
+  onMainAfter(2, ^{
+    SimWebView *v = views[@(view)];
+    if (!v || !v->held || v->waits != wait) return;
+    if (seconds > 2 && v->web.loading) [v release:seconds - 2 of:wait];
+    else [v settled];
+  });
+}
+
+// The app's load is there, or never will be: the script that adds its #place is not for the page's next.
+- (void)over {
+  appLoad = nil;
+  SEL take = NSSelectorFromString(@"_removeUserScript:");
+  WKUserContentController *ucc = web.configuration.userContentController;
+  if (place && [ucc respondsToSelector:take]) ((void (*)(id, SEL, id))objc_msgSend)(ucc, take, place);
+  place = nil;
+}
+
+// Not from within WebKit's own call: a load begun there may never be heard of again.
+- (void)settled {
+  [self over];
+  if (!held) starting = NO;
+  if (!starting) return;
+  long long view = ident;
+  onMain(^{
+    SimWebView *v = views[@(view)];
+    if (!v) return;
+    v->starting = NO;
+    dispatch_block_t next = v->held;
+    v->held = nil;
+    if (next) next();
+  });
+}
+
+// With a load of the app's after it: the app hears of the last only, and Java still waits for that.
+- (BOOL)superseded:(WKNavigation *)navigation {
+  return held || (navigation && [appLoads objectForKey:navigation] && navigation != newest);
+}
+
+- (void)webView:(WKWebView *)w didStartProvisionalNavigation:(WKNavigation *)navigation {
+  if (!starting || navigation != coming) [self comes:navigation];
+  begun = YES;
+  if (![self superseded:navigation]) emit(EV_STARTED, ident, [self of:navigation], loadToken, 0, @[place && [appLoads objectForKey:navigation] ? address : urlString(w.URL)]);
+  if (!held) return;
+  long long view = ident;
+  onMain(^{  // not from within WebKit's own call
+    SimWebView *v = views[@(view)];
+    if (v && v->held && v->starting && v->coming == navigation) [v->web stopLoading];
+  });
+}
+
+- (void)webView:(WKWebView *)w didCommitNavigation:(WKNavigation *)navigation {
+  if (openWidth > 0 || openHeight) [self applyLayout];
+  BOOL old = [self superseded:navigation], ofApp = navigation && [appLoads objectForKey:navigation];
+  NSString *at = ofApp && place ? address : urlString(w.URL);
+  long long which = [self of:navigation];
+  if (navigation == coming || !coming) [self settled];
+  if (!old) emit(EV_COMMITTED, ident, ofApp, 0, 0, @[at]);
+  unsaid = old ? @[at, @(which), @(ofApp)] : nil;
+  thereFromText = ofApp && fromText;
+}
+
+// WebKit says nothing else of a load of the app's that was a move to a #place in the page. Type 0: that, and not the page's history.
+- (void)_webView:(WKWebView *)w navigation:(WKNavigation *)navigation didSameDocumentNavigation:(NSInteger)type {
+  if (type != 0 || !appLoad || !starting || begun || !coming || coming != newest || ![urlString(w.URL) isEqualToString:address]) return;
+  BOOL last = !held;
+  [self settled];
+  if (!last) return;
+  emit(EV_PLACE, ident, loadToken, 0, 0, @[address]);
+  forceFrame = YES;
+  [self changed];
+}
+
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)navigation {
+  if ([self superseded:navigation]) return;
+  NSString *url = urlString(w.URL);
+  // WebKit's title property follows the document's a moment later: asked for, so that the app hears the title first.
+  [self facts:^(NSString *title, long long cw, long long ch) {
+    if ([self superseded:navigation]) return;  // stopped or replaced while the page answered: `stop` has told the app
+    self->contentWidth = cw;
+    self->contentHeight = ch;
+    emit(EV_FINISHED, self->ident, cw, ch, 0, @[url, title]);
+    self->forceFrame = YES;
+    [self changed];
+  }];
+}
+
+// `before` its page was there. `url`: where it went, when the error does not say it.
+- (void)failed:(NSError *)error of:(long long)which at:(NSString *)url before:(BOOL)before {
+  NSURL *failing = error.userInfo[NSURLErrorFailingURLErrorKey];
+  if ([failing isKindOfClass:[NSURL class]]) url = urlString(failing);
+  emit(EV_ERROR, ident, error.code, which, before, @[url ?: urlString(web.URL), error.domain ?: @"", error.localizedDescription ?: @""]);
+  if (error.code != NSURLErrorCancelled && error.code != 102) return;  // 102: WebKitErrorFrameLoadInterruptedByPolicyChange
+  forceFrame = YES;  // the page stays, as far as it came: Java waits for its picture
+  [self changed];
+}
+
+- (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+  BOOL old = [self superseded:navigation];
+  if (navigation == coming || !coming) [self settled];
+  if (!old) [self failed:error of:[self of:navigation] at:nil before:YES];
+}
+- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+  if (![self superseded:navigation]) [self failed:error of:[self of:navigation] at:nil before:NO];
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)w { emit(EV_CRASHED, ident, 0, 0, 0, nil); }
+
+// ---------------------------------------------------------------- dialogs, one of which is the bridge
+
+// <input type=file>: said by PageInput. Nothing may come up on the Mac's screen.
+- (void)webView:(WKWebView *)w runOpenPanelWithParameters:(WKOpenPanelParameters *)p initiatedByFrame:(WKFrameInfo *)f completionHandler:(void (^)(NSArray<NSURL *> *))done {
+  done(nil);
+}
+
+- (void)webView:(WKWebView *)w runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
+  emit(EV_DIALOG, ident, 0, 0, 0, @[@"alert"]);
+  done();
+}
+
+- (void)webView:(WKWebView *)w runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
+  emit(EV_DIALOG, ident, 0, 0, 0, @[@"confirm"]);
+  done(NO);
+}
+
+- (void)webView:(WKWebView *)w runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt defaultText:(NSString *)defaultText
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSString *))done {
+  if (![prompt hasPrefix:bridgePrefix]) {
+    emit(EV_DIALOG, ident, 0, 0, 0, @[@"prompt"]);
+    done(nil);
+    return;
+  }
+  // A @JavascriptInterface call: the page's script waits until Java answers, this thread does not.
+  long long k = nextCall++;
+  calls[@(k)] = [done copy];
+  callOwner[@(k)] = @(ident);
+  emit(EV_BRIDGE, ident, k, 0, 0, @[[prompt substringFromIndex:bridgePrefix.length]]);
+}
+
+// ---------------------------------------------------------------- input
+
+- (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)message {
+  if ([message.body isKindOfClass:[NSString class]]) emit(EV_PAGE, ident, 0, 0, 0, @[message.body]);
+}
+
+// One input after another, in the order Java sent them: WebKit has a queue of its own for mouse events, one for keys and
+// none for scripts, so what comes next waits until the page has done with this. `go` calls its block once.
+- (void)input:(long long)token do:(void (^)(SimWebView *v, Answer done))go {
+  long long view = ident;
+  [inputs addObject:^{
+    SimWebView *v = views[@(view)];
+    if (!v) return;
+    __block BOOL answered = NO;
+    go(v, ^(NSString *answer) {
+      SimWebView *v = views[@(view)];
+      if (!v || answered) return;
+      answered = YES;
+      v->inputRunning = NO;
+      emit(EV_INPUT, view, token, v->inputs.count ? 0 : ++v->inputDone, 0, @[answer ?: @""]);
+      [v changed];
+      [v nextInput];
+    });
+  }];
+  [self nextInput];
+}
+
+- (void)nextInput {
+  if (inputRunning || !inputs.count) return;
+  inputRunning = YES;
+  dispatch_block_t go = inputs.firstObject;
+  [inputs removeObjectAtIndex:0];
+  go();
+}
+
+// Once the page has had all that was sent to it before, and Java has heard which field has the focus since. `how`: the
+// arguments of apksimReport (PageScripts.WATCH), tapped and edited.
+- (void)afterPage:(NSString *)how then:(dispatch_block_t)then {
+  evaluate(web, [NSString stringWithFormat:@"window.apksimReport&&apksimReport(%@);0", how], WKContentWorld.defaultClientWorld,
+           ^(id r, NSError *error) { then(); });
+}
+
+- (void)mouse:(NSEventType)type x:(float)x y:(float)y {
+  NSPoint at = [web convertPoint:NSMakePoint(x, web.isFlipped ? y : web.bounds.size.height - y) toView:nil];
+  // Made here and handed to the view: no event of the Mac's.
+  NSEvent *e = [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+                                   context:nil eventNumber:0 clickCount:type == NSEventTypeMouseMoved ? 0 : 1 pressure:type == NSEventTypeLeftMouseDown];
+  if (type == NSEventTypeLeftMouseDown) [web mouseDown:e];
+  else if (type == NSEventTypeLeftMouseUp) [web mouseUp:e];
+  else [web mouseMoved:e];
+}
+
+// The mouse a tap is to a page after its touch: moved there, down, up, and WebKit's click, focus, link or form.
+- (void)clickAt:(float)x y:(float)y then:(dispatch_block_t)then {
+  clipboardView = ident;
+  [self mouse:NSEventTypeMouseMoved x:x y:y];
+  [self mouse:NSEventTypeLeftMouseDown x:x y:y];
+  [self mouse:NSEventTypeLeftMouseUp x:x y:y];
+  long long view = ident;
+  dispatch_block_t after = ^{ [views[@(view)] afterPage:@"true" then:then]; };
+  SEL all = NSSelectorFromString(@"_doAfterProcessingAllPendingMouseEvents:");
+  if ([web respondsToSelector:all]) ((void (*)(id, SEL, dispatch_block_t))objc_msgSend)(web, all, after);
+  else after();
+}
+
+- (void)key:(BOOL)down code:(int)code types:(NSString *)types modifiers:(int)modifiers repeat:(BOOL)repeat command:(NSString *)command {
+  if (![WKWebView instancesRespondToSelector:NSSelectorFromString(@"_web_superInputContext")]) return;  // the Mac's input methods would have it
+  [web _web_superInputContext];
+  web->context->command = command;
+  clipboardView = ident;
+  keyUnhandled = NO;
+  BOOL modifier = code >= 54 && code <= 62;  // kVK_RightCommand to kVK_RightControl
+  NSEvent *e = [NSEvent keyEventWithType:modifier ? NSEventTypeFlagsChanged : down ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:(NSEventModifierFlags)modifiers
+                               timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil characters:types
+                     charactersIgnoringModifiers:types isARepeat:repeat keyCode:(unsigned short)code];
+  if (modifier) [web flagsChanged:e];
+  else if (down) [web keyDown:e];
+  else [web keyUp:e];
+}
+
+- (void)editCommand:(NSString *)name {
+  SEL run = NSSelectorFromString(@"_executeEditCommand:argument:completion:");
+  if ([web respondsToSelector:run]) ((void (*)(id, SEL, NSString *, NSString *, void (^)(BOOL)))objc_msgSend)(web, run, name, nil, ^(BOOL ok) {});
+}
+
+- (void)focus:(BOOL)on {
+  if (focused == on) return;
+  focused = on;
+  [window makeFirstResponder:on ? web : nil];
+  [self changed];
+}
+
+// One of WebKit's commands, with `clip` for a paste; what it copied is on its way to Java when it is done. The device's
+// clipboard was read as the key was pressed (`asOf`, the copies there were): a cut before it may not have arrived there.
+- (void)command:(NSString *)name clip:(NSString *)clip asOf:(uint64_t)asOf then:(dispatch_block_t)then {
+  if (clip) setPageClipboard(asOf == copies ? clip : copied);
+  clipboardView = ident;
+  [self editCommand:name];
+  [self afterPage:@"" then:^{
+    collectCopied();
+    if (clip) setPageClipboard(nil);
+    then();
+  }];
+}
+
+// Tab past the page's last element, or back past its first.
+- (void)_webView:(WKWebView *)w takeFocus:(NSInteger)direction { emit(EV_TAKE_FOCUS, ident, direction == 0, 0, 0, nil); }
+
+// ---------------------------------------------------------------- the picture
+
+// The page may look different: loaded, resized, a script ran in it, or its last picture differed from the one before.
+- (void)changed {
+  changedAt = CFAbsoluteTimeGetCurrent();
+  timerArmed = NO;  // sooner than the look that was planned, which finds a newer turn and stops
+  [self schedule];
+}
+
+static uint64_t turns;
+
+// Nothing in WebKit's API says that a page painted, so it is looked at: 60 times a second for 0.6 s after a change, 4
+// times a second for 5 s, then once a second.
+- (void)schedule {
+  if (destroyed || !shown || timerArmed) return;
+  timerArmed = YES;
+  double still = CFAbsoluteTimeGetCurrent() - changedAt;
+  uint64_t turn = ++turns;
+  lookTurn = turn;
+  long long view = ident;
+  onMainAfter(still < 0.6 ? 1.0 / 60 : still < 5 ? 0.25 : 1, ^{
+    SimWebView *v = views[@(view)];
+    if (!v || v->lookTurn != turn) return;
+    v->timerArmed = NO;
+    [v snapshot];
+  });
+}
+
+- (void)snapshot {
+  if (destroyed || !shown) return;
+  if (snapshotting || frameOut || widthPx < 1 || heightPx < 1) {
+    [self schedule];
+    return;
+  }
+  snapshotting = YES;
+  BOOL force = forceFrame;
+  forceFrame = NO;
+  int w = widthPx, h = heightPx;
+  long long view = ident, input = inputDone;
+  [web takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+    SimWebView *v = views[@(view)];
+    if (!v) return;
+    v->snapshotting = NO;
+    CGImageRef cg = image ? [image CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
+    if (cg && w == v->widthPx && h == v->heightPx) [v picture:cg width:w height:h force:force input:input];
+    else if (force) v->forceFrame = YES;
+    [v schedule];
+  }];
+}
+
+- (void)picture:(CGImageRef)image width:(int)w height:(int)h force:(BOOL)force input:(long long)input {
+  size_t n = (size_t)w * h * 4;
+  // Mapped, not malloc'ed: a phone-sized page is ~6 MB, and malloc keeps freed blocks of that size dirty.
+  uint8_t *px = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (px == MAP_FAILED) return;
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, (size_t)w * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+  CGColorSpaceRelease(cs);
+  uint64_t hash = 1469598103934665603ULL ^ ((uint64_t)w << 32 | (uint32_t)h);
+  if (ctx) {
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
+    CGContextRelease(ctx);
+    const uint64_t *q = (const uint64_t *)px;
+    for (size_t i = 0; i < n / 8; i++) hash = (hash ^ q[i]) * 1099511628211ULL;
+  }
+  if (!ctx || (hash == lastHash && !force)) {
+    munmap(px, n);
+    if (ctx && input != inputShown) emit(EV_SAME, ident, input, 0, 0, nil);
+    inputShown = input;
+    return;
+  }
+  inputShown = input;
+  BOOL differs = hash != lastHash;
+  lastHash = hash;
+  frameOut = YES;
+  Ev *e = [Ev new];
+  e->type = EV_FRAME;
+  e->view = ident;
+  e->n[0] = w;
+  e->n[1] = h;
+  e->n[2] = input;
+  e->pixels = px;
+  e->pixelBytes = n;
+  push(e);
+  uint64_t frame = ++frames;
+  long long view = ident;
+  onMainAfter(1, ^{
+    SimWebView *v = views[@(view)];
+    if (v && v->frames == frame) emit(EV_STILL, view, 0, 0, 0, nil);
+  });
+  if (!differs) return;
+  changedAt = CFAbsoluteTimeGetCurrent();
+  [self measure];  // a script may have made the page longer
+}
+
+@end
+
+// WebKit sends a key the page had no use for to the app again (WebViewImpl::doneWithKeyEvent).
+static void unhandledKey(NSEvent *e) {
+  for (SimWebView *v in views.allValues) if (v->window == e.window) v->keyUnhandled = YES;
+}
+
+// ---------------------------------------------------------------- JNI
+
+// False where there is no window server to draw for (an ssh session with nobody logged in): AppKit ends the process if
+// asked to start there.
+JNIEXPORT jboolean JNICALL Java_dev_apksim_webview_Mac_nativeInit(JNIEnv *env, jclass c, jstring jprefix, jstring jruleDir, jstring jkey, jstring jpageScript, jstring jwatchScript,
+                                                                    jboolean testPages) {
+  CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+  if (!session) return JNI_FALSE;
+  CFRelease(session);
+  queueLock = [NSCondition new];
+  queue = [NSMutableArray array];
+  NSString *prefix = str(env, jprefix), *dir = str(env, jruleDir), *key = str(env, jkey), *page = str(env, jpageScript), *watch = str(env, jwatchScript);
+  onMain(^{
+    if (!NSApp) {
+      // Headless: no Dock icon, never active.
+      [NSApplication sharedApplication];
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    }
+    noSharingServices();
+    keepInputIn();
+    pageKey = key;
+    pageScript = page;
+    watchScript = watch;
+    if (testPages) {
+      testSchemes = @[@"apksim-test", @"apksim-test-hang"];
+      sayWhatSafeBrowsingIsAsked();
+    }
+    views = [NSMutableDictionary dictionary];
+    calls = [NSMutableDictionary dictionary];
+    callOwner = [NSMutableDictionary dictionary];
+    waiting = [NSMutableArray array];
+    bridgePrefix = prefix;
+    dataStore = [WKWebsiteDataStore nonPersistentDataStore];  // nothing of a page is left in the user's ~/Library
+    closeNetwork(dir);
+  });
+  return JNI_TRUE;
+}
+
+JNIEXPORT jobjectArray JNICALL Java_dev_apksim_webview_Mac_nativeNextEvent(JNIEnv *env, jclass c) {
+  @autoreleasepool {
+    [queueLock lock];
+    while (queue.count == 0) [queueLock wait];
+    Ev *e = queue.firstObject;
+    [queue removeObjectAtIndex:0];
+    [queueLock unlock];
+    jlong nums[7] = {e->type, e->view, e->n[0], e->n[1], e->n[2], (jlong)(intptr_t)e->pixels, (jlong)e->pixelBytes};
+    jlongArray jn = (*env)->NewLongArray(env, 7);
+    (*env)->SetLongArrayRegion(env, jn, 0, 7, nums);
+    NSArray<NSString *> *strs = e.strs ?: @[];
+    jobjectArray js = (*env)->NewObjectArray(env, (jsize)strs.count, (*env)->FindClass(env, "java/lang/String"), NULL);
+    for (NSUInteger i = 0; i < strs.count; i++) {
+      NSUInteger n = strs[i].length;
+      unichar *chars = malloc(sizeof(unichar) * (n + 1));
+      [strs[i] getCharacters:chars range:NSMakeRange(0, n)];
+      jstring j = (*env)->NewString(env, chars, (jsize)n);
+      free(chars);
+      (*env)->SetObjectArrayElement(env, js, (jsize)i, j);
+      (*env)->DeleteLocalRef(env, j);
+    }
+    jobjectArray out = (*env)->NewObjectArray(env, 3, (*env)->FindClass(env, "java/lang/Object"), NULL);
+    (*env)->SetObjectArrayElement(env, out, 0, jn);
+    (*env)->SetObjectArrayElement(env, out, 1, js);
+    if (e->pixels) (*env)->SetObjectArrayElement(env, out, 2, (*env)->NewDirectByteBuffer(env, e->pixels, (jlong)e->pixelBytes));
+    return out;
+  }
+}
+
+// A picture's pixels, once Java has copied them.
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeFree(JNIEnv *env, jclass c, jlong address, jlong length) {
+  munmap((void *)(intptr_t)address, (size_t)length);
+}
+
+// The view may send its next picture.
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeFrameDone(JNIEnv *env, jclass c, jlong ident) {
+  onMain(^{
+    SimWebView *v = views[@(ident)];
+    if (v) v->frameOut = NO;
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCreate(JNIEnv *env, jclass c, jlong ident, jint w, jint h, jint openWidth, jboolean openHeight, jfloat density,
+                                                                 jstring juserAgent, jboolean dark) {
+  NSString *userAgent = str(env, juserAgent);
+  onMain(^{
+    whenReady(^{
+      SimWebView *v = [SimWebView new];
+      v->ident = ident;
+      v->widthPx = w;
+      v->heightPx = h;
+      v->openWidth = openWidth;
+      v->openHeight = openHeight;
+      v->density = density;
+      NSString *why = [v create];
+      if (why) {
+        emit(EV_CRASHED, ident, 1, 0, 0, @[why]);
+        return;
+      }
+      [v applyAgent:userAgent dark:dark];
+      views[@(ident)] = v;
+    });
+  });
+}
+
+// For every call after nativeCreate: in order behind it, though that waits for the rules. No view, nothing done.
+static void with(jlong ident, void (^block)(SimWebView *v)) {
+  onMain(^{
+    whenReady(^{
+      SimWebView *v = views[@(ident)];
+      if (v) block(v);
+    });
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeDestroy(JNIEnv *env, jclass c, jlong ident) {
+  with(ident, ^(SimWebView *v) { [v destroy]; });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeResize(JNIEnv *env, jclass c, jlong ident, jint w, jint h, jint openWidth, jboolean openHeight, jfloat density) {
+  with(ident, ^(SimWebView *v) {
+    v->openWidth = openWidth;
+    v->openHeight = openHeight;
+    [v resizeTo:w height:h density:density];
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeShown(JNIEnv *env, jclass c, jlong ident, jboolean shown) {
+  with(ident, ^(SimWebView *v) {
+    v->shown = shown;
+    v->forceFrame = YES;
+    [v changed];
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeTransparent(JNIEnv *env, jclass c, jlong ident, jboolean transparent) {
+  with(ident, ^(SimWebView *v) {
+    @try {
+      [v->web setValue:@(!transparent) forKey:@"drawsBackground"];
+    } @catch (NSException *e) {
+    }
+    [v changed];
+  });
+}
+
+// A document from memory. `script`: the @JavascriptInterface objects, defined in every frame before the page's own
+// scripts. Without a base the data is a data: URL (loadData), else a document at that address. `token`: for EV_PLACE.
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeLoad(JNIEnv *env, jclass c, jlong ident, jlong token, jbyteArray jdata, jstring jmime, jstring jbase,
+                                                               jstring juserAgent, jstring jscript, jboolean javaScript, jboolean dark) {
+  NSMutableData *data = [NSMutableData dataWithLength:(*env)->GetArrayLength(env, jdata)];
+  (*env)->GetByteArrayRegion(env, jdata, 0, (jsize)data.length, data.mutableBytes);
+  NSString *mime = str(env, jmime), *base = str(env, jbase), *userAgent = str(env, juserAgent), *script = str(env, jscript);
+  void (^load)(SimWebView *) = ^(SimWebView *v) {
+    v->javaScript = javaScript;
+    [v applyAgent:userAgent dark:dark];
+    NSURL *url = base ? [NSURL URLWithString:base] : [NSURL URLWithString:[[NSString alloc] initWithData:data encoding:NSASCIIStringEncoding]];
+    if (base && !url) url = [NSURL URLWithString:@"about:blank"];
+    v->address = urlString(url);
+    v->loadToken = token;
+    v->fromText = base != nil;
+    // An address that differs from the page's behind the '#' only is a move in that page to WebKit, a text's base URL too,
+    // which was then not loaded. Where either is a text it is a new page: loaded without its #place, which a script adds.
+    v->place = nil;
+    v->unsaid = nil;
+    if ([v->address containsString:@"#"] && (base || v->thereFromText) && [withoutFragment(url) isEqualToString:withoutFragment(v->web.URL)]) {
+      NSMutableString *add = [NSMutableString stringWithString:@"try{history.replaceState(null,'',"];
+      appendJson(add, [v->address substringFromIndex:[v->address rangeOfString:@"#"].location]);
+      [add appendString:@")}catch(e){}"];
+      v->place = [[WKUserScript alloc] initWithSource:add injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+      url = [NSURL URLWithString:withoutFragment(url)];
+    }
+    WKUserContentController *ucc = v->web.configuration.userContentController;
+    [ucc removeAllUserScripts];
+    if (v->place) [ucc addUserScript:v->place];
+    [ucc addUserScript:[[WKUserScript alloc] initWithSource:pageScript injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    [ucc addUserScript:[[WKUserScript alloc] initWithSource:watchScript injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO
+                                             inContentWorld:WKContentWorld.defaultClientWorld]];
+    if (script) [ucc addUserScript:[[WKUserScript alloc] initWithSource:script injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];
+    WKNavigation *navigation = nil;
+    if (base) navigation = [v->web loadData:data MIMEType:mime characterEncodingName:@"utf-8" baseURL:url];
+    else if (url) navigation = [v->web loadRequest:[NSURLRequest requestWithURL:url]];
+    else [v failed:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorBadURL userInfo:nil] of:0 at:nil before:YES];
+    if (navigation) [v->appLoads setObject:urlString(url) forKey:navigation];
+    v->newest = navigation;
+    if (navigation) {
+      Dropped *watch = [Dropped new];
+      watch->view = v->ident;
+      static char key;
+      objc_setAssociatedObject(navigation, &key, watch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      [v comes:navigation];
+    }
+    [v changed];
+  };
+  with(ident, ^(SimWebView *v) {
+    __weak SimWebView *w = v;  // v keeps the block
+    [v load:^{
+      SimWebView *v = w;
+      if (!v) return;
+      v->appLoad = load;
+      v->drops = 0;
+      load(v);
+    }];
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeStop(JNIEnv *env, jclass c, jlong ident, jlong token, jboolean say) {
+  with(ident, ^(SimWebView *v) { [v stop:token say:say]; });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeDecide(JNIEnv *env, jclass c, jlong ident, jlong decision, jboolean allow) {
+  with(ident, ^(SimWebView *v) { [v decide:decision allow:allow]; });
+}
+
+// A script's result as JSON.stringify writes it. NSJSONSerialization makes 0.10000000000000001 of 0.1, and raises for NaN.
+static void appendJson(NSMutableString *out, id v) {
+  if ([v isKindOfClass:[NSNumber class]]) {
+    double d = [v doubleValue];
+    if (CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID()) {
+      [out appendString:[v boolValue] ? @"true" : @"false"];
+    } else if (!isfinite(d)) {
+      [out appendString:@"null"];
+    } else {
+      char text[32];
+      for (int digits = 15; digits <= 17; digits++) {
+        snprintf(text, sizeof text, "%.*g", digits, d);
+        if (strtod(text, NULL) == d) break;
+      }
+      [out appendString:@(text)];
+    }
+  } else if ([v isKindOfClass:[NSArray class]]) {
+    [out appendString:@"["];
+    NSUInteger i = 0;
+    for (id e in v) {
+      if (i++) [out appendString:@","];
+      appendJson(out, e);
+    }
+    [out appendString:@"]"];
+  } else if ([v isKindOfClass:[NSDictionary class]]) {
+    [out appendString:@"{"];
+    NSUInteger i = 0;
+    for (id k in v) {
+      if (i++) [out appendString:@","];
+      appendJson(out, [k description]);
+      [out appendString:@":"];
+      appendJson(out, v[k]);
+    }
+    [out appendString:@"}"];
+  } else if ([v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSDate class]]) {
+    NSString *text = v;
+    if ([v isKindOfClass:[NSDate class]]) {
+      NSISO8601DateFormatter *f = [NSISO8601DateFormatter new];
+      f.formatOptions |= NSISO8601DateFormatWithFractionalSeconds;
+      text = [f stringFromDate:v];
+    }
+    NSData *d = [NSJSONSerialization dataWithJSONObject:text options:NSJSONWritingFragmentsAllowed | NSJSONWritingWithoutEscapingSlashes error:NULL];
+    [out appendString:d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"null"];
+  } else {
+    [out appendString:@"null"];
+  }
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeEvaluate(JNIEnv *env, jclass c, jlong ident, jstring jscript, jlong callback) {
+  NSString *script = str(env, jscript);
+  with(ident, ^(SimWebView *v) {
+    evaluate(v->web, script, WKContentWorld.pageWorld, ^(id result, NSError *error) {
+      [views[@(ident)] changed];
+      if (!callback) return;
+      NSMutableString *json = [NSMutableString string];
+      appendJson(json, error ? nil : result);
+      emit(EV_EVAL, ident, callback, 0, 0, @[json]);
+    });
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeAnswer(JNIEnv *env, jclass c, jlong call, jstring jresult) {
+  NSString *result = str(env, jresult);
+  onMain(^{
+    void (^done)(NSString *) = calls[@(call)];
+    [calls removeObjectForKey:@(call)];
+    [callOwner removeObjectForKey:@(call)];
+    if (done) done(result);
+  });
+}
+
+// ---------------------------------------------------------------- input
+
+static NSString *answerOf(id result) { return [result isKindOfClass:[NSString class]] ? result : @""; }
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCall(JNIEnv *env, jclass c, jlong ident, jlong token, jstring jscript, jboolean watch, jboolean touch) {
+  NSString *script = str(env, jscript);
+  with(ident, ^(SimWebView *v) {
+    [v input:token do:^(SimWebView *v, Answer done) {
+      WKContentWorld *world = watch ? WKContentWorld.defaultClientWorld : WKContentWorld.pageWorld;
+      if (!touch) {
+        evaluateAs(NO, v->web, script, world, ^(id result, NSError *error) { done(answerOf(result)); });
+        return;
+      }
+      // A swipe's end is no touch to the page once the page scrolls by it, which Java may not have heard yet.
+      evaluate(v->web, [NSString stringWithFormat:@"window.%@?%@.own():''", pageKey, pageKey], world, ^(id own, NSError *error) {
+        SimWebView *v = views[@(ident)];
+        if (!v) return;
+        BOOL touched = [answerOf(own) isEqualToString:@"true"];
+        if (touched) clipboardView = ident;
+        evaluateAs(touched, v->web, script, world, ^(id result, NSError *error) { done(answerOf(result)); });
+      });
+    }];
+  });
+}
+
+// The finger is up, and that much is a touch to the page: its touchend may write the clipboard or play a sound, as Chromium lets it.
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeTap(JNIEnv *env, jclass c, jlong ident, jlong token, jstring jscript, jfloat x, jfloat y) {
+  NSString *script = str(env, jscript);
+  with(ident, ^(SimWebView *v) {
+    [v input:token do:^(SimWebView *v, Answer done) {
+      clipboardView = ident;
+      evaluateAs(YES, v->web, script, WKContentWorld.pageWorld, ^(id result, NSError *error) {
+        SimWebView *v = views[@(ident)];
+        NSString *answer = answerOf(result);
+        // No answer: a page without the script (the one WebKit begins with), which gets its click all the same.
+        if (!v || (answer.length && ![answer containsString:@"\"click\":true"])) done(answer);
+        else [v clickAt:x y:y then:^{ done(answer); }];
+      });
+    }];
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeText(JNIEnv *env, jclass c, jlong ident, jlong token, jint what, jstring jtext, jint start, jint length) {
+  NSString *text = str(env, jtext);
+  with(ident, ^(SimWebView *v) {
+    [v input:token do:^(SimWebView *v, Answer done) {
+      NSString *around = [NSString stringWithFormat:@"window.%@&&%@.composing('%%@');0", pageKey, pageKey];
+      id<NSTextInputClient> client = (id<NSTextInputClient>)v->web;
+      NSRange at = start < 0 || what != 1 ? NSMakeRange(NSNotFound, 0) : NSMakeRange((NSUInteger)start, (NSUInteger)length);
+      if (what != 2) evaluate(v->web, [NSString stringWithFormat:around, @"keydown"], WKContentWorld.pageWorld, ^(id r, NSError *error) {});
+      if (what == 0) [client insertText:text replacementRange:at];
+      else if (what == 1) [client setMarkedText:text selectedRange:NSMakeRange(text.length, 0) replacementRange:at];
+      else [client unmarkText];
+      if (what != 2) evaluate(v->web, [NSString stringWithFormat:around, @"keyup"], WKContentWorld.pageWorld, ^(id r, NSError *error) {});
+      [v afterPage:@"false,true" then:^{ done(nil); }];
+    }];
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCommand(JNIEnv *env, jclass c, jlong ident, jlong token, jstring jname, jstring jclip) {
+  NSString *name = str(env, jname), *clip = str(env, jclip);
+  with(ident, ^(SimWebView *v) {
+    uint64_t asOf = copies;
+    [v input:token do:^(SimWebView *v, Answer done) { [v command:name clip:clip asOf:asOf then:^{ done(nil); }]; }];
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeKey(JNIEnv *env, jclass c, jlong ident, jlong token, jboolean down, jint code, jstring jtypes, jint modifiers,
+                                                              jboolean repeat, jstring jcommand, jstring jclip) {
+  NSString *types = str(env, jtypes), *command = str(env, jcommand), *clip = str(env, jclip);
+  with(ident, ^(SimWebView *v) {
+    uint64_t asOf = copies;
+    [v input:token do:^(SimWebView *v, Answer done) {
+      [v key:down code:code types:types modifiers:modifiers repeat:repeat command:command];
+      [v afterPage:@"" then:^{
+        SimWebView *v = views[@(ident)];
+        BOOL left = v && v->keyUnhandled;
+        if (left && down && command.length > 1 && [command hasPrefix:@"!"]) {
+          [v command:[command substringFromIndex:1] clip:clip asOf:asOf then:^{ done(nil); }];
+        } else done(left ? @"unhandled" : nil);
+      }];
+    }];
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeFocus(JNIEnv *env, jclass c, jlong ident, jboolean on) {
+  with(ident, ^(SimWebView *v) { [v focus:on]; });
+}

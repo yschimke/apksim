@@ -1,6 +1,7 @@
 package dev.apksim.video;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -292,7 +293,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       SurfaceTexture t = VideoSurfaces.textureOf(s);
       int[] view = VideoSurfaces.viewSize(t);
       b.append(" [").append(d.kind == VideoToolbox.CODEC_VP9 ? "vp9" : d.kind == VideoToolbox.CODEC_HEVC ? "hevc" : "avc").append(d.blank ? " blank" : "").append(" -> ")
-          .append(s == null ? "no surface" : t == null ? "untracked " + ReflectionHelpers.getField(s, "mName")
+          .append(s == null || !s.isValid() ? "no surface" : t == null ? "untracked " + ReflectionHelpers.getField(s, "mName")
               : view == null ? "view not laid out" : view[0] + "x" + view[1]).append(']');
     }
     return b.toString();
@@ -698,6 +699,10 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     private final String name;
     private long handle;
     volatile Surface surface;
+    /** KEY_ROTATION: how many degrees clockwise a view showing the Surface turns the pictures (0, 90, 180 or 270). */
+    private volatile int rotation;
+    /** A picture before it is turned. */
+    private Bitmap unturned;
     private final int[] size = new int[2];
     private ByteBuffer input;
     private ByteBuffer rgba;
@@ -730,6 +735,8 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       System.err.println("[apksim] MediaCodec " + name + " configured: " + format + (surface == null ? ", no surface" : ""));
       codec.sizeInputs(format);
       this.surface = surface;
+      int degrees = format.getInteger(MediaFormat.KEY_ROTATION, 0);
+      rotation = degrees % 90 == 0 ? Math.floorMod(degrees, 360) : 0;  // as AOSP's setNativeWindowRotation takes them
       VideoSurfaces.codecConfigured(surface);
       close();
       closed = false;
@@ -960,16 +967,28 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
 
     private void draw(long picture, long timestampNs) {
       Surface s = surface;
-      SurfaceTexture target = VideoSurfaces.textureOf(s);
+      SurfaceTarget target = SurfaceTarget.of(s);
       if (target == null && !(s instanceof ShadowSimMediaSync.Input)) {
         STATS.incrementAndGet(5);
-        if (!drewOne) System.err.println("[apksim] MediaCodec output surface " + s + " has no TextureView");
+        if (!drewOne) System.err.println("[apksim] MediaCodec output surface " + s + " has no consumer");
         drewOne = true;
         return;
       }
-      int w = VideoToolbox.nativePictureWidth(picture);
-      int h = VideoToolbox.nativePictureHeight(picture);
-      int[] view = VideoSurfaces.viewSize(target);
+      // On a device the rotation is the transform of the Surface's buffers, whose pixels stay as decoded. A view shows them
+      // turned (so does one at the end of a MediaSync, which hands the transform on), and a view's picture is turned here,
+      // for the raster thread to draw it 1:1. An encoder's input Surface takes no notice of the transform.
+      boolean shown = s instanceof ShadowSimMediaSync.Input sync ? sync.owner.shown() : target.view() != null;
+      int turn = shown ? rotation : 0;
+      boolean onItsSide = turn % 180 != 0;
+      int w = onItsSide ? VideoToolbox.nativePictureHeight(picture) : VideoToolbox.nativePictureWidth(picture);
+      int h = onItsSide ? VideoToolbox.nativePictureWidth(picture) : VideoToolbox.nativePictureHeight(picture);
+      if (target != null && !target.open()) return;
+      if (target != null && !target.drawable()) {
+        // An ImageReader's YUV buffers, which have its size.
+        w = target.size()[0];
+        h = target.size()[1];
+      }
+      int[] view = target == null ? null : VideoSurfaces.viewSize(target.texture());
       if (view != null && AT_VIEW_SIZE) {
         // Converted at the view's size, which the view draws 1:1: scaling on the raster thread every frame (a 4K
         // picture down, or a small one up into a large view) is far slower than in VideoToolbox's transfer here.
@@ -1004,7 +1023,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
           rgba = ByteBuffer.allocateDirect(w * h * 4);
         }
         rgba.clear();
-        if (!VideoToolbox.nativePictureToRgba(picture, w, h, rgba, VideoToolbox.BITMAP_BGRA)) return;
+        if (!VideoToolbox.nativePictureToRgba(picture, onItsSide ? h : w, onItsSide ? w : h, rgba, VideoToolbox.BITMAP_BGRA)) return;
         rgba.limit(w * h * 4);
         b = pool[next];
         if (b == null || b.getWidth() != w || b.getHeight() != h) {
@@ -1012,14 +1031,31 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
           pool[next] = b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         }
         next = (next + 1) % pool.length;
-        b.copyPixelsFromBuffer(rgba);
+        if (turn == 0) b.copyPixelsFromBuffer(rgba);
+        else turn(rgba, turn, b);
       }
       if (s instanceof ShadowSimMediaSync.Input sync) sync.owner.enqueue(b, timestampNs);
-      else VideoSurfaces.publish(target, b, timestampNs);
+      else target.post(b, timestampNs);
       if (!drewOne) {
         drewOne = true;
-        System.err.println("[apksim] MediaCodec " + name + " drew its first picture, " + w + "x" + h);
+        System.err.println("[apksim] MediaCodec " + name + " drew its first picture, " + w + "x" + h + (turn == 0 ? "" : ", turned " + turn));
       }
+    }
+
+    /** [pixels], a picture of [to]'s size or on its side, into [to], turned [degrees] clockwise. Caller holds {@link #rgbaLock}. */
+    private void turn(ByteBuffer pixels, int degrees, Bitmap to) {
+      int w = to.getWidth(), h = to.getHeight();
+      int fromW = degrees == 180 ? w : h, fromH = degrees == 180 ? h : w;
+      if (unturned == null || unturned.getWidth() != fromW || unturned.getHeight() != fromH) {
+        if (unturned != null) unturned.recycle();
+        unturned = Bitmap.createBitmap(fromW, fromH, Bitmap.Config.ARGB_8888);
+        unturned.setHasAlpha(false);  // so that it replaces what [to] had, by Skia's fast way (2.5 ns a pixel; with BlendMode.SRC 7)
+      }
+      unturned.copyPixelsFromBuffer(pixels);
+      Canvas canvas = new Canvas(to);
+      canvas.translate(degrees == 270 ? 0 : w, degrees == 90 ? 0 : h);
+      canvas.rotate(degrees);
+      canvas.drawBitmap(unturned, 0, 0, null);
     }
 
     void dropPictures() {
@@ -1053,6 +1089,8 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
         // Drop references without recycling: VideoSurfaces.Entry.picture may still hold the last published frame for an
         // attached TextureView/SurfaceView, and recycling would throw in Canvas.throwIfCannotDraw.
         java.util.Arrays.fill(pool, null);
+        if (unturned != null) unturned.recycle();
+        unturned = null;
         ByteBuffer old = rgba;
         rgba = null;
         dev.apksim.DirectBuffers.free(old);

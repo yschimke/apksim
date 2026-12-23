@@ -35,7 +35,7 @@ description first, wherever it is on the screen, then a whole line of one (a Flu
 is all an empty Flutter field has; never a part of a line: `Nodes.centreOf`, `ui-inspect-check.py` on `apksim://labels`) and
 `autofill [on|off|fill FIELDS]` (`Autofill`: the saved sign-in's state, or a sign-in handed over as URL-encoded
 `Label=value&...&submit=Button`, logged by length only; media.md "Video", at its end): serve and beam tabs may send both.
-`gaps` (`Gaps`, see robolectric-overrides.md): framework natives with no shadow that this process called, outside the baseline of harmless ones; then `known gap: ...` per known gap this run met (`KnownGaps`: the manifest's ignored declarations, WebView pages, SMS, MediaRecorder).
+`gaps` (`Gaps`, see robolectric-overrides.md): framework natives with no shadow that this process called, outside the baseline of harmless ones; then `known gap: ...` per known gap this run met (`KnownGaps`: the manifest's ignored declarations, what WebView pages lack, SMS, MediaRecorder).
 `gaps services [on|off|all|reset]` (`ServiceReport`, robolectric-overrides.md "The service report"): per system service, the calls the app made on its manager and who answered, with the answers that look like a default; `on` starts counting (off by default).
 `profile [save|startup|counts FILE]` (`ProfileRecorder`; with `--record-profile FILE`): the Baseline Profile being recorded, docs/baseline-profile.md "Commands"; one of the commands the ANR watchdog takes for Host's own work.
 `trace [status | start [FILE] [--samples [MS]] | stop [FILE]]` (`trace/PerfettoTracer`; also `--trace FILE [--trace-samples]`): starts/stops in-process Perfetto tracing (`android.os.Trace`, `com.android.internal.dev.perfetto.sdk.PerfettoTrace`, native `ATrace_*`, `Host`/`HwRenderer` spans, optional runnable-thread stack samples) and writes a `.perfetto-trace` protobuf (recording.md); host-owned in `Watchdog`.
@@ -135,6 +135,18 @@ refuses: as a tree /sdcard itself, Download and Android for a targetSdk of 30 or
 answered RESULT_CANCELED, as before. A picker's answer goes to the activity's new instance when it was recreated meanwhile (a rotation; the file kinds too, whose answer was lost),
 and the dialog moves there with its folder and name. One whose activity is gone for good is closed with a line in the log (finished, `restart`; also `process-death`, where a device answers the restored activity: not done).
 Not done: `pick` and the chooser in a test run (a test answers with an ActivityMonitor or Espresso-Intents, as for the other pickers). `DocumentsTest`, `PickerDiscoveryTest`, `apksim://documents` in `ci-smoke.sh`.
+
+Permission requests (`Permissions`; `permission`, `--permissions`, the window's sheet) are noticed where they leave the app:
+`Activity.requestPermissions` and a framework `android.app.Fragment`'s (flutter_webrtc and older SDKs ask from one with no
+view) both start the system's permission screen for a result, under the name `@android:requestPermissions:` plus the
+fragment's `mWho` (`ShadowSimInstrumentation.execStartActivity`), and the answer goes back through
+`Activity.dispatchActivityResult` with that name, as from the system. Before, the last `Activity.requestPermissions` of the top
+activity was read, which a Fragment's request never calls: `permission` said "waiting: none" and the app waited for ever.
+Requests are asked one at a time, in order. One is kept by its activity's controller, so after `recreate` (or a rotation) and
+`process-death` the new instance hears the answer; the old one did, and the new one, whose saved state says a request is
+under way, could never ask again. `restart` drops what waits. An activity or fragment gone for good hears nothing, but
+the permission is granted or denied, as on a device. `scripts/permission-request-check.py` on the test app's
+`apksim://permissions`; a request in a test run: instrumentation-tests.md.
 Background work (`BackgroundWork`): started services run (and stop on stopSelf), JobScheduler jobs run once their
 delay passes (charging/idle ones wait for `jobs run ID`; WorkManager rides on this), alarms fire on the simulated clock
 (Robolectric's auto-schedule) and reach manifest receivers. `jobs [run ID]`, `services`, `alarms` list them.
@@ -209,10 +221,30 @@ always assigned (`sAlwaysAssignFocus`, targetSdk below 28), and in a warm launch
 so every warm launch gave the first text field focus at launch and whenever a window gained focus with none (a resume,
 a recreation; Compose then scrolled to it), which a cold launch never showed. The command alone reports the mode, "focus
 always assigned" when that flag is set, and per window `touch|keys`, the window focus and the focused view's class; in
-test runs through `executeShellCommand("apksim touchmode")`. Test runs get the starting mode only (Robolectric's
-injection does not leave touch mode on keys). `-Dapksim.touchMode=false` leaves all of it as before (launches cold).
+test runs through `executeShellCommand("apksim touchmode")`. `-Dapksim.touchMode=false` leaves all of it as before
+(launches cold).
 `TouchModeTest`, `ci-smoke.sh` (the Linux image starts no standby unless asked, so the warm case is checked by hand: launch twice,
 `restart apksim://composeapp/trips`, `touchmode` must show no `focus=`).
+Test runs follow it too: a window's own switch (ViewRootImpl.ensureTouchMode: View.requestFocusFromTouch, Compose's
+requestInputMode(Keyboard), a key or touch through its input stages) is the display's (`ShadowSimViewRootImpl`, which
+calls `TouchMode.windowSwitched`; a device's ViewRootImpl tells the window manager, whose call Robolectric's stand-in
+drops, so a dialog opened after the app left touch mode started in it again). Input a test injects reaches a root view
+past ViewRootImpl's input stages (Robolectric's ShadowUiAutomation, behind UiAutomation.injectInputEvent, UiDevice and
+Espresso's LocalUiController), so the roots switch first (`TouchMode.atWindow` from the DecorView's and
+PopupWindow$PopupDecorView's dispatchTouchEvent/dispatchKeyEvent, and from `ShadowSimUiAutomation.injectInputEvent` for
+any window, keys to `Host.keyTarget`'s). The roots switch in test runs only: a running instance's input has switched in
+Host's own dispatch, and an app that calls its decor view's dispatchKeyEvent itself switches nothing, as on a device.
+In a test run the roots cannot tell who calls them: a test that calls a decor view's dispatchKeyEvent or
+dispatchTouchEvent itself switches the mode, and a key may be used up by that, where a device would do neither.
+`Instrumentation.setInTouchMode` (and resetInTouchMode) tells the open windows as API 36 does (Robolectric's set only the answer for later windows). A window added but not laid out yet when the mode changes (a popup
+shown, then a key at once) takes the new mode at its first traversal: `force` goes over WindowManagerGlobal's
+ViewRootImpls, not the root views (whose AttachInfo, and so getViewRootImpl, comes only with that traversal), and sets
+each one's `mAddedTouchMode`, which the first traversal applies. A test run's next test starts in the mode the last one
+left (`TouchMode.start`; a device keeps it across tests and `am instrument` runs: checked on API 31 ATD and 36
+emulators, which start a fresh boot in touch mode). `TouchModeInputTest` (9; all pass on both emulators, with one test
+and one assertion gated to API 36: on API 31 setInTouchMode and a key reached only the focused window at once).
+An arrow or Tab no view takes moves the focus (issue 1221), through ViewRootImpl's own `performFocusNavigation`, which the
+direct dispatch also bypassed. Test runs do not move the focus yet. `scripts/focus-check.py` on `testapks/focus-fixture`.
 `screenreader [on|off|status|next|previous|first|last|focus|activate|traversal|log [N|clear]|outline on|off]` (`ScreenReader`,
 issue 805): an opt-in screen reader for testing accessibility without a device. `on` makes AccessibilityManager report what it
 does under TalkBack (`isEnabled`, `isTouchExplorationEnabled`, one enabled spoken-feedback service, state and touch-exploration

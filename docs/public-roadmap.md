@@ -4,7 +4,7 @@ Our goal is for any unmodified APK to run in apksim and for the same task to giv
 result on Android. We're starting with the things that stop people finishing a task, from a
 blank sign-in page to a file saved with the wrong contents.
 
-[Find an available task](https://apksim.dev/contribute/) · [See app results](https://apksim.dev/compatibility/) · [Browse open issues](https://github.com/aglose/apksim/issues) · [Build and verify a change](../CONTRIBUTING.md#build-and-verify)
+[Visual roadmap](https://apksim.dev/roadmap/) · [Find an available task](https://apksim.dev/contribute/) · [See app results](https://apksim.dev/compatibility/) · [Browse open issues](https://github.com/aglose/apksim/issues) · [Build and verify a change](../CONTRIBUTING.md#build-and-verify)
 
 ## Pick a first contribution
 
@@ -32,8 +32,8 @@ project forward. The linked issues track current work and discussion.
 
 | Area | Milestone | A first test |
 |---|---|---|
-| WebView | An embedded page renders, accepts input, runs JavaScript and shares cookies with the app. | Start with the [offline page](https://github.com/aglose/apksim/issues/903). Check visible text, the load callback and the result of evaluating JavaScript. Then test the [app bridge](https://github.com/aglose/apksim/issues/916). |
-| Flutter | A [LocalSend](https://apksim.dev/compatibility/#localsend) user can open Send and see its offline choices. | Release builds start on a Mac with ANGLE and take typed text, and the [Send tab](../scripts/journeys/localsend/send.json) can be read and tapped by its labels ([what is missing](internals/native.md)). Next, scroll and compare its frames with a device. |
+| WebView | An embedded page renders, accepts input, runs JavaScript and shares cookies with the app. | The [offline page](https://github.com/aglose/apksim/issues/903) works on a Mac and takes touches and typing. Next are web addresses and cookies ([#916](https://github.com/aglose/apksim/issues/916)). |
+| Flutter | A [LocalSend](https://apksim.dev/compatibility/#localsend) user can open Send and see its offline choices. | Release builds start on a Mac with ANGLE and in the Linux image and take typed text, and the [Send tab](../scripts/journeys/localsend/send.json) can be read and tapped by its labels ([what is missing](internals/native.md)). Next, scroll and compare its frames with a device. |
 | Native graphics | Show [Java and native GLES frames](#visible-gles-and-native-egl) in the app and in headless captures. | [Post a known pattern to a SurfaceView](https://github.com/aglose/apksim/issues/899) and check the pixels. |
 | Android framework | Apps can trust file operations, permissions and text entry. | [Compare notification permissions on API 32 and 33 (#1016)](https://github.com/aglose/apksim/issues/1016) on Android and apksim. |
 | Google Play services | Test whether one opt-in simulation can serve an unmodified client. | Try [fused location (#1011)](https://github.com/aglose/apksim/issues/1011) with the [pilot setup](../CONTRIBUTING.md#suggested-google-play-services-pilot). Check a known fix, no fix and permission denial. With the simulation off, the client must still see missing services. |
@@ -43,8 +43,8 @@ project forward. The linked issues track current work and discussion.
 With `--gles on`, Java OpenGL ES (GLES) draws through ANGLE on Metal on a Mac and Mesa in
 Linux CI, and a TextureView, SurfaceView or GLSurfaceView shows its frames.
 Apps that draw from C or C++ also need an Android window and native EGL calls to create
-a graphics context and present frames. On an Apple Silicon Mac with ANGLE they have both
-([Native EGL](internals/native.md#native-egl)); Linux has neither yet. We can check these pieces independently.
+a graphics context and present frames. On an Apple Silicon Mac with ANGLE and in the Linux image they have both
+([Native EGL](internals/native.md#native-egl)). We can check these pieces independently.
 
 | Milestone | What proves it works |
 |---|---|
@@ -71,10 +71,11 @@ See the [graphics implementation plan](internals/rendering.md#visible-gles-and-n
 - **Flutter regression test.** [flutter-check.py](../scripts/flutter-check.py) runs a small app with a
   scrolling list, text fields and an animation, by hand on a Mac. Run it in CI, and set
   a memory budget for the fixture. Measure scrolling at 120 Hz.
-- **WebView pages.** Prototype a Mac provider using WKWebView. Test URL and inline loads,
-  navigation callbacks, synchronous JavaScript bridge results, user agent, cookie sharing,
-  touch, scrolling and typing. Check that screenshots include the page in headless runs,
-  that the network tap sees requests and that `--no-network` blocks them. Target under
+- **WebView pages.** On a Mac, pages given as text load, run JavaScript, appear in headless screenshots,
+  and take touches, scrolling and typing
+  ([what works](https://apksim.dev/latest/limitations/#webview-pages)). Next: web addresses,
+  user agent, cookie sharing and dialogs, and a page's text in `nodes`. Check that the network tap sees
+  requests and that `--no-network` blocks them. Target under
   40 MB of added in-process memory for one page and no startup cost for apps without a
   WebView. Track a Linux provider separately.
 
@@ -112,9 +113,20 @@ current assignee and how to verify the result. There are no promised release dat
 | Developer experience — faster edit and debug cycles in Android Studio and Gradle | [Rebuild a sample app with one text change (#1019)](https://github.com/aglose/apksim/issues/1019). Document the shortest [redeploy and debug](https://apksim.dev/latest/debugging/) loop and where state or breakpoints are lost. |
 | Testing and CI — repeatable parallel tests and instant state restoration | Use the [CI guide](ci-quickstart.md) to [compare worker counts (#1020)](https://github.com/aglose/apksim/issues/1020) on a public suite. |
 | Device and OS simulation — reproducible device conditions | [Check for duplicate results (#1023)](https://github.com/aglose/apksim/issues/1023) after switching apps in [apksim os](multi-app.md). |
+| [Simulated eSIM](#simulated-esim) | Switch between two test profiles and check how the app handles a failed activation. |
 | AI and automation — agents that can explore several paths from one saved state | Drive a sample flow through [MCP](mcp.md), using [UI details](ui-inspection.md) after the screen changes. |
 | Distribution and collaboration — instant previews and shared debugging sessions | Try the [same recorded task on two builds](bug-to-pr.md). [Show the first visible difference (#1025)](https://github.com/aglose/apksim/issues/1025) a reviewer can use to verify a fix. |
 | Platform and ecosystem — a stable API for reusable integrations | [Trace two independent clients (#1026)](https://github.com/aglose/apksim/issues/1026) that need the same missing capability. Use both traces to [scope an integration](../CONTRIBUTING.md#where-should-an-integration-live) before proposing a plugin API. |
+
+### Simulated eSIM
+
+Explore an opt-in simulation for apps that display carrier information or let users switch mobile plans.
+Use fictional profiles only. Real carrier provisioning and cellular service are outside the scope of this experiment.
+
+Start with one active profile. Switch to a second profile and check that the app shows the new carrier
+and active subscription without restarting. Repeat with a simulated activation failure and verify that
+the app receives an error and the original profile stays active. With the simulation off, apps should
+still see a phone with no SIM.
 
 ### More experiments
 
@@ -139,5 +151,5 @@ after interruption. Help [compare OpenCalc (#1027)](https://github.com/aglose/ap
 on macOS, Linux and Android.
 
 When a milestone lands, link the regression check or measured journey in the issue and replace
-the completed example here with the next gap. [Current roadmap on GitHub](https://github.com/aglose/apksim/blob/main/docs/public-roadmap.md)
+the completed example here with the next gap. [Detailed plan on GitHub](https://github.com/aglose/apksim/blob/main/docs/public-roadmap.md)
 · [Earlier release plan](roadmap.md)

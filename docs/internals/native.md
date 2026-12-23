@@ -14,11 +14,34 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   library is out, makes a later launch one stat (extracting cost the test app's cold launch 2-4 ms on the main thread);
   a library missing from a marked folder is extracted again, once a process. `System.mapLibraryName` in app code is
   `Natives.mapLibraryName`, `libNAME.so` as on Android (the JDK's gives `libNAME.dylib`; SoLoader looked for that).
+- **Where an import is looked up** (`import_scope`, `resolve` in `elfloader.c`): as bionic does it, in the global group (the libraries
+  loaded so far that were linked with `-z global`, DF_1_GLOBAL, the oldest first; for a plugin's library the app's too, as bionic's `create_namespace` gives
+  a new namespace its parent's `get_shared_group`), then in the local group of the library whose load brought this one (it and its DT_NEEDED
+  libraries, theirs and so on, breadth first; its own group when the app loads it itself), then in the shim. A load ends at the loader's own libraries, as at a
+  namespace's: one of the app's that a plugin's library needs is looked up for as if the app had loaded it, and gets nothing of the plugin's.
+  Before, the newest definition in any loaded library won: a Swift library asks for jemalloc's `sdallocx` with a weak
+  import, React Native's `libreactnative.so`, which it does not need, has a variable of that name, and the call jumped into its .bss (SIGBUS).
+  So a weak import that the group and the shim lack is NULL, as in bionic. Bionic refuses a library with any other such import; here it
+  is still bound to what the app's other libraries have by that name (a variable too, when nothing says it is called), and else to a stub. What the library calls
+  (its `R_JUMP_SLOT`s, `note_calls`) is never bound to a variable, and neither is its address, which is how it asks whether to call. Bionic's lookup
+  does not ask for a symbol's type (`is_symbol_global_and_defined`), so there both are bound and the call jumps into the data. The same for an import whose type is a function's, which the linker writes when it saw the definition. This is all that is promised: a library that
+  only takes the address, to call through a pointer, of a name its linker did not see (`NOTYPE`) can still get a variable's, as in bionic. The file has the same relocation
+  and symbol for a weak variable, which has to be found. **The rule about calls, and not the lookup order, is what fixed the app that showed this**: its `libappmodules.so` needs both
+  libraries, so the variable is in the group, and with bionic's order alone the app still crashed. The rule is a difference from bionic on purpose.
+  What is said of bionic here was read in its linker's source, not run on a device. Different from it: a reference to a symbol the library itself defines is always its own (bionic lets the group's earlier
+  libraries take it), the system's libraries come after the whole group and not at their place in it, libraries of the group that load later than this one are
+  not seen (loading is one by one; bionic maps them all first), nor are those that only such a one needs, even when the app has loaded them before (R needs A and B, B needs P,
+  P is loaded: while A is relocated B is not there to lead to P, so A's weak import of P's is NULL), a plugin's library also finds
+  the app's `-z global` libraries that were loaded after its loader's first (bionic copies the group when it makes the namespace), and `dlsym(RTLD_DEFAULT)` still searches every
+  library. `scopefixture.c` / `NativeLoaderTest.importsAreLookedUpInWhatTheLibraryNeeds`, `aLoadsLibrariesFindEachOther`,
+  `aStrongImportFallsBackToTheAppsOtherLibraries`, `aCallIsNeverBoundToAVariable`, `anAddressAloneMayBeAVariables`,
+  `DexLoadingTest.anAppsLibraryAPluginNeedsIsNotGivenThePlugins`, `aPluginsLibraryFindsTheAppsGlobalGroup`.
 - **Libraries of a loader the app made** (a `DexClassLoader`'s library path, "Code loaded at run time" in
   translator-and-caches.md): each such loader has a number (`ElfLoader.SPACES`, `Module.space`; 0 is the app's own), as
   Android's linker keeps a namespace for each. Its libraries are told apart by file and not by name, so a plugin may
-  have a `libfoo.so` beside the app's; what one needs (`DT_NEEDED`, `dlopen` by name, imports) is its loader's first
-  and then the app's, and nothing of a plugin's answers for the app (`elf_find_visible`, `needed_by`). Its classes'
+  have a `libfoo.so` beside the app's; what one needs (`DT_NEEDED`, `dlopen` by name) is its loader's first
+  and then the app's (`needed_by`), and so is what its `dlsym` finds (`elf_find_visible`). Its imports are looked up as the item above says: the app's libraries outside its group answer only when
+  they are of the global group, or last, for an import that is not weak. Nothing of a plugin's answers for the app. Its classes'
   natives are bound in that loader, and `FindClass` in its `JNI_OnLoad` asks that loader (next item).
   A file one living loader has open is refused to another with ART's words, "Shared library … already opened by
   ClassLoader …". A library inside an archive (`plugin.apk!/lib/ABI/libfoo.so`) must be stored, as on a device, and is
@@ -214,8 +237,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (macOS's and glibc's would hand back a `sem_t` the calls above cannot take). Not done: process-shared semaphores
   across processes (`pshared` is ignored; there is one process). `loaderfixture.c` `sem` /
   `NativeLoaderTest.semaphoresBlockUntilPostedAtFourModEight`, which fails before the fix with `sem_init failed: errno 38`.
-- `setpriority` (Mac only) answers 0 and changes nothing: macOS refuses a Linux tid with ESRCH, and Flutter's engine logs a
-  failure for each thread it sets a priority on. `loaderfixture.c` `priority` / `NativeLoaderTest.setpriorityOnOwnThreadsSucceeds`.
+- `setpriority` answers 0 and changes nothing on the Mac: macOS refuses a Linux tid with ESRCH, and Flutter's engine logs a
+  failure for each thread it sets a priority on. On Linux it is the kernel's, but a raise a container's process may not make (EACCES, EPERM), which
+  Android lets an app do, is 0 and changes nothing too. `loaderfixture.c` `priority` / `NativeLoaderTest.setpriorityOnOwnThreadsSucceeds`.
+- `madvise(MADV_DONTNEED)` on Linux leaves the pages alone that hold bytes of a loaded library's file: on a device they come from the file again, here they
+  are an anonymous copy (`load_segment`), which the kernel would leave zeroed. Dart's debug VM does it to the snapshot in `libflutter.so`'s data once it
+  has read it, so every Flutter debug build aborted as it started. A library's `.bss` past those pages is zeroed, as on a device (an allocator with a static
+  arena counts on it). Not as on a device: `.data` the library has written to keeps what was written. macOS keeps the contents of any memory, `.bss` and
+  the heap too. `loaderfixture.c` `dontNeed`, `dontNeedZeroes` / `NativeLoaderTest.aLibrarysConstantsOutlastMadvise`, `aLibrarysUninitialisedDataIsZeroAfterMadvise`.
 - `bionic_events.c` (Mac only; Linux has glibc's), what Dart's event handler (every Flutter app aborted at `pipe2`,
   `eventhandler_linux.cc: Pipe creation failed`) and Rust's mio need: `pipe2` (O_CLOEXEC, O_NONBLOCK; other flags
   EINVAL); `eventfd` (EFD_SEMAPHORE, EFD_NONBLOCK, EFD_CLOEXEC), a counter kept here behind one end of a socket pair
@@ -298,8 +327,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   census, in `bionic_lookup`). Every other name without a shim is a missing import: its typed stub, the load line, the
   crash summary, and for `dlsym` NULL with a `dlerror` and no line on stderr. Before, `bionic_lookup` ended in
   `dlsym(RTLD_DEFAULT)`, so whatever macOS, the JVM or Robolectric's library exported was bound without a word: `sem_init`
-  (issue 848), `glGetString` (811), `ANativeWindow_fromSurface` (899, a crash in libandroid_runtime; now NULL on Linux and
-  "Native EGL" below on the Mac). On the
+  (issue 848), `glGetString` (811), `ANativeWindow_fromSurface` (899, a crash in libandroid_runtime; now
+  "Native EGL" below). On the
   Mac a `host-same` name comes from libSystem, libz, libc++ or libiconv by handle, since RTLD_DEFAULT answered from
   another library with a copy (`open_memstream` from CoreImage, `reallocarray` from libcrypto). On Linux it is
   RTLD_DEFAULT, where `libdevicepaths.so` is in front, then the image's libz and libstdc++.
@@ -351,14 +380,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     command-line programs). Each app's 12 s on the Mac ended as before.
   - *Not done*: `glob` with `GLOB_ALTDIRFUNC` on the Mac (the app's `readdir` gives Android's structs: it fails with ENOSYS); `%Lf` of an x86_64 app prints
     the x87's number on Linux; the rest of the long double functions on the Mac (`sqrtl`, `fmodl`, ...) and x86_64 Linux are refused.
-- **Flutter** (release builds, on an Apple Silicon Mac): the engine in the APK runs, and draws with Impeller on GLES ("Native
-  EGL" below). The corpus's four (LocalSend, Trudido, TU Expense, Sossoldi) reach their first screen, and a tap changes it
+- **Flutter** (on an Apple Silicon Mac and in the Linux image: "On Linux" below; the figures are the Mac's): the engine in the APK runs, and draws with Impeller on GLES ("Native
+  EGL" below), a plugin's textures and Android views among its own ("External textures"). The corpus's four (LocalSend, Trudido, TU Expense, Sossoldi) reach their first screen, and a tap changes it
   (screenshots looked at, 2026-12-21).
   - *Without a GLES library* `elf_load` refuses `libflutter.so`, if it has a DT_NEEDED on `libEGL.so`, before its constructors run (issue
     845), as Impeller goes on with a NULL config after EGL failed (SIGSEGV). One line says what is missing (`nativegl_problem`: none on this Mac and `apksim gles install`, `--gles off`, or the folder and dyld's
     reason, without its list of paths) and is the UnsatisfiedLinkError's text too: Flutter's ReLinker catches that and blames the ABI ("Could not find
     'libflutter.so'. Looked for: [armeabi-v7a]"), an uncaught exception, exit 10. The exit line, the log's last, says the real reason again (`ElfLoader.refusal`, for any library an uncaught exception names that did not load earlier), and the other engine is not suggested then (`ElfLoader.lacksGles`). Any other library that lacks it gets the same
-    line as it loads, before its missing imports, and again at its end if it crashes or aborts after a call that failed for it (host.md "Fatal signals"). One that imports none and asks `dlsym` (SDL) gets NULL, and the line then (`gles_symbol`). `scripts/gles-check.py --launch` has the cases. On Linux it is always refused.
+    line as it loads, before its missing imports, and again at its end if it crashes or aborts after a call that failed for it (host.md "Fatal signals"). One that imports none and asks `dlsym` (SDL) gets NULL, and the line then (`gles_symbol`). `scripts/gles-check.py --launch` has the cases.
   - *Start-up* ("ANGLE's shaders" below; an M4 Pro under a load of about 10 from other work and, for the warm ones, 7; medians of 5 interleaved headless launches, 3 for the warm
     ones, in ms from the command to the first frame native code posted, `native-frame` in the log; "before" is `-Dapksim.shaderCache=false`; a build without the change
     gave Trudido 3.9 s and Sossoldi 3.1):
@@ -381,11 +410,19 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     emoji. Typed into TU Expense's search field and LocalSend's Send > Text dialog too (screenshots looked at, 2026-12-21).
   - *Semantics*: the first `nodes`, `tap-text`, `ui` or `wait until` turns accessibility on in the app and waits for the tree (control-commands.md, `LateTrees`).
     LocalSend's journey (`scripts/journeys/localsend/send.json`) passes by its labels.
-  - *Not done*: Impeller's external-texture pipeline does not link (ANGLE's Metal has no
-    `GL_OES_EGL_image_external_essl3`): a line in the log, and video or camera textures are not drawn. A descriptor that is ready on the main ALooper (the engine's tasks are a timerfd there) is a message to the main Looper, which waits for
-    Host's next vsync line while something animates, and a frame takes several: animations miss frames. Vulkan: the engine asks `dlopen` for `libvulkan.so`, gets NULL and draws with GLES; TU Expense's llama.cpp
+  - *Pace*: a frame crosses the main ALooper three or four times (the engine's tasks are a timerfd there), begins at an AChoreographer callback and ends in
+    `eglSwapBuffers`; each of the three has to be quick and on Host's grid (`alooper.c` below, "Native EGL", host.md `NativeVsync`). Frames on pace (`frames`: at most 9.5 ms after the one before), before and after, three interleaved
+    runs each on an M-series Mac at load 4-18: LocalSend's list dragged 64-86% and 96-97%, Trudido 66-85% and 90-99%, the fixture's list 84-90% and 94-96%, its animation 67-72% and 99%
+    (120.0 fps, p95 9.0-9.2 ms).
+    What is left per frame is mostly the read back in `eglSwapBuffers`: 2.3 ms at the median on LocalSend.
+  - *On Linux* (2026-12-22, the arm64 image under Colima, Mesa on the CPU): `flutter-check.py` passes on the release fixture but for what it skips there: `text_pasted`
+    needs a JDK, and `smooth_start` had 4 to 8 frames over 100 ms (the worst 410-660 ms of the raster thread, among the first, with no shaders kept yet). An animation
+    held 120 fps in three runs, and a drag of the list in two (p90 8.3 ms; 16.7 in the third, the Mac busy). The corpus's four reach their first screens (screenshots looked at; `native-frame` 1.2-2.0 s).
+    The fixture's debug build starts, draws and takes taps; hot reload was not tried there. Its x86_64 build passes the same cases in an amd64 container under Rosetta.
+    Curves have jagged edges: Impeller asks for four samples and there is one ("Native EGL").
+  - *Not done*: Vulkan: the engine asks `dlopen` for `libvulkan.so`, gets NULL and draws with GLES; TU Expense's llama.cpp
     plugin imports six `vk*` functions, which the app never calls (open-work.md).
-  - *Debug builds* (Dart's JIT; `flutter attach`, hot reload and hot restart: adb.md "Installing another build of the running app", checked by `scripts/flutter-run-check.py`). The engine starts Dart's VM with `--no_write_protect_code`,
+  - *Debug builds* (Dart's JIT; `flutter run`, `flutter attach`, hot reload and hot restart: adb.md "Installing another build of the running app", checked by `scripts/flutter-run-check.py`). The engine starts Dart's VM with `--no_write_protect_code`,
     code pages writable and executable at once, and macOS refuses those: "mmap failed: 13 (Permission denied)", exit 134. The VM can also flip its
     pages between the two (its engines for Apple's systems do), but the engine takes no VM flag from outside but those on its own list, and ends the
     process at this one. So `dart_write_protect` (`elfloader.c`, `libflutter.so` only) changes two of the engine's constants in this process's copy:
@@ -410,7 +447,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   undeclared `gl*`/`egl*` name is 0, and `UNDECLARED_POINTERS` there has the names no header declares that return a pointer, `__memrchr_chk` say). Stubs also zero what callers read unasked: one value of `glGetIntegerv` and its kin, the
   names of `glGen*`, `eglInitialize`'s version, `eglChooseConfig`'s count (`outs`). `eglGetError` is EGL_NOT_INITIALIZED
   once after a failed EGL stub, then EGL_SUCCESS, so a loop until EGL_SUCCESS ends. A `gl*` stub calls the real function instead on a
-  thread with a context of a real GLES current, Java's or native code's, and on the Mac an `egl*` one where there is a GLES library (rendering.md "GLES", "Native EGL" below). One slot per name, 1024 for the process; names past them
+  thread with a context of a real GLES current, Java's or native code's, and an `egl*` one where there is a GLES library (rendering.md "GLES", "Native EGL" below). One slot per name, 1024 for the process; names past them
   share a stub per kind that still logs, without the name or the zeroing. Before, every stub returned -1 (a pointer an
   app read through: issue 897, `glGetStringi` then `strlen`; a `while (glGetError())` without end), each importing
   library took a slot of its own, and past the last (512 then) the import was NULL. Checks: `scripts/native-stubs-check.py` (the
@@ -432,8 +469,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   library matching that file's `(dev, ino)` or load path; the APK's own; a handle for the NDK's public libraries (`is_system_lib`; by
   name, or under /system or /apex), whose `dlsym` finds the shim's and host's functions ahead of an app library's of the
   same name. `RTLD_NOLOAD` (4) loads nothing. Libraries nothing here implements a function of
-  (`elf_system_lib`: Vulkan, AAudio by default, OpenSL ES, OpenMAX AL, NNAPI, media, camera2, AMidi, binder, ICU, sync,
-  nativewindow) are NULL to dlopen, with a line on stderr, since an app that probes for one has another path, and still
+  (`elf_system_lib`: Vulkan, AAudio by default, OpenSL ES, OpenMAX AL, NNAPI, media, camera2, AMidi, binder, ICU, sync)
+  are NULL to dlopen, with a line on stderr, since an app that probes for one has another path, and still
   load as a DT_NEEDED, with stubs (the APK's own copy first). Before, every name gave a handle. EGL and GLES keep
   theirs (`dlsym` finds `glGetString` and `eglGetCurrentContext`, and the other `gl*` functions once Java has a real context: rendering.md "GLES"; with native EGL every function the library has). `libcfixture.c` `dlopen`,
   `unimplemented`.
@@ -533,9 +570,21 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   message to that Looper (`NativeLoopers`) that runs the ready callbacks there, then waits for it before polling
   again (a message a test reset dropped is posted again after a second; a looper that quit stops its watcher). An fd
   closed without `removeFd` is forgotten, as epoll forgets it. `ALooper_pollOnce` on a Java-backed looper's own
-  thread also works, beside the watcher (unusual on a device). Not done: `ALooper_addFd` of an epoll fd,
-  `AChoreographer`, `AInputQueue`. `NativeLoaderTest`'s looper tests check a native thread (timerfd, idents, wake),
-  the main thread and a HandlerThread.
+  thread also works, beside the watcher (unusual on a device). The main thread's message also wakes Host's loop
+  (host.md), so it runs at once while the screen animates. Not done: `ALooper_addFd` of an epoll fd, `AInputQueue`.
+  `NativeLoaderTest`'s looper tests check a native thread (timerfd, idents, wake), the main thread and a HandlerThread;
+  `scripts/native-pace-check.py` how soon a callback runs in a running instance (a test run has no frame loop).
+  - `AChoreographer` (getInstance; postFrameCallback, 64 and the delayed ones; postVsyncCallback with one frame timeline;
+    refresh rate callbacks): one per thread with a looper. The main thread's callbacks run at Host's vsync, after its frame (`NativeVsync`); another
+    thread's at the next line of the same grid, which its own `ALooper_pollOnce` or, for a Java looper, the watcher waits for; in a test run the main
+    thread's too, as no frame loop runs there. A thread Java has not seen is attached once, until it ends, to ask for that line and for the rate,
+    or to post to the main thread's (attached and detached for each post before: 28-134 us, now 1-2). When frames follow a display (the window's, a viewer's) the line is that
+    display's vsync, and one before the 120 Hz budget is skipped, as `Host.vsyncFrameAt` does (`next_vsync`, `NativeVsync.step`): it stepped by 1/120 s whatever the display, and a native
+    thread got 120 callbacks a second on a 60 Hz display, half of them off its vsyncs, and 240 on a 240 Hz one (`choreographer-check.sh`). Frame times are CLOCK_MONOTONIC. A Flutter engine that does not find these uses Java's
+    Choreographer, whose frame times are on the app's clock: each vsync looked 38 hours late to it (`flutter-check.py`'s `vsync_clock`), now 0-2 ms.
+    A refresh rate callback is called once, as the display has one mode. Checked by three `NativeLoaderTest`s (`choreographer` in `loaderfixture.c`: a native
+    thread, the main thread, a HandlerThread), `native-pace-check.py` and `flutter-check.py`; not compared with a device. Not done: `ASurfaceControl` and
+    choosing among timelines. Java's own `Choreographer` on a HandlerThread in a test run is untouched, and runs unpaced there.
 - JNA and libffi (PR 830; an app using JNA with Rust UniFFI and SQLCipher reaches its welcome screen): JNA picks its
   library from `System.getProperty`, so the translator sends app code's calls of it from `com.sun.jna.*` classes to
   `AppProperties` (`os.name` Linux, `os.arch` aarch64 or x86_64 for the APK's ABI, `java.vm.name` Dalvik, and others
@@ -701,7 +750,8 @@ realm-java 10.19.0 (issue 1179) opens a database, writes, reads, watches for cha
 native code (issues 899 and 1010), which makes its context and draws into a view with no Java GL: a Flutter engine, a game, a video player.
 
 - *The library* is ANGLE (GLES on Metal), the one Java's GLES has (`Gl.libraryDir`): `-Dapksim.gles.dir` or `APKSIM_GLES_DIR`, `work/runtime/gles`,
-  `~/.apksim-versions/gles` (`apksim gles install`), the Android SDK emulator's (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, else the usual folder). The launcher passes these as `apksim.gles.dir`,
+  `~/.apksim-versions/gles` (`apksim gles install`), the Android SDK emulator's (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, else the usual folder). On Linux it is the system's `libEGL.so.1` and `libGLESv2.so.2` unless `apksim.gles.dir` names
+  a folder or an Android SDK with its emulator is there, whose ANGLE nobody has tried with native code on Linux (the image has no SDK): in the image libglvnd's, with Mesa (llvmpipe: the CPU draws) behind them ("On Linux" below). The launcher passes these as `apksim.gles.dir`,
   `apksim.gles.installed` and `apksim.gles.sdk` on every launch, as a standby has the environment of an earlier one. The installed one goes ahead of the SDK's: it is the build apksim was tested with. `--gles on` is not needed, `--gles off` turns it off.
 - *A release carries none* (the owner's decision). `apksim gles install` (`scripts/gles.sh`) fetches Google's build: two files of the Android emulator's package, by range (4.2 of 420 MB, about a second), from offsets pinned in the script
   with each file's SHA-256, so it needs only curl and gzip: a new Mac has no Python or unzip it can count on. It shows source, size and both licences (ANGLE's BSD, and the SDK's, as the package is Google's SDK) and
@@ -717,10 +767,10 @@ native code (issues 899 and 1010), which makes its context and draws into a view
   library, if a real context is current on the thread, whoever made it (ANGLE crashes on a thread that never used EGL); for `egl*` the library, loaded now
   if it was not. It then calls through `gles_enter`, with the ABI's table (`gles_abi.h`) and the lock (rendering.md "GLES"). The names an app needs another answer for
   are functions in `nativegl.c` (`overrides`): displays, configs, window surfaces, make-current, swap, errors. `lacking` there lists the NDK's 99 names ANGLE does
-  not have, which stay missing imports; `so-imports.py` reads it, so `compat` and the corpus baseline know them.
+  not have, which stay missing imports (on Linux also what `libGLESv2` does not export: OpenGL ES 1); `so-imports.py` reads it, so `compat` and the corpus baseline know them.
 - *Nothing until it is used*: the folder is looked for when a library that imports GL or EGL is loaded, and ANGLE is loaded (13 ms) at the first EGL
   call, or with `libflutter.so`. For an app with other native libraries it costs 0.07-0.14 ms once (looking up `NativeWindows`), for one without any nothing. The test app maps no ANGLE.
-- *Windows*: an `ANativeWindow` is a counted handle on a Java `Surface`, with the size of its view, its fixed size or `setBuffersGeometry`'s, and the format of the SurfaceView's holder (RGB_565 unless it was given one) until `setBuffersGeometry` or an EGL surface on it (its config's) sets another.
+- *Windows*: an `ANativeWindow` is a counted handle on a Java `Surface`, with the size of its view, its fixed size or `setBuffersGeometry`'s, and the format of the SurfaceView's holder (RGB_565 unless it was given one) or of its ImageReader until `setBuffersGeometry` or an EGL surface on it (its config's) sets another.
   One Surface is one window while a reference is held (`NativeWindows.open`, `Window.id`): the same pointer, and a size or format set through one reference is the other's, until the last EGL surface on it has ended (AOSP's `Surface::disconnect`; a device has one EGL surface on a window at most,
   here a second may be made while the first one's frame is still being shown). One thread at a time has its software buffer, from `ANativeWindow_lock` to the end of `unlockAndPost`.
   `ANativeWindow_lock` gives memory of ours (RGBA, RGBX, 565) and `unlockAndPost` a picture to the view (`VideoSurfaces`, as a decoded video frame), so `shot`, recordings
@@ -728,14 +778,20 @@ native code (issues 899 and 1010), which makes its context and draws into a view
 - *Opaque means opaque*: an RGBX buffer, and any frame for an opaque SurfaceView or TextureView (the default for both), is handed over with its alpha
   set to 255 (`covers`), as players leave X at 0 and a game may clear to alpha 0. `Bitmap.setHasAlpha(false)` alone did not do: the pixels were copied
   with the alpha they had. It is done in the loop that turns the frame over, which takes no longer for it (0.24 ms for 822x1782).
-- *A window surface is a pbuffer* of the window's size. `eglSwapBuffers` reads it back (`glReadPixels`, the context's state left as it was), turns it over, posts it,
-  waits for the display's next frame (`--max-fps`; not in a test run or at swap interval 0) and takes the window's new size, if it has one. Surfaces and windows are counted, as a surface can be destroyed while another thread swaps it. The last user destroys the pbuffer (unless the display ended first): a swap that
+- *A window surface is a pbuffer* of the window's size. `eglSwapBuffers` reads it back (`glReadPixels`, the context's state left as it was), turns it over, queues it
+  and takes the window's new size, if it has one. Surfaces and windows are counted, as a surface can be destroyed while another thread swaps it. The last user destroys the pbuffer (unless the display ended first): a swap that
   takes the window's new size after `eglDestroySurface` has put a new one there, which leaked, and destroyed the old one twice (EGL_BAD_SURFACE after a swap that succeeded).
+- *One picture per vsync*: a window holds the picture shown and one queued, and each of Host's vsyncs shows the queued one (`NativeWindows.latch`), as a device's BufferQueue does. A swap
+  whose window still has one queued waits for that vsync (two frames at most, never on the main thread, not at swap interval 0; a test run shows each at once). Before, a swap slept to a
+  frame clock of its own, and two pictures that fell between two of Host's frames were one shown and one lost. It costs up to a frame of latency.
+  A queued picture that a Canvas, Java's EGL or a codec has since drawn over is not shown (`VideoSurfaces.turn`): those publish at once, and it would come after them.
+  Only a view's window has vsyncs: a swap to an ImageReader or to a SurfaceTexture no view shows returns once its frame is in their queue (media.md "Video"), as a device's never waits for the display there.
 - *What differs from ANGLE's own answer*: one display (ANGLE's Metal one), whose users are counted as by Android's libEGL (`gles_initialize`, `gles_terminate` in jnigraphics.c, for Java's EGL14 too, on both hosts):
   only the last `eglTerminate` reaches the library, and it frees the contexts and window surfaces that are left (a thread that ends lets go of its context first, by a pthread key older than ANGLE's, `thread_ended`: ANGLE on a Mac hears nothing of it, and does not end a display with a context current;
   the destructors of an app's own keys come after, and their GL calls answer as with no context);
   `EGL_RECORDABLE_ANDROID` and `EGL_FRAMEBUFFER_TARGET_ANDROID` hold for every config; `EGL_NATIVE_VISUAL_ID` is the window format; a
-  context's priority is ignored.
+  context's priority is ignored. The emulator's ANGLE loses what is drawn after an invalidate, and a multisampled framebuffer's contents once another is bound: `msaaresolve.c`
+  takes the place of those calls, for Java's GLES too (rendering.md "The emulator's ANGLE").
 - *ANGLE's shaders* are kept between launches (`native/glcache.m`, `libglcache`, loaded with ANGLE). ANGLE writes each shader as Metal source and Metal compiles it as the program
   links, 15-60 ms each, one after another, under the GL lock: 130 for a Flutter engine, before its first frame (older engines) or beside it (the IO thread; the raster thread then waited
   for the lock, 160-560 ms in the first frames). macOS keeps what it compiled by its source, but ANGLE writes the structs in an order that follows its pointers, so 2 of 80
@@ -758,13 +814,52 @@ native code (issues 899 and 1010), which makes its context and draws into a view
   - Java's GLES (`gl/`, test runs) does not start it: a process with no native EGL keeps nothing. Where native EGL has started it, Java's later compiles go through it too, as both use one ANGLE library.
   - *Not done*: the pipelines Metal builds from the libraries are left to macOS's cache.
 - *No Java call under the GL lock*, nor under nativegl.c's own (which is taken inside it): a collection may wait for a Java thread that holds or wants it.
-- *Checks*: `NativeEglTest` (`eglfixture.c`; in `native-loader-check.sh`, skipped with a line where there is no library): a pbuffer, a program, ten and eleven arguments,
-  window frames in a TextureView, an odd fixed size, alpha 0 in an opaque view, software buffers (RGBA and RGBX), a render thread, two users of the display, Java's window as native code ends it, a picture still being read, a pending exception of the app's, one window for one Surface (its size and format, two EGL surfaces on it, four threads), 200 surfaces destroyed during a swap. `scripts/native-gl-check.py` (by hand): the test app's
-  `apksim://nativegl` in a running instance, its pixels, 120 frames a second, a rotation, back and again. `native-stubs-check.py` has the stubs' side.
-- *Not done*: Linux (Mesa is there for Java only: the names stay missing imports). The frame is read back on the thread that swaps, and there is one lock for all contexts, so an engine's IO thread waits for its raster thread. Android's native fences, `AHardwareBuffer` and
-  `eglCreateImageKHR` on one, window colour spaces. A pbuffer's EGL_WIDTH is 0 until something is drawn into it
-  (ANGLE's; a window's is right). Frames for an ImageReader's Surface go nowhere; an encoder's get there, with `eglPresentationTimeANDROID`'s time, which nothing else uses (media.md "Encoders"; `MediaCodecsTest`). Java's EGL14 in a plain launch is still a stand-in beside a real native EGL
+- *On Linux* (`nativegl.c` is the same code but for these):
+  - The display is EGL's surfaceless one (`EGL_PLATFORM_SURFACELESS_MESA`), whatever `EGL_PLATFORM` says: no display server, and pbuffers are all it has. Its configs say so, so
+    a window's config is asked for as a pbuffer's (EGL_WINDOW_BIT, which is also what EGL takes when no surface type is given), and `eglGetConfigAttrib` says both.
+  - *One sample only*: Mesa 25.2.8 has multisampled pbuffer configs and cannot draw into them: the picture is black, `glReadPixels` is GL_INVALID_OPERATION, and
+    `glInvalidateFramebuffer` or `glDiscardFramebufferEXT` crashes (SIGSEGV in Mesa). `eglChooseConfig` and `eglGetConfigs` leave them out, so Impeller, which asks for four
+    samples first, takes one, as on a device without them. With one sample both calls work.
+  - Mesa takes calls from any thread, so an app's GL calls take no lock; `gles_lock` is there for the display's own bookkeeping. Without it a swap beside another thread's last `eglTerminate` hung.
+  - Mesa keeps its compiled shaders itself: the launcher points `MESA_SHADER_CACHE_DIR` at `cache/shaders` in apksim's folder (2 MB for the fixture), so a volume for the
+    cache keeps them. A second launch adds none (`flutter-check.py` `shader_cache`).
+  - Mesa's driver (LLVM with it) is mapped at the first EGL display. The test app maps none without `--gles on`.
+- *Checks*: `NativeEglTest` (`eglfixture.c`; in `native-loader-check.sh`, skipped with a line where a Mac has no library; in the Linux image it runs with the suite, and a missing EGL fails it): a pbuffer, a program, ten and eleven arguments,
+  window frames in a TextureView, an odd fixed size, alpha 0 in an opaque view, software buffers (RGBA and RGBX), a render thread, two users of the display, what the last one leaves, Java's window as native code ends it, a picture still being read, a pending exception of the app's, one window for one Surface (its size and format, two EGL surfaces on it, four threads), 200 surfaces destroyed during a swap, the display ended during a swap 100 times, a window asked for with four samples, multisampled and invalidated framebuffers (they failed before `msaaresolve.c` with the emulator's ANGLE). `scripts/native-gl-check.py` (by hand): the test app's
+  `apksim://nativegl` in a running instance, its pixels, 120 frames a second, a rotation, back and again, and a view that native code and a Canvas draw in one turn. `native-stubs-check.py` has the stubs' side.
+- *Not done*: multisampling on Linux (a multisampled renderbuffer behind the window's surface would do). Java's EGL14 there still hands out Mesa's multisampled pbuffer configs. The frame is read back on the thread that swaps, and on a Mac there is one lock for all contexts, so an engine's IO thread waits for its raster thread. Android's native fences, window colour spaces. A pbuffer's EGL_WIDTH is 0 until something is drawn into it
+  (ANGLE's; a window's is right). Frames for an ImageReader's Surface, a lone SurfaceTexture's (media.md "Video") and an encoder's arrive, with `eglPresentationTimeANDROID`'s time (media.md "Encoders"; `MediaCodecsTest`). Java's EGL14 in a plain launch is still a stand-in beside a real native EGL
   unless `--gles on`. Not compared with a device.
+
+## External textures
+How a device's engine shows a camera, a video or an Android view: the producer's buffer is a texture of the target `GL_TEXTURE_EXTERNAL_OES`, sampled
+with a `samplerExternalOES`. ANGLE's Metal back end has neither, nor Android's EGLImages; Mesa has the target, for buffers of the kernel's. `native/externaltex.c` (for native code and Java's
+GLES alike) has them on `GL_TEXTURE_2D`, on both hosts, and `native/hwbuffer.c` has `AHardwareBuffer_*` on `GraphicFrame` (media.md "Video").
+- *Where*: `gles_function` (jnigraphics.c), `Gl.handle` and `nativegl.c`'s `override_lookup` ask it first (`externaltex_function`, `externaltex_egl`). A context that never
+  names the target has its calls passed on, whatever they are.
+- *Shaders*: `glShaderSource` turns `samplerExternalOES` into `sampler2D` and leaves out the extension's directives, keeping the line numbers. `glGetActiveUniform`
+  still says SAMPLER_EXTERNAL_OES, `glGetString` and `glGetStringi` list the extensions, each once (Mesa lists some itself). Which uniforms are external is read from the source without its comments (arrays, and a
+  type named by `#define NAME samplerExternalOES`, too). Where the source has an `#if`, the compiler says whether it comes to the declaration: a copy with an unknown type there
+  must fail to compile (`reached`). Before, an app with one source for both kinds of texture (`#ifdef USE_OES`) had the video's texture in its 2D program.
+- *Two bindings a unit*: on a device each unit has a 2D and an external texture bound at once, and Skia, which counts on it, does not bind again. Both are kept for a
+  unit that has had an external one: `aim` binds the one a texture call names, `settle` the one the program samples, before a draw (a call that ANGLE adds under a name of its own needs a row in
+  the table too). The notes are kept by context, whose
+  address the library may give to the next one, so they go with it: at `eglDestroyContext`, and for all of them at the last `eglTerminate`, which frees the EGLImages that are left too
+  (`externaltex_display_end`). Those of shaders and programs are kept by the group of contexts that share (`externaltex_context`, at each `eglCreateContext`), and go with its last one:
+  the same number is another program in a context that shares nothing.
+- *Contents are copied* when a device would bind the buffer: `glEGLImageTargetTexture2DOES` on an EGLImage of an AHardwareBuffer (`eglGetNativeClientBufferANDROID`,
+  `eglCreateImageKHR` or `eglCreateImage`), and `SurfaceTexture.updateTexImage`. A blue-first frame is uploaded as it is (`GL_BGRA_EXT`) or turned.
+  An EGLImage keeps its buffer, whose memory may go with the last reference: `eglDestroyImage` waits for an upload from it on another thread (`images_lock`).
+- *Errors*: an EGLImage of no buffer is EGL_BAD_PARAMETER; a format with no texture here (YUV, depth) is GL_INVALID_OPERATION, with one line in the log, and the texture keeps its contents.
+- *Flutter*: `SurfaceProducer` (an ImageReader's hardware buffers), `SurfaceTexture`, `AndroidView` (its view drawn with `lockHardwareCanvas` into one of them) and hybrid
+  composition (`FlutterImageView`: the engine's own frames through an ImageReader, `Bitmap.wrapHardwareBuffer`) draw and take taps. A minute of the fixture's texture screens, 30 frames a second, left the
+  footprint where it was (378 and 455 MB).
+- *Checks*: `NativeEglTest` (`eglfixture.c`: `external`, `externalPrograms`, `surfaceTexture`, and a frame through Java's GLES), whose steps each failed with the part of `externaltex.c` they are about switched off; `flutter-check.py`'s
+  `texture_surfacetexture`, `texture_producer`, `platformview` and `hybridview`, of which none passed before.
+- *Not done*: sharing memory with the GPU (an IOSurface): each frame is copied once or twice on the CPU. A texture does not follow a buffer that is written to after it was bound.
+  Rendering into a buffer through its EGLImage; YUV buffers; the external samplers of a program from `glProgramBinary`, or of a type made by any other macro (both sample the unit's 2D texture), and their type from
+  `glGetActiveUniformsiv`; `AHardwareBuffer_sendHandleToUnixSocket`;
+  `AndroidBitmap_getHardwareBuffer`.
 
 ## Checking an APK before launch
 

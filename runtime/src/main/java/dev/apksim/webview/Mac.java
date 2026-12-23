@@ -1,0 +1,267 @@
+package dev.apksim.webview;
+
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.view.View;
+import android.webkit.ValueCallback;
+import dev.apksim.Host;
+import dev.apksim.HostOs;
+import java.lang.ref.Cleaner;
+import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * libwebview (native/webview.m): the WKWebViews, on the AppKit main thread. Calls here only queue work for that thread
+ * and return; what WebKit reports comes back through {@link #nativeNextEvent}, read by one thread (apksim-webview) that
+ * hands each event to where Android runs it: the app's main thread for the clients and evaluateJavascript's answers, a
+ * bridge thread for @JavascriptInterface methods. Loaded with an app's first page.
+ */
+public final class Mac {
+  private Mac() {}
+
+  static final int EV_STATE = 1, EV_STARTED = 2, EV_COMMITTED = 3, EV_FINISHED = 4, EV_ERROR = 5, EV_POLICY = 6, EV_BRIDGE = 7, EV_EVAL = 8,
+      EV_FRAME = 9, EV_SIZE = 10, EV_DIALOG = 11, EV_CRASHED = 12, EV_BLOCKED = 13, EV_STOPPED = 14, EV_INPUT = 15,
+      EV_PAGE = 16, EV_COPIED = 17, EV_SAME = 18, EV_TAKE_FOCUS = 19, EV_STILL = 20, EV_PLACE = 21;
+
+  static final int GOES_MAIN = 1, GOES_REDIRECT = 2, GOES_GESTURE = 4, GOES_HISTORY = 8, GOES_NEW_WINDOW = 16;
+
+  /** apksim-test: and apksim-test-hang: load, pages that take their time (webview.m, TestPages). For webview-check.py. */
+  static final boolean TEST_PAGES = Boolean.getBoolean("apksim.webview.testPages");
+
+  /** What a @JavascriptInterface call's prompt() begins with: not something a page says by accident. */
+  static final String BRIDGE = "apksim-bridge-" + Long.toHexString(new java.security.SecureRandom().nextLong()) + ":";
+
+  private static Boolean available;
+  private static Cleaner cleaner;
+  private static HandlerThread bridge;
+  /** Weak: an app that drops a WebView without destroy() must not keep its page (the Cleaner ends that). */
+  private static final Map<Long, WeakReference<SimWebView>> views = new ConcurrentHashMap<>();
+  private static final Map<Long, Evaluation> evaluations = new ConcurrentHashMap<>();
+  private static final AtomicLong ids = new AtomicLong(1);
+  /** Pages on their way to the screen, for `settle` ({@link Host#drawingElsewhere}). */
+  private static final Map<Long, String> busy = new ConcurrentHashMap<>();
+
+  /** Loads the library and starts its threads, once. False where no page can be shown. */
+  static synchronized boolean start() {
+    if (available != null) return available;
+    available = false;
+    try {
+      System.load(HostOs.runtimeLib("libwebview").toString());
+      String scratch = System.getenv("APKSIM_SCRATCH");
+      if (scratch == null || scratch.isEmpty()) scratch = System.getProperty("java.io.tmpdir");
+      Path rules = Files.createDirectories(Path.of(scratch, "webview-rules"));
+      if (!nativeInit(BRIDGE, rules.toString(), PageScripts.KEY, PageScripts.PAGE, PageScripts.WATCH, TEST_PAGES)) {
+        System.err.println("[apksim] webview: no page can be shown without a login session on this Mac");
+        return false;
+      }
+    } catch (Exception | LinkageError e) {
+      System.err.println("[apksim] webview: no page can be shown: " + e);
+      return false;
+    }
+    cleaner = Cleaner.create(r -> daemon(r, "apksim-webview-cleaner"));
+    daemon(Mac::events, "apksim-webview").start();
+    return available = true;
+  }
+
+  private static Thread daemon(Runnable r, String name) {
+    Thread t = new Thread(r, name);
+    t.setDaemon(true);
+    return t;
+  }
+
+  /** A page for `v`: its id, and what ends it (once: from destroy(), or after the WebView was collected). */
+  record Page(long id, Cleaner.Cleanable end) {}
+
+  static Page create(SimWebView v, Object webView, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark) {
+    long id = ids.getAndIncrement();
+    views.put(id, new WeakReference<>(v));
+    nativeCreate(id, width, height, openWidth, openHeight, density, userAgent, dark);
+    return new Page(id, cleaner.register(webView, () -> end(id)));
+  }
+
+  private static void end(long id) {
+    views.remove(id);
+    busy(id, null);
+    evaluations.values().removeIf(e -> e.id() == id);  // unanswered, as on a device
+    nativeDestroy(id);
+  }
+
+  /** The page is gone, not its WebView: nothing will answer what was asked of it, so each gets the answer of a failed script. */
+  static void answerAll(long id) {
+    evaluations.forEach((key, e) -> {
+      if (e.id() == id && evaluations.remove(key, e)) onMain(() -> e.callback().onReceiveValue("null"));
+    });
+  }
+
+  /** What page `id` keeps `settle` waiting for, or null. */
+  static void busy(long id, String why) {
+    if (java.util.Objects.equals(why == null ? busy.remove(id) : busy.put(id, why), why)) return;
+    Host.drawingElsewhere = busy.values().stream().findAny().orElse(null);
+  }
+
+  private static SimWebView of(View webView) {
+    for (WeakReference<SimWebView> r : views.values()) {
+      SimWebView v = r.get();
+      if (v != null && v.of(webView)) return v;
+    }
+    return null;
+  }
+
+  /**
+   * Whether a WebView's page still has to answer an input sent less than `nanos` ago, and the ones before it: until then
+   * its focus may be about to move (Host waits with the next character).
+   */
+  public static boolean unanswered(View webView, long nanos) {
+    SimWebView v = of(webView);
+    long owes = v == null ? 0 : v.owes();
+    return owes > 0 && owes < nanos;
+  }
+
+  /** Whether what is typed into a WebView goes to a password field; `unknown` when its page has not answered all input yet, or cannot tell. */
+  public static boolean passwordFocused(View webView, boolean unknown) {
+    SimWebView v = of(webView);
+    return v != null && v.passwordFocused(unknown);
+  }
+
+  static long next() {
+    return ids.getAndIncrement();
+  }
+
+  /** A script page `id` has not answered yet. */
+  private record Evaluation(long id, ValueCallback<String> callback) {}
+
+  static void evaluate(long id, String script, ValueCallback<String> callback) {
+    long key = 0;
+    if (callback != null) evaluations.put(key = ids.getAndIncrement(), new Evaluation(id, callback));
+    nativeEvaluate(id, script, key);
+  }
+
+  static void onMain(Runnable r) {
+    new Handler(Looper.getMainLooper()).post(r);
+  }
+
+  /** A test run's reset between tests (SimTestEnvironment.resetState, when this class is loaded): every page ends. */
+  public static void reset() {
+    synchronized (Mac.class) {
+      if (!Boolean.TRUE.equals(available)) return;
+    }
+    for (WeakReference<SimWebView> r : views.values()) {
+      SimWebView v = r.get();
+      if (v != null) v.end();
+    }
+    evaluations.clear();
+  }
+
+  /** On the bridge thread: with a Looper, as Chromium's has, or a @JavascriptInterface method could show no Toast. */
+  private static void onBridge(Runnable r) {
+    for (int i = 0; i < 2; i++) {  // a test run's reset may have ended the thread
+      if (bridge == null || !bridge.isAlive()) {
+        bridge = new HandlerThread("apksim-webview-bridge");
+        bridge.setDaemon(true);
+        bridge.start();
+      }
+      if (new Handler(bridge.getLooper()).post(r)) return;
+      bridge = null;
+    }
+    throw new IllegalStateException("the bridge thread has ended");
+  }
+
+  private static void events() {
+    for (;;) {
+      Object[] e = nativeNextEvent();
+      long[] n = (long[]) e[0];
+      String[] s = (String[]) e[1];
+      int type = (int) n[0];
+      long id = n[1], key = n[2];
+      WeakReference<SimWebView> r = views.get(id);
+      SimWebView v = r == null ? null : r.get();
+      try {
+        switch (type) {
+          case EV_FRAME -> {
+            try {
+              if (v != null) v.picture(id, (int) n[2], (int) n[3], n[4], (ByteBuffer) e[2], () -> nativeFrameDone(id));
+            } finally {
+              nativeFree(n[5], n[6]);
+            }
+          }
+          case EV_EVAL -> {
+            Evaluation ev = evaluations.remove(key);
+            if (ev != null && views.containsKey(id)) onMain(() -> ev.callback().onReceiveValue(s[0]));
+          }
+          case EV_STILL -> {
+            if (v != null) v.still();
+          }
+          case EV_BRIDGE -> onBridge(() -> {
+            String result = null;
+            try {
+              if (v != null) result = v.bridge.call(s[0]);
+            } finally {
+              nativeAnswer(key, result);
+            }
+          });
+          default -> {
+            if (v != null) onMain(() -> v.event(type, n, s));
+          }
+        }
+      } catch (Throwable t) {
+        System.err.println("[apksim] webview: event " + type + ": " + t);
+      }
+    }
+  }
+
+  private static native boolean nativeInit(String bridgePrefix, String ruleDir, String pageKey, String pageScript, String watchScript, boolean testPages);
+
+  private static native Object[] nativeNextEvent();
+
+  private static native void nativeFree(long address, long length);
+
+  private static native void nativeFrameDone(long id);
+
+  /** openWidth: pixels to lay the page out for where its view is as wide as the page, else 0. openHeight: as high as it. */
+  private static native void nativeCreate(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark);
+
+  private static native void nativeDestroy(long id);
+
+  static native void nativeResize(long id, int width, int height, int openWidth, boolean openHeight, float density);
+
+  static native void nativeShown(long id, boolean shown);
+
+  static native void nativeTransparent(long id, boolean transparent);
+
+  /** base null: `data` is a data: URL, in ASCII. EV_PLACE with `token` follows if it was a move in the page there. */
+  static native void nativeLoad(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark);
+
+  /** EV_STOPPED with `token` follows. */
+  static native void nativeStop(long id, long token, boolean say);
+
+  /** WebKit holds a navigation of the page's until this answers its EV_POLICY. Once is enough: a second answer, or one for a page that is gone, does nothing. */
+  static native void nativeDecide(long id, long decision, boolean allow);
+
+  private static native void nativeEvaluate(long id, String script, long callback);
+
+  // Input. Each of these is done once the one before it has been, and answered with EV_INPUT and its token.
+
+  /** `watch`: in PageScripts.WATCH's world, not the page's. `touch`: as if the user had touched the page, unless it has begun to scroll. */
+  static native void nativeCall(long id, long token, String script, boolean watch, boolean touch);
+
+  /** Runs the script; a click at x, y (CSS pixels) if its answer has "click":true. */
+  static native void nativeTap(long id, long token, String script, float x, float y);
+
+  /** what: 0 the text goes in, in place of a composed one; 1 it is the composed one, from `start` for `length`, or where that was (-1); 2 the composed one stays. */
+  static native void nativeText(long id, long token, int what, String text, int start, int length);
+
+  static native void nativeCommand(long id, long token, String name, String clip);
+
+  /** command: an AppKit selector after "@", a command of WebKit's after "!", or the text the key types. Answered "unhandled" when the page had no use for it. */
+  static native void nativeKey(long id, long token, boolean down, int code, String types, int modifiers, boolean repeat, String command, String clip);
+
+  static native void nativeFocus(long id, boolean focused);
+
+  private static native void nativeAnswer(long call, String result);
+}
