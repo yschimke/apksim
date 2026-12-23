@@ -5,6 +5,7 @@ import dev.apksim.client.ApksimFrames;
 import dev.apksim.client.ApksimInfo;
 import dev.apksim.client.ApksimInstance;
 import dev.apksim.client.ApksimLaunch;
+import dev.apksim.client.ApksimLogLine;
 import dev.apksim.client.ApksimShellResult;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -315,8 +316,9 @@ public class ClientCheck {
 
   private static void launches(Path launcher, Path apk) throws Exception {
     List<String> output = new CopyOnWriteArrayList<>();
+    List<ApksimLogLine> log = new CopyOnWriteArrayList<>();
     List<ApksimLaunch.Command> commands = new CopyOnWriteArrayList<>();
-    ApksimInstance app = ApksimLaunch.of(launcher, apk).options("--headless", "--device", "tablet").output(output::add)
+    ApksimInstance app = ApksimLaunch.of(launcher, apk).options("--headless", "--device", "tablet").output(output::add).log(log::add)
         .processBuilder(command -> {
           commands.add(command);
           return new ProcessBuilder(command.arguments());
@@ -367,6 +369,18 @@ public class ClientCheck {
       ApksimShellResult noStart = app.shell("am", "start", "-n", "dev.apksim.gapsfixture/.Nope");
       check("an activity that is not there is a status", noStart.status() != 0 && noStart.output().contains("does not exist"), noStart);
       check("a command that prints nothing", app.shell("true").equals(new ApksimShellResult(0, "")), app.shell("true"));
+      String said = "tab\there \\n é";
+      Instant before = Instant.now();
+      app.shell("log", "-p", "w", "-t", "ClientCheck", said);
+      app.shell("log", "-t", "ClientCheck", "two\nlines");
+      List<ApksimLogLine> mine = List.of();
+      for (int i = 0; i < 50 && mine.size() < 3; i++) {
+        Thread.sleep(20);
+        mine = log.stream().filter(l -> l.tag().equals("ClientCheck")).toList();
+      }
+      check("reads the app's log", mine.size() == 3 && mine.get(0).level() == 'W' && mine.get(0).message().equals(said)
+          && Duration.between(before, mine.get(0).time()).abs().toSeconds() < 5 && mine.get(1).level() == 'I'
+          && mine.get(1).message().equals("two") && mine.get(2).message().equals("lines"), mine);
       token = Files.readString(commands.get(0).folder().resolve("token"));
       check("keeps the token out of the arguments and the output",
           !commands.get(0).arguments().toString().contains(token) && !output.toString().contains(token), commands);
@@ -389,6 +403,18 @@ public class ClientCheck {
     try (ApksimInstance timed = ApksimLaunch.of(launcher, apk).options("--headless", "--timeout", "8").start()) {
       ApksimExit end = timed.onExit().get(30, TimeUnit.SECONDS);
       check("an app that ends by itself tells the client", end.status() == 124 && !end.reason().isEmpty(), end);
+    }
+
+    List<ApksimLogLine> last = new CopyOnWriteArrayList<>();
+    try (ApksimInstance crashes = ApksimLaunch.of(launcher, apk).options("--headless").log(last::add).start()) {
+      check("the log has the app's start", last.stream().anyMatch(l -> l.message().contains("dev.apksim.gapsfixture.Main")), last);
+      String end = failure(() -> {
+        crashes.command("open gapsfixture://throw");
+        while (true) crashes.run("ping");
+      });
+      crashes.onExit().get(5, TimeUnit.SECONDS);
+      check("a crash's trace is in the log when the end is told", end.contains("exit 10") && last.stream().anyMatch(l -> l.level() == 'E'
+          && l.tag().equals("AndroidRuntime") && l.message().startsWith("FATAL EXCEPTION")), last);
     }
 
     Path notAnApk = Files.writeString(Files.createTempFile("client-check", ".apk"), "not an APK");
