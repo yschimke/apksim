@@ -73,7 +73,8 @@ try (ApksimFrames frames = app.frames()) {
 - When the app ends, `next` fails and says how it ended. It also fails when the app restarts its own process: open
   another stream then, trying again until the new process listens. `next` may take 5 seconds to say so, and each try
   before the new process listens half a second.
-- While the app is in the background a stream shows the home or lock screen. `screenshot()` still answers with the app's own picture then.
+- While the app is in the background a stream shows the home or lock screen. `screenshot()` does not: it answers with the app's last
+  picture at first, and after a few seconds with a black one, as the app draws nothing there.
 - Use the client and the launcher of the same apksim release: a frame's format has no version of its own.
 
 [`client/examples/LiveView.java`](https://github.com/aglose/apksim/blob/main/client/examples/LiveView.java) is a whole viewer in one file: the app in a Swing window, with
