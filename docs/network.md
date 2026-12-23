@@ -55,7 +55,8 @@ a patch of a gRPC message. Clients that offer HTTP/1.1 too are still read as HTT
 ```
 --network record FILE        capture every HTTP(S) exchange into FILE (HAR 1.2)
 --network replay FILE        answer from FILE; nothing leaves the process
---network-profile NAME       launch with a condition: online (default), offline, 3g, lossy, latency:MS, bandwidth:KBPS
+--network-profile NAME       launch with a condition: online (default), offline, 3g, lossy, latency:MS, bandwidth:KBPS,
+                             or both: latency:MS,bandwidth:KBPS
 --wifi on|off                Wi-Fi at launch (on by default); see "Wi-Fi and mobile data" below
 --cellular on|off            mobile data at launch (off by default)
 --wifi-signal DBM|level:N    Wi-Fi's signal at launch: dBm (-126..-1; -50 by default) or a level 0-4
@@ -144,6 +145,7 @@ network online|offline       offline: DNS fails (UnknownHostException), connects
 network 3g|lossy             profiles below
 network latency MS           extra round-trip time
 network bandwidth KBPS       down and up
+network latency MS bandwidth KBPS  both at once (each command replaces the condition before it)
 network unmatched [clear]    unmatched replay requests since the test started (or launch), and forget them
 network failures [clear]     the app's failed requests since launch, with or without a --network option: "N failed: LAST |
                              LAST" (connects refused, unreachable or timed out, lookups that failed, replay misses, and
@@ -204,7 +206,7 @@ not slow anything by itself. Pair them with a condition for that (`network wifi 
 Not done: a cellular signal strength (TelephonyManager's SignalStrength), roaming, Wi-Fi scan results, and a VPN shown over mobile data.
 
 Profiles: `3g` = 300 ms RTT, 750 kbps down, 250 kbps up; `lossy` = 150 ms RTT ± 100 ms jitter, 2% of connections
-refused, 3% of exchanges reset before their response, 1 Mbps; `latency:MS` and `bandwidth:KBPS` alone; `online` none.
+refused, 3% of exchanges reset before their response, 1 Mbps; `latency:MS` and `bandwidth:KBPS`, one or both; `online` none.
 
 ## File format: HAR 1.2
 
