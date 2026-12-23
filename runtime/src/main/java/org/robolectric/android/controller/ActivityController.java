@@ -1,6 +1,6 @@
 package org.robolectric.android.controller;
 
-// apksim's copy of Robolectric 4.18.1's ActivityController, ahead of it on the class path. Four changes:
+// apksim's copy of Robolectric 4.18.1's ActivityController, ahead of it on the class path. Five changes:
 // 1. In configurationChange: no System.gc() after the old activity is destroyed. It is a full stop-the-world collection
 //    inside every rotation, appearance, locale or font-scale change that recreates an activity (any in the stack, shown
 //    or not): ~60 ms on the test app's heap, 180-250 ms with 500 MB live, with every thread stopped, where a device
@@ -17,6 +17,9 @@ package org.robolectric.android.controller;
 //    stopped, then the controller destroyed it again: an NPE in FragmentManager ("this.mHost" is null) from
 //    ActivityScenario.close.
 // 4. pause, stop and destroy do nothing to an activity that is destroyed already: a device destroys an activity once.
+// 5. An activity that finishes in onCreate gets onDestroy next, and one that finishes before it is resumed is not
+//    resumed or shown, as ActivityThread does (handleStartActivity, performResumeActivity). It got every callback, and
+//    one that returned from onCreate early crashed in onPostCreate on a field it had not set.
 
 import static android.os.Build.VERSION_CODES.N_MR1;
 import static android.os.Build.VERSION_CODES.O_MR1;
@@ -141,6 +144,11 @@ public class ActivityController<T extends Activity>
     return component.isDestroyed();
   }
 
+  /** apksim: whether this activity finished in onCreate, and so is not started (change 5). */
+  private boolean finishedInCreate() {
+    return currentState == LifecycleState.CREATED && component.isFinishing();
+  }
+
   public static <T extends Activity> ActivityController<T> of(
       T activity, Intent intent, @Nullable Bundle activityOptions) {
     return new ActivityController<>(activity, intent).attach(activityOptions);
@@ -230,6 +238,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> start() {
+    if (finishedInCreate()) return this;  // apksim, change 5
     // Start and stop are tricky cases. Unlike other lifecycle methods such as
     // Instrumentation#callActivityOnPause calls Activity#performPause, Activity#performStop calls
     // Instrumentation#callActivityOnStop internally so the dependency direction is the opposite.
@@ -246,17 +255,20 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> restoreInstanceState(Bundle bundle) {
+    if (finishedInCreate()) return this;  // apksim, change 5
     transition(
         () -> getInstrumentation().callActivityOnRestoreInstanceState(component, bundle));
     return this;
   }
 
   public ActivityController<T> postCreate(@Nullable Bundle bundle) {
+    if (finishedInCreate()) return this;  // apksim, change 5
     invokeWhilePaused(() -> activityReflector.onPostCreate(bundle));
     return this;
   }
 
   public ActivityController<T> resume() {
+    if (component.isFinishing()) return this;  // apksim, change 5
     invokeWhilePaused(
         () -> {
           if (RuntimeEnvironment.getApiLevel() <= O_MR1) {
@@ -283,6 +295,7 @@ public class ActivityController<T extends Activity>
     if (RuntimeEnvironment.getApiLevel() < Q) {
       return this;
     }
+    if (isTop && !component.isResumed()) return this;  // apksim, change 5: it finished before it was resumed
     invokeWhilePaused(
         () ->
             activityReflector.performTopResumedActivityChanged(
@@ -291,6 +304,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> visible() {
+    if (component.isFinishing() && !component.isResumed()) return this;  // apksim, change 5
     // apksim: its idles are inside the transition (change 3), as handleResumeActivity makes the window visible in the
     // launch's own message: a finish() in onResume waits until the window is shown and focused.
     inTransition(
@@ -368,7 +382,7 @@ public class ActivityController<T extends Activity>
     // Stop and start are tricky cases. Unlike other lifecycle methods such as
     // Instrumentation#callActivityOnPause calls Activity#performPause, Activity#performStop calls
     // Instrumentation#callActivityOnStop internally so the dependency direction is the opposite.
-    if (destroyedAlready()) return this;  // apksim, change 4
+    if (destroyedAlready() || finishedInCreate()) return this;  // apksim, changes 4 and 5
     invokeWhilePaused(
         () -> {
           if (RuntimeEnvironment.getApiLevel() <= O_MR1) {
