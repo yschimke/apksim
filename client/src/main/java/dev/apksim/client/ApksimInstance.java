@@ -148,7 +148,8 @@ public final class ApksimInstance implements AutoCloseable {
   /**
    * Sends one control command and returns its one-line answer as it is, an {@code error: ...} too
    * (docs/internals/control-commands.md; {@code apksim --help} names the main ones). Commands from several threads
-   * run one after another. {@link #run} tells a failure from an answer.
+   * run one after another. {@link #run} tells a failure from an answer. To end the app use {@link #close}: {@code quit}
+   * ends it before it can answer, so sent from here it throws as for an app that has ended.
    *
    * @throws IOException if the app has ended, with how, or did not answer in time
    * @throws IllegalArgumentException for a command that answers with a feed ({@code stream}, which is {@link #frames()}, {@code netwatch} and the

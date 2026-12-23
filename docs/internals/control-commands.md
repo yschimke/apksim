@@ -119,7 +119,8 @@ leaving the app answers RESULT_CANCELED. They resolve to a stand-in for the syst
 libraries ask before they open one (Flutter's file_picker: "Can't find a valid activity to handle the request"; `PickerDiscoveryTest`). A pick from the images or videos resolves with a type or by MediaStore's collection alone (Robolectric's PackageManager does not ask the provider for its type). The stand-in is a system package named Files and comes last (priority -1; a
 device's has 100, and offers the others' pickers inside it): the app's own picker for the type opens before it, then another app's under `apksim os`, also
 one its PackageManager does not show (`Host.updateActivityStack`; `crossapp-check.py`), and only then the file panel. The launcher sandbox blocks ~/Documents and ~/Desktop, so pick from
-Downloads. ACTION_SEND (and choosers) go to the Mac share menu and the log.
+Downloads. ACTION_SEND (and choosers) go to the Mac share menu and the log, also when started for a result, which is then RESULT_CANCELED as a
+device's chooser answers.
 A folder or a place to save (`DocumentChooser`, `DeviceDocuments` in storage-and-device.md): a dialog over the activity that asked, with the
 folders of /sdcard (it opens where EXTRA_INITIAL_URI says, else in Download for a file and at the top for a folder), "New folder", a name field for a file, and "Use this folder" or "Save". The app's own framework draws it, so every kind of run
 has a way to answer (a window, headless with `tap-text`, serve and beam, whose tabs may not send `pick`), and no Mac panel, native code or sandbox
@@ -493,7 +494,11 @@ answers `SimWindow.poll` as the window would; Cmd+V in a real window was not tri
 After Tab or Enter (an arrow or a tap too, in a view with its own `getAccessibilityNodeProvider`) every character waits those 100 ms while the focused view does not call itself a text editor (`focusUnsettled`): the key may
 move the focus, the recorder asks the view what its field is, and on a busy Mac Flutter took 70 ms to say, so the first letter of a password was recorded (`text_recorded`).
 A replay types each character at its recorded time, and commits a run whole as it was (`Replay.runHas`: characters less than 100 ms apart; `text_replayed`: "aébécé..." came out of order in 1 of 2 runs).
-*Not covered*: an app that takes longer than 100 ms to move the focus.
+The other way round, a key that types nothing (an arrow, Home, a shortcut) waits those 100 ms after a character or Enter in a view that answers late (`textUnanswered`):
+Dart moved the caret in the text it had, without the letter the engine was still asking about, and that text replaced the engine's. `type ab`, `key ENTER`, `key DPAD_UP` lost the
+line break in 12 of 21 runs in a container with 0.7 to 1.5 CPUs, and CI once lost an "é". Keys that type do not wait for each other, and a tap right after letters lost none in 21 runs.
+A key pressed in the Mac window does not wait (nobody types that fast, and a game's arrows after its letters may not).
+*Not covered*: an app that takes longer than 100 ms to answer a key or to move the focus.
 Who the control channel lets in (`Control.admit`, 2026-11-19): a connection whose first line is an HTTP request
 line is closed unanswered, always: a page in the user's browser can POST to a loopback port, and the lines of its body
 ran as commands (checked: `clipboard set` from a `curl` POST with an Origin header). `--control-token-file FILE`

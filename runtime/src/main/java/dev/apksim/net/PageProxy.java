@@ -14,6 +14,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -27,6 +29,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -83,6 +86,8 @@ public final class PageProxy {
 
   private final boolean noNetwork;
   private final Predicate<String> untouched;
+  /** The page's browser sends everything here: this machine's own addresses, and `GET http://...` where WebKit asks for a CONNECT. */
+  private final boolean everything;
   private final ServerSocket server;
   private final String user = random(), password = random();
   private final byte[] basic = Base64.getEncoder().encode((user + ":" + password).getBytes(StandardCharsets.US_ASCII));
@@ -102,7 +107,8 @@ public final class PageProxy {
   };
   private volatile long forgotten = System.nanoTime();
 
-  private PageProxy(boolean noNetwork, Predicate<String> untouched) throws IOException {
+  private PageProxy(boolean noNetwork, Predicate<String> untouched, boolean everything) throws IOException {
+    this.everything = everything;
     this.noNetwork = noNetwork;
     this.untouched = untouched;
     this.server = new ServerSocket(0, 256, InetAddress.getLoopbackAddress());
@@ -111,10 +117,11 @@ public final class PageProxy {
   /**
    * The proxy, started by the first call, whose arguments hold for the process. `noNetwork`: pages reach only mapped
    * hosts, a recording and `*.localhost`. `untouched`: the hosts whose page takes only the server's own certificate.
+   * `everything`: for Chromium, which goes nowhere without its proxy and asks it for plain http by address.
    */
-  public static synchronized PageProxy start(boolean noNetwork, Predicate<String> untouched) throws IOException {
+  public static synchronized PageProxy start(boolean noNetwork, Predicate<String> untouched, boolean everything) throws IOException {
     if (running == null) {
-      PageProxy p = new PageProxy(noNetwork, untouched);
+      PageProxy p = new PageProxy(noNetwork, untouched, everything);
       Net.onOfflineChange(offline -> {
         if (!offline) p.forgetFailures();
       });
@@ -141,6 +148,26 @@ public final class PageProxy {
   /** The key of every certificate this proxy answers with. No other server has it. */
   public PublicKey leafKey() throws IOException {
     return ca().leafPublicKey();
+  }
+
+  /** The addresses in digits that the options map or a recording has, but this Mac's own: a page may ask for them without a network too. */
+  public static List<String> answeredAddresses() throws IOException {
+    Set<String> hosts = new LinkedHashSet<>(Net.hostMap.keySet());
+    if (Net.mode == Net.Mode.REPLAY && Net.fetched == null) {
+      for (Recording.Entry e : Net.recording.entries) {
+        try {
+          hosts.add(String.valueOf(new URI(e.url).getHost()));
+        } catch (URISyntaxException x) {
+          // its host is no address in digits then, or none a page can ask for
+        }
+      }
+    }
+    List<String> out = new ArrayList<>();
+    for (String h : hosts) {
+      InetAddress a = literal(name(h));
+      if (a != null && !thisMac(a)) out.add(name(h));
+    }
+    return out;
   }
 
   /** Ends every connection, as between two tests. */
@@ -264,8 +291,8 @@ public final class PageProxy {
   private void serve(Conn c) {
     try {
       c.client.setTcpNoDelay(true);
-      String target = target(c);
-      if (target != null) connect(c, target);
+      Asked asked = asked(c);
+      if (asked != null) connect(c, asked);
     } catch (IOException e) {
       if (Boolean.getBoolean("apksim.networkTrace")) Net.log("page proxy: " + e);
     } catch (RuntimeException e) {
@@ -276,22 +303,55 @@ public final class PageProxy {
     }
   }
 
+  /** Where a page wants to go: `host:port`. `plain`: the request itself as the server gets it, which came in place of a CONNECT; `body`: how much of one follows. */
+  private record Asked(String target, byte[] plain, long body) {}
+
   /** What a CONNECT with the password asks for; null when there is none (answered here). WebKit sends the password only once asked for it. */
-  private String target(Conn c) throws IOException {
+  private Asked asked(Conn c) throws IOException {
     InputStream in = c.client.getInputStream();
     OutputStream out = c.client.getOutputStream();
     for (boolean again = false; ; again = true) {
       String first = DeviceProxy.line(in, 2048);
       if (first == null) return null;
       String[] p = first.split(" ");
+      if (everything && p.length == 3 && p[1].regionMatches(true, 0, "http://", 0, 7)) return plain(c, p, DeviceProxy.headers(in));
       if (p.length != 3 || !p[0].equals("CONNECT") || !p[2].startsWith("HTTP/1.")) {
         reply(out, "405 Method Not Allowed", "Allow: CONNECT\r\nConnection: close");
         return null;
       }
-      if (admitted(DeviceProxy.headers(in))) return p[1];
+      if (admitted(DeviceProxy.headers(in))) return new Asked(p[1], null, 0);
       reply(out, "407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"apksim\"" + (again ? "\r\nConnection: close" : ""));
       if (again) return null;
     }
+  }
+
+  /** A host this proxy answers for itself: a browser that has asked for it knows the password, which it asks nobody for on behalf of a socket. */
+  public static final String HELLO = "apksim.invalid";
+
+  /** One request and its answer for each connection: the next one may be for another host. */
+  private Asked plain(Conn c, String[] request, List<String> headers) throws IOException {
+    if (!admitted(headers)) {
+      reply(c.client.getOutputStream(), "407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"apksim\"\r\nConnection: close");
+      return null;
+    }
+    String rest = request[1].substring(7);
+    if (rest.equals(HELLO + "/")) {
+      reply(c.client.getOutputStream(), "204 No Content", "Connection: close");
+      return null;
+    }
+    int slash = rest.indexOf('/');
+    String at = slash < 0 ? rest : rest.substring(0, slash);
+    StringBuilder b = new StringBuilder(request[0]).append(' ').append(slash < 0 ? "/" : rest.substring(slash)).append(' ').append(request[2]).append("\r\n");
+    long body = 0;
+    for (String h : headers) {
+      String name = h.substring(0, Math.max(0, h.indexOf(':'))).toLowerCase(Locale.ROOT);
+      if (name.startsWith("proxy-") || name.equals("connection")) continue;
+      if (name.equals("content-length")) body = Long.parseLong(h.substring(h.indexOf(':') + 1).strip());
+      if (name.equals("transfer-encoding")) body = Long.MAX_VALUE;
+      b.append(h).append("\r\n");
+    }
+    b.append("Connection: close\r\n\r\n");
+    return new Asked(at.matches(".*:[0-9]+") ? at : at + ":80", b.toString().getBytes(StandardCharsets.ISO_8859_1), body);
   }
 
   private boolean admitted(List<String> headers) {
@@ -309,11 +369,16 @@ public final class PageProxy {
   }
 
   /** The reason in the answer is for a person with a trace: WebKit tells nobody, hence {@link #failure}. */
-  private static void refuse(Conn c, String why) throws IOException {
+  private static void refuse(Conn c, Asked asked, String why) throws IOException {
+    if (asked.plain != null) {  // an answer would be the page
+      c.reset();
+      return;
+    }
     reply(c.client.getOutputStream(), "502 Bad Gateway", "Connection: close\r\nX-Apksim-Error: " + why.replaceAll("[\\r\\n]+", " "));
   }
 
-  private void connect(Conn c, String target) throws IOException {
+  private void connect(Conn c, Asked asked) throws IOException {
+    String target = asked.target;
     // The last colon: WebKit writes an IPv6 address without brackets.
     int colon = target.lastIndexOf(':');
     String host = name(target.substring(0, Math.max(0, colon))), digits = target.substring(colon + 1);
@@ -327,16 +392,16 @@ public final class PageProxy {
     boolean local = host.equals("localhost") || host.endsWith(".localhost");
     // A recording that is still being filled (--network-unmatched fetch:) asks real servers, after a lookup.
     boolean answered = Net.hostMap.containsKey(host) || Net.mode == Net.Mode.REPLAY && (!noNetwork || Net.fetched == null);
-    String no = literal != null && thisMac(literal) ? host + " is this Mac, which a page reaches without a proxy"
+    String no = literal != null && !everything && thisMac(literal) ? host + " is this Mac, which a page reaches without a proxy"
         : noNetwork && !local && !answered ? "no network (--no-network): " + host + " is neither a --network-host nor in a recording" : null;
     if (no != null) {
       failed(host, port, route, Reason.BLOCKED, no);
-      refuse(c, no);
+      refuse(c, asked, no);
       return;
     }
     Failure just = justFailed(host, port, route);
     if (just != null) {
-      refuse(c, just.message);
+      refuse(c, asked, just.message);
       return;
     }
     c.within(setupMs);
@@ -351,10 +416,15 @@ public final class PageProxy {
       raw = reach(c, at);
     } catch (IOException e) {
       failed(c, host, port, route, e);
-      refuse(c, String.valueOf(e.getMessage()));
+      refuse(c, asked, String.valueOf(e.getMessage()));
       return;
     }
     c.reaching = false;
+    if (asked.plain != null) {
+      succeeded(c, host, port);
+      pipe(c, c.client, raw, asked.plain, asked.body);
+      return;
+    }
     c.client.getOutputStream().write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
     c.due = 0;  // the page may keep it for later
     boolean nameable = literal != null || nameable(host);
@@ -507,16 +577,31 @@ public final class PageProxy {
     failed(host, port, route, Reason.LEAF_REFUSED, "the page takes only " + host + "'s own certificate (" + why + ")");
   }
 
-  /** Carries both ways until the server has ended, or the page has and the server says no more. `first`: what the page said already. */
   private static void pipe(Conn c, Socket page, Socket up, byte[] first) throws IOException {
+    pipe(c, page, up, first, Long.MAX_VALUE);
+  }
+
+  /** Carries both ways until the server has ended, or the page has and the server says no more. `first`: what the page said already. It may say
+   * `more` than that: what comes after is a request for who knows whom, and a browser sends it again where a connection it had kept ends. */
+  private static void pipe(Conn c, Socket page, Socket up, byte[] first, long more) throws IOException {
     c.due = 0;
     InputStream fromPage = page.getInputStream(), fromServer = Net.inputStream(up);
     OutputStream toPage = page.getOutputStream(), toServer = Net.outputStream(up);
     Thread asking = Thread.ofVirtual().name("apksim-webview-conn").start(() -> {
       try {
         byte[] b = new byte[1 << 14];
-        System.arraycopy(first, 0, b, 0, first.length);
-        for (int n = first.length > 0 ? first.length : fromPage.read(b); n >= 0; n = fromPage.read(b)) {
+        if (first.length > 0) {
+          c.within(stuckMs);
+          toServer.write(first);
+          toServer.flush();
+          c.due = 0;
+        }
+        long left = more;
+        for (int n = fromPage.read(b); n >= 0; n = fromPage.read(b)) {
+          if ((left -= n) < 0) {
+            c.reset();
+            return;
+          }
           c.within(stuckMs);
           toServer.write(b, 0, n);
           toServer.flush();

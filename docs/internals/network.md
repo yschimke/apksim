@@ -14,8 +14,8 @@ of `UNSUPPORTED` while keeping `getAndSetThreadStatsTag` shared with Robolectric
 
 `ShadowSimCookieManager` (extending `android.webkit.RoboCookieManager`) implements RFC 6265 `Domain`, `Path`,
 `Expires`, `Max-Age`, and `Secure` rules, defaults `acceptCookie()` to `true`, reports accurate booleans to
-`removeAllCookies`/`removeSessionCookies` callbacks, and persists non-session cookies to `dataDir/apksim-cookies.tsv`
-on `flush()` (`CookieManagerTest`).
+`removeAllCookies`/`removeSessionCookies` callbacks, and keeps cookies in `dataDir/apksim-cookies.tsv`
+(`CookieManagerTest`). WebView's pages on a Mac have the same ones: webview.md, "Cookies".
 
 ## Network (record, replay, conditions)
 docs/network.md is the spec. `--network record FILE` captures every HTTP(S) exchange into a HAR (bodies, headers,
@@ -188,8 +188,8 @@ cached DNS placeholders. Capture stays off unless the recorder or inspector need
 restarted later keeps recorded networking only for `replayNetwork=recorded`.
 
 ## The page proxy
-`net/PageProxy` is the way a WebView's pages will reach the network (issue 916). **Nothing uses it yet:** pages are still
-kept off the network (webview.md "No network"). WebKit loads pages in processes of its own, outside this JVM and its
+`net/PageProxy` is the way a WebView's pages reach the network (issue 916), started by the first one that needs it: webview.md "The network" has
+what WebKit is told, and what of it goes round the proxy. WebKit loads pages in processes of its own, outside this JVM and its
 sandbox, and can be told to use a proxy: it then sends `CONNECT host:port` for every connection, plain http and WebSockets
 too, and looks no name up itself.
 
@@ -212,11 +212,13 @@ too, and looks no name up itself.
   take, such as `my_app.example.com`, is relayed too: the JDK refuses a page's hello that names it and sends no such name to a
   server. The log says once that such a host is not recorded. Never with `noNetwork` or on a `MITM` route, where something
   here must answer: the page's load then fails.
-- **Where a page may go:** loopback addresses and this Mac's own are refused (WebKit goes to them without any proxy). A
+- **Where a page may go:** loopback addresses and this Mac's own are refused (WebKit goes to them without any proxy), but for Chromium's. A
   name that a lookup finds there is not: the app may use it too.
   `*.localhost` is 127.0.0.1 without a lookup, always. With `noNetwork` only that, mapped hosts and a replayed recording are
   let through, and everything else is refused before any lookup. A recording still being filled (`--network-unmatched
   fetch:`) does not count, as the engine would look its hosts up.
+  For Chromium on Linux (`start`'s `everything`) this machine's own addresses are let through as well, as it sends the proxy those too, and plain http may come as
+  `GET http://HOST/PATH`, one request a connection (webview.md "The network on Linux").
 - **Failures:** WebKit reports every failed CONNECT alike, so `failure(host, port, since)` keeps the reason (unknown host,
   refused, unreachable, timed out, reset, bad certificate, offline, blocked, leaf refused). WebKit tries again at once, two
   to four times: a target that failed fails again for 300 ms without a connect, so `network failures` counts one. Going
@@ -231,7 +233,8 @@ too, and looks no name up itself.
 - **Cost:** nothing until `start`; then a socket and a parked thread. The keys are made at the first `leafKey()` or https
   connection. A connection has two virtual threads.
 
-Checked by `scripts/check-page-proxy.sh` with the JDK's client, **not with WebKit**. Not done: `shouldInterceptRequest`,
+Checked by `scripts/check-page-proxy.sh` with the JDK's client, and with WebKit by `webview-check.py` part `web` (a recording and its replay, offline, the reasons
+of failures, `--no-network`). Not done: `shouldInterceptRequest`,
 reading a relayed host, https to a name with an underscore under `noNetwork`, replay or a rule, a server's chain for
 `onReceivedSslError`, client certificates. If an app has put Conscrypt first
 among the security providers, the JDK's TLS fails ("Could not generate XDH keypair"), here as in the engine; with Bouncy

@@ -134,8 +134,8 @@ final class PageProxyCheck {
 
   private static void live() throws Exception {
     Net.configure();
-    proxy = PageProxy.start(false, h -> h.equals("hsts.localhost"));
-    check(proxy == PageProxy.start(true, h -> true), "a second start is the same proxy");
+    proxy = PageProxy.start(false, h -> h.equals("hsts.localhost"), false);
+    check(proxy == PageProxy.start(true, h -> true, false), "a second start is the same proxy");
     int h1 = tls(servers, "h1.localhost", null, PageProxyCheck::http1), h2 = tls(servers, "h2.localhost", "h2", (s, in, out) -> H2RuleCheck.serve(s));
     int plain = serve(PageProxyCheck::http1);
     HttpClient page = page(proxy.leafKey());
@@ -449,7 +449,7 @@ final class PageProxyCheck {
     System.setProperty("apksim.networkHost", "shop.test=127.0.0.1:" + shop);
     System.setProperty("apksim.networkInspect", "true");
     Net.configure();
-    proxy = PageProxy.start(false, h -> h.equals("hsts.localhost"));
+    proxy = PageProxy.start(false, h -> h.equals("hsts.localhost"), false);
     HttpClient page = page(proxy.leafKey());
     String a = "https://h1.localhost:" + h1, b = "https://h2.localhost:" + h2;
     same("200 HTTP_1_1 /a", () -> get(page, a + "/a"), "http/1.1 while recording");
@@ -496,7 +496,7 @@ final class PageProxyCheck {
     String[] ports = Files.readString(dir.resolve("ports")).split(" ");
     System.setProperty("apksim.network", "replay:" + dir.resolve("pages.har"));
     Net.configure();
-    proxy = PageProxy.start(true, h -> true);
+    proxy = PageProxy.start(true, h -> true, false);
     HttpClient page = page(proxy.leafKey());
     String a = "https://h1.localhost:" + ports[0], b = "https://h2.localhost:" + ports[1];
     same("200 HTTP_1_1 /a", () -> get(page, a + "/a"), "the recording answers, no server there");
@@ -513,9 +513,10 @@ final class PageProxyCheck {
     int shop = tls(servers, "shop.test", null, PageProxyCheck::http1), local = tls(servers, "a.localhost", null, PageProxyCheck::http1);
     int plain = serve(PageProxyCheck::http1);
     String address = "127.0.0.1:" + plain;
-    System.setProperty("apksim.networkHost", "shop.test=127.0.0.1:" + shop + ",my_app.test=127.0.0.1:" + shop + "," + NO_LOOKUP + ".test=" + address + ",2001:db8::1=" + address + ",203.0.113.5=" + address);
+    System.setProperty("apksim.networkHost", "shop.test=127.0.0.1:" + shop + ",my_app.test=127.0.0.1:" + shop + "," + NO_LOOKUP + ".test=" + address + ",2001:db8::1=" + address + ",203.0.113.5=" + address + ",127.0.0.9=" + address);
     Net.configure();
-    proxy = PageProxy.start(true, h -> true);
+    check(PageProxy.answeredAddresses().equals(java.util.List.of("2001:db8::1", "203.0.113.5")), "the mapped addresses in digits, not this Mac's: " + PageProxy.answeredAddresses());
+    proxy = PageProxy.start(true, h -> true, false);
     HttpClient page = page(proxy.leafKey());
     same("200 HTTP_1_1 /a", () -> get(page, "https://shop.test/a"), "a mapped host, never carried untouched");
     same("200 /b", () -> http(tunnel(NO_LOOKUP + ".test:80"), "/b"), "a mapped host is not looked up");
