@@ -105,13 +105,154 @@ def socket_pair(port):
     """What else a server may do with a socket whose descriptor it asked for: close a stream of it, send much or be cut
     off in it, wait with a timeout, close it in another thread, and use it in an interrupted one."""
     wrong = []
-    for name in ("stream-close", "send-all", "send-part", "send-dontwait", "close-while-sending", "read-timeout",
+    # A Mac's send(2) does not say what went before the peer's reset when that comes during the call. That is by chance, a
+    # few times in 100 at first and more often once the server's code is compiled. Linux's does say it: one try is enough.
+    for i in range(500 if sys.platform == "darwin" else 1):
+        said = request(port, "sockets send-part")
+        if said != "ok":
+            wrong.append(f"send-part, try {i + 1}: {said}")
+            break
+    for name in ("stream-close", "send-all", "send-dontwait", "close-while-sending", "read-timeout",
                  "close-while-reading", "interrupt"):
         said = request(port, f"sockets {name}")
         if said != "ok":
             wrong.append(f"{name}: {said}")
     if wrong:
         fail("a local socket with a descriptor: " + "; ".join(wrong))
+
+
+def start_server(serial, how="", status=200):
+    """Started as the Android CLI starts its server: in the background, read until it reports it is listening."""
+    proc = subprocess.Popen([ADB, "-s", serial, "shell", f"am instrument -w {how and f'-e how {how} '}{PKG}/.UiServer &"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    # readline() blocks, so a server that never reports (or never prints a whole line) is ended by a timer.
+    timer = threading.Timer(60, proc.kill)
+    timer.start()
+    seen = ""
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            break
+        seen += line
+        if f"INSTRUMENTATION_STATUS_CODE: {status}" in line:
+            break
+    timer.cancel()
+    # The client goes away, as the CLI's does (the server keeps running); reaped either way.
+    proc.kill()
+    proc.wait(timeout=10)
+    proc.stdout.close()
+    if f"INSTRUMENTATION_STATUS_CODE: {status}" not in seen:
+        fail(f"am instrument never reported status {status}: {seen.strip()}")
+
+
+def stopped_server(serial):
+    """A tool whose server hangs starts over: `am force-stop` of its package, or another `am instrument`, ends the old
+    one with its socket, connections and receivers, as the end of its process does, and leaves the app alone."""
+    info = ("shell", "am", "broadcast", "-a", f"{PKG}.GET_INFO")
+    port = int(adb(serial, "forward", "tcp:0", f"localabstract:{SOCKET}").strip())
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        s.sendall(b"descriptor\n")
+        f = s.makefile("r", encoding="utf-8")
+        if (f.readline(), f.readline()) != ("ok\n", "EAGAIN 0\n"):
+            fail("descriptor was not answered")
+        out = adb(serial, "shell", "am", "force-stop", PKG)
+        if out.strip():
+            fail(f"am force-stop of an installed instrumentation said: {out.strip()}")
+        s.settimeout(2)  # the server itself would wait 5 s for the line
+        try:
+            left = f.readline()
+        except TimeoutError:
+            fail("a connection to the server stayed open after am force-stop")
+        if left:
+            fail(f"a server that am force-stop ended said {left!r}")
+    adb(serial, "forward", "--remove", f"tcp:{port}")
+    if "socket=" in adb(serial, *info):
+        fail("the server still answers broadcasts after am force-stop")
+    start_server(serial)  # its socket's name is free again
+    start_server(serial)  # and the running one gives way
+    if f'data="version=uiserver-1 socket={SOCKET}"' not in adb(serial, *info):
+        fail("the server started again does not answer")
+
+
+def server_answers(serial):
+    return "socket=" in adb(serial, "shell", "am", "broadcast", "-a", f"{PKG}.GET_INFO")
+
+
+def crash_handling(serial):
+    """The app's threads still end the app when they crash: AndroidX's Instrumentation.finish sets the default handler
+    back to one it never saved, null, and a server that force-stop ends may get there too. One with a handler of its own
+    may not: it logs whose the default is once it is stopped, before another server starts."""
+    def ask(line):
+        port = adb(serial, "forward", "tcp:0", f"localabstract:{SOCKET}").strip()
+        said = request(int(port), line)
+        adb(serial, "forward", "--remove", f"tcp:{port}")
+        return said
+
+    before = ask("crash-handler")
+    adb(serial, "shell", "am", "force-stop", PKG)
+    time.sleep(1)  # its thread gets to finish()
+    start_server(serial)
+    after = ask("crash-handler")
+    if before == "null" or after != before:
+        fail(f"the default uncaught-exception handler is {after} after am force-stop, was {before}")
+    ask("finish")
+    time.sleep(1)
+    start_server(serial)
+    after = ask("crash-handler")
+    if after != before:
+        fail(f"the default uncaught-exception handler is {after} after finish, was {before}")
+    start_server(serial, "handler")
+    adb(serial, "shell", "am", "force-stop", PKG)
+    deadline = time.time() + 5
+    while not (said := re.search("default handler after the stop: (.*)", adb(serial, "logcat", "-d"))):
+        if time.time() > deadline:
+            fail("the stopped server did not log the default uncaught-exception handler")
+        time.sleep(0.3)
+    if said.group(1).strip() != "the app's":
+        fail(f"right after am force-stop the default uncaught-exception handler is the server's: {said.group(1)}")
+    start_server(serial)
+
+
+def stopped_while_starting(serial):
+    """am force-stop during onCreate: what onCreate still starts does not listen, and the app's main thread, which runs
+    it, is not interrupted."""
+    start_server(serial, "slow-start", 100)
+    adb(serial, "shell", "am", "force-stop", PKG)
+    time.sleep(3)
+    if server_answers(serial):
+        fail("a server that am force-stop ended while it started listens all the same")
+    if "the main thread was interrupted" in adb(serial, "logcat", "-d"):
+        fail("am force-stop interrupted the app's main thread")
+    start_server(serial)
+
+
+def stopped_in_accept(serial):
+    """A server that expects no exception from its closed socket ends alone, not the app with it: nor does the thread
+    that takes the dead one's place in a pool, which starts after the stop."""
+    for how in "accept", "pool":
+        start_server(serial, how)
+        adb(serial, "shell", "am", "force-stop", PKG)
+        time.sleep(1)
+        if "instrumentation:" not in adb(serial, "shell", "pm", "list", "instrumentation", check=False):
+            fail(f"am force-stop of a server that waits in accept ended the app ({how})")
+
+
+def stopped_in_poll(serial):
+    """A server that goes on polling is told that its descriptor is closed; 0 at once kept it, and a core, busy."""
+    start_server(serial, "poll")
+    adb(serial, "shell", "am", "force-stop", PKG)
+    deadline = time.time() + 5
+    while "poll of a closed server: POLLNVAL" not in adb(serial, "logcat", "-d"):
+        if time.time() > deadline:
+            fail("Os.poll did not say POLLNVAL for a server am force-stop closed")
+        time.sleep(0.3)
+
+
+def killed_in_background(serial):
+    """am kill ends only what runs in the background, which an instrumentation does not."""
+    adb(serial, "shell", "am", "kill", PKG)
+    if not server_answers(serial):
+        fail("am kill ended the instrumentation")
 
 
 def screenrecord(serial):
@@ -439,11 +580,12 @@ def activity_flags(serial):
     """Starts whose flags finish activities, as a device's activity manager does; they stayed stopped in the stack, their
     windows up. NEW_TASK | CLEAR_TASK (issue 892: an app restarting itself) finishes the whole task; CLEAR_TOP on a
     standard activity finishes it and those above it, and makes it again; a no-history activity finishes once an opaque
-    one covers it. Each step starts from MainActivity alone."""
+    one covers it. And the intent the task was started with, which makes no activity. Each step starts from MainActivity alone."""
     pkg = "dev.apksim.composeapp"
+    other = "-a", "android.intent.action.VIEW"  # (not the intent the task was started with, which only brings it to the front)
 
     def start(cls, *flags):
-        adb(serial, "shell", "am", "start", "-W", "-n", f"{pkg}/.{cls}", *flags)
+        return adb(serial, "shell", "am", "start", "-W", "-n", f"{pkg}/.{cls}", *flags)
 
     def expect(want, why):
         stack = adb(serial, "shell", "apksim", "stack").strip()
@@ -458,12 +600,48 @@ def activity_flags(serial):
     start("MainActivity", "--activity-clear-top")
     expect(["MainActivity=resumed"], "a clear-top start of a standard activity left the ones above it")
     start("SecondActivity", "--activity-no-history")
-    start("MainActivity")  # (not SecondActivity again: am start of the top activity only brings it to the front)
+    start("MainActivity", *other)
     expect(["MainActivity=resumed", "MainActivity=stopped"], "a no-history activity stayed once another covered it")
     start("SecondActivity", "--activity-no-history")
     start("FloatingActivity")  # see-through: the one below stays, paused
     expect(["FloatingActivity=resumed", "SecondActivity=paused", "MainActivity=stopped", "MainActivity=stopped"],
            "a no-history activity finished under a see-through one")
+    # The launcher's intent for a running app: its task comes to the front as it is, the arguments of the new one are lost
+    # (Maestro's launchApp and monkey send it). Another intent makes another activity on top.
+    main = "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"
+    start("MainActivity", *main, "--activity-new-task", "--activity-clear-task")
+    start("SecondActivity")
+    covered = ["SecondActivity=resumed", "MainActivity=stopped"]
+    launcher = "am start -W " + " ".join(main)
+    for line in (f"{launcher} -n {pkg}/.MainActivity", f"{launcher} -n {pkg}/.MainActivity --es tab trips",
+                 f"{launcher} -p {pkg}", f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1"):
+        for home in (False, True):
+            if home:
+                adb(serial, "shell", "input", "keyevent", "3")
+            out = adb(serial, "shell", line)
+            expect(covered, f"{line} did not bring the running task to the front as it was")
+            if "its current task has been brought to the front" not in out:
+                fail(f"{line} does not say so: {out[:300]!r}")
+    start("MainActivity", *other)
+    expect(["MainActivity=resumed", "SecondActivity=stopped", "MainActivity=stopped"], "another intent for the first activity")
+    # With the first activity on top, extras do not make another one either.
+    start("MainActivity", *main, "--activity-new-task", "--activity-clear-task")
+    out = start("MainActivity", *main, "--es", "tab", "trips")
+    expect(["MainActivity=resumed"], "the launcher's intent with an extra made a second launcher activity")
+    if "its current task has been brought to the front" not in out:
+        fail(f"am start does not say that the activity on top did not get the intent: {out[:300]!r}")
+    out = start("MainActivity", *main, "--es", "tab", "trips", "--activity-single-top")
+    if "its current task has been brought to the front" in out:
+        fail(f"am start says that a single-top activity on top did not get the intent: {out[:300]!r}")
+    # A task keeps the intent it was started with: when its first activity was given another one, and when that activity
+    # is gone (a sign-in screen that started the home screen with a clear-task start).
+    start("MainActivity", *other, "--activity-single-top")
+    start("SecondActivity")
+    start("MainActivity", *main)
+    expect(covered, "the launcher's intent made another activity after a link was delivered to the first one")
+    start("SecondActivity", "--activity-new-task", "--activity-clear-task")
+    start("MainActivity", *main)
+    expect(["SecondActivity=resumed"], "the launcher's intent made another activity after a clear-task start finished the first one")
     # The steps after this one expect MainActivity alone, as the launch left it.
     start("MainActivity", "--activity-new-task", "--activity-clear-task")
     expect(["MainActivity=resumed"], "a clear-task start left the task's earlier activities")
@@ -511,6 +689,8 @@ def deep_links(serial):
                     fail(f"{way} of apksim-qa://{link} did not open it: {out[:300]!r}, stack {stack[:200]!r}")
             elif not re.search("no activity in |unable to resolve", out) or stack != f"{APP}.MainActivity=resumed":
                 fail(f"{way} of apksim-qa://{link}, which no filter takes, was not refused: {out[:300]!r}, stack {stack[:200]!r}")
+            if way == "restart":  # a task that the link started: the same link again would only bring it to the front
+                adb(serial, "shell", "apksim", "restart")
     alone()
     out = adb(serial, "shell", "am", "start", "-n", f"{APP}/.NoSuchActivity", check=False)
     if f"Error: Activity class {{{APP}/{APP}.NoSuchActivity}} does not exist." not in out:
@@ -1148,27 +1328,14 @@ def main():
     if f"instrumentation:{PKG}/{PKG}.UiServer" not in adb(serial, "shell", "pm", "list", "instrumentation"):
         fail("pm list instrumentation does not list the server")
 
-    # Started as the Android CLI starts its server: in the background, read until it reports it is listening.
-    proc = subprocess.Popen([ADB, "-s", serial, "shell", f"am instrument -w {PKG}/.UiServer &"],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    # readline() blocks, so a server that never reports (or never prints a whole line) is ended by a timer.
-    timer = threading.Timer(60, proc.kill)
-    timer.start()
-    seen = ""
-    while True:
-        line = proc.stdout.readline()
-        if not line:
-            break
-        seen += line
-        if "INSTRUMENTATION_STATUS_CODE: 200" in line:
-            break
-    timer.cancel()
-    # The client goes away, as the CLI's does (the server keeps running); reaped either way.
-    proc.kill()
-    proc.wait(timeout=10)
-    proc.stdout.close()
-    if "INSTRUMENTATION_STATUS_CODE: 200" not in seen:
-        fail(f"am instrument never reported status 200: {seen.strip()}")
+    start_server(serial)
+    crash_handling(serial)
+    killed_in_background(serial)
+    stopped_server(serial)
+    stopped_while_starting(serial)
+    stopped_in_accept(serial)
+    stopped_in_poll(serial)
+    start_server(serial)
 
     info = adb(serial, "shell", "am", "broadcast", "-a", f"{PKG}.GET_INFO")
     if f'data="version=uiserver-1 socket={SOCKET}"' not in info:
@@ -1178,6 +1345,13 @@ def main():
     try:
         over_descriptor(port)
         socket_pair(port)
+        # 0: no prefetch; 40: depth first and uninterruptible, as a tool that reads the whole tree at once asks for it.
+        nodes = [int(request(port, f"nodes {strategy}")) for strategy in (0, 40)]
+        if nodes[0] < 10 or nodes[1] != nodes[0]:
+            fail(f"the window has {nodes[0]} nodes, and {nodes[1]} read with an uninterruptible prefetch")
+        both = request(port, "nodes 12")  # two descendant strategies at once, hybrid and depth first
+        if both != "IllegalArgumentException":
+            fail(f"two descendant prefetching strategies at once: {both}")
         adb(serial, "shell", "input", "tap", "130", "1690")  # the Home tab
         time.sleep(1)
         texts = request(port, "texts")
@@ -1226,7 +1400,7 @@ def main():
         fail("adb uninstall failed")
     if len(sys.argv) == 4:
         granting_install(serial, sys.argv[3])
-    print("adb check passed: uiautomator dump, install, am instrument, am broadcast, forward to a local socket, its file descriptor,"
+    print("adb check passed: uiautomator dump, install, am instrument, am force-stop, am broadcast, forward to a local socket, its file descriptor,"
           " UiAutomation read, tap and typed keys, input swipe hold, clear-task, no-history and clear-top starts, deep links, pm list features, svc bluetooth, dumpsys, windows covered by dialogs")
 
 

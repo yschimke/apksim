@@ -21,7 +21,7 @@ tools work against it.
 
 - **Input and screen:** `input tap|swipe|text|keyevent`, `screencap`, `screenrecord --time-limit N FILE` (to `/sdcard`), `perfetto [-t DURATION] [-c CONFIG [--txt]] [-o FILE|-] [--samples [MS]]` (writes `.perfetto-trace` to `/data/misc/perfetto-traces/`, `/data/local/tmp/`, or stdout `-`), `atrace` (`--async_start`, `--async_stop`, `-t`, `-o`), `uiautomator dump` (the stock XML, Compose
     nodes and test tags included).
-- **App control:** `am start` (including deep links), `am broadcast` (with its result), `am instrument` of an instrumentation that targets its own package, `monkey`.
+- **App control:** `am start` (including deep links), `am broadcast` (with its result), `am instrument` of an instrumentation that targets its own package and `am force-stop` of it, `monkey`.
 - **Packages and settings:** `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `pm install` and `adb install` of another build of the running app (below) or of an instrumentation-only APK (with `-g` the app's runtime permissions are granted), `wm size|density`, `settings get|put`, `cmd uimode night`, `getprop`.
 - **Bluetooth:** `svc bluetooth enable|disable`, `cmd bluetooth_manager enable|disable|wait-for-state:STATE_ON`, `settings put global bluetooth_on 0|1`, `dumpsys bluetooth_manager`; the app gets `ACTION_STATE_CHANGED` as on a device.
 - **`dumpsys`:** `activity activities|top` (the stack's `ActivityRecord`s and their states, `mResumedActivity`), `window windows` (`Window #N` with `mFrame`, `mCurrentFocus`), `package PKG` (version, SDK levels, permissions and whether they are granted), `alarm`, `jobscheduler` (what the app scheduled) and `notification` (`NotificationRecord`s with their titles and texts), in the layout a device prints, so scripts that grep a device's dump work here. Only what the simulator holds is in them; `dumpsys -l` lists the services.
@@ -61,7 +61,7 @@ refused. The file you launched is not changed: apksim runs a copy of the new bui
 launching the old file again runs the old build. `--no-relaunch-on-exit`, test runs, and `apksim serve` and `beam` sessions keep the build
 they started with.
 
-**Not supported:** other apps alongside the running one, `am force-stop` by itself (it only makes the next install start the app over), `jdwp` (use `--debug`), and
+**Not supported:** other apps alongside the running one, `am force-stop` of the app itself (it only makes the next install start the app over), `jdwp` (use `--debug`), and
 interactive shell v2 or separate stderr.
 
 ## In Android Studio's Device Manager
@@ -128,16 +128,24 @@ The runner replays Maestro's runtime permission commands after restart. Grants m
 dialog do not carry over.
 
 - `stopApp` ends the app JVM. A subsequent `launchApp` runs a new process with the same files and databases.
+- `launchApp` leaves one launcher activity, whose `getIntent()` has the `arguments`, so `back` leaves the app. With
+  `stopApp: false` a running app comes to the front on the screen it was on. As on a device, new arguments then reach
+  it in `onNewIntent` only if the launcher activity is `singleTask` or `singleInstance` (which also closes the screens
+  over it), or `singleTop` and on top. In other cases they are lost. If a link started the app, a new launcher activity
+  opens over the link's.
 - `openLink` after `stopApp` also starts a new process. The link's activity is the first one, `getIntent()` has the
   link, and `back` leaves the app. A link that no activity of the app takes fails the flow and leaves the app stopped.
 - After `stopApp` the screen is empty, as if the launcher had no icons: `pressKey: Home`, `back` and
   `assertNotVisible` work there, and tapping the app's icon does not. The same holds once the app's last activity has
-  finished. After a crash, or when the app ends its own process (`System.exit`, a restart), these steps fail until the
-  next `launchApp` or `openLink`.
+  finished, but a process that `launchApp` or `openLink` started stays until the next stop, as on a device. After a
+  crash, or when the app ends its own process (`System.exit`, a restart), these steps fail until the next `launchApp` or
+  `openLink`.
 - `clearState` or `launchApp` with `clearState: true` also clears the package's private data and its external
   data and media folders. Shared files and device settings survive within the run.
 - The runner supports one app. It starts the app once to set up the driver. A restart also starts a new copy of
-  the driver, which can take several seconds. Cross-app flows and parallel shards are outside this mode.
+  the driver, which can take several seconds. `setLocation` does not work. Run one `apksim maestro` at a time: Maestro
+  uses a fixed port. If Maestro says that the device "is not connected", look for an `offline` entry in `adb devices`
+  and `adb disconnect` it. Cross-app flows and parallel shards are outside this mode.
 
 For a running instance with `--adb 5600`, use `adb connect localhost:5600` and
 `maestro --device localhost:5600 test flow.yaml`. This simpler mode supports taps and visibility assertions.

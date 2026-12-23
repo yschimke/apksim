@@ -43,6 +43,7 @@ import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import org.junit.AssumptionViolatedException;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -233,6 +234,16 @@ public final class WearableInstrumentTest {
         Events.await(SyncService.events, "SyncService message /service/m= from local-1");
     }
 
+    /** Ten seconds after its last event. */
+    @Test
+    public void idleServiceIsDestroyed() throws Exception {
+        await(Wearable.getMessageClient(context).sendMessage("local-1", "/service/idle", new byte[0]));
+        long deadline = System.nanoTime() + 20_000_000_000L;
+        while (!SyncService.events.contains("SyncService destroyed") && System.nanoTime() < deadline) Waits.pause();
+        Events.await(SyncService.events, "SyncService created", "SyncService message /service/idle= from local-1",
+                "SyncService destroyed");
+    }
+
     @Test
     public void messagesToThisNode() throws Exception {
         MessageClient messages = Wearable.getMessageClient(context);
@@ -243,6 +254,27 @@ public final class WearableInstrumentTest {
         until("the message", () -> ids.equals(Arrays.asList(id)));
         assertEquals(8, failure(messages.sendMessage("local-1", "/self", new byte[1_040_161])));
         assertEquals(4000, failure(messages.sendMessage("unknown", "/self", new byte[0])));
+        await(messages.removeListener(listener));
+    }
+
+    /** By reflection: 20.x has no MessageOptions, and the fixture is built with it too. Skipped there. */
+    @Test
+    public void messageWithPriority() throws Exception {
+        Class<?> options;
+        try {
+            options = Class.forName("com.google.android.gms.wearable.MessageOptions");
+        } catch (ClassNotFoundException e) {
+            throw new AssumptionViolatedException("this client has no MessageOptions");
+        }
+        Object high = options.getConstructor(int.class).newInstance(options.getField("MESSAGE_PRIORITY_HIGH").getInt(null));
+        MessageClient messages = Wearable.getMessageClient(context);
+        List<Integer> ids = new CopyOnWriteArrayList<>();
+        MessageClient.OnMessageReceivedListener listener = event -> ids.add(event.getRequestId());
+        await(messages.addListener(listener, uri("wear://*/urgent"), MessageClient.FILTER_LITERAL));
+        Object sent = MessageClient.class.getMethod("sendMessage", String.class, String.class, byte[].class, options)
+                .invoke(messages, "local-1", "/urgent", new byte[3], high);
+        Object id = await((Task<?>) sent);
+        until("the message", () -> ids.equals(Arrays.asList(id)));
         await(messages.removeListener(listener));
     }
 
@@ -354,6 +386,30 @@ public final class WearableInstrumentTest {
         byte[] received = Files.readAllBytes(to.toPath());
         assertEquals(42, received[0]);
         assertArrayEquals(Arrays.copyOfRange(content, 1000, 151_000), Arrays.copyOfRange(received, 1, received.length));
+
+        // The end of the input waits for an app that takes it late.
+        ChannelClient.Channel late = await(channels.openChannel("local-1", "/file"));
+        ChannelEvents lates = new ChannelEvents();
+        await(channels.registerChannelCallback(late, lates));
+        await(channels.sendFile(late, from));
+        lates.await("output 0 0");
+        for (long end = System.nanoTime() + 1_500_000_000L; System.nanoTime() < end; ) Waits.pause();
+        lates.await();
+        await(channels.receiveFile(late, Uri.fromFile(to), false));
+        lates.await("input 0 0");
+        assertArrayEquals(content, Files.readAllBytes(to.toPath()));
+
+        // A file that cannot be written is not a normal end, though all of it came.
+        File noRoom = new File("/dev/full");
+        if (noRoom.exists()) {  // a Mac has none
+            ChannelClient.Channel full = await(channels.openChannel("local-1", "/file"));
+            ChannelEvents fulls = new ChannelEvents();
+            await(channels.registerChannelCallback(full, fulls));
+            await(channels.sendFile(full, from));
+            fulls.await("output 0 0");
+            await(channels.receiveFile(full, Uri.fromFile(noRoom), false));
+            fulls.await("input 3 8", "closed 3 8");
+        }
 
         // Closed as soon as it is sent: the file is there when the input is said to have ended normally.
         ChannelClient.Channel whole = await(channels.openChannel("local-1", "/file"));

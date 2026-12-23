@@ -111,7 +111,8 @@ public final class WearablePilot {
   private static final int TX_ADD_LOCAL_CAPABILITY = 46;
   private static final int TX_REMOVE_LOCAL_CAPABILITY = 47;
   private static final int TX_SEND_REQUEST = 58;
-  private static final int TX_SEND_REQUEST_WITH_OPTIONS = 59;
+  /** sendMessage with MessageOptions (a priority), which 20.x no longer has. */
+  private static final int TX_SEND_MESSAGE_WITH_OPTIONS = 59;
   private static final int TX_GET_COMPANION_PACKAGE = 63;
   private static final int TX_GET_NODE_ID = 67;
 
@@ -317,7 +318,7 @@ public final class WearablePilot {
 
     ExternalBinders.registerPackage(app, gmsPkg, List.of(), List.of(ri));
     ExternalBinders.registerPackage(app, vendingPkg, List.of(), List.of());
-    ExternalBinders.register(
+    ExternalBinders.registerLasting(
         COMPONENT,
         intent -> ACTION_BIND.equals(intent.getAction()) || COMPONENT.equals(intent.getComponent()),
         intent -> installed.broker);
@@ -538,6 +539,7 @@ public final class WearablePilot {
         return true;
       }
       case "BYE" -> {
+        if (relay) return false;  // the listening instance's to say
         String id = parts[1];
         disconnected(id);
         nodeWriters.remove(id);
@@ -546,6 +548,8 @@ public final class WearablePilot {
       case "MSG", "REQ", "RSP", "PUT", "DEL", "OWN", "CAP", "CHAN" -> {
         // KIND <targetNode> <sourceNode> <fields>...
         if (parts.length < 4) return false;
+        // A connection speaks for its own node only: one turned away for its id would else change that node's items.
+        if (relay && !parts[2].equals(clientNodeIds.get(sender))) return false;
         String targetNode = parts[1];
         if (targetNode.equals(nodeId)) {
           try {
@@ -819,7 +823,7 @@ public final class WearablePilot {
           if (reply != null) reply.writeNoException();
           return true;
         }
-        case TX_SEND_MESSAGE -> {
+        case TX_SEND_MESSAGE, TX_SEND_MESSAGE_WITH_OPTIONS -> {
           data.enforceInterface(DESCRIPTOR);
           IBinder cb = data.readStrongBinder();
           String targetNode = data.readString();
@@ -856,7 +860,7 @@ public final class WearablePilot {
         case TX_PUT_DATA, TX_GET_DATA_ITEM, TX_GET_ALL_DATA_ITEMS, TX_GET_DATA_ITEMS, TX_DELETE_DATA_ITEMS,
             TX_GET_FD_FOR_ASSET, TX_GET_CAPABILITY, TX_GET_ALL_CAPABILITIES, TX_ADD_LOCAL_CAPABILITY,
             TX_REMOVE_LOCAL_CAPABILITY, TX_GET_COMPANION_PACKAGE, TX_GET_NODE_ID, TX_SEND_REQUEST,
-            TX_SEND_REQUEST_WITH_OPTIONS, TX_OPEN_CHANNEL, TX_CLOSE_CHANNEL, TX_CLOSE_CHANNEL_WITH_ERROR,
+            TX_OPEN_CHANNEL, TX_CLOSE_CHANNEL, TX_CLOSE_CHANNEL_WITH_ERROR,
             TX_GET_CHANNEL_INPUT, TX_GET_CHANNEL_OUTPUT, TX_CHANNEL_RECEIVE_FILE, TX_CHANNEL_SEND_FILE -> {
           data.enforceInterface(DESCRIPTOR);
           IBinder cb = data.readStrongBinder();
@@ -869,6 +873,9 @@ public final class WearablePilot {
           return true;
         }
         default -> {
+          if (code >= FIRST_CALL_TRANSACTION && code <= LAST_CALL_TRANSACTION) {
+            System.err.println("[wearable-pilot] no answer to call " + code + " of the client: its task never ends");
+          }
           return super.onTransact(code, data, reply, flags);
         }
       }
@@ -898,7 +905,7 @@ public final class WearablePilot {
         SafeParcels.Fields asset = SafeParcels.readArgument(args);
         data.assetFd(cb, asset == null ? null : asset.string(3));
       }
-      case TX_SEND_REQUEST, TX_SEND_REQUEST_WITH_OPTIONS -> {
+      case TX_SEND_REQUEST -> {
         String target = args.readString();
         String path = args.readString();
         byte[] payload = args.createByteArray();

@@ -157,7 +157,7 @@ with or without the lock, but with it an unrelated context's `glClear` waits tho
 macOS stops writing a program's crash reports when there are many of them (that run's abort left none): what it found is then only in the unified log
 (`/usr/bin/log show --predicate 'process == "ReportCrash"'`: "ASI found", "Log limit exceeded").
 Without a library the shadows fall back to Robolectric's stand-ins.
-**GL from the app's native code** (issues 811 and 897; a context native code makes itself, on a Mac: native.md "Native EGL", the same path):
+**GL from the app's native code** (issues 811 and 897; a context native code makes itself: native.md "Native EGL", the same path):
 a context that Java's EGL makes current is current in ANGLE or Mesa for the thread, so native code there can call the same library. `ShadowSimEGL14` tells `jnigraphics.c` at each successful
 make-current (`Gl.current`: `glGetString`'s and `eglGetProcAddress`'s addresses) and clears it on unbind or release. A stand-in context of Java's, or its unbinding, leaves
 one that native code made current alone.
@@ -165,7 +165,7 @@ one that native code made current alone.
   `eglGetProcAddress` (which `dlsym` finds too). An import is bound when its library loads, perhaps before Java has touched GL, so it stays a
   `missing_stub` (native.md): on a thread with a real context the stub calls the library's function (looked up at
   its first call, `gles_target`), on any other it fails as before. `dlsym` and `eglGetProcAddress` give that stub once a real
-  context has been current, else NULL; with native EGL (native.md) at any time, loading ANGLE for the first. Linux's libEGL is libglvnd's, whose `eglGetProcAddress` answers any `gl*` name with a
+  context has been current, else NULL; with native EGL (native.md) at any time, loading the library for the first. Linux's libEGL is libglvnd's, whose `eglGetProcAddress` answers any `gl*` name with a
   function that does nothing: there a name must be one `libGLESv2` exports (OpenGL ES 3.2) or end as an extension's does
   (`gles_function`). A vendor function Mesa lacks is still found and does nothing, without a log line or zeroed results, so
   the extension list decides, as EGL's specification has it. Nothing is loaded or looked up for an app that makes no GL call.
@@ -182,8 +182,7 @@ one that native code made current alone.
 - *Checks*: `GlesTest` (`glesfixture.c`: version, extensions and errors against Java's, a draw with calls of each shape on a pbuffer,
   into a TextureView's window, three threads at once, unbinding, a thread without a context, a name no library has); `native-stubs-check.py` (arguments and the lock, against a pretend
   library, also where there is no GLES); the issue's app, built from its source: 93 extensions with `--gles on`, 0 and NULL without.
-- *Not done*: on Linux, native EGL but for `eglGetProcAddress` of a GL function (`eglGetCurrentContext` is always NULL), so a library
-  that makes its own context has none there (what it draws in Java's a view shows once Java swaps: "Window surfaces"); OpenGL ES 1's
+- *Not done*: OpenGL ES 1's
   functions (ANGLE has them in another library, untried; Linux's `libGLESv2` has none); a library's own `eglSwapBuffers` on a window surface
   Java made (its frame is not shown: Java's swap does that); on a Mac, an extension function the NDK's headers lack (ANGLE's own) with a byte or packed stack
   arguments. Not compared with a device.
@@ -212,6 +211,39 @@ ANGLE or Mesa draws and the view shows it (next section). For it:
 - Not done: `EGLContext.getGL()` is null, so an OpenGL ES 1 renderer that uses its `GL10` argument fails.
 `scripts/replaced-class-check.sh`.
 
+### The emulator's ANGLE
+
+`native/msaaresolve.c` (Apple Silicon Macs; issue 1141: Rive's views stayed blank) works around two bugs of the ANGLE that the Android
+SDK's emulator ships (2.1.1, git hash fbf66f49c7cc, in 37.1.11, 37.3.10 and the beta 37.4.5). Seen in the Metal passes it makes and in the pixels; its source at that hash is not public:
+- *After an invalidate* the next render pass does not store the attachments that were named: what is drawn is gone for a resolve, for a
+  draw that samples the texture and, for depth, for the depth test of a later pass, multisampled or not (`glReadPixels` still had the colour). So `glInvalidateFramebuffer`,
+  `glInvalidateSubFramebuffer` and `glDiscardFramebufferEXT` get no attachments. An invalidate is a hint, so an app sees no difference. A
+  call with a wrong attachment goes on as it is, for its error. Depth and stencil too: passed on, a framebuffer whose depth was invalidated, cleared and
+  drawn had lost it once another framebuffer had been drawn into. Leaving them out costs little: a 2000x2000 frame that invalidates them at its end took 110 to 122 µs, against 100 to 116 with them passed on, and at 4x 900 µs either way.
+- *Another framebuffer bound for drawing* loses a multisampled one's samples, depth and stencil: the pass is not stored, and the next one there
+  loads nothing, so drawing on starts from nothing. Every resolve does that, as its target is bound, but it needs no `glBlitFramebuffer`. So `glBindFramebuffer` makes a
+  `glFlush` before it leaves a multisampled framebuffer (then the pass is stored) and attaches the same renderbuffers again when it comes to one
+  (then the next pass loads them).
+- *Where*: `gles_function` (native code) and `Gl.handle` (Java) ask `msaaresolve_function` for what takes the place of the library's function, once per name; all other
+  names never reach it. Nothing is noted between calls: the wrapper asks the library what is bound and attached, so contexts, threads and
+  shared renderbuffers need no care.
+- *Only for that library*, by the hash in `GL_VERSION`. A test of the behaviour would need a context of its own and work for the GPU in each process that
+  resolves. If another build has the bugs, the two tests below fail with it. A newer ANGLE (Electron's, `APKSIM_GLES_DIR`) passes them without this.
+- *What it costs* (M4 Pro, a busy machine): an invalidate 80 ns (26 before), a `glBindFramebuffer` 0.2 µs (0.02 before), 0.5 µs of a multisampled one. The flush sends a
+  command buffer, and storing the samples is work for the GPU that the library left out: a 2000x2000 frame at 4x took 900 µs, 225 without this (and wrong), 630 with the newer ANGLE. With another library one branch.
+- *Tried and not enough*: toggling `glReadBuffer` or `glDrawBuffers` in the place of attaching again; skipping the
+  invalidates of multisampled framebuffers only (Rive's tessellation texture is invalidated too, and both views stayed nearly blank); a flush and attaching
+  again around `glBlitFramebuffer`, which misses a framebuffer that is left for another with no resolve, and one of two that share a renderbuffer.
+- *Checks*: `aMultisampledFramebufferKeepsWhatIsDrawn` in `NativeEglTest` (`eglfixture.c`) and `GlesTest`; without any one of the parts (the invalidates, those of depth
+  alone, the flush, attaching again, `Gl.handle`) one of them fails. `native-loader-check.sh` runs both, so CI's `mac-native` does, and prints which ANGLE that Mac has; the image's run of `GlesTest` is on Mesa. Rive 11.10.0's
+  sample, two views: as many pixels that are not 0 in every frame as with the newer ANGLE, also after home and resume, `recreate`, a rotation, lock and unlock.
+- *Not done*: a multisampled framebuffer still loses what it had when it stays bound while another context (or none) is made current on its thread, and a renderbuffer
+  when it is detached from it, or it is deleted, while it is bound. A multisampled default framebuffer (an EGL config with samples) loses it when another is
+  bound, as for a resolve: its attachments cannot be attached again. The first resolve is right. A renderbuffer deleted while it is attached to a framebuffer that is not bound is not
+  attached again, and if a new renderbuffer has got its name, that one is attached in its place.
+- With Electron's ANGLE, contexts of several threads whose calls alternate block for ever in Metal's `waitUntilCompleted` or draw nothing, also in a program without apksim:
+  `NativeEglTest.multisampledFramebuffersOnSeveralThreads` fails with it and `GlesTest.nativeCodeDrawsInTheContextJavaMadeCurrent` hangs.
+
 ### Window surfaces
 
 `video.EglWindow` (issue 900): an EGL window surface on a TextureView or SurfaceView (the view, its holder, its Surface or its
@@ -235,13 +267,12 @@ way to swap (a library's own `eglSwapBuffers`) can end there too. Windows native
   call takes the lock on a Mac by itself (`Gl.call`), so other threads' calls go in between.
 - *Native drawing*: what a library draws in the context Java made current goes into the same pbuffer, so the view shows it after
   Java's `eglSwapBuffers`: seen on a Mac with a GLSurfaceView whose renderer draws in C, and with a TextureView, also after a resize
-  and with the library's own framebuffer left bound. A library's own `eglSwapBuffers` on Java's window shows nothing: on a Mac it
-  swaps the pbuffer, which nobody then reads; on Linux it answers 0, and `eglGetCurrentDisplay`, `eglGetCurrentSurface` and
-  `eglGetCurrentContext` answer NULL.
+  and with the library's own framebuffer left bound. A library's own `eglSwapBuffers` on Java's window shows nothing: it
+  swaps the pbuffer, which nobody then reads.
 - *eglTerminate* closes the display's windows only when its last user leaves (native.md: the count is Java's and native code's
   together), whichever side that is (`e_terminate`, `NativeWindows.displayEnded`). `GlesTest.aViewsWindowOutlivesAnotherUsersEglTerminate`,
   `NativeEglTest.javasWindowGoesWithTheDisplayNativeCodeEnds`.
-- *The pictures* are four in rotation (`VideoSurfaces.spare`, native code's windows too), under `VideoSurfaces`' pins (media.md): one that a view or a display list still reads is passed
+- *The pictures* are four in rotation (`PicturePool`, native code's windows too), under `VideoSurfaces`' pins (media.md): one that a view or a display list still reads is passed
   over, or replaced when all are read. One replaced or resized is recycled after its last reader, as all are when the window is
   destroyed; the last one stays until its view goes.
 - *Every frame is read*, none dropped to save time: an app that draws on demand would lose its last one. Swaps are paced to the
@@ -260,14 +291,14 @@ way to swap (a library's own `eglSwapBuffers`) can end there too. Windows native
   `aPictureBeingReadIsNotDrawnInto`).
 - An encoder's Surface (MediaCodec's, MediaRecorder's) has its frames read the same way, opaque and with the time `eglPresentationTimeANDROID` gave
   (media.md "Encoders"). Its swaps wait for the encoder, not for the display.
-- Not done: frames for an ImageReader's surface, or a SurfaceTexture read with `updateTexImage` (issue 1146);
-  surfaces of a `TextureView.setSurfaceTexture`; EGL calls of an APK's own libraries on Linux (the plan below).
+- Not done: frames that Java's EGL draws into an ImageReader's Surface, or that of a SurfaceTexture read with `updateTexImage` (issue 1146; native EGL's arrive, and so do a Canvas's and a decoder's);
+  surfaces of a `TextureView.setSurfaceTexture`.
 
 ### Visible GLES and native EGL plan
 
 [Roadmap and acceptance tests](../public-roadmap.md#visible-gles-and-native-egl). Proposed steps,
-keeping the existing HWUI pipeline and loading graphics libraries only when needed. Steps 2 and 3 are done on
-Apple Silicon Macs for native code, with a readback of its own (native.md "Native EGL").
+keeping the existing HWUI pipeline and loading graphics libraries only when needed. Steps 2 and 3 are done for
+native code, with a readback of its own (native.md "Native EGL").
 
 1. **Present a window frame** (issue 900): done for Java's `eglSwapBuffers`, whoever drew, with a readback at each swap ("Window surfaces").
 2. **Share surface ownership** (issue 899). Give `ANativeWindow_fromSurface` a reference-counted
@@ -285,7 +316,7 @@ Apple Silicon Macs for native code, with a readback of its own (native.md "Nativ
    synchronized IOSurface buffers and Metal composition with readback. Check capture parity,
    p95 frame intervals, missed presentations and idle and peak memory. Retain a headless Mesa
    path. Check unrelated launches and UI suites against the same build without the change.
-5. **Validate Flutter release APKs.** LocalSend, Trudido, Sossoldi and TU Expense reach their first screen on a Mac and
+5. **Validate Flutter release APKs.** LocalSend, Trudido, Sossoldi and TU Expense reach their first screen on a Mac and in the Linux image and
    take a tap (native.md "Flutter", which lists what is missing). `flutter-check.py` exercises text, scrolling and
    accessibility on `testapks/flutter-fixture`, and LocalSend's journey passes. Next: animations and scrolling at 120 Hz,
    then the other three pinned journeys.

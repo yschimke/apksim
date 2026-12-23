@@ -24,7 +24,7 @@ Compose nodes and testTagsAsResourceId ids show; default
 /sdcard/window_dump.xml, `/dev/tty` prints it, so `adb exec-out uiautomator dump /dev/tty`; `--compressed` drops views
 not important for accessibility, lifting their children; it waits up to 1 s for the main thread to go idle first),
 `adb shell am start -a android.intent.action.VIEW -d apksim://composeapp/trips` (= `open URL`; with `-p PKG`, `-c` or extras `AdbShell.start` resolves the intent as given, so `-c android.intent.category.BROWSABLE` finds only BROWSABLE filters. `resolveActivity(intent, 0)` there also takes a filter without DEFAULT, which a device refuses. A package or component as the last argument brings MAIN and LAUNCHER only when no `-a` names an action, as on a device: `am start -a VIEW -d URI PKG` is a link), `am start [-W] -n
-PKG/.Act` (an already running activity is brought to the front, not stacked; `-W` returns once the launched activity is resumed and has drawn two frames, 3 s at most, as a device's waits
+PKG/.Act` (the activity on top is brought to the front, not stacked, and so is a task that was started with the same intent, host.md; both print the "brought to the front" warning, where a device whose app is in front already words it "intent has been delivered to currently running top-most instance"; `-W` returns once the launched activity is resumed and has drawn two frames, 3 s at most, as a device's waits
 for its first frame; a redirecting activity makes it wait the full 3 s), `am broadcast|startservice`, `monkey -p
 PKG 1`, `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `wm size|density`, `settings get|put
 global|system|secure` (`animator_duration_scale` = `animscale`, `font_scale` = `fontscale`, global `bluetooth_on` =
@@ -91,19 +91,28 @@ app is refused with the reason; with `-g`, on `pm install`, `install-multiple` o
 permissions are granted, as `pm grant` would), `am instrument [-w] [-r] [-e K V] PKG/CLASS [&]` runs an instrumentation that
 targets its own package live in this process (`LiveInstrumentation`: its classes in a loader of their own, since such
 servers bring their own Kotlin and AndroidX Test; its own package name and assets; sendStatus/finish print as `am
-instrument` does; it outlives the adb stream that started it, and its receivers go when it finishes), `am broadcast`
+instrument` does; it outlives the adb stream that started it, and its receivers go when it finishes; `am force-stop` of its package
+or another `am instrument` ends it with its local sockets and their connections, as the end of its process does, `LiveInstrumentation.kill`;
+a server that listens on TCP keeps its port, a socket or thread that a
+callback on the main looper starts after `onCreate` stays, since it has the app's class loader, and for Maestro's driver `am force-stop` does nothing and prints nothing), `am broadcast`
 is ordered and prints the result code and data, `adb forward tcp:N localabstract:NAME` (or `tcp:PORT`) reaches an
 `android.net.LocalServerSocket` (`LocalSockets`: names on loopback ports, `Os.poll` on the server's descriptor, adb's
 connections from the shell uid 2000; a connection's own descriptor, `LocalSocket.getFileDescriptor`, is a duplicate of
 the loopback socket's that closes with it, and `Os.poll`, `recvfrom` and `sendto` on it are the host's calls with
 Android's flags and errno numbers, `SocketIo`, since a server that bounds each read by a deadline reads that way; it
-was null, and agent-device's snapshot helper dropped every connection), and UiAutomation in a running instance reads the windows as in test runs and
+was null, and agent-device's snapshot helper dropped every connection. `sendto` gives `send(2)` at most 64 KB a call
+(`SocketIo.SEND_BYTES`): a Mac's answers ECONNRESET or EPIPE, not how many bytes went, when the peer resets during a call that
+has sent some. 128 KB and 256 KB still lost the count, once and 24 times in some 4,000 tries, so try a larger size with
+`adb-check.py` against an instance on a Mac, the only check that sees it: CI runs it on Linux, where the count is kept), and UiAutomation in a running instance reads the windows as in test runs and
 injects through the Host's input queue (`touch down|move|up X Y`, `key NAME`) without moving the clock: by
 `injectInputEvent`'s public overload and by the hidden one of three arguments (API 31), with a modifier told by either of
 its bits, and Num Lock and Caps Lock. An event that cannot be delivered (a second finger, hover, scroll, a mouse button, a code without a name) answers
 false and is logged once a reason. A second finger is not sent as `touch second-down` (#1108): that contact stays where it
 went down while an injected pinch moves both, so the app would get another gesture and the tool a true. A key that types is
-logged by its length (control-commands.md). Not done: `recvfrom` and
+logged by its length (control-commands.md). Nodes are read one at a time whatever prefetching the tool asks for: a window's
+direct connection (`DirectAccessibilityConnection`) never passes the prefetching flags on. With FLAG_PREFETCH_UNINTERRUPTIBLE the
+client then looked for the node in a list that nothing had filled, and every child was null: `ShadowSimInteractionClient` leaves
+that flag out. Not done: `recvfrom` and
 `sendto` on any descriptor but a LocalSocket's (ENOTSOCK), a LocalSocket's `SO_PEERCRED` through `Os`, and `Os.poll` once
 the peer has shut down only its output: a Mac says `POLLHUP` and drops `POLLOUT`, a device's Unix socket says `POLLIN` with
 `POLLOUT` still set. `scripts/adb-check.py`
@@ -117,7 +126,7 @@ with several APKs, or `pm install-multiple` of device paths) of the running app 
 one it runs (a split for another ABI, which the launch left out, included), restarts with another build or another set of
 its splits (below; with `-p PKG` the given splits replace or join the installed ones), and refuses another app's splits
 with the reason (`Packages.install`; `split-fixture-check.sh`).
-Not supported: other apps beside the running one, an instrumentation with splits, `am force-stop`
+Not supported: other apps beside the running one, an instrumentation with splits, `am force-stop` of the app itself
 (it is this process; `adb shell apksim quit`; the next install acts on it, below), `jdwp`, interactive shell_v2 and separate stderr and
 logcat's `--proto`. Bound to loopback, or to the `--control-bind` address (containers). The adb server only discovers emulator ports at its own start, so use `adb connect`, not port 5555, or `--adb emulator`, which tells the server (below).
 
@@ -328,9 +337,28 @@ does not tell the two apart: a crash handler of the app's own, or a restart (whi
 carry out), can end in `System.exit(0)`. So maestro.py passes the worker's stderr on through a pipe and looks for Exits'
 line, `[apksim] exit 0: the last activity, ...`. An app's "quit" button that calls `System.exit(0)` therefore counts as
 stopped, not left. `scripts/maestro-link-check.py` (quick check, against a stand-in worker); the real thing by hand with
-`scripts/maestro-link.yaml`, run with 2.2.0 and 2.13.0 on a Mac. Not done: `launchApp` after a stop starts the launcher
-activity with the process and again with the driver's intent, which has the launch arguments, so two are on the stack;
+`scripts/maestro-link.yaml`, run with 2.2.0 and 2.13.0 on a Mac. Not done:
 `am start -S` does not stop the app; a plain `--adb` device still ends with its app.
+**One launcher activity after `launchApp`.** The driver calls `startActivity` with `getLaunchIntentForPackage` and the
+arguments as extras. The process used to start the launcher activity itself, so this made a second one, and Back showed
+the same screen again. Now the process `launchApp` starts has no activity (`--no-activity`), and the driver's is the
+first, with the arguments. Such a process also stays after its last activity has finished, as one a link started does,
+so a `launchApp` with `stopApp: false` then makes a new activity in it, with the app's statics as they were. There
+`input keyevent` 3 (Home) is answered as done; `AdbShell.key` failed with "no activity", which 2.2.0 ignores. While the
+app is on screen, `Host.deliverToRunning` only brings its task to the front (`AppTasks.bringsToFront`, host.md), and the
+arguments are lost, as on a device. Two cases need maestro.py. The run starts one process at the launcher activity
+before the flow, for a flow with no `launchApp`; while the flow has done nothing in it (`Device.untouched`: the driver's
+reads and `addMedia`, whose file stays on /sdcard, do not count), a `launchApp` with arguments starts the app anew,
+since a device would start it there. And a start by the driver leaves the app behind the home screen when it makes a new
+activity, or a `singleTask` one or a `singleTop` one on top takes it, so maestro.py sends `apksim resume` first (`am start` does the same). Checks:
+`maestro-link-check.py`, `adb-check.py` (`activity_flags`), `crossapp-check.py` (Home and Back with no activity), and by
+hand `scripts/maestro-launch.yaml`, run with 2.2.0 on a Mac. Run one flow at a time: the CLI uses port 7001 of the Mac,
+and two started in the same second share a log folder, which the first to end deletes. An offline entry in `adb devices`
+(an instance that ended while connected) makes 2.2.0 say "Device localhost:PORT was requested, but it is not connected":
+`adb disconnect` it. The device's side is read from AOSP 16's source, not run on an emulator. Not done: on a plain
+`--adb` device `launchApp` after Home stays behind the home screen in those cases; the first `openLink` of a flow
+with no stop before it opens over the launcher activity; `setLocation` fails (2.2.0 grants the driver's package its
+location permission with `pm grant`, which knows only the app).
 **Typing** (issue 1129): `inputText` and `eraseText` inject a key press per character through UiAutomation, 2.2.0 by
 `UiDevice.pressKeyCode`, 2.13.0 by reflection on the three-argument `injectInputEvent`, whose answer it ignores. Upper
 case is the letter with META_SHIFT_ON, `!` and its like the key with META_SHIFT_LEFT_ON alone, `+` is NUMPAD_ADD.

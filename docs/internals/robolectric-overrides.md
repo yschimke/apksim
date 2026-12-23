@@ -48,7 +48,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   is still a file, because RemoteFds hands a file over by its path. Not done: the message of a `closeWithError` does not reach the other end;
   a thread that waits in a read of a pipe is not woken when another thread closes the reading end (a device throws InterruptedIOException there), only when the last writer closes;
   a `ParcelFileDescriptor`'s duplicate in a Parcel nobody reads stays open, so the reader of a pipe whose writing end is in one waits;
-  two read from the same place in one Parcel share a duplicate, so closing one unused closes the other's.
+  two read from the same place in one Parcel, or read after one was written twice with neither copy read yet, share a duplicate, so closing one unused closes the other's.
   A non-blocking descriptor with nothing to read or no room is EAGAIN (0, which is the end of a file); `sendfile` and `splice` stop there, with what had no room still in the input. `OsDescriptorsTest`; its last test has eight threads open, share and
   close at once. Not done: sockets (`Os.socket`), `Os.poll` of a pipe, fdsan's tags, `Parcel.hasFileDescriptors`; on a Mac `fcntl` has only the
   commands to duplicate and to get and set flags. A number closed behind its owner's back (by native code, or through a second FileDescriptor of the
@@ -104,7 +104,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   - `CursorWindow.nativeWriteToParcel` and `nativeCreateFromParcel` (`ShadowSimCursorWindow`, #1026): these two were bound to the
     framework's own code, which takes the Java Parcel for a native one, so the first `writeToParcel` ended the process with SIGSEGV.
     The Parcel now holds the cells and the reader gets a copy (`FrameworkNativesTest.aCursorWindowGoesThroughAParcel`). A device
-    shares the memory; the reader cannot write to it there, and a window that did not fit a Parcel fits here.
+    shares the memory, so the reader cannot write to it and a window of any size crosses. Here the cells take room in the Parcel,
+    and between two apps they count against the 16 MB a `RemoteBinders` frame may have. A window with rows does not say how many
+    columns it has, so one read past the last is tried, and the framework may log it ("Failed to read row 0, column 6"): harmless.
   - `libcore.io.Linux.chown`, with `lchown` and `fchown` (`FileAttributes`): the app's own uid, its own, cache, shared and user
     groups and -1 succeed and change nothing, any other id is EPERM, a missing file ENOENT; before, all succeeded.
     ContextImpl asks for the cache group as it makes the cache folders. Not done: groups a permission gives (inet), and a file of the host's
@@ -168,11 +170,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     old entry needs nothing. `apksim compat` words the same finding (`compat.py` `declared`); `-Dapksim.quiet=true`
     leaves this line and the next kind's out, not the one after the exit line.
   - The first real use in a run of a subsystem with only a silent stand-in, one line (`KnownGaps.used`): a WebView page
-    (`loadUrl`, `loadData`, `loadDataWithBaseURL`, `postUrl`; not `about:` or `javascript:`, nor creating the view),
+    (`loadUrl`, `loadData`, `loadDataWithBaseURL`, `postUrl`; not `about:` or `javascript:`, nor creating the view; on a
+    Mac, where pages from memory load, `webview-network`, `webview-input` and `webview-dialogs` instead: webview.md),
     `SmsManager.sendTextMessage`/`sendMultipartTextMessage`, `MediaRecorder.start` with audio (now writes silence, issue 940). Each was first seen to do nothing
     and say nothing on `testapks/gaps-fixture`. Left out, not tried there: `AudioRecord`
     (Robolectric's shadow is final, so it needs another way in), `SpeechRecognizer`, classic Bluetooth sockets, the legacy
-    camera, data and multimedia messages. A new entry needs a `missing` row in `subsystem-audit.py`'s STATUS.
+    camera, data and multimedia messages. A new entry needs a `missing` row (`partial` where only a part is) in `subsystem-audit.py`'s STATUS.
 
   The state is in system properties: `AppInfo` runs outside the sandbox, the shadows inside it, each with its own copy of
   the class. In a test run the lines come once per process, whatever the test; `serve` and `beam` sessions have them in

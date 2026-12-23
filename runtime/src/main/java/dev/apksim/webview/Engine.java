@@ -1,0 +1,64 @@
+package dev.apksim.webview;
+
+import android.graphics.Bitmap;
+
+/**
+ * What shows the pages: {@link Mac}'s WKWebViews, or {@link Chromium} on Linux (docs/internals/webview.md). Every call is
+ * queued and returns at once; what came of it is told as an event ({@link Mac}'s EV_ numbers) by {@link #next}.
+ * `id` is a page's; the methods are described where Mac declares its native ones.
+ */
+interface Engine {
+  /** An event: its numbers and strings as webview.m writes them, and for EV_FRAME the picture. */
+  record Event(int type, long view, long a, long b, long c, String[] strings, Picture picture) {}
+
+  /** A page's pixels, to be used once. */
+  interface Picture {
+    /** A bitmap that shows them: `spare`, which has their size or is null, or a new one. Null: they could not be read. */
+    Bitmap into(Bitmap spare);
+
+    default void free() {}
+  }
+
+  /** The next event, once there is one. */
+  Event next() throws InterruptedException;
+
+  void frameDone(long id);
+
+  void create(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark);
+
+  void destroy(long id);
+
+  void resize(long id, int width, int height, int openWidth, boolean openHeight, float density);
+
+  void shown(long id, boolean shown);
+
+  void transparent(long id, boolean transparent);
+
+  void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark);
+
+  void stop(long id, long token, boolean say);
+
+  void decide(long id, long decision, boolean allow);
+
+  void evaluate(long id, String script, long callback);
+
+  void call(long id, long token, String script, boolean watch, boolean touch);
+
+  void tap(long id, long token, String script, float x, float y);
+
+  void text(long id, long token, int what, String text, int start, int length);
+
+  void command(long id, long token, String name, String clip);
+
+  void key(long id, long token, boolean down, int code, String types, int modifiers, boolean repeat, String command, String clip);
+
+  void focus(long id, boolean focused);
+
+  void answer(long call, String result);
+
+
+  /** The longest message a page's prompt() may bring here whole; 0: any. JsBridge sends a longer call in pieces. */
+  default int longestPrompt() {
+    return 0;
+  }
+}

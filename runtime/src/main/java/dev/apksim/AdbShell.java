@@ -752,7 +752,8 @@ final class AdbShell {
         return reply(control("back"), false);
       }
       case "HOME" -> {
-        return reply(control("home"), false);
+        String r = control("home");
+        return reply(r.equals("no activity") ? "ok" : r, false);  // the home screen shows already
       }
       case "SLEEP" -> {
         return reply(quiet(control("lock")), false);
@@ -1004,8 +1005,15 @@ final class AdbShell {
         return instrument(a.subList(1, a.size()));
       }
       case "force-stop", "kill", "kill-all", "stop-app" -> {
-        // The app is this process, so stopping it would end the device too. The next install acts on it, though.
-        if (op.equals("force-stop") && a.contains(pkg())) Updates.stopAsked = true;
+        // Another package is stopped, without a word, as on a device, where `kill` ends only what is in the background and
+        // an instrumentation is not. The app is this process, so stopping it would end the device too. The next install
+        // acts on it, though.
+        boolean app = a.contains(pkg());
+        if (!op.equals("kill-all") && a.size() > 1 && !app) {
+          if (!op.equals("kill")) LiveInstrumentation.kill(a.get(a.size() - 1));
+          return 0;
+        }
+        if (op.equals("force-stop") && app) Updates.stopAsked = true;
         print("apksim: " + op + " is not supported: the app is this process (quit it with `adb shell apksim quit`"
             + (stream != null && Updates.startsOver() ? "; installing it now starts it over" : "") + ")\n");
         return 0;
@@ -1070,18 +1078,25 @@ final class AdbShell {
     control("resume");
     String target = ri.activityInfo.packageName + "/" + ri.activityInfo.name;
     // (An alias counts as its targetActivity, as a device's ActivityRecord.mActivityComponent does.)
-    if (AppInfo.activityClass(ri.activityInfo.name).equals(control("activity")) && in.getData() == null && in.getExtras() == null
+    String cls = AppInfo.activityClass(ri.activityInfo.name), top = control("activity");
+    if (cls.equals(top) && in.getData() == null && in.getExtras() == null
         && (in.getFlags() & ~Intent.FLAG_ACTIVITY_NEW_TASK) == 0) {
       // As on a device, launching what is already running brings it to the front instead of stacking a copy.
       print("Warning: Activity not started, its current task has been brought to the front\n");
       return target;
     }
     in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-    onMain(() -> {
+    // As Host.deliverToRunning, which starts it: a singleTop activity that is on top gets the intent.
+    boolean delivered = cls.equals(top) && (ri.activityInfo.launchMode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP
+        || (in.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0);
+    boolean front = onMain(() -> {
       app().startActivity(in);
-      return null;
+      return !delivered && !TestActivities.testRun() && AppTasks.bringsToFront(in, cls, ri.activityInfo);
     });
-    return target;
+    if (!front) return target;
+    // The task stays as it is, and the intent's extras are lost.
+    print("Warning: Activity not started, its current task has been brought to the front\n");
+    return ri.activityInfo.packageName + "/" + top;
   }
 
   private static final class Parsed {
@@ -2588,7 +2603,7 @@ final class AdbShell {
         return Thermal.command(a);
       }
       case "touchmode" -> {
-        return TouchMode.command(a);  // until the next test's setup
+        return TouchMode.command(a);  // carries over to later tests in the process, as on a device
       }
       case "fold" -> {
         return Fold.testRunCommand(a);  // until the next test's setup
