@@ -228,6 +228,7 @@ final class BackgroundWork {
     switch (a[0]) {
       case "jobs" -> {
         if (a.length > 2 && a[1].equals("run")) return runJobs(Integer.parseInt(a[2]));
+        if (a.length > 1) return "usage: jobs [run ID]";
         List<String> out = new ArrayList<>();
         for (JobInfo j : app.getSystemService(JobScheduler.class).getAllPendingJobs()) {
           out.add(j.getId() + ": " + j.getService().getShortClassName() + (j.isPeriodic() ? " every " + j.getIntervalMillis() / 1000 + " s" : "")

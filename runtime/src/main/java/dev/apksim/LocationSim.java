@@ -130,6 +130,7 @@ public final class LocationSim {
         String[] parts = String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)).split("[,\\s]+");
         try {
           double[] point = {Double.parseDouble(parts[0]), Double.parseDouble(parts[1])};
+          if (!(Math.abs(point[0]) <= 90 && Math.abs(point[1]) <= 180)) return "error: location: a latitude is -90 to 90, a longitude -180 to 180";
           route = null;
           fixed = point;
           lastFix = SystemClock.uptimeMillis() - 1000;

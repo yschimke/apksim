@@ -394,7 +394,7 @@ public class Host {
             try {
               next = new WaitUntil(cmd);
             } catch (IllegalArgumentException ex) {
-              cmd.finish(ex.getMessage());
+              cmd.fail(ex.getMessage());
               continue;
             }
             if (waitUntil != null) waitUntil.pending.finish("error: replaced by another wait until");
@@ -605,12 +605,13 @@ public class Host {
     } catch (Crashes.AppCrash crash) {
       // App code threw in a transition the command ran: a crash, as on a device (below). Answered first, so the
       // client sees why (and, with -Dapksim.crashes=log, is not left waiting).
-      cmd.finish("error: app crashed: " + crash.getCause());
+      cmd.fail("error: app crashed: " + crash.getCause());
       throw crash;
     } catch (Exception ex) {
       // A bad command (or one the framework rejects) is an answer, not a crash of the app.
       ex.printStackTrace();
-      reply = "error: " + ex;
+      cmd.fail("error: " + ex);
+      return;
     } finally {
       if (hostOwned) Watchdog.release();
     }
@@ -3745,6 +3746,7 @@ public class Host {
       }
       case "logcat" -> {
         // logcat on|off: the app's android.util.Log output to this process's stderr (Robolectric drops it otherwise).
+        if (a.length > 1 && !a[1].matches("on|off")) return "usage: logcat on|off";
         org.robolectric.shadows.ShadowLog.stream = a.length > 1 && a[1].equals("off") ? null : System.err;
         return "ok";
       }

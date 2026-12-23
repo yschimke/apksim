@@ -58,8 +58,27 @@ final class ControlCheck {
         && logged("system peers").equals("system peers") && logged("key").equals("key"));
   }
 
+  private static void answers() {
+    for (String[] c : new String[][] {{"tap", "error: java.lang.X"}, {"shot", "usage: shot FILE"}, {"nope", "unknown command: nope"},
+        {"key X", "unknown key: X"}, {"tap-text A", "not found: A"}, {"open x://y", "no activity in p handles x://y"}, {"home", "no activity"},
+        {"window front", "no window"}, {"record start", "recording needs the Mac window"}, {"record stop", "not recording"},
+        {"pick a.png", "no picker is waiting"}, {"pick a.png", "nothing readable picked: cancelled"}, {"biometrics match", "no biometric prompt is showing"},
+        {"permission allow", "no permission request is waiting"}, {"notifications open 3", "no such notification"},
+        {"notifications action k 1", "its intent was cancelled"}, {"jobs run 3", "no pending job 3"}, {"jobs run 3", "job 3 failed: X"},
+        {"push a=b", "the app has no FCM receiver (x)"}, {"location gpx f", "cannot read f: x"}, {"system result 1 2 3", "no request 1"}}) {
+      expect("answers: `" + c[0] + "` failed with `" + c[1] + "`", Answers.failed(c[0].split(" "), c[1]));
+    }
+    for (String[] c : new String[][] {{"clipboard", "error: the app's text"}, {"gaps", "no unshadowed framework natives called"},
+        {"network unmatched", "no unmatched requests"}, {"a11y", "no issues in 3 nodes"}, {"frames", "no frames"}, {"home", "already home"},
+        {"resume", "not hidden"}, {"pick cancel", "cancelled"}, {"notifications", "1: no such notification - text"}, {"nodes", ""},
+        {"notifications open 1", "opened: error: x"}, {"record stop", "saved f.avi (1.0 s)"}, {"events", "unknown"}}) {
+      expect("answers: `" + c[0] + "` did not with `" + c[1] + "`", !Answers.failed(c[0].split(" "), c[1]));
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     log();
+    answers();
     expect("an HTTP request line is recognised", Control.looksLikeHttp("POST / HTTP/1.1") && Control.looksLikeHttp("GET /x?y HTTP/1.0"));
     expect("any method, any case, leading space", Control.looksLikeHttp("PROPFIND / HTTP/1.1") && Control.looksLikeHttp(" post /x HTTP/1.1")
         && Control.looksLikeHttp("PRI * HTTP/2.0"));

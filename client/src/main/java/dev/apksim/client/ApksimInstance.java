@@ -120,19 +120,41 @@ public final class ApksimInstance implements AutoCloseable {
   }
 
   /**
+   * Sends one control command and returns its one-line answer, as {@link #command} does, or throws when the app answers
+   * that it failed. Input such as {@code tap} has succeeded once it is queued.
+   *
+   * @throws ApksimCommandException if the command failed
+   * @throws IOException if the app has ended, with how, or did not answer in time; or if its apksim is older than this
+   *     method
+   */
+  public String run(String line) throws IOException {
+    String name = name(line);
+    String answer = ask("checked " + line, (int) Math.min(Integer.MAX_VALUE, commandTimeout.toMillis()));
+    if (answer.startsWith("ok ")) return answer.substring(3);
+    if (answer.startsWith("failed ")) throw new ApksimCommandException(name, answer.substring(7));
+    throw new IOException("this apksim cannot say whether a command failed, use a newer one: " + answer);
+  }
+
+  /**
    * Sends one control command and returns its one-line answer as it is, an {@code error: ...} too
    * (docs/internals/control-commands.md; {@code apksim --help} names the main ones). Commands from several threads
-   * run one after another.
+   * run one after another. {@link #run} tells a failure from an answer.
    *
    * @throws IOException if the app has ended, with how, or did not answer in time
    * @throws IllegalArgumentException for a command that answers with a feed ({@code stream}, which is {@link #frames()}, {@code netwatch} and the
    *     other {@code ...watch} ones), which one line cannot return
    */
   public String command(String line) throws IOException {
+    name(line);
+    return ask(line, (int) Math.min(Integer.MAX_VALUE, commandTimeout.toMillis()));
+  }
+
+  /** The command's name, of a line that one answer can follow. */
+  private static String name(String line) {
     if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) throw new IllegalArgumentException("a command is one line");
     String name = line.trim().split("\\s+")[0];
     if (name.equals("stream") || name.endsWith("watch")) throw new IllegalArgumentException(name + " answers with a feed, not a line");
-    return ask(line, (int) Math.min(Integer.MAX_VALUE, commandTimeout.toMillis()));
+    return name;
   }
 
   private String ask(String line, int timeoutMs) throws IOException {
@@ -178,7 +200,7 @@ public final class ApksimInstance implements AutoCloseable {
   public byte[] screenshot() throws IOException {
     Path file = folder.resolve("shot-" + shots.incrementAndGet() + ".png");
     String answer = command("shot " + file);
-    if (!answer.startsWith("ok")) throw new IOException("shot: " + answer);
+    if (!answer.startsWith("ok")) throw new ApksimCommandException("shot", answer);
     try {
       return Files.readAllBytes(file);
     } finally {
