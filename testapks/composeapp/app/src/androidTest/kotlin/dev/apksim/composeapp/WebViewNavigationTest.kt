@@ -316,12 +316,15 @@ class WebViewNavigationTest {
   @Test fun aViewThatIsForgottenAnswersWhatIsOpen() {
     val restless = "<script>setInterval(() => location.href = 'myapp://' + Math.random(), 3)</script>"
     override = { _, _ -> true }
+    val held = ArrayList<WebView>()  // until they ask: a browser that has just started takes longer than a collection
     val gone = (1..5).map {
       val web = web(keep = false)
       onMain { web.put(restless) }
+      held += web
       WeakReference(web)
     }
     waitFor("questions") { heard.count { it.startsWith("asked") } > 20 }
+    held.clear()
     waitFor("the views to be collected", 30) {
       System.gc()
       Thread.sleep(50)

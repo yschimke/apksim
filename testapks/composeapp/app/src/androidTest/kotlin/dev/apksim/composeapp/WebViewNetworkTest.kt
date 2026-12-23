@@ -618,6 +618,29 @@ class WebViewNetworkTest {
     assertTrue(sent(web, "$WEB/headers").containsAll(listOf("a=changed", "secret=2")))
   }
 
+  /** Chromium takes no cookie of a page that says SameSite=None and not Secure. */
+  @Test fun aCookieThatPagesMayNotHaveStaysTheApps() {
+    cookies.setCookie(WEB, "a=1; Path=/; SameSite=None")
+    cookies.setCookie(WEB, "__Host-b=2; Path=/in")
+    val had = cookies.getCookie("$WEB/in")
+    assertTrue("$had", had!!.contains("a=1"))
+    load(web(), "$WEB/ok")
+    assertEquals(had, cookies.getCookie("$WEB/in"))
+  }
+
+  /** Asked for and gone in one turn: no server hears of it. */
+  @Test fun aViewThatIsDestroyedLoadsNothing() {
+    val web = web()
+    load(web, "$WEB/count")
+    val before = text(web).filter { it.isDigit() }.toInt()
+    onMain {
+      web.loadUrl("$WEB/count")
+      web.destroy()
+    }
+    quiet(3000)
+    assertEquals(before + 1, text(web().also { load(it, "$WEB/count") }).filter { it.isDigit() }.toInt())
+  }
+
   /** A page given as text has those of the address it is said to be from. */
   @Test fun aTextHasTheCookiesOfItsAddress() {
     cookies.setCookie(WEB, "a=1; Path=/")

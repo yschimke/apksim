@@ -239,7 +239,7 @@ public final class Mac {
     evaluations.clear();
     if (proxy != null) proxy.closeConnections();
     synchronized (Mac.class) {
-      if (proxy == null && !left) return;
+      if (HostOs.MAC && proxy == null && !left) return;  // Chromium has a folder of its own from the first page on
       left = false;
     }
     engine.reset();

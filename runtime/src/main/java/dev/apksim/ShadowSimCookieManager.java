@@ -104,7 +104,7 @@ public class ShadowSimCookieManager extends ShadowCookieManager {
     }
 
     /** One replaces the other. */
-    boolean replaces(Cookie c) {
+    public boolean replaces(Cookie c) {
       return name.equals(c.name) && domain.equals(c.domain()) && hostOnly == c.hostOnly && path.equals(c.path);
     }
   }

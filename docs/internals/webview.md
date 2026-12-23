@@ -351,6 +351,11 @@ Beside what "Not done" says of both: the profile is a folder in the run's scratc
 goes to a `#place` in itself only by a tap on a link, a moment later: Chromium lets no such page set `location.hash`. A page that wants to go to a `data:`
 address goes nowhere, and the app is not asked. `location.reload()` of a text finds nothing to load.
 
+**Loads close together.** Chromium says that a navigation begins (`begins`) before it answers the `Page.navigate` that asked for it, and names only the address. So what has
+been sent and not answered is kept in order (`sent`): one the app has replaced meanwhile was taken for the one after it, whose own start then looked like the page's. A second
+load of an address that is still on its way is answered `net::ERR_ABORTED` with no `loaderId`: it is asked for again (`go`). Both came up only with a browser that
+had just started. A test's reset therefore ends the browser each time (`Mac.reset`), which also takes `localStorage` with it.
+
 ### The network on Linux
 **The way out is `net/PageProxy`, for everything,** as on a Mac, and it is there from the browser's start: `--proxy-server` names it, `--proxy-bypass-list=<-loopback>`
 takes away Chromium's exception for this machine's own addresses, and `--host-resolver-rules` lets the browser look up no name. So the proxy sees what WebKit goes to by itself
@@ -444,7 +449,7 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
 `WebViewPageTest` (24 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (24, the same),
-`WebViewNetworkTest` (28, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
+`WebViewNetworkTest` (37, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with

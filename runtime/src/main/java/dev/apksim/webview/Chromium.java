@@ -100,7 +100,10 @@ final class Chromium implements Engine {
       if (profile == null) profile = Browser.profile();
       browser = new Browser(binary, density, profile, way(), this::run, this::event, this::ended);
       jar.into(browser);
-      if (webOpen) hello(() -> {});
+      if (webOpen && waiting == null) {
+        waiting = new ArrayList<>();
+        hello(this::goOn);
+      }
     }
     return browser;
   }
@@ -216,14 +219,16 @@ final class Chromium implements Engine {
     run(() -> {
       webOpen = why == null;
       if (why != null) System.err.println("[apksim] webview: pages have no network: " + why);
-      Runnable go = () -> {
-        List<Runnable> now = waiting;
-        waiting = null;
-        if (now != null) now.forEach(Chromium::guarded);
-      };
-      if (webOpen && browser != null) hello(go);
-      else go.run();
+      if (webOpen && browser != null) hello(this::goOn);
+      else goOn();
     });
+  }
+
+  /** What has been asked for since pages had to wait for the web. */
+  private void goOn() {
+    List<Runnable> now = waiting;
+    waiting = null;
+    if (now != null) now.forEach(Chromium::guarded);
   }
 
   @Override public void reset() {
@@ -337,6 +342,7 @@ final class Chromium implements Engine {
         p.appScripts--;
         p.changed();
         if (callback != 0) emit(Mac.EV_EVAL, id, callback, 0, 0, r.json());
+        if (p.newest == null) p.titled();  // the browser's own first page has no WATCH_FIRST
       });
     });
   }
@@ -706,6 +712,7 @@ final class Chromium implements Engine {
       calls.values().removeIf(p -> p == this);
       inputs.clear();
       decisions.clear();
+      sent.clear();
     }
 
     void send(String method, JSONObject params, Browser.Then then) {
@@ -907,9 +914,9 @@ final class Chromium implements Engine {
       if (l.script != null) add(l, not + "{" + l.script + "}", false);
       dress();
       // Its process has the scripts once it answers. One that is busy for good gets another document all the same.
-      boolean[] gone = {false};
+      boolean[] begun = {false};
       Runnable go = () -> {
-        if (!gone[0] && l == newest) {
+        if (!begun[0] && l == newest && !gone) {
           if (l.text != null || !held(l.url)) go(l);
           else {
             Nav n = coming = new Nav();
@@ -922,7 +929,7 @@ final class Chromium implements Engine {
             fetch(n);
           }
         }
-        gone[0] = true;
+        begun[0] = true;
       };
       send("Emulation.setScriptExecutionDisabled", json("value", !l.javaScript), a -> go.run());
       after(2000, go);
@@ -942,16 +949,23 @@ final class Chromium implements Engine {
     private void go(Load l) {
       // The address of the page there, place and all, is that page once more, which Chromium takes for a move in it.
       boolean again = l.text == null && l.url.contains("#") && there != null && !there.old && l.url.equals(there(url));
+      if (!again) sent.add(l);
       send(again ? "Page.reload" : "Page.navigate", again ? null : json("url", l.url), a -> {
+        sent.remove(l);
         if (l != newest || again) return;
         String error = a.error() != null ? a.error() : a.result().optString("errorText");
         if (a.error() != null) {
           failed(null, -1000, 0, true, l.address, "NSURLErrorDomain", error);
         } else if (!error.isEmpty()) {
-          // The page went elsewhere in the milliseconds in which Chromium decided on the load.
-          if (error.equals("net::ERR_ABORTED") && !a.result().optBoolean("isDownload") && held(l.url) && ++l.tries < 100 && System.nanoTime() - pageWent < 1_000_000_000L) {
+          // The page went elsewhere in the milliseconds in which Chromium decided on the load. Or a load before this one, of the same
+          // address, is still on its way: Chromium takes this for the same and gives it no loader.
+          boolean same = !a.result().has("loaderId");
+          if (error.equals("net::ERR_ABORTED") && !a.result().optBoolean("isDownload") && held(l.url) && ++l.tries < 100 && (same || System.nanoTime() - pageWent < 1_000_000_000L)) {
             l.loader = null;
-            go(l);
+            if (!same) go(l);
+            else after(Math.min(l.tries, 50), () -> {
+              if (l == newest && !gone) go(l);
+            });
             return;
           }
           if (coming != null && coming.app == l) coming = null;
@@ -965,6 +979,8 @@ final class Chromium implements Engine {
         }
       });
     }
+
+    private final List<Load> sent = new ArrayList<>();  // to Chromium, which has not answered: it says first that one begins
 
     private long pageWent = Long.MIN_VALUE / 2;
 
@@ -1361,6 +1377,15 @@ final class Chromium implements Engine {
         asked = false;
         coming.loader = loader;
         if (coming.app != null) coming.app.loader = loader;
+        return;
+      }
+      Load first = sent.isEmpty() ? null : sent.get(0);
+      if (!asked && first != null && first != newest && first.loader == null && (newest == null || to.equals(first.url) || !to.equals(newest.url))) {
+        first.loader = loader;  // one the app has replaced or stopped meanwhile, not the one that comes after it
+        n.app = first;
+        n.url = first.address;
+        n.allowed = n.old = true;
+        coming = n;
         return;
       }
       if (!asked && newest != null && newest.loader == null) {
@@ -2092,11 +2117,13 @@ final class Chromium implements Engine {
   /** The browser's cookies, for CookieManager. Between two browsers they are kept here. */
   private final class Jar implements ShadowSimCookieManager.Pages {
     private final List<Cookie> kept = new ArrayList<>();
+    private final List<Cookie> refused = new ArrayList<>();  // by Chromium: the app's alone
     private boolean filled;
     boolean none, lost;
 
     void clear() {
       kept.clear();
+      refused.clear();
       filled = lost = false;
     }
 
@@ -2120,14 +2147,18 @@ final class Chromium implements Engine {
       JSONObject j = json("name", c.name(), "value", c.value(), "path", c.path(), "secure", c.secure(), "httpOnly", c.httpOnly(),
           "url", (c.secure() ? "https://" : "http://") + c.domain() + "/");
       if (!c.hostOnly()) Browser.put(j, "domain", "." + c.domain());
-      if (!c.sameSite().isEmpty()) Browser.put(j, "sameSite", Character.toUpperCase(c.sameSite().charAt(0)) + c.sameSite().substring(1));
+      // Chromium takes no None without Secure; Android does from an app that targets less than 12.
+      if (!c.sameSite().isEmpty() && (c.secure() || !c.sameSite().equals("none"))) Browser.put(j, "sameSite", Character.toUpperCase(c.sameSite().charAt(0)) + c.sameSite().substring(1));
       if (gone) Browser.put(j, "expires", 1);
       else if (c.expiresAt() != Cookie.SESSION) Browser.put(j, "expires", c.expiresAt() / 1000.0);
-      b.send("", "Storage.setCookies", json("cookies", new JSONArray().put(j)), null);
+      b.send("", "Storage.setCookies", json("cookies", new JSONArray().put(j)), a -> {
+        if (a.error() != null && !gone) refused.add(c);
+      });
     }
 
     private void change(Cookie c, boolean gone) {
       run(() -> {
+        refused.removeIf(c::replaces);
         if (browser != null) {
           put(browser, c, gone);
           return;
@@ -2187,7 +2218,11 @@ final class Chromium implements Engine {
         } else if (browser == null) {
           answer.complete(new All(List.copyOf(kept), false));
         } else {
-          browser.send("", "Storage.getCookies", null, a -> answer.complete(a.error() != null ? null : new All(cookies(a.result()), false)));
+          browser.send("", "Storage.getCookies", null, a -> {
+            List<Cookie> all = a.error() != null ? null : cookies(a.result());
+            if (all != null) all.addAll(refused);
+            answer.complete(all == null ? null : new All(all, false));
+          });
         }
       });
       try {

@@ -295,7 +295,7 @@ def web(out, port):
         return settled, " ".join(lines[:2])
 
     with servers(out) as (ports, options, asked):
-        log = suite(out, "web", *options, tests=NETWORK_TEST, least=35, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
+        log = suite(out, "web", *options, tests=NETWORK_TEST, least=37, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
         for what in ("WebView.canGoBack. WebView has no going back",):
             check(f"the log says once: {what}", log.count(f"known gaps: the app called {what}") == 1)
         said = log.count(". WebView has no files")  # of the first test that meets one of these
@@ -452,7 +452,7 @@ def leaks(out, port, shows):
                     heard.append(shows(say, url)[1])
                     for _ in range(8):
                         listens |= {local for _, local, to in connections([pid]) if not to}
-                        speaks |= {(p, to) for p, _, to in connections(webkit()) if to}
+                        speaks |= {(p, to) for p, _, to in connections(webkit(pid)) if to}
                         time.sleep(0.2)
                 here = lambda: sum(l == "own connected" for l in asked())
                 quiet = []
@@ -513,9 +513,10 @@ def leaks(out, port, shows):
                 check(f"{name}: and a certificate nobody vouches for is an error", "error -11 net::ERR_CERT_AUTHORITY_INVALID" in heard[1], heard)
 
 
-def webkit():
-    """The browser's processes on this machine, every app's."""
-    return set(subprocess.run(["pgrep", "-f", "com.apple.WebKit" if MAC else "user-data-dir=.*/webview-"], capture_output=True, text=True).stdout.split())
+def webkit(pid=""):
+    """The browser's processes on this machine, every app's; on Linux those of the app `pid` alone, whose scratch folder they name."""
+    pattern = "com.apple.WebKit" if MAC else f"user-data-dir=.*/{pid}/webview-" if pid else "user-data-dir=.*/webview-"
+    return set(subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout.split())
 
 
 def screen(out, port):

@@ -122,6 +122,7 @@ final class PageProxyCheck {
       case "record" -> record(Path.of(args[1]));
       case "replay" -> replay(Path.of(args[1]));
       case "nonetwork" -> noNetwork();
+      case "everything" -> everything();
       default -> throw new IllegalArgumentException(args[0]);
     }
     String said = log.toString(StandardCharsets.UTF_8);
@@ -507,6 +508,38 @@ final class PageProxyCheck {
     check(got(() -> get(page, a + "/new")).startsWith("599 "), "a request the recording lacks");
     Net.fetched = Net.recording;
     same("HTTP/1.1 502 Bad Gateway BLOCKED", () -> refused("shop.test", 443), "with --network-unmatched fetch: it would be looked up, so not without a network");
+  }
+
+  /** For a browser that sends all it asks for here, plain http by address. */
+  private static void everything() throws Exception {
+    int plain = serve(PageProxyCheck::http1);
+    Net.configure();
+    proxy = PageProxy.start(false, h -> false, true);
+    String at = "http://127.0.0.1:" + plain, password = "Proxy-Authorization: Basic " + basic(proxy.password()) + "\r\n";
+    same("HTTP/1.1 407 Proxy Authentication Required", () -> whole("GET " + at + "/a HTTP/1.1\r\n\r\n").get(0), "no password");
+    same("HTTP/1.1 407 Proxy Authentication Required", () -> whole("GET http://" + PageProxy.HELLO + "/ HTTP/1.1\r\n\r\n").get(0), "nor for the proxy's own host");
+    same("HTTP/1.1 204 No Content", () -> whole("GET http://" + PageProxy.HELLO + "/ HTTP/1.1\r\n" + password + "\r\n").get(0), "which answers itself");
+    java.util.List<String> page = whole("GET " + at + "/a HTTP/1.1\r\nHost: 127.0.0.1\r\n" + password + "\r\n");
+    check(page.get(0).startsWith("HTTP/1.1 200") && String.join("\n", page).contains("/a"), "plain http by address, at one of this machine's own: " + page);
+    page = whole("POST " + at + "/sum HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4\r\n" + password + "\r\nform");
+    check(String.join("\n", page).contains(sum("form".getBytes())), "a POST has its body: " + page);
+    same("200 /b", () -> http(tunnel("127.0.0.1:" + plain), "/b"), "a CONNECT to this machine's own address");
+    java.util.List<String> two = whole("GET " + at + "/a HTTP/1.1\r\nHost: 127.0.0.1\r\n" + password + "\r\nGET " + at + "/second HTTP/1.1\r\nHost: 127.0.0.1\r\n" + password + "\r\n");
+    check(!String.join("\n", two).contains("/second"), "a second request on the connection is not passed on: " + two);
+  }
+
+  /** What comes back for `request`, until the end, a reset or a second of nothing (the server here keeps its connections). */
+  private static java.util.List<String> whole(String request) throws IOException {
+    java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+    try (Socket s = new Socket(InetAddress.getLoopbackAddress(), proxy.port())) {
+      s.setSoTimeout(1000);
+      s.getOutputStream().write(request.getBytes(StandardCharsets.ISO_8859_1));
+      s.getInputStream().transferTo(all);
+    } catch (java.net.SocketException | java.net.SocketTimeoutException e) {
+      // what has come counts
+    }
+    java.util.List<String> lines = all.toString(StandardCharsets.ISO_8859_1).lines().toList();
+    return lines.isEmpty() ? java.util.List.of("nothing") : lines;
   }
 
   private static void noNetwork() throws Exception {
