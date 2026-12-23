@@ -391,6 +391,10 @@ public class ClientCheck {
       ApksimRawFrame home = last(frames);
       check("a slow reader gets the last screen, and can tell it missed some", home != null && home.number() > held.number() + 1
           && !Arrays.equals(argb(home), before), home);
+      Thread.sleep(4000); // past the idle trim: the screenshot draws the app again
+      app.screenshot();
+      ApksimRawFrame stray = frames.next(Duration.ofSeconds(1));
+      check("a screenshot in the background is not shared", stray == null, stray);
       app.command("resume");
       app.command("settle");
       ApksimRawFrame back = last(frames);

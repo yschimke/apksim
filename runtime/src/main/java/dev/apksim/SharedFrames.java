@@ -187,9 +187,25 @@ final class SharedFrames {
     return !WATCHES.isEmpty();
   }
 
-  /** The screen just presented, from the raster thread, or what stands for a hidden app's, from the main one. BGRA. */
+  /** Whether the home or lock screen stands for the app, whose own frames are then not sent (as in FrameStream). */
+  private static boolean hidden;
+
+  static synchronized void hidden(boolean now) {
+    hidden = now;
+  }
+
+  /** The app's screen just presented, from the raster thread. BGRA. */
   static void frame(ByteBuffer pixels, int w, int h) {
-    if (pixels.remaining() != w * h * 4) return;
+    publish(pixels, w, h, false);
+  }
+
+  /** What stands for a hidden app's, from the main thread. */
+  static void placeholder(ByteBuffer pixels, int w, int h) {
+    publish(pixels, w, h, true);
+  }
+
+  private static synchronized void publish(ByteBuffer pixels, int w, int h, boolean placeholder) {
+    if (hidden != placeholder || pixels.remaining() != w * h * 4) return;
     for (Watch watch : WATCHES) watch.frame(pixels, w, h);
   }
 }
