@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A WebView's pages on a Mac (dev.apksim.webview, native/webview.m; docs/internals/webview.md), headless:
+"""A WebView's pages (dev.apksim.webview; docs/internals/webview.md), headless, with a Mac's WebKit or a Chromium on Linux:
 
     scripts/webview-check.py [--only static,cost,tests,offline,clock,broken,slow,screen,input] [--out DIR] [--port N]
 
@@ -26,10 +26,12 @@ input    apksim://webview?input by control commands: tap, type, key, swipe and w
          answers; the keyboard comes and goes with the page's field; and the Mac's own
          clipboard, secure keyboard entry and front app are as they were
 
-Apple Silicon Macs only: elsewhere WebView is a stand-in (known-gaps-check.py), and this prints "skipped" and exits 0.
+On an Apple Silicon Mac, or on Linux with a Chromium (ChromiumPath.java says where it is looked for). Elsewhere WebView is a
+stand-in (known-gaps-check.py), and this prints "skipped" and exits 0. On Linux there are no parts
+`static` and `offline` and no warm launch, and nothing of the Mac's own to look after.
 Needs the test app and its test APK (testapks/composeapp: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest).
 Exits 1 if a check fails. Standard library only."""
-import argparse, json, os, platform, re, socket, subprocess, sys, time, urllib.parse, zipfile
+import argparse, json, os, platform, re, shutil, socket, subprocess, sys, time, urllib.parse, zipfile
 from pathlib import Path
 
 from png_pixels import read_png
@@ -43,6 +45,9 @@ INPUT_TEST = "dev.apksim.composeapp.WebViewInputTest"
 NAVIGATION_TEST = "dev.apksim.composeapp.WebViewNavigationTest"
 TEST_PAGES = ("--jvm", "-Dapksim.webview.testPages=true")
 PARTS = ["static", "cost", "tests", "offline", "clock", "broken", "slow", "screen", "input"]
+MAC = sys.platform == "darwin"
+if not MAC:
+    PARTS = [p for p in PARTS if p not in ("static", "offline")]
 failures = 0
 
 
@@ -53,6 +58,17 @@ def check(what, ok, shown=""):
         failures += 1
         if shown:
             print("     " + str(shown).replace("\n", "\n     "), flush=True)
+
+
+def chromium():
+    """Whether there is one, as ChromiumPath.java looks for it."""
+    given = os.environ.get("APKSIM_CHROMIUM")
+    if given:
+        return os.access(given, os.X_OK)
+    names = ("chrome-headless-shell", "headless_shell", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome")
+    roots = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH"), Path.home() / ".cache/ms-playwright", "/opt/pw-browsers"]
+    return any(map(shutil.which, names)) or any(
+        next(Path(r).glob(p), None) for r in roots if r for p in ("chromium_headless_shell-*/*/*headless*shell", "chromium-*/chrome-linux*/chrome"))
 
 
 def static(out, port):
@@ -74,15 +90,21 @@ def cost(out, port):
     check("a launch that makes no WebView loads none of dev.apksim.webview", r.returncode == 0 and "dev.apksim.Host " in text and not loaded,
           f"exit {r.returncode}, loaded {loaded}\n{r.stdout[-600:]}")
     for case, want in (("web-blank", False), ("web-data", True)):  # the second: that the log would say it
+        if not MAC:
+            r, text = launch("class+load", out / f"{case}.log", "--feature", "gapsfixture." + case, BLANK)
+            check(f"{case}: {'a' if want else 'no'} browser is started", r.returncode == 0 and f"did {case}" in r.stdout
+                  and ("dev.apksim.webview.Browser " in text) == want, f"exit {r.returncode}\n{r.stdout[-600:]}")
+            continue
         r, text = launch("library=info", out / f"{case}.log", "--feature", "gapsfixture." + case, BLANK)
         check(f"{case}: {'the' if want else 'no'} WebKit library is loaded", r.returncode == 0 and f"did {case}" in r.stdout
               and "Loaded library" in text and ("libwebview.dylib" in text) == want, f"exit {r.returncode}\n{r.stdout[-600:]}")
 
 
-def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},dev.apksim.composeapp.WebViewProviderTest", least=86, skips=9, extras=()):
+def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},dev.apksim.composeapp.WebViewProviderTest", least=86, skips=9, extras=(), env=None):
     r = subprocess.run([str(ROOT / "apksim"), "--headless", *options, "--instrument", str(TEST), "-e", "class",
                         tests, "-e", "webview", "true", *extras, str(APP)],
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=900)
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=900,
+                       env=dict(os.environ, **(env or {})))
     (out / f"{name}.log").write_text(r.stdout)
     ran = re.search(r"^OK \((\d+) tests?\)$", r.stdout, re.M)
     codes = re.findall(r"^INSTRUMENTATION_STATUS_CODE: (-?\d+)$", r.stdout, re.M)
@@ -90,6 +112,8 @@ def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST
     check(f"{' '.join([name, *options])}: {codes.count('0')} passed", r.returncode == 0 and ran and skipped == skips
           and int(ran[1]) - skipped == codes.count("0") >= least,
           f"exit {r.returncode}\n" + ("\n".join(re.findall(r"^Error in .*\n.*", r.stdout, re.M)) or r.stdout[-800:]))
+    if not MAC:
+        return
     # Not counted: WebKit's own answer to a navigation it holds, when the page's next one overtakes it or the page's process ends.
     traces = [t for t in re.findall(r"(?:^\d+\s+0x[0-9a-f]+ .*\n)+", r.stdout, re.M) if not re.search(r"WebFrameProxy::(setUpPolicyListenerProxy|webProcessWillShutDown)", t)]
     check("no backtrace of WebKit's in the output (a refused navigation prints one)", not traces, "".join(traces)[:800])
@@ -108,7 +132,8 @@ def clock(out, port):
 
 
 def broken(out, port):
-    suite(out, "broken", tests=PAGE_TEST + "#aPageThatCannotBeMadeAnswersAll", least=1, skips=0, extras=("-e", "webviewBroken", "true"))
+    suite(out, "broken", tests=PAGE_TEST + "#aPageThatCannotBeMadeAnswersAll", least=1, skips=0, extras=("-e", "webviewBroken", "true"),
+          env=None if MAC else {"APKSIM_CHROMIUM": "/bin/false"})
 
 
 def slow(out, port):
@@ -174,26 +199,29 @@ def slow(out, port):
         text = log.read_text(errors="replace")
         check("an app that throws from shouldOverrideUrlLoading crashes as such", code == 10 and "FATAL EXCEPTION" in text
               and "IllegalStateException: thrown by shouldOverrideUrlLoading" in text and "NSInternalInconsistencyException" not in text, f"exit {code}\n{text[-1500:]}")
-        check("the Mac's Safe Browsing service was given no address", "Safe Browsing is watched" in text and "Safe Browsing was asked" not in text,
-              [line for line in text.splitlines() if "Safe Browsing" in line])
+        if MAC:
+            check("the Mac's Safe Browsing service was given no address", "Safe Browsing is watched" in text and "Safe Browsing was asked" not in text,
+                  [line for line in text.splitlines() if "Safe Browsing" in line])
     finally:
         if proc.poll() is None:
             proc.terminate()  # this script's own instance
 
 
 def webkit():
-    """WebKit's helper processes on this Mac, every app's."""
-    return set(subprocess.run(["pgrep", "-f", "com.apple.WebKit"], capture_output=True, text=True).stdout.split())
+    """The browser's processes on this machine, every app's."""
+    return set(subprocess.run(["pgrep", "-f", "com.apple.WebKit" if MAC else "user-data-dir=.*/webview-"], capture_output=True, text=True).stdout.split())
 
 
 def screen(out, port):
-    for start in ("cold", "warm"):
+    for start in ("cold", "warm") if MAC else ("cold",):
         launch(out, port, start)
 
 
 def mac():
     """What a page could change for the whole Mac: how often its clipboard was written (not what is in it), its front app,
     and whether any app has secure keyboard entry on."""
+    if not MAC:
+        return 0, 0, False
     script = ('ObjC.import("AppKit"); ObjC.import("Carbon"); ObjC.bindFunction("IsSecureEventInputEnabled", ["bool", []]);'
               '[$.NSPasteboard.generalPasteboard.changeCount, $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier,'
               ' $.IsSecureEventInputEnabled()].join(" ")')
@@ -447,7 +475,7 @@ def launch(out, port, start, tries=4):
         check(f"{start}: and the log says why, once", text.count("known gaps: the app called WebView.loadUrl. WebView pages have no network") == 1
               and "Exception" not in text, text[-1500:])
         left = until(lambda: webkit() & mine, lambda p: not p, 10)
-        check(f"{start}: WebKit's {len(mine)} processes ended with the app", mine and not left, left)
+        check(f"{start}: the browser's {len(mine)} processes ended with the app", mine and not left, left)
     finally:
         if proc.poll() is None:
             proc.terminate()  # this script's own instance
@@ -459,8 +487,8 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "work/webview-check"))
     ap.add_argument("--port", type=int, default=7467)
     a = ap.parse_args()
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        print("webview-check: skipped (WebView pages need an Apple Silicon Mac)")
+    if not (platform.machine() == "arm64" if MAC else sys.platform == "linux" and chromium()):
+        print("webview-check: skipped (WebView pages need an Apple Silicon Mac, or Linux with a Chromium)")
         return
     only = a.only.split(",")
     if set(only) - set(PARTS):

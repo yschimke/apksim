@@ -359,7 +359,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `known-gaps-check.py` (`--static` a CI quick check, the launches in ci-smoke's app leg and on the Mac: `testapks/gaps-fixture`'s
   ignored manifest declarations, first WebView page, SMS and recording, and native crashes say so, word for word as
   `apksim compat` does, and an app that meets none says nothing; a startup that ends on one suggests `--engine droidsim`; robolectric-overrides.md "Known gaps"),
-  `webview-check.py` (on a Mac only, not in CI: a page from memory in a WebView, its callbacks, script, bridge and pixels,
+  `webview-check.py` (on a Mac, or on Linux with a Chromium; not in CI: a page from memory in a WebView, its callbacks, script, bridge and pixels,
   cold and warm, its memory, where a page goes and what the app is asked, loads that hang or replace each other,
   touches, scrolling, keys and typing in it by control commands, with the Mac's clipboard and
   secure keyboard entry left alone, that it reaches no listener, and that an app without a WebView loads nothing of it; webview.md),

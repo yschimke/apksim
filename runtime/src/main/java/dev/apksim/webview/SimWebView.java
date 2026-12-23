@@ -25,11 +25,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebViewProvider;
+import dev.apksim.HostOs;
 import dev.apksim.KnownGaps;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Base64;
@@ -206,7 +206,7 @@ final class SimWebView {
     if (h <= 0) h = dm.heightPixels;
     readOpen();
     page = Mac.create(this, webView, Math.min(w, MAX_SIDE), drawnHeight(w, h), openWidth, openHeight, density, settings.getUserAgentString(), dark());
-    if (Color.alpha(background) < 255) Mac.nativeTransparent(page.id(), true);
+    if (Color.alpha(background) < 255) Mac.engine.transparent(page.id(), true);
     shown = focused = false;
     updateShown();
     updateFocus();
@@ -249,7 +249,7 @@ final class SimWebView {
     boolean now = seen && !paused;
     if (page == null || now == shown) return;
     shown = now;
-    Mac.nativeShown(page.id(), now);
+    Mac.engine.shown(page.id(), now);
     busy();
   }
 
@@ -279,7 +279,7 @@ final class SimWebView {
       evaluateJavaScript(Uri.decode(to.substring("javascript:".length())), null);
     } else if (page == null && to.trim().equalsIgnoreCase("about:blank") && bridge.isEmpty()) {
       blank(to);
-    } else if (scheme.equals("data") || scheme.equals("about") || testPage(scheme)) {
+    } else if (scheme.equals("data") || scheme.equals("about") || testPage(scheme) || file(to)) {
       load("loadUrl", asciiUrl(to), null, null, to, null);
     } else {
       again = () -> loadUrl(to, headers);
@@ -296,7 +296,7 @@ final class SimWebView {
     title = "";
     started = committed = stopping = false;
     coming = null;
-    if (page != null) Mac.nativeStop(page.id(), loads, false);
+    if (page != null) Mac.engine.stop(page.id(), loads, false);
     refuse(to, who, true, method, false, false);
   }
 
@@ -371,7 +371,7 @@ final class SimWebView {
     comingAs = 0;
     served = base == null && testPage(scheme(shownUrl));
     busy();
-    Mac.nativeLoad(page.id(), loads, data, mime, base, settings.getUserAgentString(), bridge.script(), settings.getJavaScriptEnabled(), dark());
+    Mac.engine.load(page.id(), loads, data, mime, base, settings.getUserAgentString(), bridge.script(), settings.getJavaScriptEnabled(), dark());
   }
 
   public void reload() {
@@ -382,7 +382,7 @@ final class SimWebView {
     overtake();
     if (page == null || !loading) return;
     stopping = true;
-    Mac.nativeStop(page.id(), loads, coming != null);
+    Mac.engine.stop(page.id(), loads, coming != null);
   }
 
   /** The app loads or stops from within shouldOverrideUrlLoading: the navigation it is being asked about ends first. */
@@ -393,12 +393,17 @@ final class SimWebView {
   private void decide(boolean allow) {
     long decision = deciding;
     deciding = 0;
-    Mac.nativeDecide(page.id(), decision, allow);
+    Mac.engine.decide(page.id(), decision, allow);
   }
 
   /** What a page goes to loads, or is refused. */
   private static boolean loads(String scheme) {
     return scheme.equals("data") || scheme.equals("about") || scheme.equals("blob") || testPage(scheme);
+  }
+
+  /** One of the app's own files, where the engine asks for them (Chromium: on a Mac they are refused as web addresses are). */
+  private static boolean file(String to) {
+    return !HostOs.MAC && Chromium.ownFile(to);
   }
 
   private static boolean testPage(String scheme) {
@@ -427,7 +432,7 @@ final class SimWebView {
       if (taken) overtake();  // an app that throws has not answered either
     }
     if (deciding == 0) return;  // taken, or the app loads something else, or has destroyed the view
-    boolean goesOn = loads(scheme) && (goes & Mac.GOES_NEW_WINDOW) == 0;
+    boolean goesOn = (loads(scheme) || file(to)) && (goes & Mac.GOES_NEW_WINDOW) == 0;
     if (goesOn && main) {
       loading = undrawn = started = true;  // `settle` waits from here on
       coming = to;
@@ -637,7 +642,8 @@ final class SimWebView {
           loading = undrawn = false;
           if (coming != null) failed(s[0]);
           boolean address = s[1].equals("NSURLErrorDomain") && (n[2] == -1000 || n[2] == -1002);
-          fail(s[0], address ? WebViewClient.ERROR_BAD_URL : WebViewClient.ERROR_UNKNOWN, address ? "net::ERR_INVALID_URL" : "net::ERR_FAILED",
+          boolean file = s[1].equals("net") && file(s[0]);
+          fail(s[0], address ? WebViewClient.ERROR_BAD_URL : WebViewClient.ERROR_UNKNOWN, address ? "net::ERR_INVALID_URL" : file ? "net::ERR_FILE_NOT_FOUND" : "net::ERR_FAILED",
               true, "GET", false, false);
         }
         busy();
@@ -734,16 +740,20 @@ final class SimWebView {
    * A new picture's pixels, on the event thread: into the bitmap that is not on screen, shown from the main thread. The
    * next one may come after `done`: once this one is on screen, or it would be copied over it.
    */
-  void picture(long id, int w, int h, long input, ByteBuffer pixels, Runnable done) {
+  void picture(long id, int w, int h, long input, Engine.Picture pixels, Runnable done) {
     Bitmap target;
     synchronized (this) {
       if (destroyed) return;
-      if (back == null || back.getWidth() != w || back.getHeight() != h) {
-        if (back != null) back.recycle();
-        back = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+      if (back != null && (back.getWidth() != w || back.getHeight() != h)) {
+        back.recycle();
+        back = null;
       }
-      target = back;
-      target.copyPixelsFromBuffer(pixels);
+      target = pixels.into(back);
+      if (target == null) {  // the page's next look sends another
+        done.run();
+        return;
+      }
+      back = target;
       pictures++;
     }
     Mac.onMain(() -> {
@@ -794,7 +804,7 @@ final class SimWebView {
 
   public void setBackgroundColor(int color) {
     background = color;
-    if (page != null) Mac.nativeTransparent(page.id(), Color.alpha(color) < 255);
+    if (page != null) Mac.engine.transparent(page.id(), Color.alpha(color) < 255);
     webView.invalidate();
   }
 
@@ -822,7 +832,7 @@ final class SimWebView {
     if (page == null) return;
     readOpen();
     undrawn = true;
-    Mac.nativeResize(page.id(), Math.min(w, MAX_SIDE), drawnHeight(w, h), openWidth, openHeight, density);
+    Mac.engine.resize(page.id(), Math.min(w, MAX_SIDE), drawnHeight(w, h), openWidth, openHeight, density);
     updateShown();
     busy();
   }
@@ -946,34 +956,34 @@ final class SimWebView {
 
   /** Runs a script beside the page's own. `then` gets the object it answers as JSON: an empty one if it fails. */
   void call(String script, boolean touch, java.util.function.Consumer<JSONObject> then) {
-    if (page != null) Mac.nativeCall(page.id(), sent(r -> then.accept(json(r))), script, false, touch);
+    if (page != null) Mac.engine.call(page.id(), sent(r -> then.accept(json(r))), script, false, touch);
   }
 
   void callText(String script, java.util.function.Consumer<String> then) {
-    if (page != null) Mac.nativeCall(page.id(), sent(then), script, false, false);
+    if (page != null) Mac.engine.call(page.id(), sent(then), script, false, false);
   }
 
   /** In the world of PageScripts.WATCH. */
   void watch(String script, java.util.function.Consumer<String> then) {
-    if (page != null) Mac.nativeCall(page.id(), sent(then), script, true, false);
+    if (page != null) Mac.engine.call(page.id(), sent(then), script, true, false);
   }
 
   /** The end of a touch that may be a tap: a click there unless the page took the touch. */
   void tap(String script, float x, float y, java.util.function.Consumer<JSONObject> then) {
-    if (page != null) Mac.nativeTap(page.id(), sent(r -> then.accept(json(r))), script, x, y);
+    if (page != null) Mac.engine.tap(page.id(), sent(r -> then.accept(json(r))), script, x, y);
   }
 
   void text(int what, String text, int start, int length) {
-    if (page != null) Mac.nativeText(page.id(), sent(r -> {}), what, text, start, length);
+    if (page != null) Mac.engine.text(page.id(), sent(r -> {}), what, text, start, length);
   }
 
   /** One of WebKit's editing commands. `clip`: what a paste finds. */
   void command(String name, String clip) {
-    if (page != null) Mac.nativeCommand(page.id(), sent(r -> {}), name, clip);
+    if (page != null) Mac.engine.command(page.id(), sent(r -> {}), name, clip);
   }
 
   void key(boolean down, int code, String types, int modifiers, boolean repeat, String command, String clip, KeyEvent e) {
-    if (page != null) Mac.nativeKey(page.id(), sent(r -> {
+    if (page != null) Mac.engine.key(page.id(), sent(r -> {
       if (r.equals("unhandled")) unhandled(e);
     }), down, code, types, modifiers, repeat, command, clip);
   }
@@ -1025,7 +1035,7 @@ final class SimWebView {
     boolean now = webView.hasFocus() && webView.hasWindowFocus();
     if (page == null || now == focused) return;
     focused = now;
-    Mac.nativeFocus(page.id(), now);
+    Mac.engine.focus(page.id(), now);
   }
 
   public void onFocusChanged(boolean has, int direction, Rect from) {

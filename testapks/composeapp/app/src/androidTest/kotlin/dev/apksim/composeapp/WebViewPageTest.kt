@@ -144,6 +144,9 @@ class WebViewPageTest {
     waitFor("nothing to be drawn after $after") { waitsFor.get(null) == null }
   }
 
+  /** Whether WebKit shows the pages, not Chromium: os.name says Linux to an app on either. */
+  private val onAMac = runCatching { Class.forName("dev.apksim.HostOs", false, WebView::class.java.classLoader).getField("MAC").getBoolean(null) }.getOrDefault(false)
+
   // ---------------------------------------------------------------- loads
 
   @Test fun callbacksComeInOrder() {
@@ -625,10 +628,10 @@ class WebViewPageTest {
             said.rtc = 'there';
           } catch (e) { said.rtc = 'none' }
         </script></body>""")
-      // A playlist, from memory: the media system would ask for its parts, not the page.
-      evaluate(web, "var v = document.createElement('video'); v.muted = v.autoplay = true; v.src = 'data:application/vnd.apple.mpegurl,' + " +
+      // A playlist, from memory: the Mac's media system would ask for its parts, not the page. Chromium plays none.
+      if (onAMac) evaluate(web, "var v = document.createElement('video'); v.muted = v.autoplay = true; v.src = 'data:application/vnd.apple.mpegurl,' + " +
         "encodeURIComponent('#EXTM3U\\n#EXT-X-TARGETDURATION:1\\n#EXTINF:1,\\n$to/segment.ts\\n#EXT-X-ENDLIST\\n'); document.body.append(v); v.load(); 0")
-      waitFor("the playlist's part") { heard.any { it.startsWith("error $to/segment.ts") } }
+      if (onAMac) waitFor("the playlist's part") { heard.any { it.startsWith("error $to/segment.ts") } }
       assertEquals("\"undefined\"", evaluate(web, "typeof SharedWorker"))
       waitFor("the page's own requests") { evaluate(web, "Object.keys(said).length") == "5" }
       for (what in listOf("fetch", "file", "socket", "worker")) assertEquals(what, "\"failed\"", evaluate(web, "said.$what"))

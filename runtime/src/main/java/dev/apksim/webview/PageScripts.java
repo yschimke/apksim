@@ -279,7 +279,7 @@ final class PageScripts {
         }
 
         define(W, KEY, {value: Object.freeze({
-          Touch, TouchEvent,
+          Touch: W.Touch, TouchEvent: W.TouchEvent,  // a Chromium started for touch has its own
           quiet: () => noMouse,  // the page prevented the finger's pointerdown: a click, but no mouse events before it
           own: () => String(!cancelled),  // the touch is the page's still: its end is the user's doing, a scroll's is not
           touch(kind, id, list, dx, dy, tap) {
@@ -498,11 +498,12 @@ final class PageScripts {
 
         if (window !== window.top) return;
         // Where the page is and how far it can go, in CSS pixels, with the number of the last scroll of Java's it has done. What
-        // is seen of it is the visual viewport: clientHeight is that of the layout, 1 where the view asks the page for its height.
+        // is seen of it is the visual viewport: clientHeight is that of the layout, 1 where the view asks the page for its height
+        // (and apksimSeen where there is no such difference: Chromium.facts).
         function scrolled() {
           const d = document.scrollingElement || document.documentElement;
           if (!d) return;
-          const now = JSON.stringify({k: 'scroll', x: scrollX, y: scrollY, mx: Math.max(0, d.scrollWidth - visualViewport.width), my: Math.max(0, d.scrollHeight - visualViewport.height), n: sent});
+          const now = JSON.stringify({k: 'scroll', x: scrollX, y: scrollY, mx: Math.max(0, d.scrollWidth - visualViewport.width), my: Math.max(0, d.scrollHeight - Math.max(visualViewport.height, window.apksimSeen || 0)), n: sent});
           if (now === said) return;
           said = now;
           webkit.messageHandlers.apksim.postMessage(now);

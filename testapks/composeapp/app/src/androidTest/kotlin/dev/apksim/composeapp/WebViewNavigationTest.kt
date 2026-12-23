@@ -57,6 +57,9 @@ class WebViewNavigationTest {
 
   private fun needsSlowPages() = assumeTrue("no -e webviewSlow true", argument("webviewSlow"))
 
+  /** apksim's pages are Chromium's, not WebKit's: not on a Mac. */
+  private val chromium = runCatching { !Class.forName("dev.apksim.HostOs", false, WebView::class.java.classLoader).getField("MAC").getBoolean(null) }.getOrDefault(false)
+
   @After fun destroy() = onMain { for (v in views) v.destroy() }
 
   private fun <T> onMain(block: () -> T): T {
@@ -200,7 +203,8 @@ class WebViewNavigationTest {
       onMain { load(web) }
       waitFor(what) { heard.any { it.startsWith("finished") } }
       heard.clear()
-      assertEquals(what, "[\"#x\",\"\",\"#y\"]", evaluate(web,
+      // Chromium: a page at a data: address goes to a place in it only through the browser, a moment later.
+      if (!(chromium && what == "loadData")) assertEquals(what, "[\"#x\",\"\",\"#y\"]", evaluate(web,
         "[(a.click(), location.hash), (b.click(), location.hash), (location.hash = 'y', location.hash)]"))
       quiet(700)  // `expect:` in webview.m gives a page up after 0.5 s
       assertEquals(what, emptyList<String>(), heard)
@@ -333,7 +337,7 @@ class WebViewNavigationTest {
       "stops while the app is asked" to (go(TWO) to "window.stop()" to listOf("asked $TWO", "finished $TWO")),
       "goes elsewhere while the app is asked" to (go(TWO) to go("about:blank") to listOf("asked $TWO", "asked about:blank") + blank),
       "goes nowhere while the app is asked" to (go(TWO) to go("myapp://x") to listOf("asked $TWO", "asked myapp://x", "finished $TWO")),
-      "goes to a data: address, as WebKit lets none" to (go(ONE) to null to listOf("asked $ONE", "finished $ONE")),
+      "goes to a data: address, as neither browser lets it" to (go(ONE) to null to listOf("asked $ONE", "finished $ONE")),
       "takes a frame away while the app is asked" to
         ("var f = document.createElement('iframe'); f.src = 'data:text/html,x'; document.body.append(f); 0" to "f.remove()" to listOf("asked data:text/html,x part")))
     override = { view, request ->
@@ -343,7 +347,8 @@ class WebViewNavigationTest {
       }
       request.url.scheme == "myapp"
     }
-    for ((what, change) in changes) for (i in 1..3) {
+    // Chromium drops the one to a data: address without a word.
+    for ((what, change) in changes.filter { !(chromium && "data: address" in it.first) }) for (i in 1..3) {
       val (scripts, hears) = change
       load(web, start)
       heard.clear()
@@ -428,9 +433,11 @@ class WebViewNavigationTest {
       waitFor("the end of $i") { heard.contains("finished $ONE") }
       quiet(30)
       val title = evaluate(web, "document.title").trim('"')
-      if (title == "One") there++
-      assertEquals("$i: $heard", listOf(if (title == "One") ONE else "about:blank", title), onMain { listOf(web.url, web.title) })
-      assertEquals("$i: $heard", if (title == "One") 1 else 0, heard.count { it == "started $ONE" })
+      val one = evaluate(web, "location.protocol") == "\"data:\""  // it may have been stopped before its title
+      if (one) there++
+      assertEquals("$i: $heard", if (one) ONE else "about:blank", onMain { web.url })
+      if (!one || title == "One") assertEquals("$i: $heard", title, onMain { web.title })
+      assertEquals("$i: $heard", if (one) 1 else 0, heard.count { it == "started $ONE" })
     }
     println("stopped too late $there times of 80")
   }
@@ -702,7 +709,7 @@ class WebViewNavigationTest {
       load(web, start)
       heard.clear()
       override = { _, _ -> busy(600); answer }
-      evaluate(web, "setTimeout(() => new Image().src = '$TEST://crash', 100); ${go(TWO)}")
+      evaluate(web, "setTimeout(() => new Image().src = '${if (chromium) "https://apksim-test.invalid/" else "$TEST://"}crash', 100); ${go(TWO)}")
       waitFor("the failure") { heard.any { it.startsWith("finished") } }
       quiet()
       assertEquals(listOf("asked $TWO", "started about:blank", "error about:blank net::ERR_FAILED main", "finished about:blank"), heard)

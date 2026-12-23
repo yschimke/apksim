@@ -5,7 +5,7 @@ Agent reference notes. What a user sees is in `website/pages/limitations.md` "We
 On an Apple Silicon Mac a page that an app gives to its WebView as text (`loadData`, `loadDataWithBaseURL`, a `data:`
 address) is loaded, laid out, scripted and drawn by the Mac's own WKWebView (issue 903, the first part of the roadmap's
 WebView work; issue 916 has the wider design). Before, `android.webkit.WebView` was Robolectric's `ShadowWebView`: it kept
-what it was given and loaded nothing. Linux, `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
+what it was given and loaded nothing. On Linux a Chromium that is on the machine does the same ("Linux" below), and without one Linux, like `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
 (`ShadowKnownGaps$ShadowAnnouncedWebView`), which says so once.
 
 **Pages have no network, files or dialogs yet,** and each of these says so when an app meets it. Touches, scrolling and typing
@@ -19,7 +19,8 @@ Back, downloads, cookies and message ports are missing without a word ("Not done
 - `SimWebView`: the `WebViewProvider`, `ViewDelegate` and `ScrollDelegate` of one WebView, a `java.lang.reflect.Proxy` that
   looks for a method of its own by name, then for the framework's `PrivateAccess.super_NAME`, and else answers a default. A
   call in `NOT_YET` is said once on stderr (`[apksim] webview: WebView.X does nothing yet`).
-- `Mac`: loads `libwebview.dylib` and starts `apksim-webview`, the thread that takes what WebKit reported and posts it to
+- `Engine`: what the rest asks of the browser and hears from it. `Mac` picks one: WebKit through its native methods (`Mac.WebKit`), or `Chromium`.
+- `Mac`: loads `libwebview.dylib` (on a Mac) and starts `apksim-webview`, the thread that takes what WebKit reported and posts it to
   the app's main thread. The first call of an app's `@JavascriptInterface` method starts `apksim-webview-bridge`, a
   HandlerThread these methods run on, as on a device: without a Looper a method that shows a Toast threw. What `addJavascriptInterface` and
   `removeJavascriptInterface` do is for the next page loaded (`JsBridge.loaded`).
@@ -259,6 +260,51 @@ there is no page. A tap and a key do give a page that right, and the clipboard i
 - `evaluateJavascript` gives JSON as Chromium does (`undefined` is `null`; numbers in their shortest form). `loadData` decodes
   percent escapes and base64, and takes a charset in the MIME type.
 
+## Linux
+`Chromium` drives a headless Chromium over the DevTools protocol, on a pipe (`Browser`: no port anybody else could reach), with
+everything on one thread, `apksim-webview-chromium`. One process for all of an app's pages, started at the first page and ended 10 s after the
+last. `ChromiumPath` finds it: `-Dapksim.webview.chromium`, `APKSIM_CHROMIUM`, the `PATH`, Playwright's folders.
+That class is outside the package, as `SimRunner` asks it at every launch on Linux: the shadows are installed only if there is a browser.
+
+What differs from webview.m, and why:
+- **A document is fetched before Chromium goes to it** (`wants`, `fetch`, `had`). While Chromium waits for the document of a navigation it answers no
+  `Runtime.evaluate` of the page, and `window.open` and `URL.createObjectURL` stand still in the page, for as long as it takes. So a navigation of
+  the page's is stopped first: in the `navigate` event of the Navigation API (`WATCH_FIRST`), or by failing the request Fetch
+  holds, where the page has no such event (an opaque origin: `about:blank`, `data:`), could answer it itself (`canIntercept`: the
+  same origin), or posts a form. Then Java decides, the document is fetched, and the page is sent there with the answer at hand
+  (`apksimGo`). Web addresses must keep to this once they load: their servers take their time.
+- **Text is served at its base address**, by `Fetch.fulfillRequest`, so its origin is the real one. At `about:blank`, or a scheme Chromium does
+  not know, there is no request to answer: the text is written into an empty document (`write`), so `location.href` is `about:blank` there.
+- **The scripts** are `Page.addScriptToEvaluateOnNewDocument`'s, WATCH in an isolated world with a binding in place of WebKit's message handler. The
+  bridge is `prompt()` as on a Mac, but Chromium cuts a dialog's text at 10,240 characters: longer calls come in pieces (`Engine.longestPrompt`).
+- **Pictures** are PNG from `Page.captureScreenshot`, at the same pace as a Mac's. Chromium never answers one that a navigation or a new size comes between: after 3 s it
+  is asked again. To take one of a page whose density is not the browser's own it scales the page for a moment, and a click in that moment
+  came to half its place: so the browser is started with the display's density (`Browser.density`), and a click waits where it differs. A document that `window.stop()` ended before its
+  `<body>` is never drawn at all: a transparent picture stands for it (`blank`).
+- **A view that asks the page for its height** is laid out 1 CSS pixel high, as on a Mac, but Chromium has no second viewport to scroll in: a page longer than the view
+  gets the view's height once it has said how long it is (`tall`).
+- **The focus.** A page without a window keeps the browser's focus, whatever DevTools says: `PAGE_TOO` tells the page itself (`hasFocus()`, `blur`, `focus`).
+- **Keys** come with the Mac's numbers and names, which `Keys` turns into Chromium's. Editing commands are `document.execCommand`, and paste is an event with the
+  device's clipboard: the browser's own clipboard is not read.
+- **No network.** Fetch refuses every request that is not the app's text, `data:`, `blob:` or one of the app's own files. Behind that names are not looked up and the
+  proxy is a port nothing listens on, for what does not come through Fetch (sockets, prefetching); WebRTC, WebTransport and shared workers are taken from the page.
+  `WebViewPageTest.noNetworkForAnyAddress` has the page that tries. The browser is a process of its own: `docker run --network none` holds for it too.
+- **The app's own files** (`file:///android_asset/`, `file:///android_res/`) load at their address, documents and parts. `fetch()` and modules from
+  there fail, as with Android's defaults (`setAllowFileAccessFromFileURLs(true)` changes nothing yet).
+- Its sandbox is on, except as root or with `APKSIM_CHROMIUM_NO_SANDBOX=1`. Site isolation is off, as in Android's WebView: frames of other
+  origins are in the page's one session.
+
+Beside what "Not done" says of both: the profile is a folder in the run's scratch, so nothing a page keeps outlives the app. A page at a `data:` address (`loadData`)
+goes to a `#place` in itself only by a tap on a link, a moment later: Chromium lets no such page set `location.hash`. A page that wants to go to a `data:`
+address goes nowhere, and the app is not asked. `location.reload()` of a text finds nothing to load. A form that posts is an error.
+
+The tests differ in three places: the two above, and a date field, which takes a day and a month as well as a year. `-Dapksim.webview.testPages=true` answers the
+`apksim-test:` addresses here too (at `https://apksim-test.invalid/`), and `-Dapksim.webview.trace=true` prints what goes to the browser and comes back.
+
+Checked on Linux x86-64 in a container, as root, with version 159 of Chrome for Testing and of `chrome-headless-shell` (`webview-check.py`), and with Standard Notes, whose
+whole interface is a page of its assets: started, a note written, and there after a restart. A page adds 19 to 25 MB to the app's process; `chrome-headless-shell`'s own
+processes hold about 390 MB (resident, shared pages counted more than once). Not checked: arm64, Chrome itself, a system Chromium from a package or a snap, not as root, a visible window.
+
 ## Not done
 - A page cannot go to a `data:` address in its main frame: WebKit itself refuses it after the decision. The app hears
   `shouldOverrideUrlLoading` and `onPageFinished`, no error; what a device does was not compared.
@@ -286,11 +332,11 @@ there is no page. A tap and a key do give a page that right, and the clipboard i
 - The `android.software.webview` feature is still absent and the default user agent still Robolectric's.
 - WebKit is not Chromium: what a page can use and how it measures text differ. The viewport `meta` tag is ignored. The page's
   language, time zone and clock are the Mac's, not the simulated device's.
-- Linux and `beam`: the stand-in.
+- `beam`, and Linux without a Chromium: the stand-in.
 - Not checked: beside an emulator (so neither what `wrap_content` does to `100vh`, which is from what is known of Chromium), in a visible window, in `apksim os`, on an Intel Mac, on macOS 14 or 15, in a signed release.
 
 ## Checks and costs
-`scripts/webview-check.py` (a Mac with somebody logged in; `skipped` elsewhere, so CI does not run it), over
+`scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
 `WebViewPageTest` (24 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (24, the same) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 

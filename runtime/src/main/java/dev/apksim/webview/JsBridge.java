@@ -67,8 +67,9 @@ final class JsBridge {
     loaded = new LinkedHashMap<>(objects);
     load++;
     if (objects.isEmpty()) return null;
-    StringBuilder b = new StringBuilder("(function(){var p=window.prompt,S=JSON.stringify,P=JSON.parse;function call(o,m,a){var r=p.call(window,")
-        .append(JSONObject.quote(Mac.BRIDGE)).append("+S({l:").append(load).append(",o:o,m:m,a:Array.prototype.slice.call(a)}));if(!r)return undefined;r=P(r);")
+    StringBuilder b = new StringBuilder("(function(){var p=window.prompt,S=JSON.stringify,P=JSON.parse;function call(o,m,a){var B=")
+        .append(JSONObject.quote(Mac.BRIDGE)).append(",t=S({l:").append(load).append(",o:o,m:m,a:Array.prototype.slice.call(a)});").append(pieces())
+        .append("var r=p.call(window,B+t);if(!r)return undefined;r=P(r);")
         .append("if(r.e)throw new Error(r.e);return r.v;}");
     for (Map.Entry<String, Object> e : objects.entrySet()) {
       Set<String> names = new LinkedHashSet<>();
@@ -82,6 +83,12 @@ final class JsBridge {
       b.append("window[").append(object).append("]=o;");
     }
     return b.append("})();").toString();
+  }
+
+  /** Where the engine cuts a long prompt() short: all but the last piece goes ahead, each marked with a '+'. */
+  private static String pieces() {
+    int most = Mac.engine == null ? 0 : Mac.engine.longestPrompt();
+    return most == 0 ? "" : "while(t.length>" + most + "){p.call(window,B+'+'+t.slice(0," + most + "));t=t.slice(" + most + ");}";
   }
 
   /** A call from a page ({l, o, m, a}), on the bridge thread: the answer for the script, {v: value}, {} or {e: message}. */

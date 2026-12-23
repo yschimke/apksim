@@ -9,8 +9,8 @@ apksim has only a silent stand-in for. An app that declares and uses none of it 
 
 The launch line must be word for word what `apksim compat` says of the same APK. Native crashes: the summary names the
 missing functions called before one and the library's others; a library's own system call (macOS only: issue 914) ends
-with a line naming the library. On a Mac a WebView's pages load (webview-check.py): the stand-in's lines are checked with
--Dapksim.webview=false there, and that a page from memory has none. Exits 1 if any check fails."""
+with a line naming the library. On a Mac, and on Linux with a Chromium, a WebView's pages load (webview-check.py): the stand-in's lines are checked with
+-Dapksim.webview=false, and that a page from memory has none. Exits 1 if any check fails."""
 import importlib.util
 import os
 from pathlib import Path
@@ -74,7 +74,7 @@ def launches():
     mac = sys.platform == "darwin" and platform.machine() == "arm64" and not image
 
     def launch(name, *features, apk="gaps-fixture.apk", jvm=None, pages=False):
-        flags = ([jvm] if jvm else []) + (["-Dapksim.webview=false"] if mac and not pages else [])
+        flags = ([jvm] if jvm else []) + (["-Dapksim.webview=false"] if not image and not pages else [])
         args = ["--exit-after-first-frame"] + [a for f in flags for a in ("--jvm", f)] + [a for f in features for a in ("--feature", "gapsfixture." + f)]
         cmd = [*shlex.split(image), *args, apk] if image else [str(ROOT / "apksim"), "--headless", *args, str(out / apk)]
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
