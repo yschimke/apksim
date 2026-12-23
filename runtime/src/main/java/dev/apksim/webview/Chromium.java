@@ -2064,8 +2064,11 @@ final class Chromium implements Engine {
         if (!h.optString("name").matches("(?i)set-cookie|content-encoding|content-length|transfer-encoding|connection|keep-alive")) kept.put(h);
       }
       send("Fetch.takeResponseBodyAsStream", json("requestId", request), a -> {
-        if (nav != n) return;
         String stream = a.result().optString("stream");
+        if (nav != n) {
+          if (!stream.isEmpty()) close(stream);
+          return;
+        }
         if (stream.isEmpty()) {
           back();
           by.lost(n, "net", "net::ERR_FAILED");
@@ -2085,12 +2088,23 @@ final class Chromium implements Engine {
 
     private void read(Nav n, String stream, java.io.ByteArrayOutputStream so, Consumer<byte[]> then) {
       send("IO.read", json("handle", stream), a -> {
-        if (nav != n) return;
+        if (nav != n) {
+          close(stream);
+          return;
+        }
         String data = a.result().optString("data");
         so.writeBytes(a.result().optBoolean("base64Encoded") ? Base64.getDecoder().decode(data) : data.getBytes(StandardCharsets.UTF_8));
         if (a.error() == null && !a.result().optBoolean("eof")) read(n, stream, so, then);
-        else then.accept(so.toByteArray());  // one that broke off is a page of what there is
+        else {
+          close(stream);
+          then.accept(so.toByteArray());  // one that broke off is a page of what there is
+        }
       });
+    }
+
+    /** Chromium keeps a stream until it is told, also one that has been read to its end. */
+    private void close(String stream) {
+      send("IO.close", json("handle", stream), null);
     }
   }
 
@@ -2152,7 +2166,9 @@ final class Chromium implements Engine {
       if (gone) Browser.put(j, "expires", 1);
       else if (c.expiresAt() != Cookie.SESSION) Browser.put(j, "expires", c.expiresAt() / 1000.0);
       b.send("", "Storage.setCookies", json("cookies", new JSONArray().put(j)), a -> {
-        if (a.error() != null && !gone) refused.add(c);
+        if (a.error() == null || gone) return;
+        refused.removeIf(c::replaces);
+        refused.add(c);
       });
     }
 
@@ -2216,7 +2232,9 @@ final class Chromium implements Engine {
         } else if (!filled) {
           answer.complete(null);
         } else if (browser == null) {
-          answer.complete(new All(List.copyOf(kept), false));
+          List<Cookie> all = new ArrayList<>(kept);
+          all.addAll(refused);
+          answer.complete(new All(all, false));
         } else {
           browser.send("", "Storage.getCookies", null, a -> {
             List<Cookie> all = a.error() != null ? null : cookies(a.result());
