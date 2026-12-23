@@ -47,7 +47,7 @@ On a control connection (after `auth TOKEN` where the instance asks for one):
 5. The watch ends when the connection closes. The instance closes it when a host leaves 32 lines unread beyond what the
    socket holds, or when it cannot make the file (its log says why).
 
-While the app is in the background the frames show the home or lock screen, as `stream` does. Any number of watches may
+While the app is in the background the frames show the home or lock screen, as `stream` does, and nothing the app itself draws. Any number of watches may
 be open, each with its own file and its own copy of each frame. With none, nothing is copied and no buffer or thread kept.
 
 ## Limits

@@ -300,7 +300,7 @@ public class ClientCheck {
       check("and with the home screen while the app is in the background", behind != null && behind.deviceWidth() == w
           && !Arrays.equals(behind.jpeg(), reopened.jpeg()) && !black(behind), behind);
       while (last.next(Duration.ofSeconds(1)) != null) { } // the redraw that a new stream asks for
-      app.screenshot(); // draws the app again, which the home screen still covers
+      app.screenshot(); // a black picture by now, as the app draws nothing in the background
       ApksimFrame stray = last.next(Duration.ofSeconds(1));
       check("a screenshot in the background sends the stream nothing", stray == null, stray);
       app.command("tap " + w / 2 + " " + h / 2);
@@ -391,7 +391,7 @@ public class ClientCheck {
       ApksimRawFrame home = last(frames);
       check("a slow reader gets the last screen, and can tell it missed some", home != null && home.number() > held.number() + 1
           && !Arrays.equals(argb(home), before), home);
-      Thread.sleep(4000); // past the idle trim: the screenshot draws the app again
+      Thread.sleep(4000); // past the idle trim: the screenshot is drawn anew, black
       app.screenshot();
       ApksimRawFrame stray = frames.next(Duration.ofSeconds(1));
       check("a screenshot in the background is not shared", stray == null, stray);
