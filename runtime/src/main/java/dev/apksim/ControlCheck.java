@@ -134,6 +134,18 @@ final class ControlCheck {
     String page = "POST / HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nOrigin: https://example.invalid\r\nContent-Type: text/plain\r\n"
         + "Content-Length: 5\r\n\r\nquit\n";
     expect("over the socket: a web page's POST is closed with no answer, its body unread", say(port, page) == null);
+    Path taken = Files.writeString(dir.resolve("frames.1"), "somebody else's");
+    try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+      s.setSoTimeout(3000);
+      s.getOutputStream().write(("auth " + token + "\nframewatch " + dir.resolve("frames") + "\n").getBytes(StandardCharsets.UTF_8));
+      BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+      in.readLine();  // the token's
+      String watching = in.readLine();
+      while (!SharedFrames.active()) Thread.onSpinWait();
+      SharedFrames.frame(java.nio.ByteBuffer.allocateDirect(4), 1, 1);
+      expect("framewatch: a file that is there already ends the watch and is left alone", "ok framewatch".equals(watching)
+          && in.readLine() == null && Files.exists(taken) && Files.readString(taken).equals("somebody else's"));
+    }
     System.out.println(failed == 0 ? "control check: all passed" : "control check: " + failed + " failed");
     System.exit(failed == 0 ? 0 : 1);
   }

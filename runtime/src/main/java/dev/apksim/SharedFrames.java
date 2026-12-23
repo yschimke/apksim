@@ -93,10 +93,11 @@ final class SharedFrames {
     private void allocate(int width, int height) throws IOException {
       release();
       long size = 4L * width * height * BUFFERS;
-      Path next = Path.of(file + "." + ++gen);
+      Path next = Path.of(file + "." + (gen + 1));
       // Made here, never followed or taken over, and the user's alone: it holds the screen.
       try (FileChannel c = FileChannel.open(next, java.util.Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
           StandardOpenOption.WRITE), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
+        gen++;  // only now: end() deletes the files up to this one, and one that was there already is not ours
         // Written, not only sized: a full disk is an error here, but a fault in the copy of a hole's page.
         ByteBuffer zeros = ByteBuffer.allocateDirect(1 << 20);
         for (long at = 0; at < size; at += zeros.limit()) {
