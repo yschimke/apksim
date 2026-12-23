@@ -750,6 +750,10 @@ final class DeviceControls {
         if (!Device.current().watch()) return "error: whs: the device is not a watch";
         return dev.apksim.wear.HealthServices.command(a);
       }
+      case "battery" -> {
+        // battery [LEVEL] [ac|usb|wireless|unplugged] [saver on|off] (Battery).
+        return Battery.command(app, a);
+      }
       case "thermal" -> {
         // thermal [none|light|moderate|severe|critical|emergency|shutdown]: PowerManager's thermal status (Thermal).
         // A listener's exception is the app's crash (Crashes), not a command error; bad arguments answer error: as usual.
