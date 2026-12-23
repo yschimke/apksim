@@ -1032,7 +1032,7 @@ final class DeviceControls {
   }
 
   private void streamHidden(ByteBuffer screen) {
-    if (FrameStream.active()) FrameStream.frame(screen, w, h);
+    if (FrameStream.active()) FrameStream.placeholder(screen, w, h);
     if (SharedFrames.active()) SharedFrames.frame(screen, w, h);
   }
 
@@ -1050,6 +1050,7 @@ final class DeviceControls {
       if (why.equals("home")) app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
     });
     hiddenBy = why;
+    FrameStream.hidden(true);
     AgentEvents.note("screen", why);
     ByteBuffer screen = placeholder(why);
     // A stream shows where the app went (a touch there brings it back, as in the window).
@@ -1072,6 +1073,7 @@ final class DeviceControls {
   String show() {
     if (hiddenBy == null) return "not hidden";
     hiddenBy = null;
+    FrameStream.hidden(false);
     AgentEvents.note("screen", "resume");
     ActivityController<? extends Activity> top = stack.peek();
     if (top != null) {
