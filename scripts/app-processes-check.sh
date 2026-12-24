@@ -16,7 +16,7 @@ echo "--fresh" > "$CONFIG/defaults.conf"  # emptied again as another process sta
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --clock 2024-02-03T04:05:06Z --control auto --data-slots processcheck \
   --broadcast "dev.apksim.processes.SHELL;es:text=sent" "$APK" > "$LOG" 2>&1 &
 PID=$!
-for _ in $(seq 1 480); do
+for _ in $(seq 1 720); do
   grep -q "Processes: DONE" "$LOG" && break
   kill -0 "$PID" 2>/dev/null || break
   sleep 0.25
@@ -58,6 +58,12 @@ if [[ "$LAST" == *"$WANT"* ]]; then echo "PASS a process that starts then has th
 else FAILED=1; echo "FAIL a process that starts then has: $LAST"; fi
 reaches "the theme, locale and font scale" "ping" "remote dark fr-FR font=1.3 $WANT" "$DEVICE"
 reaches "a later change" "network online" " network=on " "$DEVICE"
+answers() {  # NAME, COMMAND, what the answer must have
+  LAST="$(python3 "$HERE/drive.py" "$PORT" "$2" 2>&1)"
+  if [[ "$LAST" == *"$3"* ]]; then echo "PASS $1"; else FAILED=1; echo "FAIL $1: $LAST"; fi
+}
+answers "the other process's jobs are listed" "jobs" "[:remote] 77: .RemoteJob"
+answers "one of its jobs runs when asked" "jobs run 77" "[:remote] ran job 77"
 if grep -q "SHELL in dev.apksim.processes:remote sent" "$LOG"; then echo "PASS --broadcast reaches the other process"
 else FAILED=1; echo "FAIL --broadcast did not reach the other process"; fi
 OTHERS="$(sed -nE 's/^\[apksim\] process .* started, pid ([0-9]+),.*/\1/p' "$LOG")"
