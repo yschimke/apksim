@@ -104,10 +104,11 @@ final class Passkeys {
       }
       KeyPair pair = WebAuthn.newKey();
       Key key = save(app, rpId, userId, user.optString("name"), account, pair);
-      JSONObject extensions = asked.optJSONObject("extensions");
-      boolean credProps = extensions != null && extensions.optBoolean("credProps");
+      JSONObject wanted = asked.optJSONObject("extensions");
+      JSONObject extensions = new JSONObject();
+      if (wanted != null && wanted.optBoolean("credProps")) extensions.put("credProps", new JSONObject().put("rk", true));
       told(rpId);
-      return WebAuthn.registration(key.id(), pair, rpId, challenge, credProps, caller);
+      return WebAuthn.registration(WebAuthn.Keeper.PASSWORD_MANAGER, key.id(), pair, rpId, challenge, extensions, caller);
     } catch (JSONException | IllegalArgumentException e) {
       throw new DomError("DATA", "RP ID cannot be validated.");  // whatever is missing
     } catch (GeneralSecurityException e) {
@@ -118,8 +119,8 @@ final class Passkeys {
   static String sign(Key key, String request, WebAuthn.Caller caller) throws DomError {
     try {
       told(key.rpId());
-      return WebAuthn.assertion(key.id(), WebAuthn.bytes(key.privateKey()), key.userId(), key.rpId(),
-          new JSONObject(request).getString("challenge"), caller);
+      return WebAuthn.assertion(WebAuthn.Keeper.PASSWORD_MANAGER, key.id(), WebAuthn.bytes(key.privateKey()), key.userId(), key.rpId(),
+          new JSONObject(request).getString("challenge"), new JSONObject(), caller);
     } catch (JSONException | GeneralSecurityException e) {
       throw new DomError("UNKNOWN", e.toString());
     }

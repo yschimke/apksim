@@ -9,9 +9,12 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.ParcelFileDescriptor;
+import androidx.credentials.ClearCredentialStateRequest;
 import androidx.credentials.CreatePublicKeyCredentialRequest;
+import androidx.credentials.CreateRestoreCredentialRequest;
 import androidx.credentials.GetPasswordOption;
 import androidx.credentials.GetPublicKeyCredentialOption;
+import androidx.credentials.GetRestoreCredentialOption;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
@@ -204,6 +207,48 @@ public class SignInTest {
     assertEquals("passkeys=[]", google("passkeys"));
     google("accounts none");
     assertEquals("failed NotAllowedError", after(() -> register("bXktdXNlcg")));
+  }
+
+  /** The key an app leaves for the next phone, where nobody is asked. */
+  @Test
+  public void aRestoreKeyMoves() throws Exception {
+    assertEquals("failed NoCredentialException", after(() -> restore("")));
+    String blob = "\"extensions\": {\"largeBlob\": %s}, ";
+    JSONObject left = answer("left ", () -> leave(blob.formatted("{}")));
+    assertEquals("{\"largeBlob\":{\"supported\":true}}", left.getString("clientExtensionResults"));
+    PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(bytes(left.getJSONObject("response"), "publicKey")));
+    assertEquals("{\"largeBlob\":{\"written\":true}}",
+        answer("restored ", () -> restore(blob.formatted("{\"write\": \"dG9rZW4\"}"))).getString("clientExtensionResults"));
+
+    String moved = google("restore-key export");
+    assertEquals("cleared", after(() -> activity.clearState(ClearCredentialStateRequest.TYPE_CLEAR_RESTORE_CREDENTIAL)));
+    assertEquals("failed NoCredentialException", after(() -> restore("")));
+    assertEquals("ok", google("restore-key import " + moved));
+
+    JSONObject restored = answer("restored ", () -> restore(blob.formatted("{\"read\": true}")));
+    assertEquals("dG9rZW4", restored.getJSONObject("clientExtensionResults").getJSONObject("largeBlob").getString("blob"));
+    JSONObject signed = restored.getJSONObject("response");
+    assertEquals("bXktdXNlcg", signed.getString("userHandle"));
+    assertEquals(0x09, bytes(signed, "authenticatorData")[32]);
+    Signature signature = Signature.getInstance("SHA256withECDSA");
+    signature.initVerify(key);
+    signature.update(bytes(signed, "authenticatorData"));
+    signature.update(sha256(bytes(signed, "clientDataJSON")));
+    assertTrue(signature.verify(bytes(signed, "signature")));
+    assertEquals("failed CreateRestoreCredentialDomException", after(() -> leave(blob.formatted("{\"read\": true}"))));
+    assertEquals("failed GetCredentialUnknownException", after(() -> restore(blob.formatted("{\"write\": 1}"))));
+    assertEquals("failed GetCredentialUnknownException", after(() -> activity.credential(new GetRestoreCredentialOption(
+        MainActivity.signIn("[{}, {}]").replaceFirst("\\{", "{" + blob.formatted("{\"write\": \"AA\"}"))))));
+    assertTrue(google("restore-key").endsWith("rp-id=example.com user-id=bXktdXNlcg blob=5"));
+  }
+
+  private void leave(String more) {
+    String request = MainActivity.registration("bXktdXNlcg").replaceFirst("\"extensions.*true}", "\"timeout\": 1").replaceFirst("\\{", "{" + more);
+    activity.create(new CreateRestoreCredentialRequest(request, true));
+  }
+
+  private void restore(String more) {
+    activity.credential(new GetRestoreCredentialOption(MainActivity.signIn("[]").replaceFirst("\\{", "{" + more)));
   }
 
   private void register(String userId) {

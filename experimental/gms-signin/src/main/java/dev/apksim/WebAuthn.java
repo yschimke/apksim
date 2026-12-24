@@ -14,21 +14,34 @@ import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Base64;
+import java.util.HexFormat;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** WebAuthn's side of a passkey: a P-256 key and the answers a server can verify, as Google Password Manager writes them. */
+/** WebAuthn's side of a passkey or a restore key: a P-256 key and the answers a server can verify, as Play services writes them. */
 final class WebAuthn {
-  private static final byte[] GOOGLE_PASSWORD_MANAGER = {  // its AAGUID
-      (byte) 0xea, (byte) 0x9b, (byte) 0x8d, 0x66, 0x4d, 0x01, 0x1d, 0x21, 0x3c, (byte) 0xe4, (byte) 0xb6, (byte) 0xb4,
-      (byte) 0x8c, (byte) 0xb5, 0x75, (byte) 0xd4};
-  // The user is there and verified, and the key is backed up. A registration has the key's data too.
-  private static final int ASSERTED = 0x1d;
-  private static final int REGISTERED = 0x5d;
+  /** Set in the flags of a registration, whose data has the key too. */
+  private static final int WITH_KEY = 0x40;
   private static final SecureRandom RANDOM = new SecureRandom();
 
-  /** Who asks: {@code hash} is of the client data a browser made itself, null for an app. */
+  /** What keeps the key: its AAGUID, and its flags, of which the last bit is that the user is there. */
+  enum Keeper {
+    /** Verifies the user, and has backed up the key. */
+    PASSWORD_MANAGER("ea9b8d664d011d213ce4b6b48cb575d4", 0x1d),
+    /** Restore Credentials: asks nobody. */
+    BLOCK_STORE("00000000000000000000000000000000", 0x09);
+
+    private final byte[] id;
+    private final int flags;
+
+    Keeper(String id, int flags) {
+      this.id = HexFormat.of().parseHex(id);
+      this.flags = flags;
+    }
+  }
+
+  /** Who asks: {@code hash} is of the client data a browser made itself, null for an app; {@code pkg} may be null. */
   record Caller(String origin, String pkg, byte[] hash) {
     private String clientData(String type, String challenge) throws JSONException {
       return new JSONObject().put("type", type).put("challenge", challenge).put("origin", origin)
@@ -51,11 +64,12 @@ final class WebAuthn {
   }
 
   /** The answer to a registration: the new key's public half. */
-  static String registration(String id, KeyPair pair, String rpId, String challenge, boolean credProps, Caller caller)
+  static String registration(
+      Keeper keeper, String id, KeyPair pair, String rpId, String challenge, JSONObject extensions, Caller caller)
       throws GeneralSecurityException, JSONException {
     byte[] rawId = bytes(id);
-    ByteArrayOutputStream data = authenticatorData(rpId, REGISTERED);
-    data.writeBytes(GOOGLE_PASSWORD_MANAGER);
+    ByteArrayOutputStream data = authenticatorData(rpId, keeper.flags | WITH_KEY);
+    data.writeBytes(keeper.id);
     data.write(0);
     data.write(rawId.length);
     data.writeBytes(rawId);
@@ -63,19 +77,18 @@ final class WebAuthn {
     JSONObject response = new JSONObject()
         .put("clientDataJSON", base64(caller.clientData("webauthn.create", challenge).getBytes(StandardCharsets.UTF_8)))
         .put("attestationObject", base64(attestation(data.toByteArray())))
-        .put("authenticatorData", base64(data.toByteArray()))
         .put("transports", new JSONArray().put("internal").put("hybrid"))
         .put("publicKeyAlgorithm", -7)
         .put("publicKey", base64(pair.getPublic().getEncoded()));
-    JSONObject extensions = new JSONObject();
-    if (credProps) extensions.put("credProps", new JSONObject().put("rk", true));
+    if (keeper == Keeper.PASSWORD_MANAGER) response.put("authenticatorData", base64(data.toByteArray()));
     return answer(id, response, extensions);
   }
 
   /** The answer to a sign-in: {@code challenge} signed with {@code privateKey} (PKCS #8). */
-  static String assertion(String id, byte[] privateKey, String userId, String rpId, String challenge, Caller caller)
+  static String assertion(Keeper keeper, String id, byte[] privateKey, String userId, String rpId, String challenge,
+      JSONObject extensions, Caller caller)
       throws GeneralSecurityException, JSONException {
-    byte[] data = authenticatorData(rpId, ASSERTED).toByteArray();
+    byte[] data = authenticatorData(rpId, keeper.flags).toByteArray();
     byte[] clientData = caller.clientData("webauthn.get", challenge).getBytes(StandardCharsets.UTF_8);
     Signature signature = Signature.getInstance("SHA256withECDSA");
     signature.initSign(KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(privateKey)));
@@ -85,7 +98,7 @@ final class WebAuthn {
         .put("clientDataJSON", base64(clientData))
         .put("authenticatorData", base64(data))
         .put("signature", base64(signature.sign()))
-        .put("userHandle", userId), new JSONObject());
+        .put("userHandle", userId), extensions);
   }
 
   private static String answer(String id, JSONObject response, JSONObject extensions) throws JSONException {
