@@ -708,6 +708,7 @@ final class Chromium implements Engine {
     boolean allowed;
     boolean loaded;
     Scout scout;         // it is out for the document
+    long task;           // what the app or a file has for it, before Chromium is sent there
     Runnable resume;     // what a redirect waits for
     Posted post;
     String referrer = "";
@@ -1281,6 +1282,7 @@ final class Chromium implements Engine {
 
     private void old(Nav n) {
       n.old = true;
+      if (n.task != 0) tasks.remove(n.task);  // who reads for it is told at the next piece
       if (n.scout != null) n.scout.back();
     }
 
@@ -1345,7 +1347,7 @@ final class Chromium implements Engine {
     private void fetch(Nav n) {
       String to = there(n.url);
       if (local(to)) {
-        task(to, null, true, (failed, reply) -> {
+        n.task = task(to, null, true, (failed, reply) -> {
           if (failed != 0) lost(n, "net", error(failed));
           else given(n, reply);
         });
@@ -1358,7 +1360,7 @@ final class Chromium implements Engine {
         n.scout.go(this, n);
       } else if (intercepts && web(to)) {  // without the web there is only what the app has
         JSONObject r = json("headers", json("User-Agent", userAgent == null ? "" : userAgent, "Accept", DOCUMENT, "Upgrade-Insecure-Requests", "1"));
-        intercept(r, n.with, to, n.post != null ? "POST" : "GET", true, reply -> given(n, reply), () -> lost(n, "net", "net::ERR_INTERNET_DISCONNECTED"));
+        n.task = intercept(r, n.with, to, n.post != null ? "POST" : "GET", true, reply -> given(n, reply), () -> lost(n, "net", "net::ERR_INTERNET_DISCONNECTED"));
       } else if (held(to)) {
         lost(n, "net", "net::ERR_INTERNET_DISCONNECTED");
       } else if (scheme(to).equals("data") && n.app == null) {
@@ -1498,11 +1500,11 @@ final class Chromium implements Engine {
       send("Fetch.failRequest", json("requestId", request, "errorReason", "Aborted"), null);
     }
 
-    /** The app's own answer (shouldInterceptRequest) goes to `has`; `not` is what comes of the request where it has none. The app hears of it by then, unless `r` is null. */
-    private void intercept(JSONObject r, String[] with, String url, String method, boolean main, Consumer<Reply> has, Runnable not) {
+    /** The app's own answer (shouldInterceptRequest) goes to `has`; `not` is what comes of the request where it has none. The app hears of it by then, unless `r` is null. The task's key, or 0. */
+    private long intercept(JSONObject r, String[] with, String url, String method, boolean main, Consumer<Reply> has, Runnable not) {
       if (!intercepts || r == null) {
         not.run();
-        return;
+        return 0;
       }
       List<String> s = new ArrayList<>(List.of(withoutPlace(here(url)), method));
       JSONArray headers = headers(r, with, with);
@@ -1516,6 +1518,7 @@ final class Chromium implements Engine {
         else has.accept(reply == null ? Reply.NONE : reply);
       }));
       Chromium.this.emit(Mac.EV_INTERCEPT, id, key, main ? 1 : 0, 0, s.toArray(String[]::new));
+      return key;
     }
 
     private static final java.util.regex.Pattern REST = java.util.regex.Pattern.compile("bytes=(\\d{1,17})-");
@@ -1524,7 +1527,7 @@ final class Chromium implements Engine {
     private static final int MOST = 72 << 20;
 
     /** One of the app's files, or what a provider has. */
-    private void task(String url, JSONObject r, boolean main, BiConsumer<Integer, Reply> then) {
+    private long task(String url, JSONObject r, boolean main, BiConsumer<Integer, Reply> then) {
       String of = here(withoutPlace(url));
       long key = next++;
       tasks.put(key, new Task(this, then));
@@ -1532,6 +1535,7 @@ final class Chromium implements Engine {
       // A video asks for all that is left, and goes on from where its answer ended.
       java.util.regex.Matcher rest = REST.matcher(header(r, "Range"));
       Chromium.this.emit(Mac.EV_TASK, id, key, main ? 1 : 0, 0, of, rest.matches() ? "bytes=" + rest.group(1) + "-" + (Long.parseLong(rest.group(1)) + PART - 1) : header(r, "Range"));
+      return key;
     }
 
     /** One that a page or a frame of it has asked for. */
@@ -2451,7 +2455,7 @@ final class Chromium implements Engine {
       if (!page.intercepts) page.emit(Mac.EV_RESOURCE, page.id, 0, 0, 0, r.optString("url"));
       Page by = page;
       n.appAsked = true;
-      by.intercept(r, n.with, to, n.post != null ? "POST" : method, true, reply -> {
+      n.task = by.intercept(r, n.with, to, n.post != null ? "POST" : method, true, reply -> {
         if (nav != n) return;
         back();
         by.given(n, reply);

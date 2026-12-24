@@ -113,6 +113,33 @@ class WebViewInterceptTest {
 
   private fun of(path: String) = requests.filter { it.url.path == path }
 
+  @Test fun anAnswerTheAppHasLeftIsReadNoFurther() {
+    val closed = CopyOnWriteArrayList<String>()
+    val read = CopyOnWriteArrayList<String>()
+    val web = web { request ->
+      val path = request.url.path!!
+      if (!path.startsWith("/endless")) text("<p>here</p>") else WebResourceResponse("text/html", "utf-8", object : InputStream() {
+        override fun read(): Int = ' '.code
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+          read.addIfAbsent(path)
+          Thread.sleep(5)
+          b.fill(' '.code.toByte(), off, off + len)
+          return len
+        }
+        override fun close() { closed.addIfAbsent(path) }
+      })
+    }
+    onMain { web.loadUrl("https://left.test/endless1") }
+    waitFor("the first to be read") { "/endless1" in read }
+    onMain { web.stopLoading() }
+    waitFor("the end of what was stopped") { "/endless1" in closed }
+    onMain { web.loadUrl("https://left.test/endless2") }
+    waitFor("the second to be read") { "/endless2" in read }
+    loads(web, "https://left.test/page")
+    waitFor("the end of what another page replaced") { "/endless2" in closed }
+    assertEquals("here", evaluate(web, "document.body.innerText"))
+  }
+
   @Test fun aPageAndItsPartsAreTheApps() {
     val web = web { request ->
       when (request.url.path) {

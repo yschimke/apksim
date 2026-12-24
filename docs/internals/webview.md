@@ -347,7 +347,8 @@ What differs from webview.m, and why:
   goes the way of a file's bytes (`taskAnswer`, `taskData`, `taskEnd`) and is `Fetch.fulfillRequest`'s; without an answer the request goes on as before. A document's is asked for before it is
   fetched (`Scout.first`), so it comes after `shouldOverrideUrlLoading`, and an answer with a file's type or a status of 400 or more is what a server's would be (`instead`).
   No address is left out: localhost, this machine's own and IPv6 ones are asked about too. An app without the `INTERNET` permission never gives the browser the proxy's password, so nothing gets out, and what it does not answer is `net::ERR_INTERNET_DISCONNECTED`.
-  Not as on a Mac: DevTools takes an answer whole, so a page sees nothing of it before its end (`anAnswerCanBeAStream` is left out).
+  Not as on a Mac: DevTools takes an answer whole, so a page sees nothing of it before its end (`anAnswerCanBeAStream` is left out). A document's answer is read no further once
+  its navigation is stopped, replaced, or its view destroyed (`Nav.task`); what a page's own `fetch` has aborted, and a document gone back to, are still read to their end.
 - **Dialogs.** `alert`, `confirm` and `prompt` are an `EV_DIALOG`: `WebChromeClient` is asked first, then the framework's own `JsDialogHelper` shows its dialog; without a
   client, or an activity to show it in, it is cancelled. Until it is answered the page's scripts stand still, and so do `evaluateJavascript`, input and pictures, so `settle` does not
   wait for the page meanwhile (`SimWebView.dialog`). A load of the app's cancels it. `beforeunload` is not asked about: the page is left.

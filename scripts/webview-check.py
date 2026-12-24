@@ -124,7 +124,7 @@ def cost(out, port):
               and "Loaded library" in text and ("libwebview.dylib" in text) == want, f"exit {r.returncode}\n{r.stdout[-600:]}")
 
 
-def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},dev.apksim.composeapp.WebViewProviderTest", least=109, skips=12, extras=(), app=APP, env=None):
+def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},dev.apksim.composeapp.WebViewProviderTest", least=110, skips=12, extras=(), app=APP, env=None):
     if not MAC and INTERCEPT_TEST in tests.split(","):
         extras, least = (*extras, "-e", "notClass", INTERCEPT_TEST + "#anAnswerCanBeAStream"), least - 1  # Chromium's DevTools take an answer whole
     r = subprocess.run([str(ROOT / "apksim"), "--headless", *options, "--instrument", str(TEST), "-e", "class",
