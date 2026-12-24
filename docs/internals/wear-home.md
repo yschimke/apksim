@@ -10,7 +10,8 @@ Behind an app on a watch are screens of the system: the watch face, and the list
 - The crown's button (`key STEM_PRIMARY`) goes to the face from an app and from the list, and to the list from the face, as
   the Pixel Watch guides describe it. The app no longer gets that key. Without the option it does, as before.
 - Back goes from the list to the face, and does nothing on the face. `rotary` scrolls the list.
-- A tap on an app: a task that is there comes to the front as it is, whichever activity started it. An activity with a
+- A tap on an app: a task that is there comes to the front as it is, whichever activity started it. A singleTask activity in it gets the
+  intent and finishes those above it, and a singleTop one on top gets it, as a device's launcher has it. An activity with a
   `taskAffinity` of its own starts, and the task behind it stays stopped. apksim has one stack, so a task is the
   activities from one that was started as NEW_TASK with another affinity up to the next such one; they move to the top together.
 - The last activity finishing leaves the process running behind the face, where apksim ends without the option. So does

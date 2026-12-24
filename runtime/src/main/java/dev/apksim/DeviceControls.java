@@ -227,7 +227,26 @@ final class DeviceControls {
       stack.remove(c);
       stack.push(c);
     }
-    show();
+    if (hears(intent.getComponent(), task)) app.startActivity(intent);  // Host.deliverToRunning
+    else show();
+  }
+
+  /**
+   * Whether an activity of {@code task}, bottom first, gets the launcher's intent (onNewIntent), as on a device: a singleTask one,
+   * which finishes those above it, and a singleTop one on top. Otherwise the task only comes to the front.
+   */
+  private boolean hears(android.content.ComponentName wanted, java.util.List<ActivityController<? extends Activity>> task) {
+    int mode;
+    try {
+      mode = app.getPackageManager().getActivityInfo(wanted, 0).launchMode;
+    } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+      return false;
+    }
+    String name = AppInfo.activityClass(wanted.getClassName());
+    if (mode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP) return task.get(task.size() - 1).get().getClass().getName().equals(name);
+    if (mode != android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK && mode != android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE) return false;
+    for (ActivityController<? extends Activity> c : task) if (c.get().getClass().getName().equals(name)) return true;
+    return false;
   }
 
   private String affinity(android.content.ComponentName c) {

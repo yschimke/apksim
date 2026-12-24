@@ -180,6 +180,11 @@ if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   shown 'On my way'
   expect 'a choice' '-> tapped' 'tap-text On my way'
   shown 'chosen: On my way'
+  # The words of a choice, but typed.
+  expect 'the reply once more' '-> tapped' 'tap-text Reply'
+  shown 'Reply to Ana'
+  expect 'typing a choice' '-> tapped' 'type On my way' 'tap-text Send'
+  shown 'typed: On my way'
   expect 'an action' '-> tapped' 'tap-text Mark read'
   shown 'pressed: Mark read'
   # Back leads to the list. The app takes back what is shown, and the screen follows.
@@ -241,11 +246,11 @@ shown 'LifeActivity csrLpTEsrLpTEsrpTEsr'
 # An activity with an affinity of its own is started. There is one stack, so it goes on top of the first one.
 expect 'another task' '-> tapped' 'launcher apps' 'settle 10000 300' 'tap-text Other task'
 shown 'OtherActivity csr'
-# Each of the two comes back as it was, the one tapped, and not a second copy of it.
+# Each of the two comes back as it was, the one tapped, and not a second copy of it. The singleTask one gets the intent.
 expect 'the first task' '-> tapped' 'launcher apps' 'settle 10000 300' 'tap-text Life test'
 shown 'LifeActivity csrLpTEsrLpTEsrpTEsrLpTEsr'
 expect 'the other task again' '-> tapped' 'launcher apps' 'settle 10000 300' 'tap-text Other task'
-shown 'OtherActivity csrLpTEsr'
+shown 'OtherActivity csrLpTIEsr'
 expect 'finishing it' '-> tapped' 'tap-text Finish'
 shown 'LifeActivity csrLpTEsrLpTEsrpTEsrLpTEsrLpTEsr'
 # A dialog the stopped app shows stays behind the face, and is there when the app is back.

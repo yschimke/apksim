@@ -11,6 +11,7 @@ import android.content.pm.ApplicationInfo;
 import android.service.notification.StatusBarNotification;
 import android.os.Bundle;
 import android.os.SystemClock;
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -276,16 +277,25 @@ final class Notifications {
     return inputs == null || inputs.length == 0 ? null : inputs[0];
   }
 
+  /** {@link #reply(Notification.Action, String, boolean)} for a text of which nobody says which it was: one of the choices is taken for that. */
+  static String reply(Notification.Action action, String text) {
+    return reply(action, text, choices(action).contains(text));
+  }
+
+  private static List<String> choices(Notification.Action action) {
+    CharSequence[] choices = input(action).getChoices();
+    List<String> out = new ArrayList<>();
+    if (choices != null) for (CharSequence c : choices) out.add(c.toString());
+    return out;
+  }
+
   /**
-   * Sends {@code text} as the system UI does once it is typed, or picked from the choices. The notification stays as it is
+   * Sends {@code text} as the system UI does once it is typed, or picked from the choices ({@code choice}). The notification stays as it is
    * until the app posts it again.
    */
-  static String reply(Notification.Action action, String text) {
+  static String reply(Notification.Action action, String text, boolean choice) {
     RemoteInput input = input(action);
-    CharSequence[] choices = input.getChoices();
-    boolean choice = false;
-    if (choices != null) for (CharSequence c : choices) choice |= text.contentEquals(c);
-    if (!choice && !input.getAllowFreeFormInput()) return Answers.failed("error: it takes only " + String.join(", ", choices == null ? new CharSequence[0] : choices));
+    if (!choice && !input.getAllowFreeFormInput()) return Answers.failed("error: it takes only " + String.join(", ", choices(action)));
     if (action.actionIntent == null) return Answers.failed("no such action");
     Intent filled = new Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
     Bundle results = new Bundle();

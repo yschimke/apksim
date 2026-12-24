@@ -140,23 +140,23 @@ final class WearNotifications {
       WearHome.text(field, 15, Color.WHITE);
       EditText typed = field;
       field.setOnEditorActionListener((v, id, e) -> {
-        send(action, typed.getText().toString());
+        send(action, typed.getText().toString(), false);
         return true;
       });
       list.addView(field, wide());
-      list.addView(button("Send", () -> send(action, typed.getText().toString())), wide());
+      list.addView(button("Send", () -> send(action, typed.getText().toString(), false)), wide());
     }
     if (input.getChoices() != null) {
-      for (CharSequence choice : input.getChoices()) list.addView(button(choice.toString(), () -> send(action, choice.toString())), wide());
+      for (CharSequence choice : input.getChoices()) list.addView(button(choice.toString(), () -> send(action, choice.toString(), true)), wide());
     }
     View scroll = home.scroll(list);
     if (field != null) field.requestFocus();
     return scroll;
   }
 
-  private void send(Notification.Action action, String text) {
+  private void send(Notification.Action action, String text, boolean choice) {
     if (text.isEmpty()) return;
-    String said = Notifications.reply(action, text);
+    String said = Notifications.reply(action, text, choice);
     if (!said.equals("ok")) System.err.println("[apksim] notification reply: " + said);
     go(open, -1);
   }
