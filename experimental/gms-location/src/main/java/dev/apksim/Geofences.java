@@ -54,6 +54,7 @@ final class Geofences {
     Boolean inside;  // null until the first fix
     long since;
     boolean dwelt;
+    boolean held;  // crossed by the command: where it says, until the device moves
 
     Fence(SafeParcels.Fields f, PendingIntent intent, int initialTrigger) {
       id = f.string(1);
@@ -92,6 +93,8 @@ final class Geofences {
   private record Event(PendingIntent intent, int transition) {}
 
   private final Map<String, Fence> fences = new LinkedHashMap<>();
+  /** Where the device was when the command crossed the {@link Fence#held} ones. */
+  private Location heldAt;
 
   /** Adds a GeofencingRequest's, and gives {@code done} the status code. */
   void add(Application app, SafeParcels.Fields request, PendingIntent intent, IntConsumer done) {
@@ -146,27 +149,86 @@ final class Geofences {
     long now = SystemClock.elapsedRealtime();
     dropExpired(now);
     Map<Event, ArrayList<byte[]>> events = new LinkedHashMap<>();
+    if (heldAt == null || heldAt.getLatitude() != fix.getLatitude() || heldAt.getLongitude() != fix.getLongitude()) letGo();
     float[] distance = new float[1];
     for (Fence f : fences.values()) {
       Location.distanceBetween(f.latitude, f.longitude, fix.getLatitude(), fix.getLongitude(), distance);
-      int made = f.moved(distance[0] <= f.radius, now);
+      int made = f.moved(f.held ? f.inside : distance[0] <= f.radius, now);
       for (int transition : new int[] {ENTER, EXIT, DWELL}) {
         if ((made & transition) == 0) continue;
         events.computeIfAbsent(new Event(f.intent, transition), e -> new ArrayList<>()).add(f.parcel);
       }
     }
-    events.forEach((event, crossed) -> {
-      Intent fill = new Intent();
-      fill.putExtra(EXTRA_TRANSITION, event.transition);
-      fill.putExtra(EXTRA_FENCES, crossed);
-      fill.putExtra(EXTRA_LOCATION, new Location(fix));
-      if (!FusedLocationPilot.send(app, event.intent, fill)) {
-        fences.values().removeIf(f -> f.intent.equals(event.intent));
-      }
-    });
+    events.forEach((event, crossed) -> tell(app, event, crossed, fix));
+  }
+
+  private void letGo() {
+    for (Fence f : fences.values()) f.held = false;
+  }
+
+  /** False when the app no longer takes them. */
+  private boolean tell(Application app, Event event, ArrayList<byte[]> crossed, Location fix) {
+    Intent fill = new Intent();
+    fill.putExtra(EXTRA_TRANSITION, event.transition);
+    fill.putExtra(EXTRA_FENCES, crossed);
+    fill.putExtra(EXTRA_LOCATION, new Location(fix));
+    boolean sent = FusedLocationPilot.send(app, event.intent, fill);
+    if (!sent) fences.values().removeIf(f -> f.intent.equals(event.intent));
+    return sent;
+  }
+
+  /** Where a device that has no location would have crossed {@code f}: its middle, or a little north of it. */
+  private static Location at(Fence f, boolean inside) {
+    double north = inside ? 0 : f.radius * 1.1 / 111_000;  // metres of a degree
+    Location l = new Location("fused");
+    l.setLatitude(f.latitude + north <= 90 ? f.latitude + north : f.latitude - north);
+    l.setLongitude(f.longitude);
+    l.setAccuracy(5f);
+    l.setTime(System.currentTimeMillis());
+    l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+    return l;
+  }
+
+  /** Crosses the one with {@code id} without moving the device. Null, or why not. */
+  String cross(Application app, String id, String how) {
+    int transition = switch (how) {
+      case "enter" -> ENTER;
+      case "exit" -> EXIT;
+      case "dwell" -> DWELL;
+      default -> 0;
+    };
+    if (transition == 0) return "error: a geofence is crossed with enter, exit or dwell, not " + how;
+    long now = SystemClock.elapsedRealtime();
+    dropExpired(now);
+    Fence f = fences.get(id);
+    if (f == null) return "error: the app has no geofence " + id + (fences.isEmpty() ? "" : "; it has " + String.join(", ", fences.keySet()));
+    if ((f.transitions & transition) == 0) return "error: the app did not ask to be told of " + how + " for " + id;
+    if (!permitted(app)) return "error: the app no longer has the location permissions that geofences need";
+    f.inside = transition != EXIT;
+    f.since = now;
+    f.dwelt = transition == DWELL;
+    Location fix = FusedLocationPilot.lastLocation(app);
+    if (fix != null && (heldAt == null || heldAt.distanceTo(fix) > 0)) letGo();
+    heldAt = fix;
+    f.held = true;
+    Location where = fix != null ? fix : at(f, f.inside);
+    return tell(app, new Event(f.intent, transition), new ArrayList<>(List.of(f.parcel)), where) ? null
+        : "error: the app cancelled the PendingIntent of " + id;
+  }
+
+  @Override
+  public String toString() {
+    dropExpired(SystemClock.elapsedRealtime());
+    List<String> all = new ArrayList<>();
+    for (Fence f : fences.values()) {
+      all.add(f.id + " @" + f.latitude + "," + f.longitude + " r=" + f.radius + " "
+          + (f.inside == null ? "unknown" : f.inside ? "inside" : "outside"));
+    }
+    return all.toString();
   }
 
   void clear() {
     fences.clear();
+    heldAt = null;
   }
 }

@@ -44,7 +44,7 @@ final class Device {
     return queue.poll();
   }
 
-  private static String shell(String command) throws Exception {
+  static String shell(String command) throws Exception {
     ParcelFileDescriptor out =
         InstrumentationRegistry.getInstrumentation().getUiAutomation().executeShellCommand(command);
     try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(out)) {

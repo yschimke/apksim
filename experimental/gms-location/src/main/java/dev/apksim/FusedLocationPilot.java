@@ -48,6 +48,7 @@ public final class FusedLocationPilot {
         COMPONENT,
         i -> i != null && (ACTION_START.equals(i.getAction()) || COMPONENT.equals(i.getComponent())),
         i -> new LocationService(app));
+    ExternalBinders.registerCommand("gms-location", a -> LocationCommand.run(app, a));
 
     LocationSim.setObserver(loc -> {
       Location fix = null;

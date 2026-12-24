@@ -77,6 +77,7 @@ OUT="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" 'wait 800' 'nodes')"
 echo "$OUT"
 grep -q 'FUSED#1 ERR ApiException(17)' <<<"$OUT"
 grep -q 'avail=9' <<<"$OUT"
+grep -q 'unknown command: gms-location' <<<"$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" gms-location 2>&1 || true)"
 stop_cur
 if grep -q 'dev\.apksim\.FusedLocationPilot' "$TMP/disabled.log"; then
   echo "FAIL: FusedLocationPilot was loaded when --experimental-gms-location was disabled" >&2
@@ -160,6 +161,11 @@ OUT="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" \
   'location none' 'wait 200' 'tap-text REFRESH' 'wait 500' 'nodes')"
 echo "$OUT"
 grep -q 'FUSED#7 OK null avail=0' <<<"$OUT"
+
+echo "--- The gms-location command ---"
+OUT="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" 'gms-location activity running 70' 'gms-location')"
+echo "$OUT"
+grep -q 'updates=0 activity=running confidence=70 from=command .*geofences=\[\]' <<<"$OUT"
 stop_cur
 
 echo "=== 7. Fresh launch: no leaked fix ==="

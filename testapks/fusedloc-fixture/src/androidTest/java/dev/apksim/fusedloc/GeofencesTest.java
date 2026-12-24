@@ -7,10 +7,12 @@ import static dev.apksim.fusedloc.Device.next;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import android.Manifest;
 import android.content.Intent;
+import android.location.Location;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.gms.common.api.ApiException;
@@ -122,6 +124,44 @@ public final class GeofencesTest {
     await(client.removeGeofences(inbox.intent));
     move("51.5007", "-0.1246");
     assertNull(next(inbox.sent, 1200));
+  }
+
+  @Test
+  public void theCommandCrossesOne() throws Exception {
+    await(client.addGeofences(request(0, westminster("the park").build(), westminster("b").build()), inbox.intent));
+    assertNull(next(inbox.sent, 1200));
+    assertEquals("ok", Device.shell("apksim gms-location geofence the park enter"));
+    assertEquals("1 the park", event());
+    assertNull("it stays inside", next(inbox.sent, 2200));
+    String state = Device.shell("apksim gms-location");
+    assertTrue(state, state.startsWith("location=48.8584,2.2945 updates=0 "));
+    assertTrue(state, state.endsWith("geofences=[the park @51.5007,-0.1246 r=200.0 inside, b @51.5007,-0.1246 r=200.0 outside]"));
+    move("48.8585", "2.2945");  // the device's place counts again
+    assertEquals("2 the park", event());
+    String none = Device.shell("apksim gms-location geofence c enter");
+    assertTrue(none, none.contains("no geofence c; it has the park, b"));
+    String unasked = Device.shell("apksim gms-location geofence b dwell");
+    assertTrue(unasked, unasked.contains("did not ask"));
+    inbox.intent.cancel();
+    String cancelled = Device.shell("apksim gms-location geofence b enter");
+    assertTrue(cancelled, cancelled.contains("cancelled the PendingIntent"));
+  }
+
+  @Test
+  public void theCommandNeedsNoLocation() throws Exception {
+    Device.location("none");
+    assertTrue(Device.shell("apksim gms-location").startsWith("location=none "));
+    await(client.addGeofences(request(0, westminster("a").setLoiteringDelay(1000)
+        .setTransitionTypes(ALL | Geofence.GEOFENCE_TRANSITION_DWELL).build()), inbox.intent));
+    for (String how : List.of("enter", "dwell", "exit")) {
+      assertEquals("ok", Device.shell("apksim gms-location geofence a " + how));
+      GeofencingEvent event = GeofencingEvent.fromIntent(nextIntent());
+      assertEquals(List.of("enter", "exit", "", "dwell").indexOf(how) + 1, event.getGeofenceTransition());
+      float[] distance = new float[1];
+      Location.distanceBetween(51.5007, -0.1246, event.getTriggeringLocation().getLatitude(),
+          event.getTriggeringLocation().getLongitude(), distance);
+      assertEquals(how, !how.equals("exit"), distance[0] <= 200);
+    }
   }
 
   @Test

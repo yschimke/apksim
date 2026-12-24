@@ -70,6 +70,13 @@ in both live launches and `--instrument` runs.
   with none, walking, running (both on foot too), on a bicycle, in a vehicle. `location walk|run|bike|drive` or a GPX track changes it, always
   with confidence 100. Results come with the fixes, so with no location only the first one does. An app that asks for transitions
   is first told that the present activity began (a guess: not compared with a device).
+- **The `gms-location` command (`LocationCommand`)** answers with the last location and what the app asked for:
+  `location=51.5,-0.13 updates=1 activity=still confidence=100 from=speed activity-updates=0 transitions=1 geofences=[home @51.5,-0.12 r=200.0 outside]`.
+  `gms-location activity NAME|auto [CONFIDENCE]` says what the person does whatever the speed, until `auto` or the next
+  test's setup; the app is told at once, also with no location. `gms-location geofence ID enter|exit|dwell` crosses one without moving the
+  device, if the app asked for that crossing: only that event is sent, so a `dwell` comes without the `enter` before it on a
+  device. With no location the event names the geofence's middle, or for `exit` a point just outside. The geofence then stays inside or outside until the device's place changes,
+  as the fix a second at the same place would cross it back.
 - **Calls (`LocationService`):** the client picks its calls by the features the service lists in the broker's answer. The
   ones listed make 21.x use the calls with a status callback; 18.0.0 uses the older ones (`LocationRequestUpdateData`,
   call 59). A call that is not answered is named in the log ("Play services stand-in: no answer to call N").
