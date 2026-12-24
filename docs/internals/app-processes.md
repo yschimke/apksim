@@ -40,6 +40,15 @@ Processes then call each other directly.
   process, which shows them, and from there to the others; a process that starts is given those there are before `Application.onCreate`.
   When two change the same one at once, the default process's order counts: a process keeps its own change until that is acknowledged. The foreground
   services' notifications of a process that ends go with it.
+- The device (`ProcessDevice`): a control command or `settings put` that changes it in the default process is given to each other
+  one, with a `toggle` resolved, and done there as a control command. A process that starts later gets the last of each kind: in
+  the file it starts from for settings and where a launch option says the same (they win over the launch's own), else as commands once it is
+  attached. A new command that changes the device goes in `forOthers`.
+- `ContentResolver.notifyChange` reaches the observers in every process (`ShadowSimContentResolver`), through the default one.
+  Not for `content://settings`: each process keeps settings of its own and tells its observers itself.
+- Jobs: the process that schedules one keeps it, and when it is due it runs in the process its service declares, started for it
+  (`BackgroundWork.run`, `AppProcesses.runJob`). One whose process ends first runs again after its backoff. `jobs`, `services` and
+  `alarms` answer for every running process, each other one's after its name (`[:remote] 77: ...`), and `jobs run ID` finds the job.
 - A PendingIntent in a Parcel takes its intents, kind, code and flags along, and the process that reads it makes it again
   (`ShadowSimPendingIntent`). Robolectric writes only its number in a list of the writing process's.
 - What a process asked of the others before it ends itself goes out first (`sendPending`).
@@ -47,7 +56,8 @@ Processes then call each other directly.
   while it runs (`Permissions`).
 
 **Checked.** `scripts/app-processes-check.sh` (ci-smoke's device leg) with `testapks/process-fixture`: what a device
-guarantees across processes, with a third process of a full name, a kill, and no process left behind.
+guarantees across processes, with a third process of a full name, a kill, the device changed while they run and before one
+starts, and no process left behind.
 
 **Cost.** Another process is a JVM: about 430 ms to start on a Mac mini M4; 1 s and 190 MB resident in a 4-core x86-64 Linux container without a
 startup cache. The pages it shares with the first are counted in both.
@@ -55,13 +65,18 @@ startup cache. The pages it shares with the first are counted in both.
 **Not done.**
 - An activity declared in another process runs in the default one, and so does any that a service there starts. Its screen
   would have to come from that process, as `apksim os` shows an app's.
-- Alarms and jobs belong to the process that makes them: the default one does not show or run them. Cancelling a PendingIntent, or
+- Alarms and jobs belong to the process that makes them: they end with it, another process's JobScheduler does not list or
+  cancel them, and two processes that schedule the same id have a job each. Cancelling a PendingIntent, or
   changing its extras, does not reach the copies other processes were given, and an old copy sent back brings the old extras.
 - A notification detached from its foreground service (`STOP_FOREGROUND_DETACH`) still goes when the service's process ends. One
   over 8 MB as a Parcel stays in its process, with a line in the log.
-- The network's state, the battery, appearance and settings that change after a process has started do not reach it.
-- `ContentResolver.notifyChange` across processes, ordered broadcasts (they arrive as plain ones).
-- A JobService another process declares runs in the process that scheduled the job.
+- Changes to the device that do not go through the default process's commands: another display (`device`, `size`, `rotate`,
+  `fold`), `ble`, `health`, network rules, `screenreader`, `memory`, a setting or radio the app itself
+  changes (`Settings.System.putInt`, `BluetoothAdapter.disable()`).
+- `Application.onConfigurationChanged` and a service's: apksim calls neither in any process, only the activities'. The
+  resources have the new configuration. The launch's theme, locale and font scale come after `Application.onCreate`, also in
+  the default process.
+- Ordered broadcasts (they arrive as plain ones).
 - A provider of another process that is asked for in `attachBaseContext`, before any is registered, is made in the asking one.
 - Cookies and Health Connect records a process other than the default one writes are lost when it ends.
 - `--network replay` works in each, but answers repeated requests in order per process. `--network record` and
