@@ -152,7 +152,7 @@ public class ShadowSimWindowManagerImpl extends ShadowWindowManagerImpl {
 
   /** The focused window {@code gone} went: the topmost focusable window left gets the focus. */
   private static void refocus(View gone) {
-    List<View> roots = roots();
+    List<View> roots = dev.apksim.Host.rootViews();  // stack order, as focusTop
     for (int i = roots.size() - 1; i >= 0; i--) {
       View v = roots.get(i);
       if (v != gone && canFocus(v)) {

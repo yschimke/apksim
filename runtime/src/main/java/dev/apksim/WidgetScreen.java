@@ -283,10 +283,15 @@ final class WidgetScreen {
         + " to " + (most[0] == Integer.MAX_VALUE ? "any" : most[0]) + "x" + (most[1] == Integer.MAX_VALUE ? "any" : most[1]));
   }
 
+  private static Rect bars(WindowInsets insets) {
+    android.graphics.Insets i = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+    return new Rect(i.left, i.top, i.right, i.bottom);
+  }
+
   /** The home screen's columns and rows, between the system bars. */
   private static int[] grid(Context c) {
     android.util.DisplayMetrics m = c.getResources().getDisplayMetrics();
-    Rect bars = current == null ? new Rect() : current.grid.bars;
+    Rect bars = current == null ? bars(c.getSystemService(android.view.WindowManager.class).getCurrentWindowMetrics().getWindowInsets()) : current.grid.bars;
     int width = Math.round((m.widthPixels - bars.left - bars.right) / m.density), height = Math.round((m.heightPixels - bars.top - bars.bottom) / m.density);
     return new int[] {Math.max(1, (width - 2 * SIDE + GAP) / (CELL + GAP)), Math.max(1, (height - 2 * SIDE + GAP) / (CELL + GAP))};
   }
@@ -341,6 +346,7 @@ final class WidgetScreen {
   }
 
   private static Placed add(Application app, Consumer<Intent> start, AppWidgetProviderInfo p, int[] size, int[] at) {
+    checkSettingsAnswered();
     if (size == null) size = size(app, p);
     checkSize(app, p, size[0], size[1]);
     int[] cell = place(app, size[0], size[1], at, null);
@@ -405,10 +411,22 @@ final class WidgetScreen {
     if (current != null) current.refresh();
   }
 
+  /** A home screen under a widget's settings waits for their answer: a new one would never get it. */
+  private static void checkSettingsAnswered() {
+    if (current == null || current.isResumed()) return;
+    for (Placed p : PLACED.values()) {
+      if (!p.shown && p != toConfigure) {
+        throw new IllegalStateException("the settings of widget " + p.id + " are open: save them, leave them with Back, or widget remove " + p.id);
+      }
+    }
+  }
+
   private static void show(Application app, Consumer<Intent> start) {
+    checkSettingsAnswered();
     if (current != null && current.isResumed()) {
       current.refresh();
       current.startConfigure();
+      current.askToPin();
       return;
     }
     // One that the app's screens cover comes up anew: a launcher's own task would come over them and leave them as they are.
@@ -429,17 +447,23 @@ final class WidgetScreen {
       if (pin != null) return false;
       pin = new PinRequest(provider, extras, result);
     }
-    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> show(app, app::startActivity));
+    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+      try {
+        show(app, app::startActivity);
+      } catch (IllegalStateException e) {
+        System.err.println("[apksim] widget: asked to pin " + provider.flattenToShortString() + ", but " + e.getMessage());  // asked once they are answered
+      }
+    });
     return true;
   }
 
   private static String answerPin(Application app, Consumer<Intent> start, boolean yes) {
     PinRequest asked = pin;
     if (asked == null) return "error: the app asked to pin no widget";
+    Placed placed = yes ? add(app, start, find(app, asked.provider.getClassName()), null, null) : null;  // no room: the request stays
     pin = null;
     if (current != null) current.closeDialog();
     if (!yes) return "ok";
-    Placed placed = add(app, start, find(app, asked.provider.getClassName()), null, null);
     if (asked.result != null) {
       Intent fill = new Intent();
       if (asked.extras != null) fill.putExtras(asked.extras);
@@ -487,7 +511,7 @@ final class WidgetScreen {
 
     @Override
     protected void onDestroy() {
-      if (dialog != null) pin = null;  // left without an answer: the launcher's "Cancel"
+      if (dialog != null && !isChangingConfigurations()) pin = null;  // left without an answer: the launcher's "Cancel"
       closeDialog();
       if (current == this) current = null;
       super.onDestroy();

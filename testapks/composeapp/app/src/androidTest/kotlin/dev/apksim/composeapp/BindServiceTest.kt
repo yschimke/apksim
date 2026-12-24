@@ -132,7 +132,8 @@ class BindServiceTest {
     val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
     val binds = listOf<(Intent, ServiceConnection) -> Boolean>(
       { intent, connection -> context.bindService(intent, connection, flags) },
-      { intent, connection -> context.bindService(intent, flags, executor, connection) })
+      { intent, connection -> context.bindService(intent, flags, executor, connection) },
+      { intent, connection -> context.bindServiceAsUser(intent, connection, flags, android.os.Process.myUserHandle()) })
     for (bind in binds) {
       val connection = Recording()
       instrumentation.runOnMainSync { assertTrue(bind(Intent(context, BinderService::class.java), connection)) }

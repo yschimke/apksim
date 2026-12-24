@@ -12,7 +12,7 @@ service in; the third class gets the plain ViewGroup shadow in place of Robolect
   `APPWIDGET_UPDATE` with the `android.appwidget.provider` meta-data. Read again at every question, so a component the
   app enables shows up. Only the app's own: no other app is installed.
 - **Broadcasts**: ENABLED with a provider's first widget, UPDATE when one is bound (also for one with a configure
-  activity) and every `updatePeriodMillis` (30 minutes at least, on the app's clock, so `clock` moves it), OPTIONS_CHANGED,
+  activity) and every `updatePeriodMillis` (30 minutes at least, of uptime, which `clock` does not move), OPTIONS_CHANGED,
   DELETED, DISABLED with the last.
 - **Updates** are copied, as a parcel would, merged when partial, and refused over the bitmap limit of six bytes a pixel
   of screen. A host that is not listening is told of what it missed when it starts.

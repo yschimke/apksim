@@ -204,14 +204,17 @@ class StartActivityTest {
   @Test
   fun anIntentSendersFillInIntentReachesTheActivity() {
     assumeTrue(InstrumentationRegistry.getArguments().getString("startActivities") == "true")
-    SecondActivity.createdWith = null
-    ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-      scenario.onActivity {
-        val sender = PendingIntent.getActivity(it, 7, Intent(it, SecondActivity::class.java), PendingIntent.FLAG_MUTABLE).intentSender
-        it.startIntentSender(sender, Intent().putExtra("from", "the sender"), 0, 0, 0)
+    for (from in listOf("the activity", "the application")) {
+      SecondActivity.createdWith = null
+      ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        scenario.onActivity {
+          val sender = PendingIntent.getActivity(it, 7, Intent(it, SecondActivity::class.java), PendingIntent.FLAG_MUTABLE).intentSender
+          val context = if (from == "the activity") it else it.applicationContext
+          context.startIntentSender(sender, Intent().putExtra("from", from), 0, 0, 0)
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        assertEquals(from, SecondActivity.createdWith)
       }
-      InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-      assertEquals("the sender", SecondActivity.createdWith)
     }
   }
 }

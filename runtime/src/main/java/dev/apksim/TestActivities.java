@@ -837,22 +837,27 @@ public final class TestActivities {
         super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
         return;
       }
-      try {
-        ReflectionHelpers.callInstanceMethod(org.robolectric.shadows.ShadowPendingIntent.class, Shadow.extract(robo.getPendingIntent()), "send",
-            ReflectionHelpers.ClassParameter.from(Context.class, RuntimeEnvironment.getApplication()), ReflectionHelpers.ClassParameter.from(int.class, 0),
-            ReflectionHelpers.ClassParameter.from(Intent.class, fillIn), ReflectionHelpers.ClassParameter.from(android.app.PendingIntent.OnFinished.class, null),
-            ReflectionHelpers.ClassParameter.from(android.os.Handler.class, null), ReflectionHelpers.ClassParameter.from(String.class, null),
-            ReflectionHelpers.ClassParameter.from(Bundle.class, options), ReflectionHelpers.ClassParameter.from(int.class, requestCode));
-      } catch (RuntimeException e) {
-        if (e.getCause() instanceof android.app.PendingIntent.CanceledException c) throw new android.content.IntentSender.SendIntentException(c);
-        throw e;
-      }
+      sendFilledIn(robo, fillIn, requestCode, options);
     }
 
     @org.robolectric.util.reflector.ForType(Activity.class)
     interface ActivityReflector {
       @org.robolectric.util.reflector.Direct
       void onBackPressed();
+    }
+  }
+
+  private static void sendFilledIn(org.robolectric.fakes.RoboIntentSender sender, Intent fillIn, int requestCode, Bundle options)
+      throws android.content.IntentSender.SendIntentException {
+    try {
+      ReflectionHelpers.callInstanceMethod(org.robolectric.shadows.ShadowPendingIntent.class, Shadow.extract(sender.getPendingIntent()), "send",
+          ReflectionHelpers.ClassParameter.from(Context.class, RuntimeEnvironment.getApplication()), ReflectionHelpers.ClassParameter.from(int.class, 0),
+          ReflectionHelpers.ClassParameter.from(Intent.class, fillIn), ReflectionHelpers.ClassParameter.from(android.app.PendingIntent.OnFinished.class, null),
+          ReflectionHelpers.ClassParameter.from(android.os.Handler.class, null), ReflectionHelpers.ClassParameter.from(String.class, null),
+          ReflectionHelpers.ClassParameter.from(Bundle.class, options), ReflectionHelpers.ClassParameter.from(int.class, requestCode));
+    } catch (RuntimeException e) {
+      if (e.getCause() instanceof android.app.PendingIntent.CanceledException c) throw new android.content.IntentSender.SendIntentException(c);
+      throw e;
     }
   }
 
@@ -1237,7 +1242,21 @@ public final class TestActivities {
       return bindService(intent, (int) flags.getValue(), executor, connection);
     }
 
+    @Implementation(minSdk = 34)
+    protected boolean bindServiceAsUser(Intent intent, android.content.ServiceConnection connection, Context.BindServiceFlags flags,
+        android.os.UserHandle user) {
+      return bindServiceAsUser(intent, connection, (int) flags.getValue(), user);
+    }
+
     @org.robolectric.annotation.RealObject private Context self;
+
+    /** As an activity's: a widget its app hosts from another context starts what its rows open this way. */
+    @Implementation
+    protected void startIntentSender(android.content.IntentSender sender, Intent fillIn, int flagsMask, int flagsValues, int extraFlags, Bundle options)
+        throws android.content.IntentSender.SendIntentException {
+      if (sender instanceof org.robolectric.fakes.RoboIntentSender robo) sendFilledIn(robo, fillIn, -1, options);
+      else sender.sendIntent(self, 0, fillIn, null, null);
+    }
 
     /** The package's loader, as on a device: for the app's own, a PathClassLoader (AppLoader). */
     @Implementation

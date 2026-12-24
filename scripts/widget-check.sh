@@ -11,11 +11,11 @@ if [[ -n "${3:-}" ]]; then
   name=apksim-widget-$$
   platform="linux/$(docker image inspect -f '{{.Architecture}}' "$3")"
   docker run -d --name "$name" --platform "$platform" -p "127.0.0.1:$port:$port" -v "$out:/work" "$3" \
-    --headless --control "$port" --control-bind 0.0.0.0 app.apk >/dev/null
+    --headless --fresh --control "$port" --control-bind 0.0.0.0 app.apk >/dev/null
   trap 'docker logs "$name" >"$out/runtime.log" 2>&1 || true; docker rm -f "$name" >/dev/null || true' EXIT
   shots=/work
 else
-  "${APKSIM:-$root/apksim}" --headless --control "$port" "$out/app.apk" >"$out/runtime.log" 2>&1 &
+  "${APKSIM:-$root/apksim}" --headless --fresh --control "$port" "$out/app.apk" >"$out/runtime.log" 2>&1 &
   pid=$!
   trap 'if kill -0 "$pid" 2>/dev/null; then kill "$pid" || true; fi' EXIT
   shots=$out
@@ -58,6 +58,7 @@ shown Kyoto
 
 # One with a configure activity: left, the widget is not placed; answered, it is, and it counts.
 expect 'placing one that is configured first' 'ok 2' 'widget add CounterWidget'
+expect 'another while its settings are open' 'error: the settings of widget 2 are open' 'widget add .ListWidget'
 shown 'Widget settings'
 expect 'leaving its settings' ok back
 shown Kyoto

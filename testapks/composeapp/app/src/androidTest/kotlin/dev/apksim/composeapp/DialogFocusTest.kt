@@ -117,6 +117,13 @@ class DialogFocusTest {
       ActivityScenario.launch(MainActivity::class.java).use { scenario ->
         onView(withText("From onResume")).check(matches(isDisplayed()))
         scenario.onActivity { assertFalse("the activity lost the focus", it.window.decorView.hasWindowFocus()) }
+        // One more on top, closed again: the focus goes back to the first dialog, not to the window under it.
+        lateinit var second: AlertDialog
+        scenario.onActivity { second = AlertDialog.Builder(it).setMessage("Second").show() }
+        onView(withText("Second")).check(matches(isDisplayed()))
+        scenario.onActivity { second.dismiss() }
+        onView(withText("From onResume")).check(matches(isDisplayed()))
+        scenario.onActivity { assertFalse("the activity got the focus", it.window.decorView.hasWindowFocus()) }
       }
     } finally {
       app.unregisterActivityLifecycleCallbacks(callbacks)
