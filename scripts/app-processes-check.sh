@@ -41,6 +41,7 @@ DEVICE="DEVICE in :remote"
 reaches "the dark theme" "appearance dark" "remote dark " "$DEVICE"
 reaches "the locale" "locale fr-FR" " fr-FR " "$DEVICE"
 reaches "the font scale" "fontscale 1.3" " font=1.3 " "$DEVICE"
+reaches "onConfigurationChanged (Application, service)" "fontscale 1.2" " told=1.2,1.2 " "$DEVICE"
 reaches "the time zone" "timezone Asia/Tokyo" " zone=Asia/Tokyo " "$DEVICE"
 reaches "the animation scale" "animscale 0" " anim=0.0 " "$DEVICE"
 reaches "the clock" "clock 2031-01-02T03:04:05Z" " year=2031" "$DEVICE"
@@ -61,7 +62,7 @@ for _ in $(seq 1 240); do
 done
 if [[ "$LAST" == *"$WANT"* ]]; then echo "PASS a process that starts then has them in Application.onCreate"
 else FAILED=1; echo "FAIL a process that starts then has: $LAST"; fi
-reaches "the theme, locale and font scale" "ping" "remote dark fr-FR font=1.3 $WANT" "$DEVICE"
+reaches "the theme, locale and font scale" "ping" "remote dark fr-FR font=1.2 $WANT" "$DEVICE"
 reaches "and the battery" "ping" " battery=12 " "$DEVICE"
 reaches "a later change" "network online" " network=on " "$DEVICE"
 answers() {  # NAME, COMMAND, what the answer must have

@@ -73,9 +73,7 @@ startup cache. The pages it shares with the first are counted in both.
 - Changes to the device that do not go through the default process's commands: another display (`device`, `size`, `rotate`,
   `fold`), `ble`, `health`, network rules, `screenreader`, `memory`, a setting or radio the app itself
   changes (`Settings.System.putInt`, `BluetoothAdapter.disable()`).
-- `Application.onConfigurationChanged` and a service's: apksim calls neither in any process, only the activities'. The
-  resources have the new configuration. The launch's theme, locale and font scale come after `Application.onCreate`, also in
-  the default process.
+- The launch's theme, locale and font scale come after `Application.onCreate`, also in the default process.
 - Ordered broadcasts (they arrive as plain ones).
 - A provider of another process that is asked for in `attachBaseContext`, before any is registered, is made in the asking one.
 - Cookies and Health Connect records a process other than the default one writes are lost when it ends.

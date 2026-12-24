@@ -14,6 +14,8 @@ public class App extends Application {
   /** What each process has of its own: set by the default process's checks. */
   static volatile String mark = "unset";
   static volatile int created;
+  /** The font scale the Application and the service here were last told. */
+  static volatile String toldApp = "none", toldService = "none";
   static volatile String remoteAtStart = "not asked";
 
   @Override
@@ -34,6 +36,12 @@ public class App extends Application {
     if (getProcessName().equals(getPackageName())) remoteAtStart = ask(this, "remote", "process");
   }
 
+  @Override
+  public void onConfigurationChanged(android.content.res.Configuration c) {
+    super.onConfigurationChanged(c);
+    toldApp = String.valueOf(c.fontScale);
+  }
+
   private static String night(android.content.res.Configuration c) {
     return (c.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES ? "dark" : "light";
   }
@@ -49,7 +57,7 @@ public class App extends Application {
         + " setting=" + android.provider.Settings.Global.getString(cr, "process_check")
         + " network=" + (network != null && network.isConnected() ? "on" : "off")
         + " battery=" + c.getSystemService(android.os.BatteryManager.class).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        + " year=" + java.time.Year.now();
+        + " year=" + java.time.Year.now() + " told=" + toldApp + "," + toldService + " ";
   }
 
   /** Counts what it hears of content://dev.apksim.processes.changes/TEXT and keeps the last. */

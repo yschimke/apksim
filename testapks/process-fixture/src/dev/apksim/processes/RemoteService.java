@@ -80,6 +80,7 @@ public class RemoteService extends Service {
     }
   }
 
+  @Override public void onConfigurationChanged(android.content.res.Configuration c) { App.toldService = String.valueOf(c.fontScale); }
   @Override public void onDestroy() { started = "destroyed"; }
 
   @Override
