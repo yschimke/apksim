@@ -393,6 +393,7 @@ public class SimRunner extends RobolectricTestRunner {
       SystemLimits.applicationStarted();
       AppCallbacks.carryOver(RuntimeEnvironment.getApplication());  // its startup is over: what it replaced goes
       RuntimeEnvironment.setQualifiers(System.getProperty("apksim.qualifiers"));
+      Cutouts.testSetUp();
       DeviceControls.naturalRotation(RuntimeEnvironment.getApplication(), 0);
       Device.configured = true;
       SlotDevice.afterTestQualifiers();  // that reset a --setting system:font_scale onCreate had seen

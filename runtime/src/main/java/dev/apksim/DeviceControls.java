@@ -130,7 +130,7 @@ final class DeviceControls {
     if (System.getProperty("apksim.location") != null) location();  // --location: the fix is there before the first activity reads it
   }
 
-  /** Launch options (--appearance, --locale, --font-scale), applied before the first activity starts. */
+  /** Launch options (--appearance, --locale, --font-scale, --cutout), applied before the first activity starts. */
   static void applyLaunchOptions() {
     String appearance = System.getProperty("apksim.appearance");
     if (appearance == null && Device.current().glasses()) appearance = "dark";
@@ -140,6 +140,7 @@ final class DeviceControls {
     Device.configured = true;
     // --font-scale, else the last --setting system:font_scale (set before onCreate too, and reset since by setQualifiers).
     SlotDevice.applyFontScale();
+    Cutouts.set(System.getProperty("apksim.cutout", "none"));  // the launcher refuses another name
     SystemBars.launchOptions();
   }
 
@@ -1081,6 +1082,16 @@ final class DeviceControls {
         skinChanged();
         return "skin " + Skinning.describe(w, h, rotation);
       }
+      case "cutout" -> {
+        // cutout [none|hole|tall|double|corner|waterfall]: the display's cutout, as Developer options simulate one
+        // (Cutouts). Over a skin's own, which `none` gives back.
+        if (a.length > 2 || a.length == 2 && !Cutouts.set(a[1])) return Answers.failed("usage: cutout [" + Cutouts.NAMES + "]");
+        if (a.length == 2) {
+          naturalRotation(app, rotation);
+          skinChanged();
+        }
+        return Cutouts.describe();
+      }
       case "fold" -> {
         // fold: the posture and where the fold is; fold open|half|closed|toggle|angle DEGREES: another (a folding
         // device only). An angle is a posture by the emulator's ranges (under 30 closed, under 150 half, else open).
@@ -1521,7 +1532,7 @@ final class DeviceControls {
     resizer.resize(nw, nh, false);
     Device.setCurrent(Device.current().withSize(Math.round(nw / d), Math.round(nh / d)));
     SkinShape.rotation = rotation;
-    if (Skinning.current() != null) skinChanged();  // the frame turns with the display, and the cutout with it
+    if (Skinning.current() != null || Cutouts.on()) skinChanged();  // the frame turns with the display, and the cutout with it
     String r = configurationChanged(before);
     windowsResized();
     showTitle();
@@ -1564,14 +1575,14 @@ final class DeviceControls {
   }
 
   /**
-   * After setQualifiers gave the display its size: how far a folding or square one is turned, which Robolectric gets
-   * wrong. It counts any display not taller than wide as ROTATION_90. On the Galaxy Z TriFold's inner one that turned the
+   * After setQualifiers gave the display its size: how far a folding or square one, or one with a cutout, is turned, which
+   * Robolectric gets wrong. It counts any display not taller than wide as ROTATION_90. On the Galaxy Z TriFold's inner one that turned the
    * skin's cutout half a turn (SkinShape reads the framework's rotation), and on a watch androidx.wear.input put the
    * buttons a quarter turn away. {@code turned} is what `rotate` has asked for since the device was chosen, 0 at a start.
    */
   static void naturalRotation(Application app, int turned) {
     android.util.DisplayMetrics m = app.getResources().getDisplayMetrics();
-    if (Fold.spec(Device.current()) != null || m.widthPixels == m.heightPixels) setRotation(app, turned);
+    if (Fold.spec(Device.current()) != null || m.widthPixels == m.heightPixels || Cutouts.on()) setRotation(app, turned);
   }
 
   private static void setRotation(Application app, int rotation) {
@@ -1622,7 +1633,7 @@ final class DeviceControls {
     w = m.widthPixels;
     h = m.heightPixels;
     resizer.resize(w, h, newDevice || actualSizeNext);
-    if (skin != null || Skinning.current() != null) skinChanged();
+    if (skin != null || Skinning.current() != null || Cutouts.on()) skinChanged();
     String r = configurationChanged(before);
     windowsResized();
     showTitle();
