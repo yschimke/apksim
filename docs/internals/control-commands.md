@@ -60,7 +60,7 @@ Simulator-style device controls (`DeviceControls.java`; each is also a Mac menu 
 `appearance dark|light|toggle`, `locale fr-FR`, `fontscale 1.3|+|-`, `timezone [ZONE]` (the zone the app sees; set at
 launch with `--timezone America/New_York`; see `TimeZones` in mac-window.md), `config` (configuration the app sees),
 `fold [open|half|closed|toggle|angle DEGREES]` (a folding device's posture and hinge angle, see `Fold`),
-`device [phone|foldable|tablet|desktop|tv|pixel-10-pro-fold|galaxy-...|WxH[@density]]` (switch devices while the app runs: size, density, system
+`device [phone|foldable|tablet|desktop|tv|xr|pixel-10-pro-fold|galaxy-...|WxH[@density]]` (switch devices while the app runs: size, density, system
 bars, and for TV UI_MODE_TYPE_TELEVISION, no touchscreen and a D-pad), `size WxH` (display size in dp, same device),
 `window WxH [MS]` (the Mac window's content in points, as dragging its corner would: checks the drag path; with MS a
 live drag over that much real time, 120 steps a second: `scripts/window-resize-check.py PORT`, run by hand on the Mac),
@@ -389,6 +389,9 @@ tests). A watch face's controller (`makeWatchFaceOptions`) works the same way. O
 already covers the SDK classes outside `dev/apksim`. `--device watch|watch-small|watch-large`: round
 (qualifier `round`), UI_MODE_TYPE_WATCH, `android.hardware.type.watch`, no bars; `FrameStream.roundMask` clears the corners of
 streamed frames and default `shot` / first-frame `--shot` captures (unless `shot --raw`). Not done: a round mask in the Mac window.
+`xr [info|space home|full|view [YAW] [PITCH] [DISTANCE]|focus PANEL|none|guides on|off|passthrough 0-1|head X Y Z [YAW] [PITCH]|move PANEL X Y Z|resize PANEL W H|anchors [clear]|reset]`
+(`xr.XrScene`): a headset's spaces, panels and room, on `--device xr` alone; see xr.md.
+
 `tile [status|list|show COMPONENT|refresh|remove]` (`WearTiles`): a Wear OS tile of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
 component as `--activity` does and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
 `widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`): the
@@ -403,6 +406,8 @@ step goal, and ambient or interactive. `sensor` and `ambient` set those; the ste
 the Watch Face Format's, such as `partly-cloudy`; a wrong one is answered with the list. Alone it says what is set. An error on another device.
 `launcher [status|face|apps|notifications|tiles]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications or the tiles, in front of the
 stopped app; `launcher` answers `app` or one of them. See wear-home.md.
+`car [status|info|list|show [SERVICE]|back|finish]` (`CarScreen`): the app's car screens (`androidx.car.app`), by a host of apksim's own; see car-apps.md.
+`show` answers at once, `car` then says `starting`, the template on the screen or `error: WHY`, and `info` is JSON.
 `complication [status|list|show COMPONENT [TYPE]|refresh|tap|remove]` (`WearComplications`): a complication of the app's, asked for its data as a
 watch face's slot asks; see wear-complications.md. `show` answers at once too; `complication` then says `loading`, `error: WHY` or
 `shown requests=N answers=N` and the data in words: `text="..." title="..." description="..." value=N min=N max=N target=N icon small-image large-image tap`.

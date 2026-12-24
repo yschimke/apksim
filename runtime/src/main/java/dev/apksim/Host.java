@@ -1451,6 +1451,7 @@ public class Host {
   private static boolean startsActivity(String[] a) {
     return a[0].equals("open") || a.length > 1 && (a[0].equals("system") && a[1].equals("deliver")
         || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
+        || a[0].equals("car") && a[1].equals("show")
         || a[0].equals("widget") && List.of("show", "add", "configure", "pin").contains(a[1])
         || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action") || a[1].equals("reply")
             || a[1].equals("ongoing") && a.length > 2));
@@ -2190,7 +2191,10 @@ public class Host {
       // (One started for another app's result is a new activity: an onNewIntent would lose its token.)
       if (!forResult && token == 0 && deliverToRunning(c.getClassName(), next)) continue;
       List<ActivityController<? extends Activity>> cleared = clearsTask(next) ? new ArrayList<>(stack) : List.of();
+      boolean full = start.options != null && Device.headset() && start.options.getBoolean(dev.apksim.xr.XrScene.START_FULL_SPACE);
+      if (full) dev.apksim.xr.XrScene.startFull(AppInfo.activityClass(c.getClassName()));
       start(c.getClassName(), next);
+      if (full) dev.apksim.xr.XrScene.started(stack.isEmpty() ? null : stack.peek().get());
       // The task's earlier activities finish (issue 892), and a no-history one (a splash, a sign-in screen) once an
       // opaque start covers it, as a device finishes it on stop: the loops below stop and destroy them.
       Activity top = stack.peek().get();
@@ -2257,6 +2261,10 @@ public class Host {
       added = new ArrayList<>((List<View>) Views.FIELD.get(WindowManagerGlobal.getInstance()));
     } catch (IllegalAccessException e) {
       throw new IllegalStateException(e);
+    }
+    if (Device.headset()) {
+      xrFront();
+      added = dev.apksim.xr.XrScene.withPanels(added);
     }
     return stackSubWindows(added);
   }
@@ -2424,7 +2432,12 @@ public class Host {
       case SimWindow.WHEEL -> dispatchWheel(e, now, Device.current().watch());
       case SimWindow.ROTARY -> dispatchWheel(e, now, true);
       case SimWindow.BACK -> {
-        if (!dispatchPredictiveBack()) sendKey(KeyEvent.KEYCODE_BACK, 0, now);
+        View panel = Device.headset() ? keyTarget(rootViews()) : null;
+        if (!dispatchPredictiveBack()) {
+          // An embedded panel's window has no activity to finish: what its own callback does, in an app without them.
+          if (panel != null && dev.apksim.xr.XrScene.embedded(panel)) Crashes.app(stack.peek().get()::onBackPressed);
+          else sendKey(KeyEvent.KEYCODE_BACK, 0, now);
+        }
         if (gridHz() < 120) postInputFrames = 4;
         if (Boolean.getBoolean("apksim.fastTransitions")) fastTransitionMs = 220;
       }
@@ -2644,7 +2657,63 @@ public class Host {
   /** Where the last touch went down, in display pixels (`stats` lastDown): what a window click reached. */
   private String lastDown = "none";
 
+  /** The panel in Full Space that a gesture went down on, whose coordinates its events have. */
+  private dev.apksim.xr.XrScene.Placement touchPanel;
+
+  /** The event at its place on its panel, on a headset in Full Space; the nodes that listen for the pointer hear of it. */
+  private SimWindow.Event onPanel(SimWindow.Event e) {
+    int action = e.type() == SimWindow.DOWN ? MotionEvent.ACTION_DOWN : e.type() == SimWindow.UP ? MotionEvent.ACTION_UP
+        : e.type() == SimWindow.CANCEL ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_MOVE;
+    if (e.type() == SimWindow.DOWN) touchPanel = dev.apksim.xr.XrScene.at(rootViews(), this::position, e.x(), e.y());
+    if (e.type() == SimWindow.DOWN && (touchPanel != null || !dev.apksim.xr.XrScene.spatial())) {
+      List<View> roots = rootViews();
+      View focus = focusableWindow(touchPanel == null ? roots : dev.apksim.xr.XrScene.on(touchPanel, roots), 0);
+      if (focus != null) ShadowSimWindowManagerImpl.focus(focus, roots);
+    }
+    dev.apksim.xr.XrScene.pointer(action, e.x(), e.y(), touchPanel);
+    if (touchPanel == null) return e;
+    float[] at = dev.apksim.xr.XrScene.onPanel(touchPanel, e.x(), e.y());
+    return new SimWindow.Event(e.type(), at[0], at[1], e.value());
+  }
+
+  /** Tells the headset's scene which activity is in front. */
+  public static void xrFront() {
+    Host h = current;
+    dev.apksim.xr.XrScene.front(h == null || h.stack.isEmpty() ? null : h.stack.peek().get());
+  }
+
+  /** The headset's space looks otherwise: the loop, which may sleep, draws it. */
+  public static void xrChanged() {
+    wake();
+  }
+
+  /** {@link Device#headset}, for the headset's own classes. */
+  public static boolean headset() {
+    return Device.headset();
+  }
+
+  /** `setMainWindowSize` of a headset's front activity: its window's size, not the display's. */
+  public static void xrWindow(Activity activity, int width, int height) {
+    activity.getWindow().setLayout(width, height);
+  }
+
+  /** A file of the simulated device's, beside the app's data; null without a data slot. */
+  public static Path deviceFile(String name) {
+    Path dir = SlotDevice.currentDir();
+    return dir == null ? null : dir.resolve(name);
+  }
+
   private void dispatchTouch(SimWindow.Event e, long now, List<Due> missed) {
+    if (Device.headset()) {
+      missed = missed.stream().map(m -> new Due(onPanel(m.event()), m.at())).toList();
+      e = onPanel(e);
+      if (e.type() == SimWindow.DOWN && touchPanel == null && dev.apksim.xr.XrScene.spatial()) {
+        touchTarget = null;  // the room: no window's
+        return;
+      }
+    } else {
+      touchPanel = null;
+    }
     if (e.type() == SimWindow.DOWN) TouchMode.set(true);  // a touch on the screen enters touch mode, as on a device
     // Three-button navigation: the bar's window takes the touches that go down on it, as SystemUI's does.
     String button = SystemBars.buttonTouch(e.type(), e.x(), e.y(), w, h);
@@ -2668,6 +2737,7 @@ public class Host {
       lastDown = Math.round(e.x()) + "," + Math.round(e.y());
       List<View> roots = rootViews();
       touchTarget = null;
+      if (touchPanel != null) roots = dev.apksim.xr.XrScene.on(touchPanel, roots);
       for (int i = roots.size() - 1; i >= 0 && touchTarget == null; i--) {
         if (!isUntouchable(roots.get(i))) touchTarget = roots.get(i);  // the fallback: the topmost window that takes touches
       }
@@ -2801,17 +2871,28 @@ public class Host {
     float y2 = parallel ? y1 + offsetY : 2 * centreY - y1;
     if (e.type() == SimWindow.TOUCH2_DOWN) {
       dispatchTouch(new SimWindow.Event(SimWindow.DOWN, x1, y1, 0), now, List.of());
-      if (touchTarget != null) touchTarget.dispatchTouchEvent(twoFingers(MotionEvent.ACTION_POINTER_DOWN, now, x1, y1, x2, y2));
+      if (touchTarget != null) touchTarget.dispatchTouchEvent(twoFingersAt(MotionEvent.ACTION_POINTER_DOWN, now, x1, y1, x2, y2));
     } else if (touchTarget != null && e.type() == SimWindow.TOUCH2_MOVE) {
-      touchTarget.dispatchTouchEvent(twoFingers(MotionEvent.ACTION_MOVE, now, x1, y1, x2, y2));
+      touchTarget.dispatchTouchEvent(twoFingersAt(MotionEvent.ACTION_MOVE, now, x1, y1, x2, y2));
     } else if (touchTarget != null) {
-      touchTarget.dispatchTouchEvent(twoFingers(MotionEvent.ACTION_POINTER_UP, now, x1, y1, x2, y2));
+      touchTarget.dispatchTouchEvent(twoFingersAt(MotionEvent.ACTION_POINTER_UP, now, x1, y1, x2, y2));
       dispatchTouch(new SimWindow.Event(SimWindow.UP, x1, y1, 0), now, List.of());
     }
   }
 
+  /** Two fingers at places on the screen, which on a headset are on the panel the first went down on. */
+  private MotionEvent twoFingersAt(int action, long now, float x1, float y1, float x2, float y2) {
+    float[] a = onTouchPanel(x1, y1), b = onTouchPanel(x2, y2);
+    return twoFingers(action, now, a[0], a[1], b[0], b[1]);
+  }
+
+  private float[] onTouchPanel(float x, float y) {
+    return touchPanel == null ? new float[] {x, y} : dev.apksim.xr.XrScene.onPanel(touchPanel, x, y);
+  }
+
   private void sendPair(int action, long now, SimWindow.Event second) {
-    MotionEvent event = twoFingers(action, now, primaryX, primaryY, second.x(), second.y());
+    float[] other = onTouchPanel(second.x(), second.y());
+    MotionEvent event = twoFingers(action, now, primaryX, primaryY, other[0], other[1]);
     try {
       touchTarget.dispatchTouchEvent(event);
     } finally {
@@ -2949,6 +3030,9 @@ public class Host {
    * focus is not used: in a snapshot run the activity's window keeps it while a dialog is on top. Null when none qualifies.
    */
   static View keyTarget(List<View> roots) {
+    if (Device.headset() && dev.apksim.xr.XrScene.spatial()) {  // panels are side by side: the one touched last (onPanel)
+      for (View r : roots) if (ShadowSimWindowManagerImpl.hasFocus(r)) return r;
+    }
     return focusableWindow(roots, 0);
   }
 
@@ -3148,6 +3232,7 @@ public class Host {
    * A window its traversal recorded ({@link #recordIfRunning}) still needs the frame that shows it, dirty or not.
    */
   private boolean needsFrame(List<View> roots) {
+    if (Device.headset() && dev.apksim.xr.XrScene.needsFrame()) return true;
     int n = 0;
     for (View r : roots) {
       if (!HwRenderer.drawn(r)) continue;
@@ -3202,6 +3287,7 @@ public class Host {
 
   /** Where a window of this size goes: its gravity and offsets on the display. */
   private int[] position(View root, int rw, int rh) {
+    if (Device.headset() && dev.apksim.xr.XrScene.panel(root)) return new int[2];
     int x = 0;
     int y = 0;
     if (root.getLayoutParams() instanceof WindowManager.LayoutParams appLp) {
@@ -3316,7 +3402,8 @@ public class Host {
   private boolean deferRaster() {
     return !firstFrame && Boolean.getBoolean("apksim.lazyRaster")
         && !SimWindow.displayAvailable() && !FrameStream.active() && !FlightRecorder.screen
-        && !SharedSurface.active() && !SharedFrames.active();
+        && !SharedSurface.active() && !SharedFrames.active()
+        && !(Device.headset() && dev.apksim.xr.XrScene.spatial());  // the room is drawn with the frame
   }
 
   private void flushRaster() {

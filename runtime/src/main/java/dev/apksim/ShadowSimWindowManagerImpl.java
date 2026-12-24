@@ -163,11 +163,17 @@ public class ShadowSimWindowManagerImpl extends ShadowWindowManagerImpl {
     }
   }
 
+  /** Gives {@code to} the window focus and takes it from the others: a touch on a headset's panel, each a window of its own. */
+  static void focus(View to, List<View> windows) {
+    for (View v : windows) if (v != to && hasFocus(v)) changed(v, false);
+    if (!hasFocus(to)) changed(to, true);
+  }
+
   /**
    * The focus a window has or is about to have. A change is a message to its ViewRootImpl, so a window told before
    * the message ran still reads hasWindowFocus false, and a dialog added then left it focused too.
    */
-  private static boolean hasFocus(View root) {
+  static boolean hasFocus(View root) {
     ViewRootImpl vri = rootImplOf(root);
     return vri != null ? ReflectionHelpers.<Boolean>getField(vri, "mUpcomingWindowFocus") : root.hasWindowFocus();
   }

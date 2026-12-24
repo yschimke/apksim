@@ -359,6 +359,32 @@ class SurfaceProducerTest {
     parcel.recycle()
   }
 
+  /** As a Surface sent to a service in the same process: the copy draws into the same texture, and has an end of its own. */
+  @Test fun aSurfaceTexturesSurfaceStaysValidThroughAParcel() {
+    val texture = SurfaceTexture(false)
+    texture.setDefaultBufferSize(W, H)
+    val frames = AtomicInteger()
+    texture.setOnFrameAvailableListener({ frames.incrementAndGet() }, handler)
+    val surface = Surface(texture)
+    val parcel = Parcel.obtain()
+    val copy = try {
+      surface.writeToParcel(parcel, 0)
+      parcel.writeInt(7)  // what follows is read from where the Surface ends
+      parcel.setDataPosition(0)
+      Surface.CREATOR.createFromParcel(parcel).also { assertEquals(7, parcel.readInt()) }
+    } finally {
+      parcel.recycle()
+    }
+    assertTrue("the copy is valid", copy.isValid)
+    software(copy, Color.BLUE)
+    waitFor("the copy's frame") { frames.get() == 1 }
+    copy.release()
+    assertTrue("the first is as it was", surface.isValid)
+    software(surface, Color.GREEN)
+    surface.release()
+    texture.release()
+  }
+
   @Test fun aCanvasDrawsIntoASurfaceTexture() {
     val texture = SurfaceTexture(false)
     val events = AtomicInteger()
