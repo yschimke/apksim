@@ -344,17 +344,21 @@ fi
 
 echo "==> 4. Verify SPI end-to-end"
 PORT=17451
-JAVA_HOME="$JDK" "$ROOT/apksim" --headless --control "$PORT" \
-  --plugin "$JAR" --plugin-opt demo.greeting=hi_plugin "$APK" >"$TMP/run.log" 2>&1 &
-SIM_PID=$!
-trap 'kill "$SIM_PID" 2>/dev/null || true; rm -rf "$TMP"' EXIT
-
-for _ in $(seq 1 120); do
-  if APKSIM_DRIVE_TRIES=1 python3 "$ROOT/scripts/drive.py" "$PORT" ping 2>/dev/null | grep -q pong; then
-    break
-  fi
-  sleep 0.25
-done
+# launch LOG OPTS...: with the plugin, once it answers.
+launch() {
+  local log="$TMP/$1"
+  shift
+  JAVA_HOME="$JDK" "$ROOT/apksim" --headless --control "$PORT" --plugin "$JAR" "$@" "$APK" >"$log" 2>&1 &
+  SIM_PID=$!
+  for _ in $(seq 1 240); do
+    if APKSIM_DRIVE_TRIES=1 python3 "$ROOT/scripts/drive.py" "$PORT" ping 2>/dev/null | grep -q pong; then return; fi
+    kill -0 "$SIM_PID" 2>/dev/null || break
+    sleep 0.25
+  done
+  echo "FAIL: no answer" >&2; cat "$log" >&2; exit 1
+}
+trap 'kill "${SIM_PID:-}" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+launch run.log --plugin-opt demo.greeting=hi_plugin
 
 OUT="$(python3 "$ROOT/scripts/drive.py" "$PORT" demo)"
 echo "demo command output: $OUT"
@@ -388,18 +392,6 @@ grep -q "sys=true" <<<"$OUT" || { echo "FAIL: lazy system service not resolved: 
 grep -q "\[demo-plugin\] shutdown ok" "$TMP/run.log" || { echo "FAIL: onShutdown not called" >&2; cat "$TMP/run.log" >&2; exit 1; }
 
 echo "==> 5. An app's native methods, and a plugin's screen alone"
-# launch LOG OPTS...: with the plugin, once it answers.
-launch() {
-  local log="$TMP/$1"
-  shift
-  JAVA_HOME="$JDK" "$ROOT/apksim" --headless --control "$PORT" --plugin "$JAR" "$@" "$APK" >"$log" 2>&1 &
-  SIM_PID=$!
-  for _ in $(seq 1 240); do
-    if APKSIM_DRIVE_TRIES=1 python3 "$ROOT/scripts/drive.py" "$PORT" ping 2>/dev/null | grep -q pong; then return; fi
-    sleep 0.25
-  done
-  echo "FAIL: no answer" >&2; cat "$log" >&2; exit 1
-}
 if holds "$APK" classes 'Landroidx/graphics/path/ConicConverter;'; then
   # The classes of that cache were translated without the plugin, so a launch with it must not take them.
   if [[ -f "$ROOT/work/app.aot" ]]; then JAVA_HOME="$JDK" "$ROOT/apksim" --build-apk-aot "$APK"; fi
