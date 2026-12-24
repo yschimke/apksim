@@ -455,7 +455,9 @@ final class Glasses {
         return key(code);
       }
       case "back" -> {
-        return key(KeyEvent.KEYCODE_BACK);
+        android.window.OnBackInvokedCallback top = Host.topBackCallback(Host.keyTarget(targets()));
+        if (top == null) return key(KeyEvent.KEYCODE_BACK);
+        Crashes.app(top::onBackInvoked);  // as the phone's Back
       }
       case "camera" -> {
         String heard = core.camera();

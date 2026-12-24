@@ -2670,7 +2670,11 @@ public class Host {
   /** The callback Back goes to now: the top window's dispatcher's top callback. */
   private OnBackInvokedCallback topBackCallback() {
     // A toast can have a back dispatcher even though it cannot receive keys.
-    View target = keyTarget(rootViews());
+    return topBackCallback(keyTarget(rootViews()));
+  }
+
+  /** The window's own, or null: an app without predictive back gets the key. */
+  static OnBackInvokedCallback topBackCallback(View target) {
     if (target == null) return null;
     ViewRootImpl root = target.getViewRootImpl();
     if (root == null) return null;
