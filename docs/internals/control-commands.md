@@ -435,6 +435,8 @@ the Watch Face Format's, such as `partly-cloudy`; a wrong one is answered with t
 `launcher [status|face|apps|notifications|tiles|faces|list|open WHAT]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications, the tiles or the choice of watch faces, in front of the
 stopped app; `launcher` answers `app` or one of them. `launcher list` numbers the apps in that list, and `launcher open N|COMPONENT|LABEL` starts one as a tap on it does.
 See wear-home.md.
+`car [status|info|list|show [SERVICE]|back|finish]` (`CarScreen`): the app's car screens (`androidx.car.app`), by a host of apksim's own; see car-apps.md.
+`show` answers at once, `car` then says `starting`, the template on the screen or `error: WHY`, and `info` is JSON.
 `complication [status|list|show COMPONENT [TYPE]|refresh|tap|remove]` (`WearComplications`): a complication of the app's, asked for its data as a
 watch face's slot asks; see wear-complications.md. `show` answers at once too; `complication` then says `loading`, `error: WHY` or
 `shown requests=N answers=N` and the data in words: `text="..." title="..." description="..." value=N min=N max=N target=N icon small-image large-image tap`.

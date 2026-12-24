@@ -88,11 +88,11 @@ has a shadow of: `android-all-flat.jar` calls the others directly. A name that m
 ## Who uses it
 
 android-simulator (`simulator/apksim-plugins/` there) builds plugins against this package and hands them to apksim with
-`--plugin`. So are the stand-ins for Google Play services that were in `experimental/gms-*` and `plugins/` here,
-as one plugin. Here are left aglose's own two pilots, for the location client and the Wearable Data Layer, and `plugins/gms-wearable`,
-which pairs a phone and a watch by itself (wear.md). Its car host was in the runtime here until it moved: the `car` command, its
-fixture and its check are there now.
-Its tools that look into an app are a plugin too: `strictmode`, `leaks` and `ui theme` were in the runtime here for a while.
+`--plugin`: the stand-ins for Google Play services that were in `experimental/gms-*` and `plugins/` here, as one plugin; and
+its tools that look into an app (`strictmode`, `leaks`, `ui theme`), in the runtime here for a while.
+A car's host is in the runtime (car-apps.md), whose `car` command comes before a plugin's of that name, and so is the XR headset
+(xr.md). Here are also aglose's own two pilots, for the location client and the Wearable Data Layer, and `plugins/gms-wearable`,
+which pairs a phone and a watch by itself (wear.md).
 A hook goes in here when such a plugin needs it.
 
 ## Verification

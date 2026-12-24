@@ -898,6 +898,10 @@ final class DeviceControls {
         // the app's home screen widgets, on a home screen that draws them (WidgetScreen).
         return WidgetScreen.command(app, this::startSystemScreen, a);
       }
+      case "car" -> {
+        // car [status|info|list|show [SERVICE]|back|finish]: the app's CarAppService on a car's screen (CarScreen).
+        return CarScreen.command(app, this::startSystemScreen, a);
+      }
       case "sensor" -> {
         // sensor [list|accel X Y Z|gyro X Y Z|tilt P R|shake|light LUX|proximity near|far|steps N|heart-rate BPM|worn yes|no|NAME off|on]: Sensors.
         // Events are posted to each listener's own looper, so a listener's exception is that looper's, not this command's.
