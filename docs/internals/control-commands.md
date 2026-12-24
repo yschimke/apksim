@@ -202,6 +202,7 @@ message itself, as on a device; in front, and in a test run, the app's service i
 `pay` is there only with `--experimental-gms-wallet` (external-binders.md "Opt-in Google Pay pilot").
 `cast` is there only with `--experimental-gms-cast` (external-binders.md "Opt-in Google Cast pilot").
 `nearby` is there only with `--experimental-gms-nearby` (external-binders.md "Opt-in Nearby Connections pilot").
+`matter` and `thread` are there only with `--experimental-gms-home` (external-binders.md "Opt-in Google Home pilot").
 `billing`, `update`, `review` and `integrity` are there only with `--experimental-play-store` (external-binders.md "Opt-in Play Store pilot"), which adds them
 through `ExternalBinders.registerCommand`.
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`

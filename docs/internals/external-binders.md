@@ -348,7 +348,27 @@ is what the `nearby` command says, nobody to begin with.
 - **Verification:** `scripts/nearby-pilot-check.sh`, by hand as the ones above, Clients 18.7.0, 19.3.0 and 19.5.1 pass its tests (`-Pnearby=VERSION` for the fixture's build; 18.0 has no
   `onBandwidthChanged`, which the fixture needs).
 
+## Opt-in Google Home pilot
+
+`--experimental-gms-home` (`experimental/gms-home`, own jar) answers the Matter clients of an unmodified `play-services-home` (`Matter.getCommissioningClient` and `getDiscoveryClient`) and
+`ThreadNetwork.getClient` of `play-services-threadnetwork`. No radio and no network is used: what is there is what the `matter` and `thread` commands say.
+
+- **Adding, sharing and listing (`MatterService`):** `IChipService`, whose calls 2, 3 and 6 answer with the IntentSender of a screen. By hand it is a dialog; in a test run it says yes at once; `matter screen
+  ask|ok|cancel|error CODE` chooses. The device added is the one the request describes, by its onboarding payload (`MatterCode` reads `MT:` codes and the 11 and 21 digit ones) or its `DeviceInfo`, or
+  `matter next [vendor=ID] [product=ID] [type=ID] [room=ROOM] NAME` for the next one. `matter` lists what was added (one of the same name takes the older one's place) and shared, and `matter add`, `remove` and `clear` change it.
+- **The app's own fabric (`MatterServices`):** for a request with a `CommissioningService`, the app's service is bound and told of the device, at 192.0.2.10 port 5540, an address nobody has. Its
+  `sendCommissioningComplete` gives the result its name, room and token, its `sendCommissioningError` the error; 60 seconds without either are error 8. The service hears only Play services, so it is called
+  with that package's uid, and the module by which the client knows Google's signatures is there (`GoogleCertificates`).
+- **Discovery:** `matter service INSTANCE ADDRESS PORT [KEY=VALUE...]` is what `resolveService` finds; another instance is a timeout (15).
+- **Thread (`ThreadNetworks`, `ThreadService`):** credentials by border router. `thread add [id=HEX] [own] DATASET` takes a dataset in hex, `thread new NAME` makes one up, `thread prefer ID|none` says which are
+  preferred, the first ones otherwise. The app reads what it added itself without asking, and others' on a screen, `thread screen ask|ok|cancel`. `thread fail CODE` fails every call.
+- **Guessed, not seen on a device:** the codes 8 and 15 above, 44004 for credentials that are not there, that the first credentials become the preferred ones, and what a request without a device's description adds.
+- **Not done:** a Matter device that answers (an app's own controller finds nobody at the address), the Home APIs (structures and automations, another library), the half sheet that offers a
+  device found nearby, an instance's DNS-SD services seen by `NsdManager`.
+- **Verification:** `scripts/home-pilot-check.sh`, by hand as the ones above. Clients play-services-home 16.0.0 and play-services-threadnetwork 16.2.1 and 16.3.0 pass its tests (`-Phome=VERSION` and
+  `-Pthread=VERSION` for the fixture's build; 16.0 has no list of credentials to read, which the fixture needs).
+
 ## All of them (`--experimental-play-services`)
 
-Stands for the eleven flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
+Stands for the twelve flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
 runs every fixture's tests with it, so that no pilot takes what is another's.
