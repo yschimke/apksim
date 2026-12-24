@@ -565,6 +565,20 @@ final class AppWidgets extends IAppWidgetService.Default {
     }
   }
 
+  /** A home screen that takes widgets is there in a live launch. A test run has none, and nobody to ask. */
+  @Override
+  public boolean isRequestPinAppWidgetSupported(String caller) {
+    return !TestActivities.testRun();
+  }
+
+  @Override
+  public boolean requestPinAppWidget(String caller, ComponentName name, Bundle extras, IntentSender result) {
+    AppWidgetProviderInfo info = provider(name);
+    if (info == null || !isRequestPinAppWidgetSupported(caller)) return false;
+    if ((info.widgetCategory & AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN) == 0) return false;
+    return WidgetScreen.requestPin(RuntimeEnvironment.getApplication(), info.provider, extras, result);
+  }
+
   /** News for the widget's host, now if it listens and when it next does otherwise. The AppWidgetHost posts it on. */
   private void tell(Widget w, int kind) {
     long number = ++lastNews;
