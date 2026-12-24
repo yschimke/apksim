@@ -559,7 +559,7 @@ __putlong	c	missing	missing
 __putshort	c	missing	missing
 __pwrite64_chk	c	shim	shim
 __pwrite_chk	c	shim	shim
-__read_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
+__read_chk	c	shim	shim	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __readlink_chk	c	shim	shim
 __readlinkat_chk	c	shim	host-same	arm64: declared nowhere; x86_64: declared nowhere	FORTIFY's: glibc has the same arguments
 __realloc_hook	c	missing	missing
@@ -2494,7 +2494,7 @@ raise	c	shim	shim
 rand	c	host-same	host-same
 rand_r	c	host-same	host-same
 random	c	host-same	host-same
-read	c	shim	host-same
+read	c	shim	shim
 readahead	c	missing	host-same
 readdir	c	shim	host-same
 readdir64	c	missing	host-same
@@ -2502,7 +2502,7 @@ readdir64_r	c	missing	host-same
 readdir_r	c	host-differs	host-same	mac: dirent is 280 bytes against 1048	Mac: dirent is another struct (readdir is a shim)
 readlink	c	host-same	host-same	mac: AT_EACCESS 512/16, AT_FDCWD -100/-2, AT_REMOVEDIR 512/128, AT_SYMLINK_FOLLOW 1024/64 and 3 more	Mac: takes none of the AT_* constants
 readlinkat	c	shim	host-same
-readv	c	host-same	host-same
+readv	c	shim	shim
 realloc	c	host-same	host-same
 reallocarray	c	shim	host-same
 realpath	c	host-same	host-same
