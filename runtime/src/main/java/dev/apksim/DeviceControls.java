@@ -180,16 +180,30 @@ final class DeviceControls {
 
   private String launcherCommand(String[] a) {
     String to = a.length > 1 ? a[1] : "status";
-    if (a.length > 2 || !java.util.List.of("status", WearHome.FACE, WearHome.APPS, WearHome.NOTIFICATIONS, WearHome.TILES, WearHome.FACES).contains(to)) return Answers.failed("usage: launcher [status|face|apps|notifications|tiles|faces]");
+    if (to.equals("open") && a.length > 2) return openFromLauncher(String.join(" ", java.util.List.of(a).subList(2, a.length)));
+    if (a.length > 2 || !java.util.List.of("status", "list", WearHome.FACE, WearHome.APPS, WearHome.NOTIFICATIONS, WearHome.TILES, WearHome.FACES).contains(to)) return Answers.failed("usage: launcher [status|face|apps|notifications|tiles|faces|list|open N|COMPONENT|LABEL]");
     if (!launcher()) return Answers.failed("error: no launcher (start a watch with --launcher)");
     if (to.equals(WearHome.TILES)) {
       if (WearTiles.carousel(app).isEmpty()) return Answers.failed("error: no tiles: the app has none, or `tile remove` took them away (`tile show` brings one back)");
       if (WearTiles.missing() != null) return Answers.failed("error: " + WearTiles.missing());
     }
+    if (to.equals("list")) return WearHome.listed(app);
     if (to.equals("status")) return wearHome != null ? wearHome.screen() : hiddenBy != null ? hiddenBy : "app";
     if (hiddenBy == null) hide("home");
     if (wearHome == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
     if (!wearHome.screen().equals(to)) wearHome.show(to);
+    return "ok";
+  }
+
+  /** {@code launcher open}: as a tap on that entry of the list, wherever the watch is now. */
+  private String openFromLauncher(String which) {
+    if (!launcher()) return Answers.failed("error: no launcher (start a watch with --launcher)");
+    Intent intent = WearHome.find(app, which);
+    if (intent == null) return Answers.failed("error: no such app in the list (launcher list)");
+    if (hiddenBy == null) hide("home");
+    if (wearHome == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
+    if (!wearHome.screen().equals(WearHome.APPS)) wearHome.show(WearHome.APPS);  // not from a tile, which Back would lead to
+    startFromLauncher(intent);
     return "ok";
   }
 
@@ -690,7 +704,7 @@ final class DeviceControls {
         return show();
       }
       case "launcher" -> {
-        // launcher [status|face|apps|notifications|tiles|faces]: the watch's own screens (WearHome, --launcher); status answers app or one of them.
+        // launcher [status|face|apps|notifications|tiles|faces|list|open WHAT]: the watch's own screens (WearHome, --launcher); status answers app or one of them.
         return launcherCommand(a);
       }
       case "sysbars" -> {

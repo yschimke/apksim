@@ -17,6 +17,8 @@ Behind an app on a watch are screens of the system: the watch face, and the list
 - The last activity finishing leaves the process running behind the face, where apksim ends without the option. So does
   `--no-activity`, which starts at the face.
 - `launcher` answers `app`, `face`, `apps`, `notifications`, `tiles` or `faces` (`home` or `lock` when the still picture is up); `launcher face|apps|notifications|tiles|faces` goes there.
+- `launcher list` answers `1: PKG/.Activity "Label" ; 2: ...`, and `launcher open N|COMPONENT|LABEL` does what a tap on that entry does, from any of these
+  screens and from the app, which is then left first. For a client that drives the watch without reading its screen.
 - `lock` still shows the still picture, over the face too, and `unlock` leads back. `device phone` brings the app back, as a phone has no such screens.
 
 ## Notifications

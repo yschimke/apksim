@@ -374,8 +374,9 @@ already covers the SDK classes outside `dev/apksim`. `--device watch|watch-small
 streamed frames and default `shot` / first-frame `--shot` captures (unless `shot --raw`). Not done: a round mask in the Mac window.
 `tile [status|list|show COMPONENT|refresh|remove]` (`WearTiles`): a Wear OS tile of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
 component as `--activity` does and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
-`launcher [status|face|apps|notifications|tiles|faces]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications, the tiles or the choice of watch faces, in front of the
-stopped app; `launcher` answers `app` or one of them. See wear-home.md.
+`launcher [status|face|apps|notifications|tiles|faces|list|open WHAT]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications, the tiles or the choice of watch faces, in front of the
+stopped app; `launcher` answers `app` or one of them. `launcher list` numbers the apps in that list, and `launcher open N|COMPONENT|LABEL` starts one as a tap on it does.
+See wear-home.md.
 `complication [status|list|show COMPONENT [TYPE]|refresh|tap|remove]` (`WearComplications`): a complication of the app's, asked for its data as a
 watch face's slot asks; see wear-complications.md. `show` answers at once too; `complication` then says `loading`, `error: WHY` or
 `shown requests=N answers=N` and the data in words: `text="..." title="..." description="..." value=N min=N max=N target=N icon small-image large-image tap`.

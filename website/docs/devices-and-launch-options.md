@@ -68,6 +68,7 @@ same names, with each phone's punch-hole camera reported to the app as its displ
 - **Watch face and apps:** with `--launcher`, `home`, Back on the last screen and the crown's button lead to a watch face and a list of
     the app's launcher activities, which can be tapped, scrolled and read as any screen. `key STEM_PRIMARY` then goes to the
     system rather than the app. `launcher` says what is in front (`app`, `face`, `apps`, `notifications`, `tiles`, `faces`) and `launcher face|apps|notifications|tiles|faces` goes there.
+    `launcher list` names the apps in the list and `launcher open 1` starts one, as a tap does.
     A swipe up on the face shows the app's notifications, which can be opened, answered and dismissed.
     A workout, timer or call that is an ongoing activity (`androidx.wear.ongoing`) is on the face and above the apps, with its status.
     A swipe to the left on the face leads to the app's tiles, where a source checkout has built what draws them (`scripts/build-tile-host.sh`).
