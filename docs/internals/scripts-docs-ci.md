@@ -1484,7 +1484,7 @@ crown's button, the list, Back, the callbacks the app gets, and the last activit
 
 `scripts/wear-complication-check.sh APK OUT [IMAGE]` asks the fixture's complications for their data (wear-complications.md), in part `wear`.
 `scripts/wear-watch-face-check.sh APK FORMATFACE.apk OUT [IMAGE]` shows its watch face and one without code (wear-watch-faces.md) after the tiles, with the same tile host;
-`wear-watch-face-pixels.py` reads its screenshots.
+`wear-watch-face-pixels.py` reads its screenshots. `WEAR_HOME=1` picks it on the watch itself (wear-home.md) instead.
 
 `scripts/notification-reply-check.sh APK OUT [IMAGE]` replies to the fixture's notifications and presses their actions, on a watch and on a
 phone. A broadcast's reply leaves the app behind the home screen, an activity's brings it back. It is in part `wear` too, for the fixture.
