@@ -65,12 +65,12 @@ runs:
     - uses: actions/setup-java@v4
       if: steps.gradle.outputs.needed == 'true'
       with:
-        distribution: temurin
+        distribution: zulu  # temurin again once Adoptium's API, which setup-java asks for it, is back (offline since 2026-12-24)
         java-version: 17
     - uses: actions/setup-java@v4  # the last, so JAVA_HOME: it compiles the runtime, as on the Mac
       if: inputs.runtime == 'true'
       with:
-        distribution: temurin
+        distribution: zulu
         java-version: 24
     - uses: gradle/actions/setup-gradle@v4
       if: steps.gradle.outputs.needed == 'true'
