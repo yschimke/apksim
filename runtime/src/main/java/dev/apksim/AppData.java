@@ -312,8 +312,9 @@ final class AppData {
 
   /** What a statement is, by its words. Android's classes are not needed here, so ControlCheck asks it on a plain JVM. */
   static final class Sql {
+    /** Without comments, and without the empty statements that SQLite skips at the start. */
     static String bare(String sql) {
-      return sql.replaceAll("(?s)--[^\\n]*|/\\*.*?(\\*/|$)", " ").trim();
+      return sql.replaceAll("(?s)--[^\\n]*|/\\*.*?(\\*/|$)", " ").replaceFirst("^[\\s;]+", "").trim();
     }
 
     static String first(String sql) {

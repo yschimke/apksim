@@ -117,6 +117,7 @@ def main():
         refused("db shop.db write", "usage")
         live = "androidx.work.workdb"
         refused(f"db {live} write BEGIN", "transaction of its own")
+        refused(f"db {live} write ;BEGIN", "transaction of its own")
         check("db: an open one, changed through the app", said(f"db {live} write UPDATE Preference SET long_value = 1 WHERE 0")["changes"] == 0)
         data = pathlib.Path(re.search(r"data=(\S+)", send("stats")[1])[1])
         said("db shop.db write PRAGMA journal_mode = WAL")
