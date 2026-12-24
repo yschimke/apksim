@@ -1032,6 +1032,8 @@ phone. It is in part `wear` too, for the fixture.
 `scripts/content-check.py [PEER_APK]` (by hand, the test app's peer, 10 s) puts `content` and `adb shell content` through the peer's provider of notes: rows, an insert, an update, a delete, `call`, `read`, a provider that is
 not exported, what is refused, and the log.
 
+`scripts/debug-tools-check.py [APK]` (by hand, test app, 10 s) launches with `--strict-mode` and puts `strictmode` and `leaks` through the app's own screen and `apksim://debugtools`: violations from `Application.onCreate` on, a leaked activity, one that is not, and the heap dump.
+
 `scripts/saved-data-check.py [APK]` (by hand, test app, 20 s) saves an app's preferences, a row in WorkManager's open database, a file on /sdcard, a Settings
 value and a permission with `data save`, starts another launch from them with `--data-from`, force-stops it, has it restart itself, and tries what is refused and a copy that fails; then `data backup`
 by the test app's rules and agent (`TestBackupAgent`), and a new phone started from it.

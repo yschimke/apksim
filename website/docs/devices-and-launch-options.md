@@ -363,6 +363,7 @@ never come.
 | `--video on\|blank\|off` | `blank`: players play at their pace but nothing is decoded or drawn (TextureViews stay empty). `off`: no video decoders or encoders are listed, as on a device without them. Launch only for `off` |
 | `--audio on\|mute\|off` | `mute` keeps the timing and plays silence; `off` lists no AAC, MP3 or Opus codecs |
 | `--anim-scale N` | The animator duration scale from the start: 0 jumps animations to their end, 10 slows them. In test runs it is set again at each test's setup |
+| `--strict-mode` | Run the app's main thread and process under Android's StrictMode from before `Application.onCreate`, with no change to the app; the `strictmode` control command [lists the violations](debugging.md) |
 | `--ui-inspect names,recompositions,attributes` | Turn on parts of the [UI inspection](ui-inspection.md) before the first screen: composables' names and call sites, recomposition counts, views' XML attributes. Without it each is a control command followed by `recreate` |
 | `--gles on\|off` | OpenGL ES for Java and Kotlin code, and for native code in a context they made current, offscreen and in a `TextureView`; in running instances also in a `SurfaceView` or `GLSurfaceView`, which stay blank with `--instrument`. `MediaCodec`'s H.264 encoder lists `COLOR_FormatSurface` and takes an input Surface only where this is on (on in test runs by default; off falls back to Robolectric's stand-ins, which draw nothing, and takes native EGL from native code) |
 
