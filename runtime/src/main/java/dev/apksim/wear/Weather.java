@@ -53,7 +53,8 @@ public final class Weather {
     /** The weather in {@code n} days; without a high and a low of its own, a few degrees around the temperature now. */
     Forecast day(int n) {
       Forecast d = days.getOrDefault(n, Forecast.NONE).or(now);
-      return d.or(new Forecast(null, d.condition, null, d.temp + 3, d.temp - 5, null, null));
+      float high = d.high != null ? d.high : d.low != null ? Math.max(d.temp + 3, d.low) : d.temp + 3;
+      return d.or(new Forecast(null, d.condition, null, high, Math.min(d.temp - 5, high), null, null));
     }
 
     /** Whole degrees in the watch's unit, which is how a watch gives them. */

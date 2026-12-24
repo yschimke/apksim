@@ -74,7 +74,7 @@ refused() {
   drive "$1" | grep -q -- '-> error: ' || fail "\"$1\" was not refused"
 }
 
-shows 'now 1 Clear 21C precip 10 uv 3' 'hour 3 1 Clear 21C' 'day 0 Clear, Clear at night, 24 to 16C precip 10' 'day 2 Clear' 'from apksim' 'updates 0'
+shows 'now 1 Clear 21C precip 10 uv 3' 'hour 3 1 Clear 21C' 'day 0 Clear, Clear at night, 24 to 16C precip 10' 'day 2 Clear' 'from apksim, by day' 'updates 0'
 drive 'watch weather rain temp 8.4 precip 90 uv 1'
 shows 'now 6 Rain 8C precip 90 uv 1' 'hour 3 6 Rain 8C' 'day 0 Rain, Rain at night, 11 to 3C precip 90' 'updates 1'
 drive 'watch weather hour 3 heavy_snow temp -4' 'watch weather day 2 partly-cloudy night fog high 12 low 5 precip 0'
@@ -92,5 +92,9 @@ drive 'watch weather off'
 shows 'error 1 No weather (watch weather off)' 'updates 5'
 drive 'watch weather reset'
 shows 'now 1 Clear 21C precip 10 uv 3' 'updates 6'
+drive 'watch weather day 0 high 10' 'watch weather day 2 low 30'  # the other follows
+shows 'day 0 Clear, Clear at night, 10 to 10C' 'day 2 Clear, Clear at night, 30 to 30C' 'updates 8'
+drive 'device phone'
+refused 'watch weather'
 stop
 echo "wear-weather-check: passed"

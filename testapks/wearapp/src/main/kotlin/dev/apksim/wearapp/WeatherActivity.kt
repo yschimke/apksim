@@ -35,7 +35,7 @@ class WeatherActivity : ComponentActivity() {
 
   private fun load() = client.get { weather, error ->
     lines = if (weather == null) listOf("$error") else listOf("now ${weather.hour(0)}", "hour 3 ${weather.hour(3)}",
-      "day 0 ${weather.day(0)}", "day 2 ${weather.day(2)}", "from ${weather.source()}")
+      "day 0 ${weather.day(0)}", "day 2 ${weather.day(2)}", "from ${weather.source()}, ${if (weather.isDay()) "by day" else "by night"}")
   }
 
   override fun onDestroy() {
