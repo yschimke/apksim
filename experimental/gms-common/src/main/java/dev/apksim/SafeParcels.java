@@ -201,6 +201,11 @@ final class SafeParcels {
       return at(field, null, parcel::createStringArrayList);
     }
 
+    /** Null when left out. */
+    String[] stringArray(int field) {
+      return at(field, null, parcel::createStringArray);
+    }
+
     byte[] bytes(int field) {
       return at(field, null, parcel::createByteArray);
     }

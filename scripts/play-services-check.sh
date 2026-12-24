@@ -23,7 +23,7 @@ tests() {
   fi
 }
 
-ALL=(messaging-fixture signin-fixture play-store-fixture maps-fixture utilities-fixture ads-fixture wallet-fixture cast-fixture)
+ALL=(messaging-fixture signin-fixture play-store-fixture maps-fixture utilities-fixture ads-fixture wallet-fixture cast-fixture nearby-fixture)
 for name in "${ALL[@]}"; do
   [[ -f "$ROOT/testapks/$name/build/outputs/apk/androidTest/debug/$name-debug-androidTest.apk" ]] && continue
   (cd "$ROOT" && testapks/composeapp/gradlew -p "testapks/$name" assembleDebug assembleDebugAndroidTest --no-daemon --console=plain)
@@ -42,5 +42,6 @@ wait $A || FAILED=1; wait $B || FAILED=1
 tests wallet-fixture & A=$!
 tests cast-fixture & B=$!
 wait $A || FAILED=1; wait $B || FAILED=1
+tests nearby-fixture || FAILED=1
 [[ $FAILED == 0 ]] || exit 1
 echo "play-services-check: ALL PASSED"
