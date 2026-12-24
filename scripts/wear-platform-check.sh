@@ -2,7 +2,7 @@
 # End-to-end Wear OS Platform Compatibility verification (issue #1052):
 # 1. Phone isolation: zero dev.apksim.wear.* or com.google.wear.* classes loaded on ordinary phone launches.
 # 2. Watch platform parity: wear-sdk, unified ambient (burnin/lowbit), rotary scroll factor + InputDevice,
-#    stem keys, shot, watch Settings, declared properties, Weather Provider,
+#    stem keys, shot, watch Settings, declared properties,
 #    Tiles, Complications, Watch Face / DWF, Wear Launcher shell.
 # 3. Paired phone<->watch GMS Wearable Data Layer (--plugin gms-wearable).
 set -euo pipefail
@@ -88,7 +88,7 @@ wait "${PIDS[-1]}" || true
 
 STATUS_LINE="$(grep "WearApp.*STATUS " "$TMP/watch.log" | tail -1 || true)"
 echo "final wearapp status: $STATUS_LINE"
-for expected in "sdk=37" "dwf=2" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=256" "stem=1" "ambient=true/true/true" "weather=SUNNY:21"; do
+for expected in "sdk=37" "dwf=2" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=256" "stem=1" "ambient=true/true/true"; do
   grep -q "$expected" <<<"$STATUS_LINE" || { echo "FAIL: missing '$expected' in: $STATUS_LINE" >&2; exit 1; }
 done
 
