@@ -59,6 +59,7 @@ option	value	cli	serve	beam	mcp	note
 --experimental-gms-utilities	flag	yes	no: opt-in local pilot	no: opt-in local pilot	no: opt-in local pilot	
 --experimental-gms-ads	flag	yes	no: opt-in local pilot	no: opt-in local pilot	no: opt-in local pilot	
 --experimental-gms-wallet	flag	yes	no: opt-in local pilot	no: opt-in local pilot	no: opt-in local pilot	
+--experimental-gms-cast	flag	yes	no: opt-in local pilot	no: opt-in local pilot	no: opt-in local pilot	
 --experimental-play-services	flag	yes	no: opt-in local pilot	no: opt-in local pilot	no: opt-in local pilot	
 --max-fps	value	yes	yes	yes	yes	
 --mock-maker	value	yes	no: test runs only	no: test runs only	no: test runs only	
