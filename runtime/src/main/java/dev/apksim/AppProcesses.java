@@ -479,15 +479,11 @@ final class AppProcesses {
     return true;
   }
 
+  /** With ProcessNotifications.ORDER held, as is where a process that attaches is given what there is. */
   private static void passOn(ProcessNotifications.Change c, String from) {
-    Map<String, IBinder> others;
-    synchronized (NOTIFYING) {
-      others = running(from);
-    }
-    for (var e : others.entrySet()) tellNotifications(e.getKey(), e.getValue(), c, from);
+    for (var e : running(from).entrySet()) tellNotifications(e.getKey(), e.getValue(), c, from);
   }
 
-  private static final Object NOTIFYING = new Object();
   /** A Parcel's size past which a notification stays in its process: a frame over RemoteBinders.MAX_FRAME ends the connection. */
   private static final int MAX_NOTIFICATION = 8 << 20;
 
@@ -1239,12 +1235,13 @@ final class AppProcesses {
           String from = data.readString();
           var change = ProcessNotifications.Change.read(data);
           ProcessNotifications.onMain(() -> {
-            ProcessNotifications.apply(change, from);
-            if (other()) return;
-            passOn(change, from);
-            var ack = ProcessNotifications.ack(change);
-            IBinder source = ack == null ? null : running(null).get(from);
-            if (source != null) tellNotifications(from, source, ack, self());
+            synchronized (ProcessNotifications.ORDER) {
+              ProcessNotifications.apply(change, from);
+              if (other()) return;
+              passOn(change, from);
+              IBinder source = running(null).get(from);
+              if (source != null) tellNotifications(from, source, ProcessNotifications.ack(change), self());
+            }
           });
           reply.writeNoException();
         }
@@ -1290,7 +1287,7 @@ final class AppProcesses {
     o.pid = pid;
     theirs.linkToDeath(() -> gone(o), 0);
     List<ProcessNotifications.Change> notifications;
-    synchronized (NOTIFYING) {  // a change from here on is sent to it, one before is in these
+    synchronized (ProcessNotifications.ORDER) {  // a change from here on is sent to it, one before is in these
       notifications = ProcessNotifications.all();
       o.node.complete(theirs);
     }
