@@ -49,6 +49,7 @@ final class ProcessDevice {
       number++;
       String kind = kind(c);
       if (c[0].equals("sysfs") && c[1].equals("clear") && c[2].equals("all")) CHANGES.keySet().removeIf(k -> k.startsWith("sysfs "));
+      if (c[0].equals("biometrics") && c[1].equals("unenroll")) CHANGES.remove("biometrics auto");  // it ends that too
       if (kind != null) {
         CHANGES.remove(kind);
         CHANGES.put(kind, new Change(number, c));
@@ -77,7 +78,7 @@ final class ProcessDevice {
       case "battery" -> r.replaceAll("[:%,]", "").split(" ");  // the answer names all of it: "battery: 50%, ac, saver off"
       case "biometrics" -> a[1].equals("auto") ? a : a[1].matches("toggle|enroll|unenroll") ? new String[] {"biometrics", Biometrics.enrolled ? "enroll" : "unenroll"} : null;
       case "network" -> network(a);
-      case "sensor" -> a.length > 2 && a[2].startsWith("+") ? ("sensor " + r).split(" ")  // steps +N answers "steps TOTAL"
+      case "sensor" -> a.length > 2 && a[1].matches("steps|step-counter") && a[2].startsWith("+") ? ("sensor " + r).split(" ")  // steps +N answers "steps TOTAL"
           : a.length > 2 || a[1].matches("shake|reset") ? a : null;
       case "sysfs" -> a.length > 2 ? a : null;
       // Another process's working directory can be a standby's.

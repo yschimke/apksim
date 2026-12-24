@@ -291,13 +291,18 @@ final class BackgroundWork {
     } else if (finished) {
       failures.remove(id);
       finished(js, id);
-    } else if (!j.isPeriodic()) {
+    } else {
       // As JobSchedulerService.getRescheduleJobForFailureLocked.
       int n = failures.merge(id, 1, Integer::sum);
       long wait = j.getInitialBackoffMillis();
       wait = j.getBackoffPolicy() == JobInfo.BACKOFF_POLICY_LINEAR ? wait * n : (long) Math.scalb((double) wait, n - 1);
-      lastRun.remove(id);
-      firstSeen.put(id, SystemClock.uptimeMillis() + Math.min(wait, JobInfo.MAX_BACKOFF_DELAY_MILLIS) - j.getMinLatencyMillis());
+      long again = SystemClock.uptimeMillis() + Math.min(wait, JobInfo.MAX_BACKOFF_DELAY_MILLIS);
+      if (j.isPeriodic()) {
+        lastRun.put(id, again - j.getIntervalMillis());
+      } else {
+        lastRun.remove(id);
+        firstSeen.put(id, again - j.getMinLatencyMillis());
+      }
     }
   }
 

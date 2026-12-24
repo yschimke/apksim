@@ -48,10 +48,13 @@ reaches "the clock" "clock 2031-01-02T03:04:05Z" " year=2031" "$DEVICE"
 reaches "the battery" "battery 12 unplugged" " battery=12 " "$DEVICE"
 reaches "going offline" "network offline" " network=off " "$DEVICE"
 reaches "settings put" "tabshell full $(printf 'settings put global process_check 5' | base64)" " setting=5 " "$DEVICE"
-python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" > /dev/null
+python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" "sensor tilt +10 20" \
+  "biometrics auto" "biometrics unenroll" "biometrics enroll" > /dev/null
 sleep 1
 if grep -q "remote\] .*control .*sensor steps 12$" "$LOG"; then echo "PASS a step count that was added to reaches the other process"
 else FAILED=1; echo "FAIL steps: $(grep "sensor steps" "$LOG" | tail -3)"; fi
+if grep -q "remote\] .*control .*sensor tilt +10 20$" "$LOG"; then echo "PASS a tilt with a sign reaches it as it is"
+else FAILED=1; echo "FAIL tilt: $(grep "sensor tilt" "$LOG" | tail -3)"; fi
 REMOTE="$(sed -nE 's/^\[apksim\] process [^ ]*:remote started, pid ([0-9]+),.*/\1/p' "$LOG" | tail -1)"
 kill -9 "$REMOTE"  # the watcher's binding starts it again
 WANT="zone=Asia/Tokyo anim=0.0 setting=5 network=off"
@@ -64,6 +67,9 @@ if [[ "$LAST" == *"$WANT"* ]]; then echo "PASS a process that starts then has th
 else FAILED=1; echo "FAIL a process that starts then has: $LAST"; fi
 reaches "the theme, locale and font scale" "ping" "remote dark fr-FR font=1.2 $WANT" "$DEVICE"
 reaches "and the battery" "ping" " battery=12 " "$DEVICE"
+if [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" = 2 ] && [ "$(grep -c "remote\] .*control .*biometrics auto$" "$LOG")" = 1 ]; then
+  echo "PASS and not an automatic match that an unenroll ended"
+else FAILED=1; echo "FAIL biometrics: $(grep "biometrics" "$LOG" | tail -8)"; fi
 reaches "a later change" "network online" " network=on " "$DEVICE"
 answers() {  # NAME, COMMAND, what the answer must have
   LAST="$(python3 "$HERE/drive.py" "$PORT" "$2" 2>&1)"
