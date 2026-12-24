@@ -862,7 +862,9 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
         done
       fi
       [[ -n "$P_JAR" && -f "$P_JAR" ]] || { echo "--plugin: unknown plugin '$P_ARG' (expected $ROOT/work/plugins/$P_ARG/$P_ARG.jar or path to a plugin jar)" >&2; exit 2; }
-      P_DESC="$(unzip -p "$P_JAR" META-INF/apksim-plugin.properties 2>/dev/null || true)"
+      # The Linux image has python3 and no unzip.
+      P_DESC="$(unzip -p "$P_JAR" META-INF/apksim-plugin.properties 2>/dev/null \
+        || python3 -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("META-INF/apksim-plugin.properties").decode())' "$P_JAR" 2>/dev/null || true)"
       [[ -n "$P_DESC" ]] || { echo "--plugin: $P_JAR is missing META-INF/apksim-plugin.properties" >&2; exit 2; }
       if [[ "$P_DESC" == *"frameworkShadows=true"* || "$P_DESC" == *"frameworkShadows = true"* ]]; then
         APKSIM_FLAT_FRAMEWORK=0
