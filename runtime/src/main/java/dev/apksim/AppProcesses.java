@@ -296,7 +296,7 @@ final class AppProcesses {
       "baselineProfile", "compatTable", "providerFailures", "networkProfile", "networkHost", "networkTrust", "debugInfo",
       "crashes", "network", "networkMatch", "networkUnmatched", "networkIgnoreQuery", "networkIgnoreHeader", "networkLoose",
       "networkReplayTiming", "networkReplayMark", "networkRedact", "audio", "mute", "virtualAudio", "aaudio", "video", "camera",
-      "cameraSizes", "location", "sensors", "ble", "biometricsEnrolled", "biometricsAutoMatch", "moveSharedData", "updated",
+      "cameraSizes", "location", "sensors", "ble", "biometricsEnrolled", "biometricsAutoMatch", "moveSharedData",
       "firstInstallTime", "systemLimits", "experimental.gmsLocation", "gles", "gles.dir", "gles.sdk", "gles.installed");
   private static final List<String> SHARED_GROUPS = List.of("apksim.build.", "apksim.setting.", "apksim.ble.", "apksim.sysfs.");
 
@@ -492,7 +492,7 @@ final class AppProcesses {
    */
   static void sendPending() {
     if (!other()) return;
-    if (Looper.myLooper() == Looper.getMainLooper()) forwardActivities();
+    forwardActivities();
     List<ExecutorService> all;
     synchronized (CALLS) {
       all = new ArrayList<>(CALLS.values());
@@ -585,7 +585,7 @@ final class AppProcesses {
     Intent out = new Intent(intent).setComponent(a.name);
     try {
       // After the calls before it: a startService just made is still on its way.
-      return calls(a.process).submit(() -> {
+      var stopped = calls(a.process).submit(() -> {
         IBinder node = node(a.process, false);
         if (node == null) return false;
         Parcel data = request();
@@ -596,7 +596,10 @@ final class AppProcesses {
         } finally {
           reply.recycle();
         }
-      }).get(START_MS, TimeUnit.MILLISECONDS);
+      });
+      // In attachBaseContext no process starts yet, and this thread is the one that gets to where they do.
+      if (!other() && !SLOT.isDone()) return true;
+      return stopped.get(START_MS, TimeUnit.MILLISECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return false;
@@ -934,7 +937,7 @@ final class AppProcesses {
   // ---------------------------------------------------------------- activities, and the processes' ends
 
   /** In a process other than the default one: hands over the activities the app has started since the last call. */
-  static void forwardActivities() {
+  static synchronized void forwardActivities() {
     var shadow = Shadows.shadowOf(app());
     for (ShadowActivity.IntentForResult s; (s = shadow.getNextStartedActivityForResult()) != null; ) {
       shadow.getNextStartedActivity();  // one from the other list too, which nothing reads

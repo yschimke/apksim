@@ -71,7 +71,9 @@ final class SimKeyStore {
 
   private static synchronized void ensureLoaded() {
     if (file != null) {
-      if (shared && !stamp().equals(loaded)) reload();
+      Object now = shared ? stamp() : loaded;
+      // (No file: keys made in attachBaseContext went into a folder that the data slot has replaced since.)
+      if (shared && !now.equals(loaded) && !now.equals("none")) reload();
       return;
     }
     file = org.robolectric.RuntimeEnvironment.getApplication().getDataDir().toPath().resolve("apksim-keystore.properties");
@@ -108,6 +110,7 @@ final class SimKeyStore {
       save();
       return;
     }
+    boolean interrupted = Thread.interrupted();  // a FileChannel does not lock for an interrupted thread
     try (var lock = java.nio.channels.FileChannel.open(file.resolveSibling(file.getFileName() + ".lock"),
         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE); var held = lock.lock()) {
       ensureLoaded();
@@ -116,6 +119,9 @@ final class SimKeyStore {
       loaded = stamp();
     } catch (IOException e) {
       System.err.println("[apksim] cannot save the keystore: " + e);
+      r.run();
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
     }
   }
 
