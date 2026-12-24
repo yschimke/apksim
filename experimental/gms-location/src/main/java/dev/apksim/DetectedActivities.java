@@ -17,12 +17,15 @@ import android.os.Parcel;
 import android.os.Process;
 import android.os.SystemClock;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
  * What the person who carries the device is doing, told from the speed of the simulated location: still at a fixed
- * place or with none, walking, running, on a bicycle or in a vehicle on a route. The app's requests to be told of it are
+ * place or with none, walking, running, on a bicycle or in a vehicle on a route; or what the {@code gms-location}
+ * command says. The app's requests to be told of it are
  * kept here, on the main thread.
  */
 final class DetectedActivities {
@@ -34,8 +37,24 @@ final class DetectedActivities {
   private static final int ON_BICYCLE = 1;
   private static final int ON_FOOT = 2;
   private static final int STILL = 3;
+  private static final int UNKNOWN = 4;
+  private static final int TILTING = 5;
   private static final int WALKING = 7;
   private static final int RUNNING = 8;
+
+  /** What the command calls them. */
+  static final Map<String, Integer> NAMES = new LinkedHashMap<>();
+
+  static {
+    NAMES.put("still", STILL);
+    NAMES.put("walking", WALKING);
+    NAMES.put("running", RUNNING);
+    NAMES.put("on_foot", ON_FOOT);
+    NAMES.put("on_bicycle", ON_BICYCLE);
+    NAMES.put("in_vehicle", IN_VEHICLE);
+    NAMES.put("tilting", TILTING);
+    NAMES.put("unknown", UNKNOWN);
+  }
 
   private static final int ENTER = 0;
   private static final int EXIT = 1;
@@ -46,7 +65,7 @@ final class DetectedActivities {
   private static final class Updates {
     final PendingIntent intent;
     final long interval;
-    long lastAt;
+    long lastAt;  // 0 when one is due
 
     Updates(PendingIntent intent, long interval) {
       this.intent = intent;
@@ -62,6 +81,9 @@ final class DetectedActivities {
   private final List<Updates> updates = new ArrayList<>();
   private final List<Transitions> transitions = new ArrayList<>();
   private List<Integer> doing = List.of(STILL);
+  /** What the command said, null when the speed tells. */
+  private List<Integer> said;
+  private int confidence = 100;
 
   /** The most exact name first: an app that asks for the most probable activity gets it. */
   private static List<Integer> at(Location fix) {
@@ -116,8 +138,18 @@ final class DetectedActivities {
             == PackageManager.PERMISSION_GRANTED;
   }
 
+  /** Does what {@code name} says from now on, or with null what the speed says. The app is told at once. */
+  void set(Application app, String name, int percent) {
+    Integer activity = name == null ? null : NAMES.get(name);
+    if (activity == null) said = null;
+    else said = activity == WALKING || activity == RUNNING ? List.of(activity, ON_FOOT) : List.of(activity);
+    confidence = percent;
+    for (Updates u : updates) u.lastAt = 0;
+    moved(app, FusedLocationPilot.lastLocation(app));
+  }
+
   void moved(Application app, Location fix) {
-    List<Integer> now = at(fix);
+    List<Integer> now = said != null ? said : at(fix);
     boolean told = !(updates.isEmpty() && transitions.isEmpty()) && permitted(app);
     if (!now.equals(doing)) {
       List<Transition> made = new ArrayList<>();
@@ -128,13 +160,22 @@ final class DetectedActivities {
     }
     if (!told) return;
     long at = SystemClock.elapsedRealtime();
-    for (Updates u : List.copyOf(updates)) if (at - u.lastAt >= u.interval - INTERVAL_SLACK_MS) tell(app, u, at);
+    for (Updates u : List.copyOf(updates)) if (u.lastAt == 0 || at - u.lastAt >= u.interval - INTERVAL_SLACK_MS) tell(app, u, at);
   }
 
   void clear() {
     updates.clear();
     transitions.clear();
     doing = List.of(STILL);
+    said = null;
+    confidence = 100;
+  }
+
+  @Override
+  public String toString() {
+    String name = NAMES.entrySet().stream().filter(e -> e.getValue().equals(doing.get(0))).findFirst().orElseThrow().getKey();
+    return "activity=" + name + " confidence=" + confidence + " from=" + (said == null ? "speed" : "command")
+        + " activity-updates=" + updates.size() + " transitions=" + transitions.size();
   }
 
   private void tell(Application app, Updates u, long now) {
@@ -145,7 +186,7 @@ final class DetectedActivities {
       writeListField(p, 1, doing, (out, activity) -> {
         int detected = beginSafeParcel(out);
         writeIntField(out, 1, activity);
-        writeIntField(out, 2, 100);  // the confidence
+        writeIntField(out, 2, confidence);
         finishSafeParcel(out, detected);
       });
       writeLongField(p, 2, System.currentTimeMillis());

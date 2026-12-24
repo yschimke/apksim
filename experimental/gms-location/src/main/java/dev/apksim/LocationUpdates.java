@@ -100,6 +100,12 @@ final class LocationUpdates {
   private volatile boolean asked;
   private volatile boolean available;
 
+  /** The requests that stand. */
+  int size() {
+    long now = SystemClock.elapsedRealtime();
+    return (int) updates.stream().filter(u -> now < u.ends).count();
+  }
+
   boolean available(Application app) {
     return asked && FusedLocationPilot.lastLocation(app) != null;
   }

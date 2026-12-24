@@ -93,6 +93,34 @@ public final class ActivityRecognitionTest {
     assertNull(next(inbox.sent, 2500));
   }
 
+  @Test
+  public void theCommandSaysWhatIsDone() throws Exception {
+    await(client.requestActivityUpdates(1000, inbox.intent));
+    assertDoing(DetectedActivity.STILL);
+    assertEquals("ok", Device.shell("apksim gms-location activity walking 60"));
+    assertDoing(DetectedActivity.WALKING);
+    ActivityRecognitionResult walking = ActivityRecognitionResult.extractResult(next(inbox.sent, 5000));
+    assertEquals(60, walking.getActivityConfidence(DetectedActivity.WALKING));
+    assertEquals(60, walking.getActivityConfidence(DetectedActivity.ON_FOOT));
+    location("drive");  // the command goes before the speed
+    String state = Device.shell("apksim gms-location");
+    assertTrue(state, state.contains("activity=walking confidence=60 from=command activity-updates=1 transitions=0"));
+    assertEquals("ok", Device.shell("apksim gms-location activity auto"));
+    assertDoing(DetectedActivity.IN_VEHICLE);
+    assertTrue(Device.shell("apksim gms-location activity flying").startsWith("usage: "));
+    assertTrue(Device.shell("apksim gms-location activity still 101").startsWith("error: "));
+  }
+
+  /** Without a location no fix comes either: the app is told all the same. */
+  @Test
+  public void theCommandNeedsNoLocation() throws Exception {
+    location("none");
+    await(client.requestActivityUpdates(1000, inbox.intent));
+    assertDoing(DetectedActivity.STILL);
+    Device.shell("apksim gms-location activity tilting");
+    assertDoing(DetectedActivity.TILTING);
+  }
+
   private static ActivityTransition transition(int activity, int type) {
     return new ActivityTransition.Builder().setActivityType(activity).setActivityTransition(type).build();
   }
