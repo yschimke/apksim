@@ -99,7 +99,7 @@ Save the moments before a bug in an <code>.apkrec</code> file. Inspect taps, log
 
 ### More workflows
 
-- Run [several apps in one window](https://apksim.dev/latest/multi-app/) with `apksim os`. Test activities, services, broadcasts and content providers across processes.
+- Run [several apps in one window](https://apksim.dev/latest/multi-app/) with `apksim os`, or without a window on Linux and in CI. Test activities, services, broadcasts and content providers across processes.
 - [Record HTTP traffic](https://apksim.dev/latest/network/) to HAR, replay it offline or simulate latency and packet loss.
 - [Crawl an APK](https://apksim.dev/latest/crawl/) to map screens, compare builds and find regressions.
 - Script [BLE peripherals, Health Connect data and multi-device scenes](https://apksim.dev/latest/agents-ble-scenes/) or embed [shared display surfaces](https://apksim.dev/latest/shared-surfaces/) in a Mac app.

@@ -234,6 +234,7 @@ Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, AP
        apksim beam [--port N] [--max N]    run browser sessions' apps on this Mac; beam saved|run ID: kept ones (docs/beam.md)
        apksim --instrument TEST.apk [-e KEY VALUE]... APP.apk
        apksim os [--control PORT|auto] APP.apk [APP.apk...]   several apps in one window: home, recents, switching
+       apksim os --headless [--control PORT|auto] APP.apk [APP.apk...] [-- OPTIONS]   the same device without a window
        apksim skin add|list|show|preview|remove|export   device skins (docs/skins.md)
        apksim map CRAWL_DIR [--site DIR|--file FILE.html]   a crawl's screens as a map in the browser (docs/app-map.md)
        apksim replay [--apk APK] [--live-network] [OPTIONS] BUNDLE.apkrec   a flight recording replayed (docs/replay.md)
@@ -424,10 +425,14 @@ EOF
   # Several apps in one window, as a device shows them (docs/multi-app.md): home screen, recents, switching; each app in
   # an instance of its own, from the standby pool. Mac only (shared IOSurfaces).
   os) refuse_engine "$@"; shift
-    [[ "$(uname)" == Darwin ]] || { echo "apksim os: Mac only (the shell composites the apps' shared IOSurfaces)" >&2; exit 2; }
+    # With no window, anywhere: the shell is a plain JVM below (docs/multi-app.md "Without a window").
+    if [[ "${1:-}" == --headless ]]; then SERVE=1; OSHEADLESS=1; shift; fi
+    if [[ -z "${OSHEADLESS:-}" ]]; then
+    [[ "$(uname)" == Darwin ]] || { echo "apksim os: Mac only (the shell composites the apps' shared IOSurfaces); --headless runs anywhere, without a window" >&2; exit 2; }
     [[ -x "$ROOT/work/runtime/apksim-shell" ]] || { echo "apksim os: work/runtime/apksim-shell is missing (scripts/build-native.sh)" >&2; exit 2; }
     [[ $# -gt 0 ]] || { echo "usage: apksim os [--control PORT|auto] [--theme light|dark] [--wallpaper IMAGE] [--nav gestures|buttons] [--weather off|LAT,LON] APP.apk [APP.apk...]" >&2; exit 2; }
-    exec "$ROOT/work/runtime/apksim-shell" --root "$ROOT" --cache "$STATE/cache/shell" "$@" ;;
+    exec "$ROOT/work/runtime/apksim-shell" --root "$ROOT" --cache "$STATE/cache/shell" "$@"
+    fi ;;
   # Its device has a state folder of its own, deleted at the end: the script links this install's startup cache into it.
   maestro) refuse_engine "$@"; shift; read_aot_root
     if [[ "$AOT_ROOT" == "$ROOT" ]]; then set -- --startup-cache "$STATE" "$@"; fi
@@ -1454,6 +1459,12 @@ fi
 if [[ -n "${RECSECRETS:-}" ]]; then
   exec "$JAVA" -XX:+UseSerialGC -Xmx256m -XX:TieredStopAtLevel=1 -Dapksim.state="$STATE" -Dapksim.secrets.dir="$HOME/.apksim-secrets" \
     -cp "$ROOT/work/apksim.jar" dev.apksim.Secrets "$@"
+fi
+if [[ -n "${OSHEADLESS:-}" ]]; then
+  # As PID 1 of a container, under tini, for the instances it starts (see serve, below).
+  if [[ "$OS" == Linux && $$ == 1 ]] && command -v tini >/dev/null; then exec tini -- "$ROOT/apksim" os --headless "$@"; fi
+  exec "$JAVA" -XX:+UseSerialGC -Xmx128m -XX:TieredStopAtLevel=1 -Dapksim.root="$ROOT" -Dapksim.state="$STATE" \
+    -cp "$ROOT/work/apksim.jar" dev.apksim.serve.HeadlessShell "$@"
 fi
 if [[ -n "${MAPIMAGES:-}" ]]; then
   exec "$JAVA" -XX:+UseSerialGC -Xmx1g -Djava.awt.headless=true -cp "$ROOT/work/apksim.jar" dev.apksim.serve.MapImages "$@"
