@@ -252,12 +252,18 @@ the network. Without it the client in the app carries on by itself, with its own
   loader and not look for files.
 - **Banners** (`AdBanner`) have the size the app asks for, say "Test ad" and the unit, and hear a click. An inline adaptive one is at most 250 dp high. **Interstitial, rewarded, rewarded
   interstitial and app open ads** (`AdScreen`) are a dialog over the app, shown once each; the reward is 10 coins, as that of Google's test unit.
+- **Native ads** (`AdLoaders`, `NativeTestAd`): every part has a value, so an app's layout shows all it has: headline, body, icon, one
+  image, call to action, advertiser, store, price and rating. The pictures are drawn here, and their address is a file in the app's cache
+  folder, for an app that loads them by it. `loadAds` gives up to five. Behind the app's `NativeAdView`, `NativeAdFrame` fills the `MediaView`, writes a small
+  "Ad" in the corner (or in the app's `AdChoicesView`), hears clicks on the registered views, and tells of the impression in the first frame that has any of the view on
+  the screen (Google counts it later, after a second or so). An
+  `AdLoader` that asks only for custom formats or Ad Manager banners ends with "no fill".
 - **The `ads` command:** `ads` says whether the app has initialized the client, and what was loaded. `ads load ok|no-fill|network|invalid|internal`
   is how the next loads end. `ads show ask|watch|skip|click|fail` is how the next full-screen ads go: `ask` waits for a tap, the rest shows
-  nothing. It is `watch` in a test run. `ads click` clicks the banner shown last.
+  nothing. It is `watch` in a test run. `ads click` clicks the banner or native ad shown last.
 - **Settings of Play services:** the client reads some in Play services' package, so `GmsPackages` gives that a data folder, which is not
   there. Before, an app with ads crashed at `MobileAds.initialize` with any of the pilots here.
-- **Not done:** native ads (an `AdLoader` ends with "no fill"), the ad inspector (closed at once), preloading, paid events, mediation. A full-screen ad does not pause the app's
+- **Not done:** native video, custom formats, the old `NativeAdViewHolder`, the AdChoices texts, muting an ad, the ad inspector (closed at once), preloading, paid events, mediation. A full-screen ad does not pause the app's
   activity, as Google's `AdActivity` does.
 - **Verification:** `scripts/ads-pilot-check.sh`, by hand as the ones above. Clients 23.6.0, 24.9.0 and 25.6.0 pass its tests (`-Pads=VERSION` for the
   fixture's build), and 22.6.0 does without the call of `isCollapsible`, which it lacks.

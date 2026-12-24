@@ -2,14 +2,22 @@ package dev.apksim.ads;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.graphics.BitmapFactory;
 import android.os.ParcelFileDescriptor;
+import android.view.View;
+import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.gms.ads.AdSize;
+import com.google.android.gms.ads.nativead.MediaView;
+import com.google.android.gms.ads.nativead.NativeAd;
+import com.google.android.gms.ads.nativead.NativeAdView;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -54,7 +62,7 @@ public class AdsTest {
 
   @Test
   public void aBannerIsShownAndClicked() throws Exception {
-    assertTrue(ads("click").startsWith("error: no banner"));
+    assertTrue(ads("click").startsWith("error: no banner or native ad"));
     assertEquals(List.of("banner loaded 320x50_mb id=true", "banner impression"), after(activity::banner, "banner impression"));
     float dp = activity.getResources().getDisplayMetrics().density;
     assertEquals(Math.round(320 * dp), activity.banner.getChildAt(0).getWidth());
@@ -130,7 +138,86 @@ public class AdsTest {
   }
 
   @Test
-  public void thereAreNoNativeAds() throws Exception {
-    after(activity::nativeAd, "native failed 3 No fill. com.google.android.gms.ads");
+  public void aNativeAdHasItsParts() throws Exception {
+    assertEquals(List.of("native loaded Test ad", "native listener loaded"), after(activity::nativeAd, "native listener loaded"));
+    NativeAd ad = activity.nativeAd;
+    assertEquals("A native test ad of ca-app-pub-3940256099942544/2247696110", ad.getBody());
+    assertEquals("Install", ad.getCallToAction());
+    assertEquals("Advertiser", ad.getAdvertiser());
+    assertEquals("Google Play", ad.getStore());
+    assertEquals("Free", ad.getPrice());
+    assertEquals(4.5, ad.getStarRating(), 0);
+    assertEquals(96, ad.getIcon().getDrawable().getIntrinsicWidth());
+    assertEquals(1, ad.getImages().size());
+    assertEquals(1200, BitmapFactory.decodeFile(ad.getImages().get(0).getUri().getPath()).getWidth());
+    assertEquals(1200f / 627, ad.getMediaContent().getAspectRatio(), 0.01);
+    assertFalse(ad.getMediaContent().hasVideoContent());
+    assertFalse(ad.getMediaContent().getVideoController().hasVideoContent());
+    assertFalse(ad.isCustomMuteThisAdEnabled());
+    assertTrue(ad.getMuteThisAdReasons().isEmpty());
+    assertNotNull(ad.getExtras());
+    assertNotNull(ad.getResponseInfo().getResponseId());
+  }
+
+  @Test
+  public void aNativeAdIsSeenAndClicked() throws Exception {
+    after(activity::nativeAd, "native listener loaded");
+    assertTrue(ads("click").startsWith("error: no banner or native ad"));
+    after(activity::showNativeAd, "native impression");
+    NativeAdView view = activity.nativeView;
+    MediaView media = view.getMediaView();
+    assertEquals(media.getWidth(), media.getChildAt(0).getWidth());
+    assertEquals(activity.nativeAd.getHeadline(), ((TextView) view.getHeadlineView()).getText());
+    assertNull(view.getBodyView());
+    assertEquals(List.of("native clicked"), after(view.getCallToActionView()::performClick, "native clicked"));
+    assertEquals("ok", ads("click"));
+    until("native clicked");
+    IN.runOnMainSync(() -> media.setMediaContent(null));
+    assertEquals(0, media.getChildCount());
+    IN.runOnMainSync(() -> {
+      view.destroy();
+      activity.nativeAd.destroy();
+      view.getHeadlineView().performClick();
+    });
+    assertTrue(ads("click").startsWith("error: "));
+    assertEquals(List.of(), activity.said);
+  }
+
+  /** An ad that is bound while hidden, or beyond the screen's end, is seen when it comes on the screen. */
+  @Test
+  public void anImpressionWaitsForTheScreen() throws Exception {
+    after(activity::nativeAd, "native listener loaded");
+    after(activity::banner, "banner impression");
+    CountDownLatch never = new CountDownLatch(1);
+    IN.runOnMainSync(() -> {
+      activity.showNativeAd();
+      activity.nativeView.setVisibility(View.GONE);
+    });
+    never.await(300, TimeUnit.MILLISECONDS);
+    assertEquals(List.of(), activity.said);
+    assertEquals("the banner's", "ok", ads("click"));
+    until("banner clicked");
+    IN.runOnMainSync(() -> {
+      activity.nativeView.setTranslationY(5000);
+      activity.nativeView.setVisibility(View.VISIBLE);
+    });
+    never.await(300, TimeUnit.MILLISECONDS);
+    assertEquals(List.of(), activity.said);
+    after(() -> activity.nativeView.setTranslationY(0), "native impression");
+    IN.runOnMainSync(activity.nativeAd::destroy);
+    assertTrue(ads("click").startsWith("error: "));
+    IN.runOnMainSync(activity.banner::destroy);
+  }
+
+  @Test
+  public void anAdLoaderLoadsSeveral() throws Exception {
+    IN.runOnMainSync(() -> activity.nativeAds(3));
+    CountDownLatch never = new CountDownLatch(1);
+    for (int i = 0; i < 500 && activity.said.size() < 6; i++) never.await(10, TimeUnit.MILLISECONDS);
+    assertEquals(3, activity.said.stream().filter("native loaded Test ad"::equals).count());
+    activity.said.clear();
+    after(activity::customAd, "native failed 3 No fill. com.google.android.gms.ads");
+    ads("load network");
+    after(activity::nativeAd, "native failed 2 Network error. com.google.android.gms.ads");
   }
 }

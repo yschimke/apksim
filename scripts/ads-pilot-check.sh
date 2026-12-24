@@ -3,7 +3,7 @@
 # check, like fused-location-pilot-check.sh):
 #   0. The pilot is outside work/apksim.jar.
 #   1. Without the flag: no ads command, and no pilot class is loaded.
-#   2. With it: a banner and a click on it, a rewarded ad watched to its end, an interstitial closed.
+#   2. With it: a banner and a click on it, a rewarded ad watched to its end, an interstitial closed, a native ad.
 #   3. With another pilot only, the app starts.
 #   4. AdsTest under --instrument.
 set -euo pipefail
@@ -68,7 +68,7 @@ shows 'initialized [READY]'
 drive 'tap-text BANNER' >/dev/null
 shows 'banner impression'
 shows 'Test ad\nca-app-pub-3940256099942544/9214589741'
-drive 'tap 411 904' >/dev/null
+drive 'tap 411 1000' >/dev/null
 shows 'banner clicked'
 drive 'tap-text LOAD REWARDED' >/dev/null
 shows 'rewarded loaded 10 coins'
@@ -82,8 +82,14 @@ drive 'tap-text SHOW INTERSTITIAL' >/dev/null
 shows 'CLOSE'
 drive 'tap-text CLOSE' >/dev/null
 shows 'interstitial dismissed'
+drive 'tap-text LOAD NATIVE' >/dev/null
+shows 'native listener loaded'
+drive 'tap-text SHOW NATIVE' >/dev/null
+shows 'native impression'
+drive 'tap-text INSTALL' >/dev/null
+shows 'native clicked'
 stop
-echo "OK: a banner, a rewarded ad and an interstitial by hand"
+echo "OK: a banner, a rewarded ad, an interstitial and a native ad by hand"
 
 # An app with ads, with another pilot but not this one: the client then finds a Play services without ads.
 for other in utilities wearable; do

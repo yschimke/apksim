@@ -3,6 +3,7 @@ package dev.apksim;
 import android.content.Context;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.widget.FrameLayout;
 
 /** Where the ads client begins: each of these makes one kind of thing, for a context, and hands the client its Binder. */
 public class AdsCreator extends ModuleBinder {
@@ -10,6 +11,7 @@ public class AdsCreator extends ModuleBinder {
   protected static final String SETTINGS = CLIENT + "IMobileAdsSettingManagerCreator";
   protected static final String ADS = CLIENT + "IAdManagerCreator";
   protected static final String LOADERS = CLIENT + "IAdLoaderBuilderCreator";
+  protected static final String NATIVE_VIEWS = "com.google.android.gms.ads.internal.formats.client.INativeAdViewDelegateCreator";
   protected static final String REWARDED = "com.google.android.gms.ads.internal.rewarded.client.IRewardedAdCreator";
 
   private final String kind;
@@ -32,7 +34,8 @@ public class AdsCreator extends ModuleBinder {
         data.readInt();  // the client's version
         yield new AdManager(context, size, unit, data.readInt());
       }
-      case LOADERS -> new AdLoaders(data.readString());
+      case LOADERS -> new AdLoaders(context, data.readString());
+      case NATIVE_VIEWS -> new NativeAdFrame((FrameLayout) unwrap(data.readStrongBinder()), (FrameLayout) unwrap(data.readStrongBinder()));
       default -> new RewardedAd(data.readString());
     };
     return answer(reply, made);
