@@ -80,3 +80,25 @@ in both live launches and `--instrument` runs.
   verifies out-of-JAR packaging, disabled zero-classload baseline, fine/coarse-only/date-line/
   revoked/cleared/fresh-launch cases, and the fixture's tests under `--instrument` (`FusedLocationInstrumentTest`,
   `LocationUpdatesTest`, `GeofencesTest`, `ActivityRecognitionTest`). `-PlocationClient=21.4.0` builds the fixture with another release of the client.
+
+## Opt-in Firebase Cloud Messaging pilot (`--experimental-gms-messaging`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-messaging/` into `work/experimental/gms-messaging.jar`.
+
+- **Scope:** the registration token. `FirebaseMessaging.getToken`, `deleteToken` and `onNewToken` work, and topics with the
+  clients that ask Play services for them. The messages themselves come from the `push` command (control-commands.md), which needs no pilot.
+- **The token** has a real one's form (the app's installation id, then `:APA91b...`) and is made up: a server cannot
+  send to it. The app keeps it with its data, and asking again gives the same one until it is deleted.
+- **How the client asks:** not through the broker. It binds `com.google.android.c2dm.intent.REGISTER` and sends that Messenger
+  a Message (`what` 1: a token, its deletion or a topic; 3 and 4 are one way; 5: notifications Play services showed for the
+  app, always none), answered to its `replyTo` with the same `arg1`. It takes Play services to be there only when that package holds
+  `com.google.android.c2dm.permission.SEND`.
+- **The installation id as the registration** (`firebase_messaging_installation_id_enabled` in the manifest, Firebase 25 on) goes
+  through `ICloudMessagingService`, which is answered. The client first wants a token from Firebase Installations, a server, so
+  offline or for a made-up project that way fails before it gets here.
+- **Test runs:** `onNewToken` was not called there with client 20.3.0; it is with 23.4.1 and 26.0.3. Probably the old one starts a
+  service for it, which a test run records and does not run.
+- **Not done:** topics in clients that ask the server themselves, upstream messages, notifications shown by Play services for the app
+  (delegation).
+- **Verification:** `scripts/messaging-pilot-check.sh`, by hand as the one above. `-PmessagingClient=23.4.1` builds the
+  fixture with another release of the client.

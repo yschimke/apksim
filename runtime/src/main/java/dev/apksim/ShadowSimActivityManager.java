@@ -2,13 +2,18 @@ package dev.apksim;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.ActivityManager.RunningAppProcessInfo;
+import android.app.Application;
 import android.content.Intent;
 import android.content.pm.ConfigurationInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
+import android.os.Process;
 import android.util.Size;
+import java.util.ArrayList;
 import java.util.List;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowActivityManager;
@@ -30,6 +35,49 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
   private static final long OTHERS = 3000 * MB;
   private static final long CACHED = 2600 * MB;
   private static final long THRESHOLD = 216 * MB;
+
+  private static volatile int importance = RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+
+  /** Where the app's process stands, set as it goes behind the home or lock screen and comes back: libraries ask it. */
+  static void importance(int now) {
+    importance = now;
+  }
+
+  /**
+   * The app's process is always in it, as on a device. Robolectric lists it once for each ActivityManager made since the
+   * last reset, every one as in front: one a library kept from an earlier test then said that the app does not run.
+   */
+  @Implementation
+  @Override
+  protected List<RunningAppProcessInfo> getRunningAppProcesses() {
+    List<RunningAppProcessInfo> running = super.getRunningAppProcesses();
+    if (running == null) {
+      Application app = RuntimeEnvironment.getApplication();
+      if (app == null) return null;
+      RunningAppProcessInfo only = new RunningAppProcessInfo(
+          app.getApplicationInfo().processName, Process.myPid(), new String[] {app.getPackageName()});
+      only.uid = Process.myUid();
+      only.importance = RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+      running = List.of(only);
+    }
+    List<RunningAppProcessInfo> out = new ArrayList<>();
+    for (RunningAppProcessInfo p : running) {
+      if (p.pid == Process.myPid() && importance != RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+        RunningAppProcessInfo own = new RunningAppProcessInfo(p.processName, p.pid, p.pkgList);
+        own.uid = p.uid;
+        own.importance = importance;
+        p = own;
+      }
+      out.add(p);
+    }
+    return out;
+  }
+
+  @Implementation
+  protected static void getMyMemoryState(RunningAppProcessInfo out) {
+    ShadowActivityManager.getMyMemoryState(out);
+    if (importance != RunningAppProcessInfo.IMPORTANCE_FOREGROUND) out.importance = importance;
+  }
 
   @Implementation(minSdk = 34, methodName = "getMemoryInfo")
   @Override
