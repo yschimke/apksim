@@ -914,6 +914,7 @@ final class Chromium implements Engine {
       inputs.clear();
       decisions.clear();
       sent.clear();
+      tasks.values().removeIf(t -> t.page == this);  // who reads for one is told at the next piece
       for (Event[] e : tells) events.add(e[0] != null ? e[0] : e[1]);
       tells.clear();
     }
