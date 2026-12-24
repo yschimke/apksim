@@ -1,10 +1,13 @@
 package dev.apksim;
 
+import android.app.Activity;
 import android.app.Application;
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.IntentSender;
 import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -27,7 +30,9 @@ import org.junit.runner.JUnitCore;
 import org.junit.runner.Result;
 import org.junit.runner.notification.Failure;
 import org.junit.runners.MethodSorters;
+import org.robolectric.Robolectric;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.shadows.ShadowLooper;
 
 /**
  * Two-test isolation verification in a single JVM under {@link SimRunner} (run by
@@ -36,7 +41,7 @@ import org.robolectric.RuntimeEnvironment;
  *   <li>{@code test1} registers an external binder + synthetic package, verifies multi-service
  *       binding (bind A then B on one {@link ServiceConnection} without unbinding delivers both),
  *       verifies per-binding callback isolation across bind A -&gt; unbind -&gt; bind B (only B
- *       delivers), and leaves a registration plus an undrained callback behind at teardown.</li>
+ *       delivers), verifies the results of a stand-in activity, and leaves a registration plus an undrained callback behind at teardown.</li>
  *   <li>{@code test2} runs after {@code SimRunner.SimTestEnvironment.resetState()} in the same JVM
  *       and verifies that draining {@code test1}'s stale callback does nothing and that no prior
  *       registrations, synthetic packages, or bindings remain visible.</li>
@@ -76,6 +81,18 @@ public final class ExternalBindersIsolationTest {
     }
     @Override public void onServiceDisconnected(ComponentName name) {}
   };
+
+  private static final String ACT_SCREEN = PKG + ".ACTION_SCREEN";
+
+  /** Notes the results it is given. */
+  public static final class Asking extends Activity {
+    final List<String> results = new ArrayList<>();
+
+    @Override
+    protected void onActivityResult(int request, int code, Intent data) {
+      results.add(request + " " + code + " " + data.getAction());
+    }
+  }
 
   public static void main(String[] args) throws Exception {
     if (args.length < 1) {
@@ -212,6 +229,28 @@ public final class ExternalBindersIsolationTest {
         if (REFUSE.get()) throw new RejectedExecutionException("shut down");
       }, neverTold()));
       REFUSE.set(true);
+
+      // An activity of another app: answered to the one that asked, also through a PendingIntent, and once for a plain start.
+      List<Activity> from = new ArrayList<>();
+      ExternalBinders.registerActivities((over, intent, answer) -> {
+        if (!ACT_SCREEN.equals(intent.getAction())) return false;
+        from.add(over);
+        answer.result(Activity.RESULT_OK, new Intent("answer"));
+        return true;
+      });
+      Asking asking = Robolectric.setupActivity(Asking.class);
+      asking.startActivityForResult(new Intent(ACT_SCREEN), 3);
+      asking.startActivityForResult(new Intent("somebody.else"), 4);
+      try {
+        asking.startIntentSenderForResult(PendingIntent.getActivity(app, 0, new Intent(ACT_SCREEN).setPackage(PKG),
+            PendingIntent.FLAG_IMMUTABLE).getIntentSender(), 5, null, 0, 0, 0);
+      } catch (IntentSender.SendIntentException e) {
+        throw new AssertionError(e);
+      }
+      asking.startActivity(new Intent(ACT_SCREEN));
+      ShadowLooper.idleMainLooper();
+      Assert.assertEquals(List.of("3 -1 answer", "5 -1 answer"), asking.results);
+      Assert.assertEquals(List.of(asking, asking, asking), from);
     }
 
     @Test
@@ -224,6 +263,7 @@ public final class ExternalBindersIsolationTest {
       Assert.assertEquals("stale callback from test1 must not fire", 0, LEAKED_CALLBACKS.get());
 
       Assert.assertFalse("ExternalBinders must be empty in test2", ExternalBinders.hasEntries());
+      Assert.assertFalse("activities of test1 must be gone", ExternalBinders.hasActivities());
       Assert.assertNull("resolveService must not see test1 registration",
           pm.resolveService(new Intent(ACT_LEAK), 0));
       Assert.assertTrue("queryIntentServices must not see test1 registration",
