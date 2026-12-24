@@ -25,7 +25,7 @@ public interface ApksimPlugin {
   /**
    * Called before each call of a framework method that the descriptor's {@code calls} names, whoever makes it, on the
    * caller's thread: {@code args} are its arguments without the receiver. The call goes on as it was made, whatever this
-   * does, so it returns quickly. From before the application's {@code attachBaseContext}, so also before {@link #onInstall}.
+   * does, so it returns quickly. What it calls itself is not told. From before the application's {@code attachBaseContext}, so also before {@link #onInstall}.
    */
   default void onCall(String className, String method, Object[] args) {}
 

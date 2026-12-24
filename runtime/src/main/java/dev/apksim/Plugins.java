@@ -89,7 +89,7 @@ public final class Plugins {
   private static final List<ResolveInfo> EXTRA_SERVICES = new CopyOnWriteArrayList<>();
   private static final Map<String, PackageInfo> INSTALLED_PACKAGES = new ConcurrentHashMap<>();
   /** By class and method, the plugins that hear of its calls. Filled once, by {@link #ensureLoaded}. */
-  private static final Map<String, List<ApksimPlugin>> CALLS = new ConcurrentHashMap<>();
+  private static final Map<String, CopyOnWriteArrayList<ApksimPlugin>> CALLS = new ConcurrentHashMap<>();
   private static volatile boolean hasAppPackagePrefixes;
   private static volatile Application currentApp;
   private static volatile boolean shutdownCalled;
@@ -115,7 +115,7 @@ public final class Plugins {
     list.sort(Comparator.comparingInt((LoadedPlugin p) -> p.instance.order()).thenComparing(LoadedPlugin::id));
     LOADED.addAll(list);
     for (LoadedPlugin p : LOADED) {
-      for (String call : p.calls) CALLS.computeIfAbsent(call, k -> new CopyOnWriteArrayList<>()).add(p.instance);
+      for (String call : p.calls) CALLS.computeIfAbsent(call, k -> new CopyOnWriteArrayList<>()).addIfAbsent(p.instance);
     }
     for (LoadedPlugin p : LOADED) {
       if (!p.appPackagePrefixes.isEmpty()) {
@@ -278,14 +278,23 @@ public final class Plugins {
     }
   }
 
+  /** Set while a thread is in an onCall: what the plugin itself calls there is told to nobody, or it would not end. */
+  private static final ThreadLocal<Boolean> TELLING = new ThreadLocal<>();
+
   @SuppressWarnings("unused")
   private static void called(List<ApksimPlugin> plugins, String className, String method, Object[] args) {
-    for (ApksimPlugin p : plugins) {
-      try {
-        p.onCall(className, method, args.clone());
-      } catch (RuntimeException | LinkageError e) {
-        System.err.println("[apksim] plugin " + p.id() + " onCall failed: " + className + "." + method + ": " + e);
+    if (TELLING.get() != null) return;
+    TELLING.set(true);
+    try {
+      for (ApksimPlugin p : plugins) {
+        try {
+          p.onCall(className, method, args.clone());
+        } catch (Throwable e) { // a Kotlin plugin's IOException too: none of it is the caller's
+          System.err.println("[apksim] plugin " + p.id() + " onCall failed: " + className + "." + method + ": " + e);
+        }
       }
+    } finally {
+      TELLING.remove();
     }
   }
 

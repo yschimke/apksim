@@ -66,14 +66,26 @@ public final class DemoPlugin implements ApksimPlugin {
   private final AtomicInteger cycles = new AtomicInteger();
   private String greeting = "default";
   private boolean installed;
+  private boolean early;
   private boolean appCreated;
   private final java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
 
   /** Told of what the descriptor's `calls` names. */
   @Override
   public void onCall(String className, String method, Object[] args) {
+    if (method.equals("native_get")) { // the framework's own, from its start
+      early |= !installed;
+      return;
+    }
     calls.add(method + java.util.Arrays.toString(args).replaceAll("@[0-9a-f]+", ""));
-    if (method.equals("getInstalledPackages")) throw new IllegalStateException("must not reach the caller");
+    if (method.equals("getString")) android.provider.Settings.Secure.getString((android.content.ContentResolver) args[0], "own");
+    if (method.equals("getInstalledPackages")) DemoPlugin.<RuntimeException>raise(new java.io.IOException("must not reach the caller"));
+  }
+
+  /** As Kotlin does, without declaring it. */
+  @SuppressWarnings("unchecked")
+  private static <T extends Throwable> void raise(Throwable e) throws T {
+    throw (T) e;
   }
 
   @Override
@@ -124,7 +136,7 @@ public final class DemoPlugin implements ApksimPlugin {
       int packages = ctx.application().getPackageManager().getInstalledPackages(5).size();
       String id = android.provider.Settings.Secure.getString(resolver, "android_id");
       android.provider.Settings.Global.getString(resolver, "adb_enabled");
-      return "heard " + calls + (packages > 0 && id != null ? " and answered" : " and lost an answer");
+      return "heard " + calls + (packages > 0 && id != null ? " and answered" : " and lost an answer") + (early ? ", first before onInstall" : "");
     });
     // Answers only once the main thread has run something: on it, it would wait for ever.
     ctx.addCommand("demoslow", new CommandHandler() {
@@ -190,7 +202,7 @@ EOF
 cat > "$TMP/classes/META-INF/apksim-plugin.properties" <<'EOF'
 id=demo
 class=testplugin.DemoPlugin
-calls=android.app.ApplicationPackageManager.getInstalledPackages,android.provider.Settings$Secure.getString
+calls=android.os.SystemProperties.native_get,android.app.ApplicationPackageManager.getInstalledPackages,android.provider.Settings$Secure.getString
 EOF
 CP="$ROOT/work/apksim.jar:$(ls "$ROOT"/work/runtime/lib/*.jar | tr '\n' ':')"
 "$JDK/bin/javac" --release 22 -cp "$CP" -d "$TMP/classes" "$TMP/src/testplugin/DemoPlugin.java"
@@ -227,7 +239,7 @@ grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log"
 echo "$LEASE"
 [ "$(grep -c "in place of apksim's own" <<<"$LEASE")" = 1 ] && grep -q 'ui find x -> error: write lease held' <<<"$LEASE" && grep -q 'ui stats -> {' <<<"$LEASE" || {
   echo "FAIL: a write lease let another client run a plugin's command" >&2; exit 1; }
-for WANT in 'heard [getInstalledPackages[5], getString[' ', android_id]] and answered' 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
+for WANT in 'heard [getInstalledPackages[5], getString[' ', android_id]] and answered, first before onInstall' 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
   grep -qF "$WANT" <<<"$PARTS" || { echo "FAIL: no '$WANT' in: $PARTS" >&2; exit 1; }
 done
 if grep -q "the plugin's size" <<<"$PARTS"; then echo "FAIL: a plugin's command hid apksim's: $PARTS" >&2; exit 1; fi
