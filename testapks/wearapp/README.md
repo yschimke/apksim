@@ -23,6 +23,7 @@ wakes to the same frame and scrolls back. It saves PNGs and control replies at e
 step. Pass a Linux image as the third argument to test it instead of the local runtime.
 
 `MeasureActivity`, `ExerciseActivity` and `PassiveActivity` use Health Services' client, and `MeasureActivity` also the heart rate and off-body sensors; `scripts/health-services-check.sh "$apk" work/health` drives them.
+`WeatherActivity` reads the watch's weather provider; `scripts/wear-weather-check.sh "$apk" work/weather` drives it.
 
 The app also has five tiles, drawn by apksim's tile host:
 
