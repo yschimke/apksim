@@ -33,16 +33,39 @@ The client's calls are made from a thread of its own: the face runs them on the 
 An app without the control service (the older library's `CanvasWatchFaceService`), or whose control service has not
 answered for the face in 20 s, gets only the wallpaper half, and `watchface` says `no control service`. This was not run on such an app.
 
+## Faces in the Watch Face Format
+Such a face is an APK with XML and pictures and no code. A watch draws it with Google's runtime, an app of its own with a wallpaper service
+(category `RUNTIME_WATCH_FACE_SERVICE`) that is told the face's package. apksim runs that app as it runs any other, and does not have it: it is
+Google's and is not in the repo or a release. Take it from a watch or a Wear OS emulator:
+```bash
+adb pull $(adb shell pm path com.google.wear.watchface.runtime | cut -d: -f2) runtime.apk
+./apksim --headless --device watch --no-activity --control 7400 runtime.apk
+python3 scripts/drive.py 7400 'watchface show FACE.apk' 'wait 5000' watchface 'shot face.png'
+```
+- `watchface show FACE.apk` copies the APK into the data slot (`watch-faces/`), makes the package manager know it and has the runtime draw it, over the
+  same two services as any face. Styles, taps, ambient mode and the slots are as above. An APK that was built again is shown again as a new one.
+- `getResourcesForApplication` of another package has the resources of its own APK (`ShadowSimPackageManager`): Robolectric gives empty ones for any
+  package but the app's.
+- The runtime asks for more of a watch than a face with code: the Wear SDK's `AppLaunchTransitionHelper` and the watch face side of `AmbientManager`, from which it has
+  its ambient mode, and the library `clockwork-ambient`, of which `DisplayOffloadManager.instance()` says that there is no second processor to draw.
+- The runtime animates from a Choreographer on a thread of its own. That such a one has frames is `ShadowSimDisplayEventReceiver`'s doing (robolectric-overrides.md);
+  without them a sweeping hand moves once a second and the way to ambient stops half way.
+
 ## Checked
 - `scripts/wear-watch-face-check.sh` on the fixture's `PlainFace`, in `ci-smoke.sh`'s part `wear`.
 - By hand: a debug build of Google's `WatchFaceKotlin` sample, unmodified (its last version before it was removed from wear-os-samples): it is drawn,
   its three settings change it, one of them a range, and ambient mode has its outlined hands. A release build shrunk by R8 works the same (the sample needs a keep rule for the
   `ComplicationDrawable` that only its XML names, or its own code fails).
 - By hand: `kill-restore` brings the face back, with its default style and sources.
+- The Watch Face Format, in the same check: `FormatFace`, a stand-in for Google's runtime, draws `testapks/wearapp/formatface`, which has no code. By hand, with the runtime of
+  the Wear OS 6.1 emulator image (334500020), Google's samples SimpleDigital, SimpleAnalog (15 frames a second, its hands and ring in ambient), Flavors (its three settings),
+  Weather (it says that there is no weather), PhotosMulti, and Complications, which without a complication shows nothing.
 
 ## Not done
-- Faces in the Watch Face Format, which are XML that a runtime of Google's draws.
-- Complications of other apps and of the system (battery, date, steps): their slots stay empty.
+- Complications of other apps and of the system (battery, date, steps): their slots stay empty. For a face in the Watch Face Format that is all of them.
+- A photo of the user's for a face that takes one, the heart rate and the weather a face in the Watch Face Format can show, and installing one from an app (Watch Face Push).
+- The Wear SDK's classes that only Google's runtime uses have no automatic check.
+- A value of a style that is no text is listed as its size, and cannot be chosen.
 - The editor and a face's configuration activity, headless instances (previews), and the accessibility labels a face gives.
 - Ambient, taps and styles for faces without the control service: the older library's own messages are not sent.
 - A face drawn with OpenGL (`GlesRenderer`) was not tried.
