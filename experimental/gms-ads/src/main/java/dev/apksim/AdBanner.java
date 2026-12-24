@@ -6,7 +6,7 @@ import android.view.Gravity;
 import android.widget.TextView;
 
 /** A test banner, as large as the app asked for, with nothing on it until it is loaded. */
-final class AdBanner extends TextView {
+final class AdBanner extends TextView implements AdsPilot.Clickable {
   private final String unit;
   private AdSizes size;
 
@@ -30,6 +30,11 @@ final class AdBanner extends TextView {
     setBackgroundColor(0xFFE0E0E0);
     setOnClickListener(v -> clicked.run());
     AdsPilot.shown(this);
+  }
+
+  @Override
+  public boolean click() {
+    return isShown() && performClick();
   }
 
   @Override
