@@ -76,7 +76,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `System.load(path)` from the app's own code loads the file there when it is a library of this machine's and not one of
   the extracted ones; anything else is looked up in the APK by its file name, as all paths were before.
 - `JNI_OnLoad` runs at a library's first `System.load`/`loadLibrary`, even when it is already in the process as another
-  library's DT_NEEDED (`Module.jni_onload_done`), as ART keeps its own list of libraries loaded from Java. Before it
+  library's DT_NEEDED (`Module.jni_onload`), as ART keeps its own list of libraries loaded from Java. Before it
   ran only for a library not loaded yet: libfbjni, which React Native's libreactnative needs and `HybridData` then loads,
   never registered its natives (`UnsatisfiedLinkError: NativeRunnable.run()` on the JS thread). `onloadfixture.c` /
   `NativeLoaderTest.jniOnLoadRunsForALibraryFirstLoadedAsADependency`; the parent library there has a `JNI_OnLoad` of its
@@ -92,8 +92,21 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   device, when a class loader was collected; nothing is unloaded here, so it never runs. HowdySkip 1.8.13 (Skip's public sample app) ended with
   SIGTRAP as it loaded; with this and `<fts.h>` (below) it runs on a Mac: its three tabs, editing an item, saving to a file and reading it back after `restart`. Its libraries still
   lack `AChoreographer_*`, `pthread_mutex_timedlock`, `sigsuspend`, `clone`, `execvpe` and `posix_spawnattr_setflags`, none of which was called. Not done: ART's list is by path
-  as it was given, apksim's by file, so two spellings of one path run it once here and twice there; and what
-  `JNI_OnLoad` returns is not read (ART throws UnsatisfiedLinkError for `JNI_ERR` or an unknown version).
+  as it was given, apksim's by file, so two spellings of one path run it once here and twice there.
+- **What `JNI_OnLoad` returns** (`run_onload`, `native/jniclasses.h`, for both hosts): `JNI_ERR`, or a version other than
+  1.2, 1.4 and 1.6, throws UnsatisfiedLinkError with ART's words, in place of an exception the function left, and every
+  later load of the library throws without running it again (ART's `JavaVMExt::LoadNativeLibrary` and `JVM_NativeLoad`).
+  Before, the load succeeded, so an app with a fallback for a library that says no called into one that never set itself
+  up. An exception left with a good version reaches the caller and the library counts as loaded, there as here.
+  `onloadresultfixture.c` / `NativeLoaderTest.aJniOnLoadThatFailsFailsTheLoad`. The words name the library, ART's its path.
+- **The lock around a load** is a device's: `ElfLoader.load` and `loadFile` hold one lock while `JNI_OnLoad` runs, so a
+  `JNI_OnLoad` that waits for a thread which itself calls `System.loadLibrary` never returns. It does not on a device
+  either: libcore's `Runtime.load0` and `loadLibrary0` are `synchronized` on the one `Runtime` (read for Android 10 to
+  16). `dlopen` on that other thread works on both: the ELF loader's own lock is let go before `JNI_OnLoad`.
+- **`longjmp` to another stack** (Linux): the app's `longjmp` is glibc's `_longjmp` by name (`unchecked_longjmp`,
+  `linux/bionic_linux.c`). Built with FORTIFY, as the image's gcc does by default, `<setjmp.h>` made it `__longjmp_chk`, which
+  ended the process ("longjmp causes uninitialized stack frame") when a coroutine library jumped to a stack at a lower address.
+  Bionic has no such check. `NativeLoaderTest.longjmpReachesAnotherStack`.
 - `dlsym(RTLD_NEXT, name)` (bionic's handle -1) finds the next definition after the calling library, never its own
   (issue 875): `s_dlsym` takes the caller from its return address and `elf_find_next` searches the libraries loaded
   after it (ahead of it in the newest-first `modules` list; the nearest wins), then its local group past it (its
@@ -117,7 +130,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `mrs xN, tpidr_el0` becomes an `adrp` of that page, with a process-wide random stack guard at +0x28. The Mac used
   Darwin's TPIDRRO_EL0, whose slot read zero here and belongs to the host. Like arm64 Linux, the Mac now returns
   TLSDESC offsets relative to the module page and saves all SIMD registers in the resolver. TLS variables themselves
-  still use a pthread key per module. Other bionic slots and using the raw thread pointer as an identity are unsupported,
+  still use a pthread key per module, made at the first use under a lock of its own: under the loader's, a constructor
+  that waited for a thread using one never returned (`waits_for_tls` in `loaderfixture.c`). Other bionic slots and using the raw thread pointer as an identity are unsupported,
   but in a library that makes its own system calls (the section below).
   `NativeLoaderTest.stackGuardIsStableOnEveryThread` also checks for a zero guard. A failed check in an APK still
   aborts, with the calling library and offset on the Mac. `__memchr_chk` (both hosts, checked by `bionicExtras`)
@@ -189,6 +203,18 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `loaderfixture.c` `overflowStack` recurses with 4 KB frames) on a Java thread and on a library thread; both ended 132
   before. Not covered: a thread apksim's own native code starts and runs ELF callbacks on (they take no alternate
   stack), and Linux (no trampolines there; not changed or checked).
+- **`@CriticalNative`** (`native/criticalnative.h`, `linux/criticalthunk.h`): ART calls such a method's function without JNIEnv* and the
+  class. HotSpot has no such call, so the function took those two for its first arguments: MapLibre's `allocate(size)` in StreetComplete
+  65.1 was asked for a JNIEnv* of bytes ("cannot allocate 4100 bytes of native memory"). The annotation is one of the DEX file's
+  that the translator drops, as reflection does not give it, so `AppClasses.criticalNatives` reads it there when a library
+  registers natives of the class (`RegisterNatives` or an exported `Java_...` name): one upcall for each registration, which ends at a
+  search of the DEX file's types when the app has no such method. Then the call goes through code that drops the two and moves the
+  others down: on Linux a few instructions made for the method (a jump, or a small frame when arguments stay on the stack), on the Mac the
+  trampoline that rebuilds stack arguments. The calls are as quick as any other native method's, not quicker, as ART's are.
+  A method ART would not allow (not static, or with an object) is called as it was. Tests: `criticalfixture.c` /
+  `NativeLoaderTest.criticalNativesGetTheirArgumentsAlone`; `scripts/critical-thunk-check.sh` for both architectures of Linux.
+  Not done: classes of an instrumentation installed over adb (`LiveInstrumentation`), and natives registered without a
+  signature that matches the DEX file's, which fail anyway.
 - `ioctl` (Mac only; Linux has glibc's) translates Linux request numbers: FIONBIO, FIONREAD, FIOASYNC, and FIOCLEX/
   FIONCLEX as `fcntl(F_SETFD)` without reading the third argument, which those two do not take (libuv's `uv__cloexec`
   leaves a stale value there: issue 829, a SIGSEGV in `net_ioctl`, which copied an interface name from it before even
@@ -638,8 +664,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `__pthread_cleanup_push` and `__pthread_cleanup_pop` on Android, which neither host has, so a library that uses them had
   missing imports. The handlers are kept by thread, and `pthread_exit`, a shim for that, runs those still pushed, the last first,
   before the host's ends the thread and its keys' destructors run. Android cannot cancel a thread, so nothing else runs them.
-  glibc's unwinds the stack too, which would run C++ destructors, as Android's does not. It stops at the first frame of an app's library, as libgcc knows only the libraries that glibc loaded: a library whose frames are ever made known to it
-  (`__register_frame_info`) needs another way out. `thrd_exit` is a shim on Linux for the same handlers; the Mac has no `<threads.h>`, and it stays missing there.
+  On Linux it then goes back to where the thread began (`leave_thread`), as glibc's would unwind the stack and run C++ destructors, which Android's does not, once libgcc knows the app's frames ("The rest of the unwinder"). `thrd_exit` and `thrd_create` are shims there for the same;
+  the Mac has no `<threads.h>`, and they stay missing. A thread that Java or glibc (a timer's) made still ends by glibc's, which can crash in C++ code once the frames are known.
   Not done: `__cxa_thread_atexit_impl` is a stub on both hosts, so the destructors of an app's C++ `thread_local` objects never run, however the thread ends.
   `pthread_gettid_np` was missing too: another thread's `gettid`, from its clock on Linux and by `apksim_thread_id_of`
   (`devicepaths.c`) on the Mac, where the main thread's is the process's; -1 for none.
@@ -665,7 +691,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     the process's), so a standard signal is pending once in each. A thread that waits comes before a descriptor. Closed descriptors are
     found, and the records that were read counted, whenever a signal is written or one of these calls asks. Different from Linux: any
     thread reads any thread's signals from it; of two descriptors for one signal only the newest gets it; `sigtimedwait` cannot take back what is in it, and
-    closing it loses that; with 512 signals unread the next ones are written only when another signal comes or a `sigtimedwait` ends; and a `read` of less than 128 bytes
+    closing it loses that; it holds 512 signals, and those after them go in as the app reads (`signals_read`, after its `read`, `readv` and `__read_chk`,
+    which Linux has shims of for that alone; a burst once left its rest pending until another signal came), so not when Java is what
+    reads, nor on Linux a raw system call; and a `read` of less than 128 bytes
     takes part of a record where Linux says EINVAL.
   - System calls: the Mac's `syscall()` and raw `svc` go here too (74, 137, 138, 240 besides those of before). On Linux
     `syscall()` is a shim for these alone, which keeps a library's `rt_sigprocmask` from the JVM's thread; a raw `svc` (Go's) is still the kernel's
@@ -769,6 +797,17 @@ Bionic's libc exports `_Unwind_Resume`, and a library linked without the NDK's u
 The host's libgcc cannot go on with it: `libc++_shared.so`'s `__gxx_personality_v0` reads its own unwinder's frames, and that unwinder is hidden. On x86_64 Linux `bionic_unwind_resume` catches the exception with the functions of the C++ library that this one links and jumps to its `__cxa_rethrow_primary_exception` from the same frame, so the
 search goes on from there. One reference to the last exception of each thread is kept until the next one, as the rethrow does not return, so its destructor runs then, or never if the thread ends first. An exception that is not C++'s, or no `libc++_shared.so`: a line that names the library and says which, and abort.
 `unwindfixture.cpp` / `NativeLoaderTest.exceptionsPassThroughALibraryWithoutAnUnwinder`: 100 exceptions, rethrown ones among them, 300 cleanups. Not done: arm64, on both hosts (the import is missing there as before).
+
+### The rest of the unwinder
+Bionic's libc has all of `_Unwind_*`, and a Rust or C++ library linked without its own calls it to throw, to clean up or to walk its stack. They were missing imports. On x86_64 Linux they are libgcc's, whose structs and registers' numbers are the
+same. It finds a function's frame description only in libraries that glibc loaded, so each of the app's gives its `.eh_frame` to `__register_frame_info` before the first walk after it was loaded (`know_modules`; nothing at load, and nothing in a process that never walks).
+`_Unwind_Resume` goes on with libgcc's for an exception that this unwinder raised, which a list of the last 16 on each thread tells, and as above for one of a library's own unwinder. The last also compares the exception's kind, as a caught one's memory may be another's by then.
+- *Other unwinders.* From the first walk on libgcc can read the app's frames in every unwind of the process. glibc's `pthread_exit` is one, which then ran C++ frames' handlers with a context they cannot read (SIGSEGV): so `pthread_exit` no longer unwinds (`leave_thread`, above).
+  And the functions that ask about a frame (`_Unwind_GetIP` and the others) also get LLVM's contexts, from a C++ exception that passes a C function with a cleanup whose personality imports them: those are told by their first word, a table in one of the app's libraries, and answered with 0 as the missing
+  import was, so that function's cleanup is passed over (it runs on a device), and so is a `catch` of a C++ library whose personality is its own but not its unwinder.
+- *Tests*: `unwinderfixture.c`, `unwindfixture.cpp` / `NativeLoaderTest.theUnwinderOfAndroidsLibcWalksAndCleansUp`: a walk that finds the function that asked for it, a function of a library loaded after that walk, a forced unwind whose cleanup starts another, an exception that nobody catches, then a thread that ends in C++ code and a C++ exception through C.
+- *Not done*: arm64, on both hosts; `_Unwind_Find_FDE` and `__register_frame`; an exception of this unwinder that passes a function of `libc++_shared.so`'s with a `catch` or a destructor, whose personality would read its context as LLVM's; a library whose frames' records do not end with an empty one, or whose table is not of the version every linker writes, is passed over, so a walk ends there. The first walk after a load takes a lock and memory, so one from a handler of a crash inside
+  `malloc` can hang.
 
 ## Native EGL
 `native/nativegl.c` and `NativeWindows` (Apple Silicon Macs): `libEGL.so`, `libGLESv2.so` and `libandroid.so`'s `ANativeWindow_*` for an APK's own

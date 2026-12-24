@@ -4,6 +4,7 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Layout notes
+- `scripts/critical-thunk-check.sh` (Linux, in the quick checks) calls the code that stands before a `@CriticalNative` method's function, for this architecture and, under qemu, arm64 (native.md).
 - `scripts/aaudio-output-check.sh` (Mac, default output device) checks PCM16 and float callback output, mono and stereo
   channel masks, mute, pause, flush and restart. `scripts/aaudio-launch-check.sh` (Mac, built runtime, Android SDK 35,
   build-tools 36 and NDK r27) builds a small JNI APK and checks the SDK property (always 37), `dlopen` and `dlsym` on cold
@@ -148,6 +149,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `check-control-failures.py` (CI quick check, reads the source: an `error: ` or `usage: ` answer of a control command that is not marked with `Answers.failed`; `--self-test` alone needs no source; control-commands.md),
   `external-binders-check.sh [APK] [APKSIM_ROOT]` (runs `selftest external-binders` and `dev.apksim.ExternalBindersIsolationTest` in one JVM under `SimRunner`: lazy allocation, synthetic package merge, multi-service & rebind tokens, and instrumentation teardown isolation; in `ci-smoke.sh` app leg),
   `fused-location-pilot-check.sh [APK] [TEST_APK]` (manual source-checkout check for `--experimental-gms-location` #1011; not in `ci-smoke.sh` since the Docker image does not stage `work/experimental/`: out-of-JAR check, disabled baseline, fine/coarse-only/date-line/revoked/cleared/fresh-launch fixes, and the fixture's tests under `--instrument`),
+  `messaging-pilot-check.sh [APK] [TEST_APK]` (the same for `--experimental-gms-messaging`, and the `push` command: out-of-JAR check, no pilot class without the flag, token, messages in front and behind the home screen, the token after a relaunch, `PushMessagesTest`),
+  `signin-pilot-check.sh [APK] [TEST_APK]` (the same for `--experimental-gms-signin`: out-of-JAR check, no pilot class without the flag, the account chooser, silent sign-in after a relaunch, a cancel, no account, `SignInTest`),
+  `play-store-pilot-check.sh [APK] [TEST_APK]` (the same for `--experimental-play-store`: out-of-JAR check, no pilot class and no `billing` command without the flag, the purchase screen, a pending purchase paid later, purchases after a relaunch, products from a file, `BillingTest`),
   `permission-request-check.py PORT` (runtime permission requests of a framework Fragment and of an activity on `apksim://permissions`: noticed, asked in order, answered once, and across `recreate`, `process-death` and `restart`; ci-smoke's app leg),
   `mcp-check.py` (both MCP protocol eras, a test-app journey, the agent controls across an app restart, process death with an unsaved draft and a saved back stack, errors and timeouts),
   `webrtc-check.py PORT` (H.264 over a peer connection into the test app's `webrtc` module: frames decoded, the four

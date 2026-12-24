@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rebuilds libloaderfixture.so (loaderfixture.c, libcfixture.c, hostfixture.c, processorfixture.c, ftsfixture.c, sharedfixture.c, signalfixture.c, futexfixture.c, threadendfixture.c), libmissingfixture.so (missingfixture.c, glesfixture.c), librawfixture.so (rawfixture.c), libgofixture.so (gofixture.c), libunwind{runtime,fixture}.so (unwindfixture.cpp), libeglfixture.so (eglfixture.c), libcodefixture.so (codefixture.c), libinotifyfixture.so (inotifyfixture.c), libfortifyfixture.so (fortifyfixture.c), libonload{grand,child,later1,later2,parent}.so (onloadfixture.c), libonloaddep{near,deep,mid,root,own}.so (onloaddepsfixture.c), libdepjava{grand,child,parent,other,reg,reguser}.so (depjavafixture.c), libsoname{dep,dep_dup,user,dep2,user2,dep3,clash_v2,clash}.so (sonamefixture.c) for arm64-v8a and x86_64 with the Android NDK, into the test app's
+# Rebuilds libloaderfixture.so (loaderfixture.c, libcfixture.c, hostfixture.c, processorfixture.c, ftsfixture.c, sharedfixture.c, signalfixture.c, futexfixture.c, threadendfixture.c), libmissingfixture.so (missingfixture.c, glesfixture.c), librawfixture.so (rawfixture.c), libgofixture.so (gofixture.c), libunwind{runtime,fixture}.so (unwindfixture.cpp, unwinderfixture.c), libeglfixture.so (eglfixture.c), libcodefixture.so (codefixture.c), libinotifyfixture.so (inotifyfixture.c), libfortifyfixture.so (fortifyfixture.c), libonload{grand,child,later1,later2,parent}.so (onloadfixture.c), libonloaddep{near,deep,mid,root,own}.so (onloaddepsfixture.c), libcriticalfixture.so (criticalfixture.c), libdepjava{grand,child,parent,other,reg,reguser}.so (depjavafixture.c), libsoname{dep,dep_dup,user,dep2,user2,dep3,clash_v2,clash}.so (sonamefixture.c) for arm64-v8a and x86_64 with the Android NDK, into the test app's
 # jniLibs, where NativeLoaderTest loads it, and lib{pluginfixture,onloadgrand}.so (pluginfixture.c) into the :plugin module's (DexLoadingTest). The libraries are committed so the test app builds without an NDK.
 # NDK: $ANDROID_NDK_HOME, else the one below (sdkmanager --install "ndk;29.0.14206865"). Not the newest installed: NDK
 # 30's stdlib.h turns strtod_l and strtold_l into strtod and strtold, and the loader tests then missed those two.
@@ -73,8 +73,11 @@ for pair in arm64-v8a:aarch64 x86_64:x86_64; do
     -Wl,-soname,libunwindruntime.so -o "$OUT/$abi/libunwindruntime.so" -Wl,--whole-archive "$sysroot/libc++abi.a" -Wl,--no-whole-archive \
     "$sysroot/libc++_static.a" "$("$BIN/clang" --target="$target" --print-file-name=libunwind.a)" -Wl,--exclude-libs,libunwind.a \
     "$("$BIN/clang" --target="$target" -print-libgcc-file-name)" -llog -ldl -lm -lc
+  "$BIN/clang" --target="$target" -O2 -fPIC -fexceptions -c -Wall -Werror -o "$OUT/$abi/unwinderfixture.o" "$HERE/unwinderfixture.c"
   "$BIN/clang" --target="$target" -O2 -fPIC -shared -nostdlib -Wall -Werror -Wl,-z,max-page-size=16384 -Wl,--build-id=none \
-    -o "$OUT/$abi/libunwindfixture.so" "$HERE/unwindfixture.cpp" -L"$OUT/$abi" -lunwindruntime -lc
+    -o "$OUT/$abi/libunwindfixture.so" "$HERE/unwindfixture.cpp" "$OUT/$abi/unwinderfixture.o" -L"$OUT/$abi" -lunwindruntime \
+    "$("$BIN/clang" --target="$target" -print-libgcc-file-name)" -lc
+  rm "$OUT/$abi/unwinderfixture.o"
   for name in runtime fixture; do "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libunwind$name.so"; done
   # Code written at run time, and native log lines (codefixture.c).
   "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -Wl,-z,max-page-size=16384 -Wl,--build-id=none \
@@ -113,6 +116,17 @@ for pair in arm64-v8a:aarch64 x86_64:x86_64; do
       -Wl,--no-as-needed -Wl,-soname,"libonloaddep$name.so" -o "$OUT/$abi/libonloaddep$name.so" "$HERE/onloaddepsfixture.c" -L"$OUT/$abi" ${args[@]+"${args[@]}"}
     "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libonloaddep$name.so"
   done
+  # A JNI_OnLoad that fails, or leaves an exception (onloadresultfixture.c).
+  for v in err:JNI_ERR version:JNI_VERSION_1_1 throws:JNI_ERR:-DTHROWS pending:JNI_VERSION_1_6:-DTHROWS; do
+    IFS=: read -r name result throws <<< "$v"
+    "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DRESULT="$result" ${throws:+"$throws"} -Wl,-z,max-page-size=16384 \
+      -Wl,--build-id=none -Wl,-soname,"libonloadresult$name.so" -o "$OUT/$abi/libonloadresult$name.so" "$HERE/onloadresultfixture.c"
+    "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libonloadresult$name.so"
+  done
+  # @CriticalNative methods, whose functions get no JNIEnv* and class (criticalfixture.c).
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libcriticalfixture.so -o "$OUT/$abi/libcriticalfixture.so" "$HERE/criticalfixture.c"
+  "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libcriticalfixture.so"
   # Exported Java_* symbols in direct and transitive DT_NEEDED dependencies (depjavafixture.c).
   "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DGRAND -Wl,-z,max-page-size=16384 \
     -Wl,--build-id=none -Wl,-soname,libdepjavagrand.so -o "$OUT/$abi/libdepjavagrand.so" "$HERE/depjavafixture.c"
@@ -177,4 +191,4 @@ for pair in arm64-v8a:aarch64 x86_64:x86_64; do
     shares_page "$OUT/$abi/libpagefixture$name.so" || { echo "libpagefixture$name.so ($abi): no 16 KB page with code and data" >&2; exit 1; }
   done
 done
-echo "wrote libloaderfixture.so, libmissingfixture.so, librawfixture.so, libgofixture.so, libunwind{runtime,fixture}.so, libeglfixture.so, libcodefixture.so, libinotifyfixture.so, libfortifyfixture.so, libonload{grand,child,later1,later2,parent}.so, libonloaddep{near,deep,mid,root,own}.so, libdepjava{grand,child,parent,other,reg,reguser}.so, libsoname{dep,dep_dup,user,dep2,user2,dep3,clash_v2,clash}.so and libpagefixture{4k,norelro,far,cxx}.so (and the :plugin module's libpluginfixture.so, libonloadgrand.so) for arm64-v8a and x86_64 with NDK $(basename "$NDK")"
+echo "wrote libloaderfixture.so, libmissingfixture.so, librawfixture.so, libgofixture.so, libunwind{runtime,fixture}.so, libeglfixture.so, libcodefixture.so, libinotifyfixture.so, libfortifyfixture.so, libonload{grand,child,later1,later2,parent}.so, libonloaddep{near,deep,mid,root,own}.so, libonloadresult{err,version,throws,pending}.so, libcriticalfixture.so, libdepjava{grand,child,parent,other,reg,reguser}.so, libsoname{dep,dep_dup,user,dep2,user2,dep3,clash_v2,clash}.so and libpagefixture{4k,norelro,far,cxx}.so (and the :plugin module's libpluginfixture.so, libonloadgrand.so) for arm64-v8a and x86_64 with NDK $(basename "$NDK")"

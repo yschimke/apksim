@@ -75,7 +75,8 @@ typedef struct Module {
   int missing_cap;
   // JNI_OnLoad, its own or the first one among its DT_NEEDEDs, has run: at the app's first System.load/loadLibrary of
   // this library, as ART runs it, whether or not it was already in the process as another's DT_NEEDED (the linker never runs it).
-  int jni_onload_done;
+  // One that refused (JNI_ERR, a version there is none of) makes every later load of it fail.
+  enum { ONLOAD_NOT_RUN, ONLOAD_RAN, ONLOAD_FAILED } jni_onload;
 } Module;
 
 // Bounds of the address range all loaded ELF code lives in; read by the JNI bridge's assembly.
@@ -123,6 +124,9 @@ void *bionic_lookup(const char *name);
 long bionic_gettid(void);              // the thread's number as Java and /proc have it (macOS)
 long bionic_gettid_of(pthread_t t);    // another's; -1: there is none (macOS)
 void bionic_pthread_exit(void *value);  // runs what the thread has pushed
+#ifdef __linux__
+void leave_thread(void *value);         // linux/bionic_linux.c: ends a thread of the app's; returns for another's
+#endif
 // bionic_common.c: what both hosts' shims share.
 void *missing_stub(const char *name);
 void *gles_symbol(const char *name);   // a GL or EGL function by name (dlsym, eglGetProcAddress), or NULL
@@ -142,6 +146,7 @@ void *signals_lookup(const char *name);  // bionic_signals.c, as are these: for 
 void *signals_new_thread(void);          // its state; holds a lock until
 void signals_made(void *state, pthread_t id, int failed);
 void signals_begin(void *state);         // on the thread
+void signals_read(void);                 // after a read of an app's, of any descriptor
 int signal_syscall(long n, long a, long b, long c, long d, long *answer);  // 1: one of its system calls; minus the host's errno
 locale_t bionic_locale(void);          // Android's: Unicode characters, all else as in "C"
 void *libc_lookup(const char *name);   // bionic_libc.c
