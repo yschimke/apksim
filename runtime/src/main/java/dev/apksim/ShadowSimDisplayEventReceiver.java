@@ -87,7 +87,8 @@ public class ShadowSimDisplayEventReceiver extends ShadowDisplayEventReceiver {
         for (var i = WAITING.entrySet().iterator(); i.hasNext();) {
           var asked = i.next();
           boolean self = asked.getKey().receiver.refersTo(realReceiver);
-          if (asked.getValue() >= frameTimeNanos) {
+          // Not >=: one left over from an earlier test asked by a clock that has started again since.
+          if (asked.getValue() == frameTimeNanos) {
             next = asked.getKey();
             if (self) mine = false;
             continue;

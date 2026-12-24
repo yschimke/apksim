@@ -90,7 +90,11 @@ class ChoreographerThreadConformanceTest {
     }
     handler.post(busy)
     late.start(looper)
-    late.check(looper)
+    try {
+      late.check(looper)
+    } finally {
+      Handler(Looper.getMainLooper()).post { Choreographer.getInstance().removeFrameCallback(main) }
+    }
   }
 
   /** A Choreographer whose thread is gone takes no vsync from the others. */
