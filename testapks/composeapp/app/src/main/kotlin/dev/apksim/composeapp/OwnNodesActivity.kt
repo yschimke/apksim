@@ -13,12 +13,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 
 /**
  * apksim://own-nodes: a chart whose bars are nodes of its own accessibility provider, one with a negative id
  * (scripts/ui-inspect-check.py). ?bars=none: the chart is empty. ?bars=broken: reading any of its nodes throws.
  * ?bars=late: the chart is shown after 1 s, and has nodes only while accessibility is on, as a Flutter screen another one
  * opens. ?bars=renamed: a tap renames the first bar 2 s later and tells accessibility, with no frame, as Flutter does.
+ * ?bars=live: live regions above a chart. A tap on the chart renames both bars and says so twice for each, without text
+ * (the first bar is a live region), and sets the text of a live TextView, of a TextView inside a live layout and of a live
+ * TextView behind a sheet (noHideDescendants). The second tap changes nothing, the third takes all back, the fourth again.
  * ?bars=churn: an empty chart of a class of its own, made again every 200 ms. ?bars=mixed: two charts of one class, the
  * second one empty.
  */
@@ -34,7 +38,38 @@ class OwnNodesActivity : Activity() {
       orientation = LinearLayout.VERTICAL
       for (bars in listOf("all", "none")) addView(MixedChart(context, bars), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
     })
+    else if (which == "live") setContentView(live())
     else setContentView(ChartView(this, which))
+  }
+
+  private fun live() = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+    fun region(text: String) = TextView(context).apply {
+      this.text = text
+      accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    val status = region("Saving")
+    val copied = TextView(context).apply { text = "Nothing copied" }
+    val covered = region("Waiting")
+    addView(status)
+    addView(LinearLayout(context).apply {
+      accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+      addView(copied)
+    })
+    addView(FrameLayout(context).apply {
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      addView(covered)
+    })
+    val chart = ChartView(context, "live")
+    var taps = 0
+    chart.setOnClickListener {
+      val changed = ++taps != 3
+      status.text = if (changed) "Saved" else "Saving"
+      copied.text = if (changed) "Copied" else "Nothing copied"
+      covered.text = if (changed) "Done behind" else "Waiting"
+      chart.renameLive(changed)
+    }
+    addView(chart, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
   }
 
   private fun churn(parent: FrameLayout) {
@@ -55,6 +90,7 @@ private class MixedChart(context: Context, which: String) : ChartView(context, w
 private open class ChartView(context: Context, private val which: String?) : View(context) {
   private val accessibility = context.getSystemService(AccessibilityManager::class.java)
   private var first = "bar 1"
+  private var second = "bar 2"
 
   init {
     if (which == "renamed") setOnClickListener { postDelayed(::rename, 2000) }
@@ -63,6 +99,17 @@ private open class ChartView(context: Context, private val which: String?) : Vie
   private fun rename() {
     first = "bar one"
     if (accessibility.isEnabled) sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+  }
+
+  fun renameLive(changed: Boolean) {
+    first = if (changed) "bar one" else "bar 1"
+    second = if (changed) "bar two" else "bar 2"
+    if (!accessibility.isEnabled) return
+    for (bar in listOf(7, 7, -2, -2)) {
+      val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+      event.setSource(this, bar)
+      parent.requestSendAccessibilityEvent(this, event)
+    }
   }
 
   private val bars = if (which == "none") emptyList() else listOf(7, -2)
@@ -79,7 +126,9 @@ private open class ChartView(context: Context, private val which: String?) : Vie
       val i = bars.indexOf(virtualViewId)
       if (i < 0) return null
       return AccessibilityNodeInfo.obtain(this@ChartView, virtualViewId).apply {
-        text = if (i == 0) first else "bar ${i + 1}"
+        text = if (i == 0) first else second
+        isEnabled = true
+        if (which == "live" && i == 0) liveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         setParent(this@ChartView)
         setBoundsInScreen(Rect(100 + 200 * i, 400, 200 + 200 * i, 800))
         isVisibleToUser = true

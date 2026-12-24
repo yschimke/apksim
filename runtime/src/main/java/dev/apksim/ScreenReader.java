@@ -5,13 +5,21 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowAccessibilityManager;
@@ -24,13 +32,13 @@ import org.robolectric.util.ReflectionHelpers;
  * semantics as they do for a screen reader. The reader keeps a focus on one element of the topmost accessibility window,
  * moves it in traversal order (`next`, `previous`), acts on it (`activate`: ACTION_CLICK, a double tap) and says what a
  * screen reader would announce: label, role, state and hint, and what the app announces itself (announcements, window
- * titles, toasts and live-region changes whose event carries text). Nothing is spoken aloud: the utterances are kept in
+ * titles, toasts and live-region changes). Nothing is spoken aloud: the utterances are kept in
  * a log, read through the control API and echoed to stderr, so tests can assert on them. A focus outline can be drawn
  * over the focused element (a ViewOverlay of the window's root view, so it shows in screenshots).
  *
  * <p>Simplified: the traversal is the tree's own order (a depth-first walk of what Nodes sees), not TalkBack's
  * top-to-bottom, left-to-right sort of siblings; a clickable view's children merge into it, a Compose node arrives merged
- * as Compose published it. Live regions of Compose nodes, whose events carry no text, are not announced.
+ * as Compose published it.
  */
 final class ScreenReader {
   private ScreenReader() {}
@@ -164,6 +172,7 @@ final class ScreenReader {
     shadow.setTouchExplorationEnabled(now);
     if (now || !(Uia.connected() || LateTrees.on())) shadow.setEnabled(now);  // a test's UiAutomation keeps accessibility on, as a query of a Flutter screen does
     if (!now) {
+      SAID.clear();
       focus = null;
       drawOutline(null);
     }
@@ -198,7 +207,7 @@ final class ScreenReader {
       if (type == AccessibilityEvent.TYPE_ANNOUNCEMENT) kind = "announcement";
       else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) kind = "window";
       else if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) kind = "toast";
-      else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) kind = "live";  // views send text only for a live region
+      else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) kind = "live";  // a change with text, or a live region's to be read
       else return;
       StringBuilder said = new StringBuilder();
       for (CharSequence t : event.getText()) {
@@ -208,9 +217,82 @@ final class ScreenReader {
         said.append(event.getContentDescription());
       }
       if (said.length() > 0) record(kind, said.toString());
+      else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) liveNode(event.getSourceNodeId());
     } catch (RuntimeException e) {
       // an event this cannot read: not spoken
     }
+  }
+
+  /** The changed nodes a posted read is still to come for: several events for one node are one announcement. */
+  private static final Set<Long> CHANGED = new HashSet<>();
+
+  /** What each live region (a view, or a node of its provider) said last: unchanged, it is not said again. */
+  private static final Map<View, Map<Integer, String>> SAID = new WeakHashMap<>();
+
+  /**
+   * A view or a node of a provider (Compose's, say) changed, and its event has no text: the framework puts none in a
+   * content change, so what it says is read from the node, if that is a live region, once the call that sent the event
+   * is over (a node is not read inside it).
+   */
+  private static void liveNode(long source) {
+    synchronized (CHANGED) {
+      if (!CHANGED.add(source)) return;
+    }
+    new Handler(Looper.getMainLooper()).post(() -> {
+      synchronized (CHANGED) {
+        CHANGED.remove(source);
+      }
+      if (!on) return;
+      try {
+        int virtual = AccessibilityNodeInfo.getVirtualDescendantId(source);
+        for (View root : Host.rootViews()) {
+          View host = view(root, AccessibilityNodeInfo.getAccessibilityViewId(source));
+          if (host == null) continue;
+          AccessibilityNodeInfo info;
+          if (virtual == AccessibilityNodeProvider.HOST_VIEW_ID) {
+            info = host.createAccessibilityNodeInfo();
+          } else {
+            AccessibilityNodeProvider p = host.getAccessibilityNodeProvider();
+            info = p == null ? null : p.createAccessibilityNodeInfo(virtual);
+          }
+          String said = info == null || info.getLiveRegion() == View.ACCESSIBILITY_LIVE_REGION_NONE || !info.isVisibleToUser()
+              || hidden(host) ? null : liveText(new Nodes.Node(host, virtual, info));
+          if (said == null) {
+            Map<Integer, String> of = SAID.get(host);
+            if (of != null) of.remove(virtual);  // gone: said again when it comes back
+          } else if (!said.equals(SAID.computeIfAbsent(host, h -> new HashMap<>()).put(virtual, said)) && !said.isEmpty()) {
+            record("live", said);
+          }
+          return;
+        }
+      } catch (RuntimeException e) {
+        // a node this cannot read: not spoken
+      }
+    });
+  }
+
+  /** What a live region says now, or "" for nothing. A layout with no label of its own says what its views say. */
+  private static String liveText(Nodes.Node n) {
+    List<String> inner = new ArrayList<>();
+    if (label(n).isEmpty() && n.virtualId == AccessibilityNodeProvider.HOST_VIEW_ID && n.host instanceof ViewGroup) {
+      Nodes.walkDepth(List.of(n.host), (c, depth) -> {
+        String t = depth > 0 && c.info.isVisibleToUser() && !hidden(c.host) ? label(c) : "";
+        if (!t.isEmpty()) inner.add(t);
+      });
+    }
+    return label(n).isEmpty() && inner.isEmpty() ? "" : says(n, inner);
+  }
+
+  /** Not findViewByAccessibilityIdTraversal: AndroidComposeView's calls itself for ever here. */
+  private static View view(View v, int accessibilityId) {
+    if (v.getAccessibilityViewId() == accessibilityId) return v;
+    if (v instanceof ViewGroup g) {
+      for (int i = 0; i < g.getChildCount(); i++) {
+        View found = view(g.getChildAt(i), accessibilityId);
+        if (found != null) return found;
+      }
+    }
+    return null;
   }
 
   private static void record(String kind, String text) {

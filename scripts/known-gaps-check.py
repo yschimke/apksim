@@ -30,7 +30,7 @@ DECLARED = ("2 components with android:process (:remote) run in the app's one pr
             "isolated, sharedUserId is ignored")
 USES = {"webview": "WebView pages do not load", "telephony-sms": "SMS are not sent",
         "microphone": "MediaRecorder records silence"}
-PAGES = {"webview-network": "WebView does not call shouldInterceptRequest for localhost, this Mac's own addresses",
+PAGES = {"webview-network": "WebView does not call shouldInterceptRequest for localhost with a port or without a network, this Mac's own addresses",
          "webview-input": "WebView pages have no date, time, colour or file picker",
          "webview-dialogs": "WebView pages have no alert"}  # where pages load (dev.apksim.webview)
 failures = 0
@@ -60,7 +60,7 @@ def static():
     check("KnownGaps.USES is what this script expects", table.keys() == USES.keys() | PAGES.keys()
           and all(table[k].startswith(v) for k, v in (USES | PAGES).items()), str(table))
     for key in USES:
-        status, want = compat.audit.STATUS.get(key, ("absent",))[0], "partial" if key == "webview" else "missing"
+        status, want = compat.audit.STATUS.get(key, ("absent",))[0], "partial" if key in ("webview", "microphone") else "missing"
         check(f"{key} is `{want}` in subsystem-audit.py's table", status == want, status)
     page = (ROOT / "website/pages/limitations.md").read_text()
     for anchor in ("## One process per app", "## WebView pages"):

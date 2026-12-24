@@ -26,7 +26,9 @@ interface Engine {
 
   void frameDone(long id);
 
-  void create(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark);
+  /** `handled`: schemes of the web that are left to {@link PageHandled}, on a Mac alone. `before`: the page this one takes the place of, or 0. */
+  void create(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark,
+      java.util.Set<String> handled, long before);
 
   void destroy(long id);
 
@@ -77,6 +79,16 @@ interface Engine {
   boolean taskResponse(long key, String type, long length, String part);
 
   boolean taskAnswer(long key, int status, String[] headers);
+
+  // For EV_WEB_TASK alone, which only a view with something `handled` has.
+
+  default byte[] taskBody(long key) {
+    return null;
+  }
+
+  default void taskRedirect(long key, int status, String[] headers, String to) {
+    throw new UnsupportedOperationException();
+  }
 
   boolean taskData(long key, byte[] data, int length);
 

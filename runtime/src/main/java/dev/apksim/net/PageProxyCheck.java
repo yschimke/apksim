@@ -50,13 +50,14 @@ import javax.net.ssl.X509TrustManager;
 /**
  * The page proxy without WebKit or Android (issue 916, scripts/check-page-proxy.sh): {@link PageProxy} driven by the
  * JDK's HTTP client and by plain sockets, as WebKit drives it, against servers on this machine. A client "of the page"
- * takes a certificate by its key alone, as WebKit's caller will. Six runs, each a process of its own as an app is:
+ * takes a certificate by its key alone, as WebKit's caller will. Seven runs, each a process of its own as an app is:
  *
  * <ul>
  * <li>`live`: nothing on. `-Dapksim.netCheckLoopback=true` makes loopback count as remote, so NAME.localhost is a
  *     server's name that needs no DNS.
  * <li>`record DIR` and `replay DIR`: what the first run records answers the second, where no server runs.
  * <li>`asked` and `answered`: with an app that answers requests itself, and one without the INTERNET permission too.
+ * <li>`fetched`: {@link PageFetch}, for requests that come here without a connection of the page's.
  * <li>`nonetwork`: as under --no-network, loopback being loopback.
  * </ul>
  */
@@ -127,6 +128,7 @@ final class PageProxyCheck {
       case "everything" -> everything();
       case "asked" -> asked();
       case "answered" -> answered();
+      case "fetched" -> fetched();
       default -> throw new IllegalArgumentException(args[0]);
     }
     String said = log.toString(StandardCharsets.UTF_8);
@@ -272,11 +274,11 @@ final class PageProxyCheck {
     same("h2", () -> offering("choosy.localhost:" + choosy, "h2"), "one it takes works at once");
     ServerSocket first = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
     int full = first.getLocalPort();
-    Thread accepting = serve(first, PageProxyCheck::http1);
+    Thread listener = serve(first, PageProxyCheck::http1);
     try (Socket kept = tunnel("full.localhost:" + full)) {
       same("200 /a", () -> http(kept, "/a"), "a connection to a server");
       first.close();
-      accepting.join();
+      listener.join();  // On Linux close can return while accept still holds the port open.
       same("HTTP/1.1 502 Bad Gateway REFUSED", () -> refused("full.localhost", full), "that then refuses one");
       try (ServerSocket again = new ServerSocket(full, 5, InetAddress.getLoopbackAddress())) {
         serve(again, PageProxyCheck::http1);
@@ -672,6 +674,164 @@ final class PageProxyCheck {
     return one(s, "GET", path, "", new byte[0]);
   }
 
+  private static String fetched(String method, String url, Map<String, String> headers, byte[] body) throws IOException {
+    try (PageFetch f = new PageFetch(proxy)) {
+      PageProxy.Ask ask = new PageProxy.Ask(method, url, null, headers);
+      PageProxy.Answer a = f.answer(ask, body);
+      String to = PageFetch.leads(ask, a);
+      try (InputStream in = a.body()) {
+        return a.status() + " " + (to != null ? "to " + to : new String(in.readAllBytes()));
+      }
+    }
+  }
+
+  private static String fetched(String url) throws IOException {
+    return fetched("GET", url, Map.of(), null);
+  }
+
+  /** No request to a server that hangs up may look answered. */
+  private static void broken(String url, PageProxy.Reason want, String what) {
+    long since = System.nanoTime();
+    String have = got(() -> fetched(url));
+    URI u = URI.create(url);
+    PageProxy.Failure f = proxy.failure(u.getAuthority().replaceAll(":\\d+$", ""), u.getPort() < 0 ? 1 : u.getPort(), since);
+    check(have.contains("Exception") && (want == null || f != null && f.reason() == want), what + ": " + have.replace(NO_LOOKUP, "x...") + ", " + (f == null ? null : f.reason()));
+  }
+
+  private static void fetched() throws Exception {
+    byte[] zip;
+    try (ByteArrayOutputStream b = new ByteArrayOutputStream()) {
+      try (var z = new java.util.zip.GZIPOutputStream(b)) {
+        z.write("un".repeat(50_000).getBytes());
+      }
+      zip = b.toByteArray();
+    }
+    int plain = serve(PageProxyCheck::moody), h1 = tls(servers, "h1.localhost", null, PageProxyCheck::http1), other = tls(stranger, "bad.localhost", null, PageProxyCheck::http1);
+    int zipped = serve((s, in, out) -> {
+      boolean empty = Net.readLine(in).contains("/empty");
+      while (!Net.readLine(in).isEmpty()) {}
+      out.write(("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: " + (empty ? 0 : zip.length) + "\r\n\r\n").getBytes());
+      if (!empty) out.write(zip);
+      out.flush();
+    });
+    CompletableFuture<String> hungUp = new CompletableFuture<>();
+    int waits = serve((s, in, out) -> {
+      while (!Net.readLine(in).isEmpty()) {}
+      out.write("HTTP/1.1 200 OK\r\n\r\nfirst".getBytes());
+      out.flush();
+      hungUp.complete(got(() -> "" + in.read()));
+    });
+    System.setProperty("apksim.networkHost", "shop.test=127.0.0.1:" + plain);
+    Net.configure();
+    proxy = PageProxy.start(false, false, h -> true, false);
+    String at = "http://127.0.0.1:" + plain;
+
+    System.out.println("== what a server says");
+    same("200 /a 1", () -> fetched(at + "/a"), "this Mac, where a page needs no proxy");
+    same("200 /b 1", () -> fetched("http://localhost:" + plain + "/b#there"), "by its name, without the #place");
+    same("200 /c 1", () -> fetched("http://shop.test/c"), "a mapped host");
+    same("200 /d", () -> fetched("https://h1.localhost:" + h1 + "/d"), "over TLS");
+    String head = got(() -> fetched("GET", at + "/head", new java.util.TreeMap<>(Map.of("X-A", "b\r\nX-C: d", "Cookie", "a=b", "Host", "evil", "Content-Length", "7")), null));
+    check(head.equals("200 GET /head HTTP/1.1|Host: 127.0.0.1:" + plain + "|X-A: b X-C: d|Accept-Encoding: gzip|Connection: close"), "what is asked: " + head);
+    head = got(() -> fetched("GET", "http://Shop.Test/head", Map.of("Range", "bytes=0-1"), null));
+    check(head.equals("200 GET /head HTTP/1.1|Host: shop.test|Range: bytes=0-1|Accept-Encoding: identity|Connection: close"), "a part is asked for as it is: " + head);
+    same("200 POST /head HTTP/1.1|Host: 127.0.0.1:" + plain + "|Accept-Encoding: gzip|Content-Length: 0|Connection: close", () -> fetched("POST", at + "/head", Map.of(), null), "a POST of nothing");
+    byte[] much = new byte[3_000_000];
+    same("200 " + sum(much), () -> fetched("POST", at + "/sum", Map.of(), much), "a long body");
+    int refuses = serve((s, in, out) -> {
+      while (!Net.readLine(in).isEmpty()) {}
+      out.write("HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n".getBytes());
+      out.flush();
+    });
+    same("413 ", () -> fetched("POST", "http://127.0.0.1:" + refuses + "/", Map.of(), much), "an answer before the upload ends");
+    same("200 abcde", () -> fetched(at + "/chunks"), "chunks");
+    same("200 to the end", () -> fetched(at + "/end"), "until it ends");
+    same("200 /early 1", () -> fetched(at + "/early"), "after a word before the answer");
+    same("304 ", () -> fetched(at + "/none"), "an answer without a body");
+    same("200 ", () -> fetched("HEAD", at + "/a", Map.of(), null), "HEAD");
+    same("200 " + "un".repeat(50_000), () -> fetched("http://127.0.0.1:" + zipped + "/"), "gzip is undone");
+    same("200 ", () -> fetched("http://127.0.0.1:" + zipped + "/empty"), "and nothing is none");
+    CompletableFuture<Boolean> headers = new CompletableFuture<>();
+    int delayed = serve((s, in, out) -> {
+      while (!Net.readLine(in).isEmpty()) {}
+      out.write("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Type: text/event-stream\r\n\r\n".getBytes());
+      out.flush();
+      headers.get(5, TimeUnit.SECONDS);
+      out.write(zip);
+    });
+    try (PageFetch first = new PageFetch(proxy)) {
+      PageProxy.Answer a = first.answer(new PageProxy.Ask("GET", "http://127.0.0.1:" + delayed + "/", null, Map.of()), null);
+      headers.complete(true);
+      try (InputStream in = a.body()) {
+        check(in.read() == 'u', "the page hears the headers before a gzip stream starts");
+      }
+    }
+    same("302 to " + at + "/there?a=b#c", () -> fetched(at + "/go"), "a redirect keeps the fragment for the page");
+    same(at + "/sign/in?step=2#done", () -> PageReader.resolved(at + "/sign/in?step=1", "?step=2#done"), "a new query keeps the path");
+    same(at + "/login?q={1}|2", () -> PageReader.resolved(at + "/s?f=a|b", "/login?q={1}|2"), "what WebKit leaves as it is in a query");
+    same("https://h.test/d/%7Bx%7D/?a=%27b#c%20d", () -> PageReader.resolved("https://h.test/a/b/c?q", "HTTPS://me@H.test:443/d/./e/../{x}/?a='b#c d"), "and what it does not");
+    same("https://h.test/a/x/", () -> PageReader.resolved("https://h.test/a/b/c", "../x/."), "a path from the one there is");
+    same("https://h.test/a?b#c", () -> PageReader.resolved("https://h.test/a?b", "#c"), "a #place alone");
+    same("http://[::1]:8080/%C3%A9", () -> PageReader.resolved("http://h.test", "//[::1]:8080/\u00c3\u00a9"), "another host, and UTF-8");
+    same("app://done?a={b}", () -> PageReader.resolved("https://h.test/", "app://done?a={b}"), "an app's own is left as it is");
+
+    System.out.println("== what goes wrong");
+    broken(at + "/cut", null, "an answer that is cut");
+    broken(at + "/head-cut", PageProxy.Reason.OTHER, "within its head");
+    broken(at + "/silent", PageProxy.Reason.RESET, "a server that says nothing");
+    broken("http://127.0.0.1:" + freePort() + "/", PageProxy.Reason.REFUSED, "nobody is there");
+    broken("https://bad.localhost:" + other + "/", PageProxy.Reason.BAD_CERTIFICATE, "a certificate nobody trusts");
+    broken("https://my_app.test:1/", PageProxy.Reason.TLS, "a name Java's TLS does not take");
+    broken("http://" + NO_LOOKUP + ".test:80/", PageProxy.Reason.UNKNOWN_HOST, "a host nobody has");
+
+    System.out.println("== what nobody waits for");
+    PageFetch f = new PageFetch(proxy);
+    PageProxy.Answer a = f.answer(new PageProxy.Ask("GET", "http://127.0.0.1:" + waits + "/", null, Map.of()), null);
+    check(new String(a.body().readNBytes(5)).equals("first"), "an answer comes as it is written");
+    Thread.ofVirtual().start(() -> {
+      Conditions.sleep(200);
+      f.close();
+    });
+    check(got(() -> "" + a.body().read()).contains("Exception"), "a read that waits ends with it");
+    check(!hungUp.get(5, TimeUnit.SECONDS).isEmpty() && proxy.connections() == 0, "and so does the server's side; open now: " + proxy.connections());
+    check(got(() -> f.answer(new PageProxy.Ask("GET", at + "/a", null, Map.of()), null).toString()).contains("Exception"), "one that has ended asks nobody");
+    check(proxy.connections() == 0, "a cancelled request does not leave a connection behind");
+  }
+
+  /** The first reply reaches the page before the request's flush returns. The next request belongs to the app. */
+  private static void fastReply() throws IOException {
+    CompletableFuture<Void> asked = new CompletableFuture<>(), answered = new CompletableFuture<>(), ended = new CompletableFuture<>();
+    ByteArrayOutputStream sent = new ByteArrayOutputStream() {
+      @Override public void flush() {
+        asked.complete(null);
+        answered.orTimeout(5, TimeUnit.SECONDS).join();
+      }
+    };
+    Socket page = new Socket() {
+      @Override public OutputStream getOutputStream() { return OutputStream.nullOutputStream(); }
+    };
+    Socket server = new Socket() {
+      @Override public OutputStream getOutputStream() { return sent; }
+      @Override public void close() { ended.complete(null); }
+      @Override public void shutdownOutput() { close(); }
+    };
+    PageProxy.Conn c = new PageProxy.Conn(page);
+    c.piped = true;
+    InputStream reply = new ByteArrayInputStream("reply".getBytes()) {
+      @Override public int read(byte[] b, int off, int len) {
+        if (available() > 0) asked.orTimeout(5, TimeUnit.SECONDS).join();
+        else {  // The proxy wrote the reply and is back for more. Let the first flush finish now.
+          c.retire();
+          answered.complete(null);
+          ended.orTimeout(5, TimeUnit.SECONDS).join();
+        }
+        return super.read(b, off, len);
+      }
+    };
+    PageProxy.pipe(c, page, server, "first".getBytes(), new ByteArrayInputStream("second".getBytes()), reply);
+    check(sent.toString().equals("first") && !c.closed(), "after a fast reply only the first request went to the server: " + sent);
+  }
+
   private static void asked() throws Exception {
     Net.configure();
     proxy = PageProxy.start(false, false, h -> h.equals("hsts.localhost"), false);
@@ -680,6 +840,7 @@ final class PageProxyCheck {
     HttpClient page = page(proxy.leafKey());
 
     System.out.println("== connections from before");
+    fastReply();
     Socket kept = tunnel("h1.localhost:" + plain), talks = tunnel("h1.localhost:" + plain);
     same("200 /a 1", () -> one(kept, "/a"), "a page's connection");
     CompletableFuture<String> events = new CompletableFuture<>();
@@ -1061,7 +1222,6 @@ final class PageProxyCheck {
     return ss.getLocalPort();
   }
 
-  /** The thread that accepts: once [ss] is closed, the port still takes a connection until this one has ended. */
   private static Thread serve(ServerSocket ss, Handler h) {
     Thread t = new Thread(() -> {
       while (true) {

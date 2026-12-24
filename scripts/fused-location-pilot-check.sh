@@ -12,9 +12,13 @@
 #   5. Revoke ACCESS_COARSE_LOCATION too: FUSED#6 ERR SecurityException.
 #   6. Re-grant permissions + `location none`: FUSED#7 OK null avail=0.
 #   7. Fresh enabled launch: FUSED#1 OK null avail=0 (no leaked fix across launches).
-#   8. Instrumentation journey (`--instrument --experimental-gms-location --location ...`):
-#      the last location (FusedLocationInstrumentTest), and updates, the current location, availability and the
-#      location settings (LocationUpdatesTest), GeofencesTest and ActivityRecognitionTest pass under apksim --instrument.
+#   8. Location updates: a callback and a listener get the fix there is and each new one until they are removed, a request
+#      for two updates gets two, and none come without the permission.
+#   9. getCurrentLocation() answers with the fix, or waits for one, and leaves no request behind, and updates asked for a
+#      duration end after it.
+#  10. Instrumentation journey (`--instrument --experimental-gms-location --location ...`):
+#      the last location, updates and the current location (FusedLocationInstrumentTest, LocationUpdatesTest), GeofencesTest
+#      and ActivityRecognitionTest pass under apksim --instrument.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/jdk.sh"
@@ -178,7 +182,59 @@ echo "$OUT"
 grep -q 'FUSED#1 OK null avail=0' <<<"$OUT"
 stop_cur
 
-echo "=== 8. Instrumentation journey (--instrument --experimental-gms-location) ==="
+echo "=== 8. Location updates ==="
+CUR_PORT=17673
+"$ROOT/apksim" --headless --control "$CUR_PORT" --experimental-gms-location --permissions grant "$APK" >"$TMP/updates.log" 2>&1 &
+CUR_PID=$!
+wait_port "$CUR_PORT"
+# A fix that comes sooner than the second a request asked for waits for it, as on a device.
+updates() {  # updates LAST-LISTENER'S-COUNT LAT,LNG COMMAND...  (the other two get one a second, so their count is not fixed)
+  local want="UPDATES callback=[1-9][0-9]* listener=[1-9][0-9]* two=$1 at $2" out
+  shift 2
+  out="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" "$@" 'wait 1500' 'nodes')"
+  grep -q -- "$want" <<<"$out" || { echo "FAIL: no \"$want\" after $*: $out" >&2; exit 1; }
+  echo "OK: $want"
+}
+updates '[12]' '37.7749,-122.4194' 'wait 800' 'location 37.7749 -122.4194' 'tap-text FOLLOW'
+updates 2 '48.8584,2.2945' 'location 48.8584 2.2945'
+updates 2 '40.6892,-74.0445' 'location 40.6892 -74.0445'
+updates 2 '40.6892,-74.0445' 'permission revoke ACCESS_FINE_LOCATION' 'permission revoke ACCESS_COARSE_LOCATION' \
+  'location 51.5007 -0.1246' 'wait 1200'
+updates 2 '48.8584,2.2945' 'permission grant ACCESS_FINE_LOCATION' 'location 48.8584 2.2945'
+updates 2 '48.8584,2.2945' 'tap-text STOP' 'wait 300' 'location 37.7749 -122.4194' 'wait 1200'
+stop_cur
+
+echo "=== 9. getCurrentLocation() and setDurationMillis ==="
+CUR_PORT=17674
+"$ROOT/apksim" --headless --control "$CUR_PORT" --experimental-gms-location --permissions grant "$APK" >"$TMP/current.log" 2>&1 &
+CUR_PID=$!
+wait_port "$CUR_PORT"
+screen() { python3 "$ROOT/scripts/drive.py" "$CUR_PORT" "$@" 'nodes'; }
+expect() {  # expect TEXT COMMAND...
+  local want="$1" out
+  shift
+  out="$(screen "$@")"
+  grep -q -- "$want" <<<"$out" || { echo "FAIL: no \"$want\" after $*: $out" >&2; exit 1; }
+  echo "OK: $want"
+}
+expect 'CURRENT#1 asking' 'wait 800' 'tap-text CURRENT' 'wait 500'  # with no fix it waits for one, as on a device, up to 30 s
+expect 'CURRENT#1 OK 37.7749,-122.4194' 'location 37.7749 -122.4194' 'wait 500'
+expect 'CURRENT#2 OK 37.7749,-122.4194' 'tap-text CURRENT' 'wait 500'
+expect 'UPDATES: none' 'location none' 'tap-text FOLLOW' 'wait 1200'
+expect 'UPDATES callback=[1-9]' 'location 48.8584 2.2945' 'wait 1500'
+expect 'UPDATES callback=[1-9]' 'tap-text STOP' 'wait 1500'  # the listener that wants two has them by now
+expect 'CURRENT#3 OK 48.8584,2.2945' 'tap-text CURRENT' 'wait 500'
+# Nothing tells the client's side whether the service still holds a finished request, so ask the pilot.
+HELD="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" 'gms-location')"
+grep -q 'updates=0 ' <<<"$HELD" || { echo "FAIL: requests still held after 3 getCurrentLocation() calls: $HELD" >&2; exit 1; }
+echo "OK: getCurrentLocation() leaves no request behind"
+before="$(screen 'tap-text BRIEF' 'wait 4500' | grep -o 'BRIEF got=[0-9]*')" || { echo "FAIL: no update within the duration" >&2; exit 1; }
+after="$(screen 'wait 2500' | grep -o 'BRIEF got=[0-9]*')"
+[[ "$before" == "$after" ]] || { echo "FAIL: updates went on past setDurationMillis(3000): $before -> $after" >&2; exit 1; }
+echo "OK: updates ended after their duration ($after)"
+stop_cur
+
+echo "=== 10. Instrumentation journey (--instrument --experimental-gms-location) ==="
 "$ROOT/apksim" --instrument "$TEST_APK" \
   --experimental-gms-location \
   --location 37.7749,-122.4194 \

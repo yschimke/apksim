@@ -36,12 +36,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   tests exits 1, and a signal ends the run with its processes; shipped beside `instrument.py` on Mac and in the Linux
   image; `throughput-check.py` in CI's quick checks runs it and the real
   `instrument.py` against a stand-in apksim, and `.github/workflows/throughput.yml` on GitHub's runners, by hand; docs/parallel.md "Measuring a machine").
-  `docs/ci-quickstart.md` links the app-side `docs/skills/apksim-ci/SKILL.md` and both example workflows. Its nav
+  `docs/ci-quickstart.md` links the app-side `docs/skills/apksim-ci/SKILL.md`, both example workflows, and the
+  framework/platform onboarding guides under `docs/recipes/` (`README.md`, `compose.md`, `flutter.md`,
+  `react-native.md`, `github-actions.md`, `gitlab-ci.md`, `circleci.md`, `other-ci.md`). Its nav
   entry puts it in the site's generated llms.txt when the release becomes latest. `docs/examples/device-tests.yml`
   starts with one process on Linux and optionally compares worker counts after the test gate. Its verify modes
   use `throughput.py --compare-xml` to check a fresh run and three runs with remembered timings against the
   reference by suite, class, method and outcome, including repeats. The docs job runs `ci-recipes-check.py`
-  on both workflows and the skill (YAML, Bash syntax and the runner options).
+  on both workflows, the skill, and every `docs/recipes/*.md` file (YAML, JSON, Bash syntax, relative links,
+  and the runner options).
   `docs/examples/parallel-tests.yml` shows a multi-suite job on a hosted Mac, a persistent Mac or a Linux runner
   (docs/parallel.md "Runner recipes"). The experiment and the remaining measurements are in docs/throughput-plan.md.
   Other scripts include `scene.py` (a scene: roles with their own APK, device and options driven step by step,
@@ -231,7 +234,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   another's watchdog, which `check-proxy-watchdogs.sh`, a quick check too, looks at with two runs and a stand-in for a third's, issue 1177), `check-page-proxy.sh` (CI quick check, about 15 s, any
   host: `PageProxyCheck` drives `net/PageProxy`, the proxy WebView pages use, with the JDK's HTTP client and plain
   sockets against servers on this machine, in six processes: nothing on, recording and rules, replaying that recording
-  with the servers gone, `--no-network`, requests read for an app that may answer them, the same with no server allowed; network.md "The page proxy"), `tabfiles-check.py` (a tab's file pushes and their
+  with the servers gone, `--no-network`, requests read for an app that may answer them, the same with no server allowed, requests handed over without a connection (`fetched`); network.md "The page proxy"), `tabfiles-check.py` (a tab's file pushes and their
   refusals, and a recording saved and downloaded, against a running `apksim serve --allow-rec`), `kept-check.py` (kept
   sessions on a running `apksim serve --keep-max N`),
   `crawl.py` (explores an APK's screens breadth-first over the control channel: graph, replayable paths, a capture per
@@ -500,12 +503,16 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The home page's heading and lead move into place when the page opens but are opaque from the first frame: a
   fade from nothing put off what a browser reports as the largest paint (the lead paragraph) by a few frames
   (headless Chrome on a local copy: about 75 ms without the fade, 105 to 160 ms with it). The README, home page
-  and Features share the 2× WebP images in `website/assets/showcase/`. The banner is 2304×896, the transparent phone pair 1200×1148, and the six feature
-  images 1320×824. They use the sample APK, never a personal build. Capture Home and Trips with `shot --skin`
+  and Features share the 2× WebP images in `website/assets/showcase/`. The README banner (2304×896) pairs the
+  sample phones with the [Compose](https://developer.android.com/static/images/spot-icons/jetpack-compose.svg),
+  [React Native](https://reactnative.dev/img/header_logo.svg) and [Flutter](https://flutter.dev/brand) icons.
+  The transparent phone pair is 1200×1148 and the six feature images 1320×824. Use only the sample APK for screenshots. Capture Home and Trips with `shot --skin`
   (Galaxy S25, dark and light) and the expanded layout on Pixel 10 Pro Fold. The bounds comparison uses
   `app-light.png` (Home in dark mode despite the filename) and `win-layout-bounds.png`. The other panels show a
-  Chrome session with `serve --allow-share`, the output of `wm size` and `apksim tap-text Trips` in adb shell,
-  a summary of the sample's `HomeScreenTest` run and a local trace viewer timeline from `--rec all`. Use
+  Chrome session with `serve --allow-share`, an MCP `tap` by text on Trips (three added labels from the response
+  beside the resulting `screenshot` with `max_size` 0),
+  the M4 Pro timings from [Parallel runs](../parallel.md#measured) (4,134 tests, 152 s serially and 59 s with
+  four suites at once and the longest in two shards) and a local trace viewer timeline from `--rec all`. Use
   `rec save 10` after opening Item 2. Retake the affected images when the sample, simulator window or web UI
   changes. Keep the README's paths relative to the repo and the site's relative to `site-assets/`.
   **Playground.** The home page embeds `website/assets/playground/index.html?embed=1`. The same document
