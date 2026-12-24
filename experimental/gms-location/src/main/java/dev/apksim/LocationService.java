@@ -6,18 +6,14 @@ import static dev.apksim.SafeParcels.readArgument;
 import static dev.apksim.SafeParcels.writeBoolField;
 import static dev.apksim.SafeParcels.writeParcelableField;
 
-import android.Manifest;
 import android.app.Application;
 import android.app.PendingIntent;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.location.Location;
 import android.os.Binder;
-import android.os.Build;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
-import android.os.Process;
 import android.os.RemoteException;
 import android.provider.Settings;
 import java.util.List;
@@ -290,11 +286,7 @@ final class LocationService extends GmsBinder {
 
   /** Asked for since Android 10; before, the permission was Play services' own, given at install. */
   private void requireActivityPermission() {
-    if (app.getApplicationInfo().targetSdkVersion < Build.VERSION_CODES.Q
-        || app.checkPermission(Manifest.permission.ACTIVITY_RECOGNITION, Process.myPid(), Process.myUid())
-            == PackageManager.PERMISSION_GRANTED) {
-      return;
-    }
+    if (DetectedActivities.permitted(app)) return;
     throw new SecurityException("Activity detection usage requires the android.permission.ACTIVITY_RECOGNITION permission");
   }
 

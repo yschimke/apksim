@@ -83,6 +83,16 @@ public final class ActivityRecognitionTest {
     }
   }
 
+  @Test
+  public void nothingIsToldOnceThePermissionIsGone() throws Exception {
+    await(client.requestActivityUpdates(1000, inbox.intent));
+    assertDoing(DetectedActivity.STILL);
+    Device.revoke(Manifest.permission.ACTIVITY_RECOGNITION);
+    inbox.sent.clear();
+    location("walk");
+    assertNull(next(inbox.sent, 2500));
+  }
+
   private static ActivityTransition transition(int activity, int type) {
     return new ActivityTransition.Builder().setActivityType(activity).setActivityTransition(type).build();
   }

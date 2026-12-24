@@ -66,6 +66,7 @@ final class AccountChooser {
     String choice = choice();
     if (!choice.equals(ASK)) {
       Account chosen = choice.equals(FIRST) ? from.get(0)
+          : choice.equals(CANCEL) ? null  // before the names: a saved password's may be "cancel"
           : from.stream().filter(a -> a.email().equalsIgnoreCase(choice)).findFirst().orElse(null);
       if (chosen == null) System.err.println("[apksim] Google sign-in: cancelled, as `google choose " + choice + "` says");
       answer.accept(chosen);

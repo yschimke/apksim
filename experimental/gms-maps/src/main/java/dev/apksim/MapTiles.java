@@ -53,8 +53,8 @@ final class MapTiles {
   };
   private final Set<String> loading = new HashSet<>();
   private final Set<String> failed = new HashSet<>();  // for a while
-  private boolean closed;
-  private int clears;
+  private volatile boolean closed;
+  private volatile int clears;
 
   private MapTiles(Source source, int most, Runnable arrived) {
     this.source = source;
@@ -146,6 +146,7 @@ final class MapTiles {
     if (b != null || closed || failed.contains(key) || !loading.add(key)) return b;
     int asked = clears;
     LOADER.execute(() -> {
+      if (asked != clears || closed) return;  // nobody waits for it any more
       Bitmap loaded;
       try {
         loaded = source.load(z, x, y);

@@ -12,10 +12,13 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.TextView;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -75,6 +78,21 @@ public class MapsTest {
     int[] of = new int[2];
     a.view.getLocationOnScreen(of);
     return new float[] {p.x + of[0], p.y + of[1]};
+  }
+
+  /** What a screen reader finds for a marker. */
+  private static AccessibilityNodeInfo node(View v, Marker of) {
+    if (v.getAccessibilityNodeProvider() != null) {
+      return v.getAccessibilityNodeProvider().createAccessibilityNodeInfo(Integer.parseInt(of.getId().substring(1)));
+    }
+    ViewGroup group = (ViewGroup) v;
+    for (int i = 0; i < group.getChildCount(); i++) {
+      if (group.getChildAt(i) instanceof ViewGroup || group.getChildAt(i).getAccessibilityNodeProvider() != null) {
+        AccessibilityNodeInfo found = node(group.getChildAt(i), of);
+        if (found != null) return found;
+      }
+    }
+    return null;
   }
 
   private static void touch(int action, long down, float x, float y) {
@@ -221,6 +239,24 @@ public class MapsTest {
     near(MainActivity.LONDON, a.map.getProjection().fromScreenLocation(p), 0.05);
     Point north = a.map.getProjection().toScreenLocation(new LatLng(58, -0.1278));
     assertTrue(north.y < p.y && Math.abs(north.x - p.x) <= 1);
+  }
+
+  @Test
+  public void aTurnedMarkerIsTappedWhereItIsDrawn() throws Exception {
+    MainActivity a = shown();
+    IN.runOnMainSync(() -> a.tower.setRotation(90));  // the pin lies to the right of its place
+    float[] tower = at(a, MainActivity.TOWER);
+    tap(new float[] {tower[0], tower[1] - 40});
+    until("map", () -> a.said.stream().anyMatch(s -> s.startsWith("map ")));
+    assertFalse(a.tower.isInfoWindowShown());
+    tap(new float[] {tower[0] + 40, tower[1]});
+    until("marker", () -> a.said.contains("marker Tower false"));
+    IN.runOnMainSync(() -> a.map.moveCamera(CameraUpdateFactory.newLatLngZoom(MainActivity.LONDON, 12)));
+    a.said.clear();
+    Rect named = new Rect();
+    IN.runOnMainSync(() -> node(a.view, a.tower).getBoundsInScreen(named));
+    tap(new float[] {named.exactCenterX(), named.exactCenterY()});
+    until("marker by its name", () -> a.said.contains("marker Tower false"));
   }
 
   @Test
