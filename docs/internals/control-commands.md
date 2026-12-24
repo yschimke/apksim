@@ -75,7 +75,7 @@ tab, or in canvas mode, it only hides the window),
 `animscale 10|1|0|toggle`, `memory [moderate|low|critical]`, `home`/`resume`, `lock`/`unlock` (a click on the window
 also returns), `open URL` (deep link into the app, `DeviceControls.link`: the activity a browser's intent (VIEW, BROWSABLE) resolves to, else, for a filter with DEFAULT but not BROWSABLE, the plain VIEW of `am start -a VIEW -d URL` (issue 1046: links kept for test automation or other apps answered "no activity in PKG handles URL"); `restart URL` resolves the same way; `adb-check.py` compares both with `am start`, with and without `-p`, on the test app's `apksim-qa://` links. A redirect from the Mac's sign-in session needs BROWSABLE, as from a browser; `am start -c android.intent.category.BROWSABLE` asks for one), `clipboard [set TEXT]`, `record start [file.mov|file.mp4]|stop|toggle` (Mac
 window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to the stop time, so the file lasts as long as the recording), `reveal`, `pinch CX CY FROM TO [ms]` (two fingers), `rotate left|right|portrait|landscape`,
-`zoom actual|fit|in|out` (window size only), `permission [allow|deny|grant NAME|revoke NAME|reset]`,
+`zoom actual|fit|in|out` (window size only), `permission [allow|deny|grant NAME|revoke NAME|reset|policy [ask|grant|deny]]` (`policy`: `--permissions`, changed for the requests from now on; what the app holds stays),
 `notifications [open N|KEY|last|clear|watch|shell|actions N|action KEY N|reply N TEXT|ongoing [N]|dismiss KEY]` (`Notifications`; for the system
 shell, `apksim os`: `watch` prints `[apksim] system: notifications` at each change to what is shown, `shell` answers
 base64 of a JSON array with each one's key, texts, time, ongoing, progress, small icon as a white 48 px PNG, color,
@@ -115,7 +115,7 @@ Restarts passes the 32 lowercase hex digits in `restore=` through Standby.relaun
 consumes the file once and runs Replay.restoreStack in place of the launcher activity. The socket closes
 on success. MCP reconnects and requires the same ID from `kill-restore status` before reporting success.
 A failed save or relaunch returns a previously visible task to the foreground. An exec can keep the PID. A failed launch before Host starts can leave the file until the slot is cleared.
-Other controls include `debug layout on|off|toggle` (Show layout bounds, Views and Compose; minified
+Other controls include `debug rtl on|off|toggle` (Force RTL: the `debug.force_rtl` property, so any language, a later `locale` too, lays out right to left; `restart` keeps it, a new launch does not) and `debug layout on|off|toggle` (Show layout bounds, Views and Compose; minified
 Compose apps need a `recreate`), `a11y [show]` (unlabeled controls, touch targets under 48 dp), `pick FILE...|cancel`
 (answers a document/photo picker). Activities started for a result now get one (`ActivityResults`): an in-app
 activity's setResult when it finishes (to the one that asked, also when either was recreated meanwhile: a request is kept by `ActivityController`, not by instance); OPEN_DOCUMENT/GET_CONTENT/PICK/PICK_IMAGES open the Mac file panel (sheet;
