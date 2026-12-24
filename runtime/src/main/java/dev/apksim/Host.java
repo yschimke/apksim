@@ -2110,9 +2110,9 @@ public class Host {
   private void updateActivityStack() throws Exception {
     ShadowActivity.IntentForResult start;
     ActivityResults results = controls.results();
-    boolean other = AppProcesses.other();  // whose activities the app's default process starts
-    if (other) AppProcesses.forwardActivities();
-    while (!other && (start = nextStart()) != null) {
+    boolean forwards = AppProcesses.other();  // whose activities the app's default process starts
+    if (forwards) AppProcesses.forwardActivities();
+    while (!forwards && (start = nextStart()) != null) {
       Intent next = start.intent;
       ActivityController<? extends Activity> asking = stack.isEmpty() ? null : stack.peek();
       Activity requester = asking == null ? null : asking.get();
