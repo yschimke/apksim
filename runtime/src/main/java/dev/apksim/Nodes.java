@@ -29,7 +29,7 @@ final class Nodes {
       this.host = host;
       this.virtualId = virtualId;
       this.info = info;
-      if (Device.headset()) dev.apksim.xr.XrScene.toScreen(host.getRootView(), info);  // a panel in the room
+      if (Plugins.ACTIVE) Panels.toScreen(host.getRootView(), info);
     }
 
     String text() {

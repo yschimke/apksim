@@ -493,7 +493,7 @@ final class FlightRecorder {
       "rotate", "animscale", "memory", "home", "resume", "lock", "unlock", "open", "push", "permission", "location",
       "biometrics", "recreate", "process-death", "keyboard", "clock", "timezone", "bluetooth", "notifications", "jobs",
       "pick", "clipboard", "paste", "bars", "battery", "thermal", "restart", "network", "ambient", "camera", "mic", "sensor", "health", "whs",
-      "screenreader", "tile", "widget", "xr", "glasses", "launcher", "watch", "complication", "watchface", "debug", "cutout");
+      "screenreader", "tile", "widget", "glasses", "launcher", "watch", "complication", "watchface", "debug", "cutout");
 
   /** A control command (or menu item) about to run (main thread): kept if a replay must repeat it. */
   static void commandRan(String[] a) {
@@ -504,7 +504,6 @@ final class FlightRecorder {
     if (a[0].equals("cutout") && a.length == 1) return;  // the status query
     if (a[0].equals("debug") && (a.length < 3 || !a[1].equals("rtl"))) return;  // the layout bounds are only drawn over the app
     if (a[0].equals("launcher") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
-    if (a[0].equals("xr") && (a.length == 1 || a[1].equals("info"))) return;  // queries
     if (a[0].equals("glasses") && (a.length == 1 || List.of("info", "nodes", "shot").contains(a[1]))) return;  // queries
     if (a[0].equals("complication") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
     if (a[0].equals("watchface") && (a.length == 1 || a[1].equals("status") || a[1].equals("list") || a[1].equals("style") && a.length == 2)) return;  // queries
@@ -822,10 +821,15 @@ final class FlightRecorder {
   private static final long FIRST_WAIT_MS = 15_000;
   private long dueSince;
 
+  /** Whether nothing of the app's is open: a replay has no plugin to open the others. */
+  private boolean pluginScreensOnly() {
+    return Plugins.ACTIVE && stack.stream().allMatch(c -> Plugins.screen(c.get().getClass().getName()) != null);
+  }
+
   /** From {@link #input}, before an event that begins a gesture or a key is recorded and dispatched. */
   private void beforeInput() {
     long now = System.currentTimeMillis();
-    if (checkpointEveryMs <= 0 || stack.isEmpty() || controls.wearHomeShown() || checkpoints.isEmpty() || now - lastCheckpointWall < checkpointEveryMs) return;
+    if (checkpointEveryMs <= 0 || stack.isEmpty() || controls.wearHomeShown() || pluginScreensOnly() || checkpoints.isEmpty() || now - lastCheckpointWall < checkpointEveryMs) return;
     if (!atRest(now)) return;
     String r = checkpoint("before input");
     if (r.startsWith("error")) System.err.println("[apksim] rec: " + r);
@@ -843,7 +847,7 @@ final class FlightRecorder {
     sampleFrames(now, frames);
     moveCutoff(now);
     // Nor behind a watch's own screens: a replay starts with the app in front, and must go there by the recorded `home`.
-    if (!input || !firstFrameDrawn || stack.isEmpty() || controls.wearHomeShown()) return;
+    if (!input || !firstFrameDrawn || stack.isEmpty() || controls.wearHomeShown() || pluginScreensOnly()) return;
     boolean due = wantCheckpoint
         || (checkpointEveryMs > 0 && inputSinceCheckpoint > 0 && now - lastCheckpointWall >= checkpointEveryMs);
     if (!due) dueSince = 0;
@@ -885,6 +889,7 @@ final class FlightRecorder {
    */
   String checkpoint(String why) {
     if (stack.isEmpty()) return Answers.failed("error: no activity to checkpoint");
+    if (pluginScreensOnly()) return Answers.failed("error: only a plugin's screen is open");
     if (controls.wearHomeShown()) return Answers.failed("error: the app is behind the watch's own screens; `resume` brings it back");
     if (pointersDown > 0) return Answers.failed("error: a touch is down; try again after it");
     long t0 = System.nanoTime();

@@ -986,11 +986,6 @@ minutes or so with the APKs cached (an estimate), and for its turn in the queue:
 `scripts/widget-check.sh APK OUT [IMAGE]` places, resizes, configures, taps and pins the test app's widgets with the
 `widget` command (app-widgets.md), in `ci-smoke.sh`'s part `app` and against a checkout without IMAGE.
 
-## Headset checks
-
-`scripts/xr-check.sh APK OUT [IMAGE]` goes through the headset fixture (`testapks/composeapp/xr`) with the `xr` command
-(xr.md), in `ci-smoke.sh`'s part `app` on its `minified` build, and against a checkout without IMAGE.
-
 ## AI glasses checks
 
 `scripts/glasses-check.sh APK OUT [IMAGE]` goes through the glasses fixture (`testapks/composeapp/glasses`) with the

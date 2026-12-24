@@ -164,13 +164,8 @@ app_first_checks() {
   APKSIM="docker run --rm --platform $PLATFORM -v $OUT:/work $IMAGE" "$ROOT/scripts/library-fixture-check.sh" --launch-only
   # Home screen widgets, placed, used, configured and pinned (docs/internals/app-widgets.md).
   "$ROOT/scripts/widget-check.sh" "$APK" "$OUT/widgets" "$IMAGE"
-  # An Android XR app's panels and room on --device xr (docs/internals/xr.md), from R8's build of it.
-  XR_APK="$(dirname "$APK")/../../../../../xr/build/outputs/apk/minified/xr-minified.apk"
-  if [[ -f "$XR_APK" ]]; then
-    "$ROOT/scripts/xr-check.sh" "$XR_APK" "$OUT/xr" "$IMAGE"
-  elif [[ "${SMOKE_WEBRTC:-}" == required ]]; then  # the legs whose artifact must have the fixtures
-    echo "no $XR_APK: linux-build builds it (:xr:assembleMinified) and the testapp artifact carries it" >&2; exit 1
-  fi
+  # A plugin's hooks (docs/internals/plugins.md).
+  "$ROOT/scripts/plugin-check.sh" --image "$IMAGE" "$APK"
   # A phone app's screen on AI glasses, and one on --device glasses (docs/internals/glasses.md), from R8's build of it.
   GLASSES_APK="$(dirname "$APK")/../../../../../glasses/build/outputs/apk/minified/glasses-minified.apk"
   if [[ -f "$GLASSES_APK" ]]; then

@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import com.android.internal.R;
+import dev.apksim.plugin.WindowScene;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -313,7 +314,8 @@ final class HwRenderer {
     // An opaque first window covers everything, so clearing first would only waste a full-screen fill. The first one
     // drawn: hidden and unsized windows below it (an app's empty overlay, a stopped activity's) draw nothing.
     View first = roots.stream().filter(HwRenderer::drawn).findFirst().orElse(null);
-    boolean room = Device.headset() && dev.apksim.xr.XrScene.drawRoom(c, width, height);  // Full Space: panels in a room
+    WindowScene scene = Plugins.ACTIVE ? Plugins.scene() : null;
+    boolean room = scene != null && scene.drawBackground(c, width, height);  // a plugin places the windows
     boolean covered = room || first != null && first.isOpaque() && first.getWidth() >= width && first.getHeight() >= height;
     if (!covered) c.drawColor(0xff000000);
     // One dim layer, as the window manager's Dimmer keeps: beneath the top-most drawn window with FLAG_DIM_BEHIND, at
@@ -325,15 +327,14 @@ final class HwRenderer {
     }
     for (View root : roots) {
       if (!drawn(root)) continue;
-      dev.apksim.xr.XrScene.Placement panel = room ? dev.apksim.xr.XrScene.placement(root) : null;
+      WindowScene.Panel panel = room ? scene.panel(root) : null;
       if (room && panel == null) continue;  // of a panel that is out of sight
       int save = c.save();
-      if (room) dev.apksim.xr.XrScene.onto(c, panel);
+      if (room) panel.enter(c, root);
       if (root == dimmer && !room) {
         c.drawColor((int) (((WindowManager.LayoutParams) root.getLayoutParams()).dimAmount * 255) << 24);
       }
       int[] at = placer.position(root);
-      if (room) dev.apksim.xr.XrScene.clip(c, panel, root);
       c.translate(at[0], at[1]);
       c.drawRenderNode(recording(root));
       c.restoreToCount(save);

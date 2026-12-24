@@ -252,7 +252,7 @@ Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, AP
        apksim inspect [optional|on|off]    allow a web app's network inspector, and restart the beam agent
 
 Common options (each is listed with its values in the README, "Devices and launch options"):
-  --device NAME|WxH[@density]   phone, foldable, tablet, desktop, tv, xr, glasses, pixel-10-pro-fold, galaxy-s25|-plus|-ultra,
+  --device NAME|WxH[@density]   phone, foldable, tablet, desktop, tv, glasses, pixel-10-pro-fold, galaxy-s25|-plus|-ultra,
                                 galaxy-a56, galaxy-z-fold7|flip7|trifold, or a size in dp (density 0.75-4)
   --fold open|half|closed       a folding device's posture at launch (closed: its cover display)
   --skin NAME                   a stored device skin drawn around the screen, and its device (docs/skins.md)
@@ -862,12 +862,20 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
         done
       fi
       [[ -n "$P_JAR" && -f "$P_JAR" ]] || { echo "--plugin: unknown plugin '$P_ARG' (expected $ROOT/work/plugins/$P_ARG/$P_ARG.jar or path to a plugin jar)" >&2; exit 2; }
-      P_DESC="$(unzip -p "$P_JAR" META-INF/apksim-plugin.properties 2>/dev/null || true)"
+      # The Linux image has python3 and no unzip.
+      P_DESC="$(unzip -p "$P_JAR" META-INF/apksim-plugin.properties 2>/dev/null \
+        || python3 -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("META-INF/apksim-plugin.properties").decode())' "$P_JAR" 2>/dev/null || true)"
       [[ -n "$P_DESC" ]] || { echo "--plugin: $P_JAR is missing META-INF/apksim-plugin.properties" >&2; exit 2; }
       if [[ "$P_DESC" == *"frameworkShadows=true"* || "$P_DESC" == *"frameworkShadows = true"* ]]; then
         APKSIM_FLAT_FRAMEWORK=0
         PLUGIN_FRAMEWORK_SHADOWS=1
       fi
+      # Read before the plugin loads: the translator gives these packages' native methods a body (dex/PluginPackages.java).
+      P_NATIVES="$(sed -n 's/^nativePackages[[:space:]]*=[[:space:]]*//p' <<<"$P_DESC" | tr -d '[:space:]')"
+      if [[ "$P_NATIVES" == *\\ ]] || { [[ -z "$P_NATIVES" ]] && grep -q '^[[:space:]]*nativePackages' <<<"$P_DESC"; }; then
+        echo "--plugin: $P_JAR: write nativePackages=PACKAGE,PACKAGE on one line of its descriptor" >&2; exit 2
+      fi
+      PLUGIN_NATIVES="${PLUGIN_NATIVES:-}${P_NATIVES:+${PLUGIN_NATIVES:+,}$P_NATIVES}"
       PLUGIN_JARS="${PLUGIN_JARS:+$PLUGIN_JARS:}$P_JAR"
       shift 2 ;;
     --plugin-opt)
@@ -1392,6 +1400,7 @@ elif [[ "$OS" == Linux && ( "${APKSIM_STANDBY:-}" == 1 || "${APKSIM_STANDBY:-}" 
 WARM_OK="" COLD_OPT=""
 if [[ -n "${PLUGIN_JARS:-}" ]]; then
   EXTRA+=("-Dapksim.plugins=$PLUGIN_JARS" "-Dapksim.state=$STATE")
+  [[ -z "${PLUGIN_NATIVES:-}" ]] || EXTRA+=("-Dapksim.nativePackages=$PLUGIN_NATIVES")
 fi
 # Passwords typed while recording are kept, sealed to this key (apksim rec secrets on; Secrets.java).
 [[ -f "${HOME:-}/.apksim-secrets/public.key" ]] && EXTRA+=("-Dapksim.rec.seal=$HOME/.apksim-secrets/public.key")
@@ -1792,7 +1801,7 @@ elif [[ "$AOT_ROOT" == "$ROOT" ]]; then
     APK_AOT_OK=1 FILL="" WORKER="" LISTING="" CDS_GLES="" CDS_SKIP="${SKIP_LIBS:-}" CDS_MOVE=""
     for e in "${EXTRA[@]+"${EXTRA[@]}"}"; do
       case "$e" in
-        -Dapksim.deps=*|-Dapksim.debugInfo=*|-Dapksim.coverage=*|-Dapksim.peephole=*|-Dapksim.stripKotlinMetadata=*|-Dapksim.classCache=false|-Dapksim.debugTypes=*|-Djava.system.class.loader=*)
+        -Dapksim.deps=*|-Dapksim.debugInfo=*|-Dapksim.coverage=*|-Dapksim.peephole=*|-Dapksim.stripKotlinMetadata=*|-Dapksim.classCache=false|-Dapksim.debugTypes=*|-Dapksim.nativePackages=*|-Djava.system.class.loader=*)
           APK_AOT_OK=""; break ;;
         -Dapksim.prepare=true) FILL=1 ;;
         -Dapksim.testWorker=true) WORKER=1 ;;
