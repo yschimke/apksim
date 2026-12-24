@@ -360,7 +360,7 @@ public final class WearablePilot {
     ApplicationInfo ai = new ApplicationInfo();
     ai.packageName = pkg;
     ai.uid = GMS_UID;
-    ai.dataDir = GmsPackages.dataDir(by, pkg);
+    ai.dataDir = new java.io.File(by.getDataDir().getParentFile(), pkg).getPath();  // not there: a client may read settings of it, and crashes without a path
     ai.enabled = true;
     ai.flags = ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_SYSTEM;
     pi.applicationInfo = ai;

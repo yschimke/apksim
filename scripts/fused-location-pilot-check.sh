@@ -14,11 +14,10 @@
 #   7. Fresh enabled launch: FUSED#1 OK null avail=0 (no leaked fix across launches).
 #   8. Location updates: a callback and a listener get the fix there is and each new one until they are removed, a request
 #      for two updates gets two, and none come without the permission.
-#   9. getCurrentLocation() answers with the fix, or waits for one, and leaves no request behind, and updates asked for a
+#   9. getCurrentLocation() answers with the fix or with null and leaves no request behind, and updates asked for a
 #      duration end after it.
 #  10. Instrumentation journey (`--instrument --experimental-gms-location --location ...`):
-#      the last location, updates and the current location (FusedLocationInstrumentTest, LocationUpdatesTest), GeofencesTest
-#      and ActivityRecognitionTest pass under apksim --instrument.
+#      FusedLocationInstrumentTest passes under apksim --instrument.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/jdk.sh"
@@ -81,7 +80,6 @@ OUT="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" 'wait 800' 'nodes')"
 echo "$OUT"
 grep -q 'FUSED#1 ERR ApiException(17)' <<<"$OUT"
 grep -q 'avail=9' <<<"$OUT"
-grep -q 'unknown command: gms-location' <<<"$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" gms-location 2>&1 || true)"
 stop_cur
 if grep -q 'dev\.apksim\.FusedLocationPilot' "$TMP/disabled.log"; then
   echo "FAIL: FusedLocationPilot was loaded when --experimental-gms-location was disabled" >&2
@@ -165,11 +163,6 @@ OUT="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" \
   'location none' 'wait 200' 'tap-text REFRESH' 'wait 500' 'nodes')"
 echo "$OUT"
 grep -q 'FUSED#7 OK null avail=0' <<<"$OUT"
-
-echo "--- The gms-location command ---"
-OUT="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" 'gms-location activity running 70' 'gms-location')"
-echo "$OUT"
-grep -q 'updates=0 activity=running confidence=70 from=command .*geofences=\[\]' <<<"$OUT"
 stop_cur
 
 echo "=== 7. Fresh launch: no leaked fix ==="
@@ -187,11 +180,10 @@ CUR_PORT=17673
 "$ROOT/apksim" --headless --control "$CUR_PORT" --experimental-gms-location --permissions grant "$APK" >"$TMP/updates.log" 2>&1 &
 CUR_PID=$!
 wait_port "$CUR_PORT"
-# A fix that comes sooner than the second a request asked for waits for it, as on a device.
 updates() {  # updates LAST-LISTENER'S-COUNT LAT,LNG COMMAND...  (the other two get one a second, so their count is not fixed)
   local want="UPDATES callback=[1-9][0-9]* listener=[1-9][0-9]* two=$1 at $2" out
   shift 2
-  out="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" "$@" 'wait 1500' 'nodes')"
+  out="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" "$@" 'wait 500' 'nodes')"
   grep -q -- "$want" <<<"$out" || { echo "FAIL: no \"$want\" after $*: $out" >&2; exit 1; }
   echo "OK: $want"
 }
@@ -217,16 +209,17 @@ expect() {  # expect TEXT COMMAND...
   grep -q -- "$want" <<<"$out" || { echo "FAIL: no \"$want\" after $*: $out" >&2; exit 1; }
   echo "OK: $want"
 }
-expect 'CURRENT#1 asking' 'wait 800' 'tap-text CURRENT' 'wait 500'  # with no fix it waits for one, as on a device, up to 30 s
-expect 'CURRENT#1 OK 37.7749,-122.4194' 'location 37.7749 -122.4194' 'wait 500'
-expect 'CURRENT#2 OK 37.7749,-122.4194' 'tap-text CURRENT' 'wait 500'
-expect 'UPDATES: none' 'location none' 'tap-text FOLLOW' 'wait 1200'
-expect 'UPDATES callback=[1-9]' 'location 48.8584 2.2945' 'wait 1500'
+expect 'CURRENT#1 OK null' 'wait 800' 'tap-text CURRENT' 'wait 500'
+expect 'CURRENT#2 OK 37.7749,-122.4194' 'location 37.7749 -122.4194' 'tap-text CURRENT' 'wait 500'
+expect 'CURRENT#3 OK null' 'location none' 'tap-text CURRENT' 'wait 500'
+expect 'UPDATES: none' 'tap-text FOLLOW' 'wait 1200'  # updates, unlike getCurrentLocation(), wait for a fix
+expect 'UPDATES callback=[1-9]' 'location 48.8584 2.2945' 'wait 500'
 expect 'UPDATES callback=[1-9]' 'tap-text STOP' 'wait 1500'  # the listener that wants two has them by now
-expect 'CURRENT#3 OK 48.8584,2.2945' 'tap-text CURRENT' 'wait 500'
-# Nothing tells the client's side whether the service still holds a finished request, so ask the pilot.
-HELD="$(python3 "$ROOT/scripts/drive.py" "$CUR_PORT" 'gms-location')"
-grep -q 'updates=0 ' <<<"$HELD" || { echo "FAIL: requests still held after 3 getCurrentLocation() calls: $HELD" >&2; exit 1; }
+expect 'CURRENT#4 OK 48.8584,2.2945' 'tap-text CURRENT' 'wait 500'
+# Nothing tells the client's side whether the service still holds a finished request, so count the pilot's own records.
+PID="$(lsof -nP -t -iTCP:"$CUR_PORT" -sTCP:LISTEN)"
+HELD="$("$JDK/bin/jcmd" "$PID" GC.class_histogram | awk '$4 == "dev.apksim.FusedLocationPilot$Watcher" {print $2}')"
+[[ -z "$HELD" ]] || { echo "FAIL: $HELD requests still held after 4 getCurrentLocation() calls" >&2; exit 1; }
 echo "OK: getCurrentLocation() leaves no request behind"
 before="$(screen 'tap-text BRIEF' 'wait 4500' | grep -o 'BRIEF got=[0-9]*')" || { echo "FAIL: no update within the duration" >&2; exit 1; }
 after="$(screen 'wait 2500' | grep -o 'BRIEF got=[0-9]*')"
@@ -241,6 +234,14 @@ echo "=== 10. Instrumentation journey (--instrument --experimental-gms-location)
   --permissions grant \
   "$APK" >"$TMP/instrument.log" 2>&1
 cat "$TMP/instrument.log"
-grep -Eq '^OK \([0-9]+ tests\)' "$TMP/instrument.log"
+grep -q 'OK (6 tests)' "$TMP/instrument.log"
+"$ROOT/apksim" --instrument "$TEST_APK" -e class dev.apksim.fusedloc.FusedLocationInstrumentTest#withoutAFixGetCurrentLocationIsNullAndUpdatesWait \
+  --experimental-gms-location --permissions grant "$APK" >"$TMP/nofix.log" 2>&1
+cat "$TMP/nofix.log"
+grep -q 'OK (1 test)' "$TMP/nofix.log"
+if grep -q 'INSTRUMENTATION_STATUS_CODE: -4' "$TMP/nofix.log"; then
+  echo "FAIL: the case without a fix was skipped: the run had a fix" >&2
+  exit 1
+fi
 
 echo "fused-location-pilot-check: ALL PASSED"

@@ -51,6 +51,7 @@ import android.view.View;
 import java.util.List;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -62,10 +63,14 @@ import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
 import dev.apksim.plugin.WindowScene;
 import java.lang.reflect.Method;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class DemoPlugin implements ApksimPlugin {
   private final AtomicInteger cycles = new AtomicInteger();
+  private final StringBuffer places = new StringBuffer();
   private String greeting = "default";
   private boolean installed;
   private boolean early;
@@ -118,6 +123,31 @@ public final class DemoPlugin implements ApksimPlugin {
       return "ok greeting=" + greeting + " installed=" + installed + " appCreated=" + appCreated
           + " cycles=" + cycles.get() + " resolved=" + resolved + " sys=" + (sys != null)
           + " role=" + ctx.deviceRole();
+    });
+    Binder demoBinder = new Binder();
+    PackageInfo caller = new PackageInfo();
+    caller.packageName = "com.example.demo";
+    ctx.addPackage(caller, List.of(), List.of());
+    // In place of the empty Binder that Robolectric has under this name.
+    ctx.addSystemService("credential", () -> demoBinder);
+    ctx.addLocationObserver(at -> places.append(at == null ? "none;" : at.getLatitude() + ";"));
+    ctx.addCommand("demohooks", args -> {
+      int own = Binder.getCallingUid();
+      int[] as = new int[1];
+      ctx.callAs("com.example.demo", () -> {
+        as[0] = Binder.getCallingUid();
+        ctx.callAs("com.example.other", () -> {});  // whose uid is another
+      });
+      boolean called = as[0] != own && Binder.getCallingUid() == own
+          && List.of(ctx.application().getPackageManager().getPackagesForUid(as[0])).equals(List.of("com.example.demo"));
+      Path file = Files.writeString(ctx.stateDir().resolve("shared.txt"), "shared text");
+      String shared;
+      try (var in = ctx.application().getContentResolver().openInputStream(ctx.share(file))) {
+        shared = new String(in.readAllBytes());
+      }
+      return "ok callAs=" + called + " shared=" + shared.equals("shared text")
+          + " connection=" + (ctx.openConnection(new URL("http://127.0.0.1:1/")) != null) + " testRun=" + ctx.testRun()
+          + " credential=" + (android.os.ServiceManager.getService("credential") == demoBinder) + " places=" + places;
     });
     ctx.addCommand("demoscene", args -> {
       ctx.setWindowScene(args[1].equals("on") ? new HalfScene() : null);
@@ -363,6 +393,7 @@ launch run.log --plugin-opt demo.greeting=hi_plugin
 
 OUT="$(python3 "$ROOT/scripts/drive.py" "$PORT" demo)"
 echo "demo command output: $OUT"
+HOOKS="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'location 12.5 1' 'location none' 'wait 300' demohooks)"
 # A screen of the plugin's own: shown over the app's, used, and gone with Back.
 SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 'settle 5000 300' activity 'tap-text Demo screen' \
   'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
@@ -388,6 +419,7 @@ for WANT in 'heard [getInstalledPackages[5], getString[' ', android_id]] and ans
   grep -qF "$WANT" <<<"$PARTS" || { echo "FAIL: no '$WANT' in: $PARTS" >&2; exit 1; }
 done
 if grep -q "the plugin's size" <<<"$PARTS"; then echo "FAIL: a plugin's command hid apksim's: $PARTS" >&2; exit 1; fi
+grep -qE "callAs=true shared=true connection=true testRun=false credential=true places=(none;)?(12.5;)+none;" <<<"$HOOKS" || { echo "FAIL: a call as another app, a shared file, a connection, a service of Robolectric's or the location: $HOOKS" >&2; exit 1; }
 grep -q "greeting=hi_plugin" <<<"$OUT" || { echo "FAIL: missing option value in $OUT" >&2; exit 1; }
 grep -q "installed=true" <<<"$OUT" || { echo "FAIL: onInstall not called: $OUT" >&2; exit 1; }
 grep -q "appCreated=true" <<<"$OUT" || { echo "FAIL: onAppCreated not called: $OUT" >&2; exit 1; }

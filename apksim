@@ -291,18 +291,8 @@ Common options (each is listed with its values in the README, "Devices and launc
   --header "NAME: VALUE", --netrc   HTTP headers or ~/.netrc credentials for URL launches (Artifactory, private releases)
   --skip-library NAME           the app's System.loadLibrary(NAME) throws UnsatisfiedLinkError (repeatable)
   --move-shared-data            macOS: load 4 KB-aligned libraries with data on a code page (experimental)
-  --experimental-gms-location   opt-in source-checkout GMS Fused Location pilot (location, geofences, detected activity; #1011)
-  --experimental-gms-messaging  opt-in source-checkout Firebase Cloud Messaging pilot: a token, and messages from `push`
-  --experimental-gms-signin     opt-in source-checkout pilot of signing in with Google (GoogleSignIn, One Tap, Credential Manager)
-  --experimental-play-store     opt-in source-checkout pilot of the Play Store: Play Billing, in-app updates, reviews and integrity tokens, all made up
-  --experimental-gms-maps       opt-in source-checkout pilot of Google Maps: a plain map with the app's markers, shapes and tiles
-  --experimental-gms-utilities  opt-in source-checkout pilot of the advertising and app set ids, SMS codes, code scanner, Block Store, install referrer
-  --experimental-gms-ads        opt-in source-checkout pilot of Google Mobile Ads: plain test banners, native and full-screen ads, no network
-  --experimental-gms-wallet     opt-in source-checkout pilot of Google Pay and Wallet passes: a made-up card, nothing charged
-  --experimental-gms-cast       opt-in source-checkout pilot of Google Cast: made-up receivers that play in time and show nothing
-  --experimental-gms-nearby     opt-in source-checkout pilot of Nearby Connections: made-up phones to find, connect to and swap files with
-  --experimental-gms-home       opt-in source-checkout pilot of Google Home: made-up Matter devices, and Thread network credentials
-  --experimental-play-services  opt-in: all of the Play services pilots above and --experimental-gms-wearable
+  --experimental-gms-location   opt-in source-checkout GMS Fused Location pilot (getLastLocation(), getCurrentLocation(),
+                                requestLocationUpdates() with a listener or callback; #1011)
 
 Full reference: https://github.com/aglose/apksim#devices-and-launch-options
 EOF
@@ -955,61 +945,6 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       EXP_JAR="$ROOT/work/experimental/gms-location.jar"
       [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-location: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
       EXTRA+=("-Dapksim.experimental.gmsLocation=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in Firebase Cloud Messaging pilot: as the one above.
-    --experimental-gms-messaging)
-      EXP_JAR="$ROOT/work/experimental/gms-messaging.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-messaging: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsMessaging=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in Google sign-in pilot: as the ones above.
-    --experimental-gms-signin)
-      EXP_JAR="$ROOT/work/experimental/gms-signin.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-signin: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsSignin=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in Play Store pilot: as the ones above.
-    --experimental-play-store)
-      EXP_JAR="$ROOT/work/experimental/gms-play-store.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-play-store: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.playStore=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in Google Maps pilot: as the ones above.
-    --experimental-gms-maps)
-      EXP_JAR="$ROOT/work/experimental/gms-maps.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-maps: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsMaps=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in pilot of Google's smaller services: as the ones above.
-    --experimental-gms-utilities)
-      EXP_JAR="$ROOT/work/experimental/gms-utilities.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-utilities: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsUtilities=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in pilot of Google Mobile Ads: as the ones above.
-    --experimental-gms-ads)
-      EXP_JAR="$ROOT/work/experimental/gms-ads.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-ads: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsAds=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in pilot of Google Pay and Google Wallet: as the ones above.
-    --experimental-gms-wallet)
-      EXP_JAR="$ROOT/work/experimental/gms-wallet.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-wallet: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsWallet=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in pilot of Google Cast: as the ones above.
-    --experimental-gms-cast)
-      EXP_JAR="$ROOT/work/experimental/gms-cast.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-cast: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsCast=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in pilot of Nearby Connections: as the ones above.
-    --experimental-gms-nearby)
-      EXP_JAR="$ROOT/work/experimental/gms-nearby.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-nearby: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsNearby=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in pilot of Google Home (Matter and Thread): as the ones above.
-    --experimental-gms-home)
-      EXP_JAR="$ROOT/work/experimental/gms-home.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-home: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
-      EXTRA+=("-Dapksim.experimental.gmsHome=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # All of Google's pilots above, and the Wearable Data Layer.
-    --experimental-play-services)
-      shift
-      set -- --experimental-gms-location --experimental-gms-messaging --experimental-gms-signin --experimental-play-store \
-        --experimental-gms-maps --experimental-gms-utilities --experimental-gms-ads --experimental-gms-wallet --experimental-gms-cast --experimental-gms-nearby --experimental-gms-home --experimental-gms-wearable "$@" ;;
     # Scripted BLE peripherals (dev.apksim.ble, docs/ble.md): a JSON file or a preset (heart-rate, battery). Repeatable.
     --ble) EXTRA+=("-Dapksim.ble.${BLE_N:-0}=$2"); BLE_N=$((${BLE_N:-0} + 1)); shift 2 ;;
     # Health Connect records to start with (dev.apksim.health, docs/health-connect.md): a JSON file or a preset (week).

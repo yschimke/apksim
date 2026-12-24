@@ -9,7 +9,7 @@ Design note backed by live traces in `apksim` for two independent unmodified pub
    - Verification script: `scripts/wearable-pilot-check.sh`
    - Opt-in flag: `--experimental-gms-wearable` (cold-only, `WearablePilot.java`)
 2. **Client B — GMS Fused Location (`com.google.android.gms:play-services-location:21.3.0`)**
-   - Fixture: `testapks/fusedloc-fixture` (`FusedLocationProviderClient`, `SettingsClient`, issue `#1011`; what is answered: [external-binders.md](external-binders.md))
+   - Fixture: `testapks/fusedloc-fixture` (`FusedLocationProviderClient.getLastLocation()`, branch `fused-location-pilot`, issue `#1011`)
    - Verification script: `scripts/fused-location-pilot-check.sh`
    - Opt-in flag: `--experimental-gms-location` (cold-only, `FusedLocationPilot.java`)
 
