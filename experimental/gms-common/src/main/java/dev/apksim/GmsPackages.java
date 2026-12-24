@@ -8,6 +8,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 
@@ -54,6 +55,16 @@ final class GmsPackages {
     resolved.filter = new IntentFilter(action);
     ExternalBinders.registerPackage(app, gms, List.of(), List.of(resolved));
     ExternalBinders.registerPackage(app, known(PLAY_STORE, "55.0.19-34", 85_501_940L), List.of(), List.of());
+  }
+
+  /** Says that Play services, once installed here, holds {@code permission}. */
+  static void grant(Application app, String permission) {
+    PackageInfo gms = org.robolectric.Shadows.shadowOf(app.getPackageManager()).getInternalMutablePackageInfo(GMS);
+    int n = gms.requestedPermissions == null ? 0 : gms.requestedPermissions.length;
+    gms.requestedPermissions = n == 0 ? new String[1] : Arrays.copyOf(gms.requestedPermissions, n + 1);
+    gms.requestedPermissionsFlags = n == 0 ? new int[1] : Arrays.copyOf(gms.requestedPermissionsFlags, n + 1);
+    gms.requestedPermissions[n] = permission;
+    gms.requestedPermissionsFlags[n] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
   }
 
   private static PackageInfo known(String name, String version, long versionCode) {
