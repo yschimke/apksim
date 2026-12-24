@@ -751,6 +751,15 @@ grep -q 'MainActivity{stopped}' <<< "$rootback" && grep -q 'pong' <<< "$rootback
   || { echo "back on the root launcher activity did not stop it: $rootback" >&2; exit 1; }
 drive 'resume' 'wait 500' 'windows' | grep -q 'MainActivity{resumed}' \
   || { echo "resume after back on the root did not bring it back" >&2; exit 1; }
+# Back goes to the platform's callback in an app that targets Android 16, to onBackPressed where the manifest says no, and
+# finishes an activity with neither. The Back key is no other way.
+backs="$(drive 'open apksim://back' 'wait 800' 'back' 'key BACK' 'wait 300' 'nodes' \
+  'open apksim://oldback' 'wait 800' 'back' 'wait 300' 'nodes' 'open apksim://systembars' 'wait 800' \
+  'activity' 'back' 'wait 800' 'activity')"
+grep -q 'back: \[callback, callback\]' <<< "$backs" && grep -q 'back: \[onBackPressed\]' <<< "$backs" \
+  && [[ "$(grep -c '^activity -> .*SystemBarsActivity' <<< "$backs")" == 1 ]] \
+  || { echo "Back did not go where the manifest says: $backs" >&2; exit 1; }
+drive 'restart' 'wait 1500' >/dev/null
 
 # What installing gives the app before Application.onCreate (a normal permission, ANDROID_ID, its providers), and a bind
 # to a service nothing provides: false and no callbacks, so the screen's Kotlin connection does not end the app

@@ -1479,7 +1479,12 @@ public final class TestActivities {
   public static class ShadowSimActivityClient {
     @Implementation
     protected void onBackPressed(IBinder token, IRequestFinishCallback callback) {
-      if (!testRun()) return;
+      if (!testRun()) {
+        // Glasses' activities are on a stack of their own, and finish.
+        for (Activity a : Host.activities()) if (a.getActivityToken() == token && Host.moveRootToBack(a)) return;
+        finish(callback);
+        return;
+      }
       Activity target = null;
       for (Activity a : withWindows()) if (a.getActivityToken() == token) target = a;
       if (target == null) return;
@@ -1494,11 +1499,15 @@ public final class TestActivities {
           Host.arrange(controllers(withWindows()), true);  // the task's activities stopped, their windows hidden
         }));
       } else {
-        try {
-          callback.requestFinish();
-        } catch (android.os.RemoteException e) {
-          throw new IllegalStateException(e);
-        }
+        finish(callback);
+      }
+    }
+
+    private static void finish(IRequestFinishCallback callback) {
+      try {
+        callback.requestFinish();
+      } catch (android.os.RemoteException e) {
+        throw new IllegalStateException(e);
       }
     }
   }

@@ -592,6 +592,11 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   (issue 799; `OtherProcessProvider`, `ContentProviderStartupTest`). Which process is the app's comes from its
   ApplicationInfo, and from the package's name if that says nothing (issue 896). A provider is made by the app's
   `AppComponentFactory.instantiateProvider`, as ActivityThread makes it.
+- `android:enableOnBackInvokedCallback` (`ShadowSimPackageParser.addBackCallback`, in a launch and a test run alike): Robolectric's
+  `PackageParser` drops it, so the platform refused an app's `OnBackInvokedCallback` ("not enabled for the application") and
+  Back went to `onBackPressed`. As the system's `ParsingPackageUtils`: the application's word, else on for an app that targets
+  Android 16, and an activity's own before it. An app that targets 16 and only overrides `onBackPressed` no longer hears of
+  Back, as on a device. `BackCallbackTest`.
 - What installing fills in of the parsed manifest (`ShadowSimPackageParser.addInstalled`, as PackageManagerService does;
   running instances too): the application's process name (its `android:process`, else the package), that of every
   component which names none, and FLAG_INSTALLED. Robolectric sets them on the ApplicationInfo it gives the package

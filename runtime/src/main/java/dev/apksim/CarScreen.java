@@ -149,6 +149,7 @@ final class CarScreen {
     info.name = HostActivity.class.getName();
     info.theme = android.R.style.Theme_DeviceDefault_NoActionBar;
     info.flags = ActivityInfo.FLAG_HARDWARE_ACCELERATED;
+    info.privateFlags = ActivityInfo.PRIVATE_FLAG_DISABLE_ON_BACK_INVOKED_CALLBACK;  // Back is onBackPressed's, whatever the app has
     info.configChanges = -1;  // the session is told of a change, as a car's host tells it; the screen stays
     Shadows.shadowOf(app.getPackageManager()).addOrUpdateActivity(info);
     start.accept(new Intent().setClassName(info.packageName, info.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

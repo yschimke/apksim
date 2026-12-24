@@ -141,6 +141,23 @@
                 <data android:scheme="apksim" android:host="notify" />
             </intent-filter>
         </activity>
+        <!-- Where Back goes (BackCallbackTest): with the platform's callback, which the app has as it targets Android 16. -->
+        <activity android:name=".BackActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="back" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".OldBackActivity" android:enableOnBackInvokedCallback="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="oldback" />
+            </intent-filter>
+        </activity>
         <!-- apksim://systembars: the system bar insets this window gets, and buttons that hide the bars. -->
         <activity android:name=".SystemBarsActivity" android:exported="true">
             <intent-filter>
