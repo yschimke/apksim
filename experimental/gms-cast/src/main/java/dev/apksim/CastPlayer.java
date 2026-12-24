@@ -146,7 +146,7 @@ final class CastPlayer {
   private void play(int item, double from) {
     current = item;
     double start = queue.get(item).optDouble("startTime", 0);
-    at(from > 0 ? from : start, state.equals("PAUSED") && !queue.get(item).optBoolean("autoplay", true) ? "PAUSED" : "PLAYING");
+    at(from > 0 ? from : start, queue.get(item).optBoolean("autoplay", true) ? "PLAYING" : "PAUSED");
   }
 
   /** Ends the media session, which everyone hears of. */
@@ -386,14 +386,14 @@ final class CastPlayer {
       stop("CANCELLED");
       return;
     }
+    if (after == queue.size() - gone.size()) {  // the one that plays goes, and none is behind it
+      stop("FINISHED");
+      return;
+    }
     queue.removeAll(gone);
     changed("REMOVE", gone, 0);
     if (gone.contains(playing)) {
-      if (after == queue.size()) {
-        stop("FINISHED");
-      } else {
-        play(after, m.optDouble("currentTime", 0));
-      }
+      play(after, m.optDouble("currentTime", 0));
     } else {
       current = after;
     }
