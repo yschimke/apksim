@@ -304,7 +304,29 @@ and every token are made up: nothing is charged, nothing goes to the network, an
 - **Verification:** `scripts/wallet-pilot-check.sh`, by hand as the ones above. Clients 19.2.1, 19.4.0 and 20.0.0, with `play-services-pay` 16.1.0, 16.4.0 and 16.5.0, pass its
   tests (`-Pwallet=VERSION -Ppay=VERSION` for the fixture's build; the first two have no callbacks).
 
+## Opt-in Google Cast pilot
+
+`--experimental-gms-cast` (`experimental/gms-cast`, own jar) puts made-up Chromecasts on the network of an app with an unmodified `play-services-cast-framework`: one,
+"Living Room TV", to begin with. Nothing goes to the network, except the pictures the app names for its notification and players, which the framework has Play services fetch.
+
+- **Routes (`CastRoutes`):** Play services' `MediaRouteProviderService`, in androidx's messages. The app's `MediaRouter` binds it once the app looks for a Cast category, so the
+  Cast button, its dialogs and an app's own list have the receivers. Each runs every receiver app that is asked for. The volume of the route is the receiver's.
+- **The framework's module (`CastModule`, `CastSessions`, `CastSession`):** `CastContext` loads `com.google.android.gms.cast.framework.dynamite` from Play services through `ModuleLoader`.
+  A selected route starts a session, an unselected one ends it, and a session that ends otherwise goes back to the default route. The listeners and the cast state follow
+  from that. The client itself has the media session and the notification.
+- **The connection (`CastController`, `CastReceiver`):** `ICastDeviceController`, one Binder for each client (`GmsBinder.service`): launch, join and stop the receiver app, volume, and
+  messages by namespace. The media namespace goes to `CastPlayer`; other messages are kept for the command to tell, and nothing answers them.
+- **The player (`CastPlayer`):** the JSON messages of `RemoteMediaClient`: load, play, pause, seek, stop, rate, tracks, and queues with repeat and shuffle. It keeps time by the app's clock,
+  fetches nothing, and so plays a wrong address too. Media whose length the app does not give is 10 minutes long, as a real receiver would find one out.
+- **The `cast` command:** `cast` says how things stand. `cast add|remove NAME`; `cast connect [NAME]` is the user choosing it, `cast disconnect` the end; `cast suspend` and `resume` are the
+  network going and coming; `cast launch CODE` refuses the next sessions with a code of `CastStatusCodes`, `cast load fail` what is loaded, and `ok` ends each;
+  `cast play|pause|stop|next|error`, `cast seek SECONDS`, `cast volume 0-100` and `cast mute on|off` are done at the receiver; `cast message NAMESPACE TEXT` is
+  its app's message to a listener of this one.
+- **Not done:** taking a session up again when the app is started again, speaker groups, choosing between several session providers of the app's own, moving a session to or from another device (output switcher), ad breaks, Cast Connect, the old
+  `Cast.CastApi` and remote display clients, and the codes of `getCastReasonCodeForCastStatusCode`. Android 17's local network permission does not hide the receivers.
+- **Verification:** `scripts/cast-pilot-check.sh`, by hand as the ones above. Clients 21.0.0, 21.5.0, 22.1.0 and 23.0.0 pass its tests (`-Pcast=VERSION` for the fixture's build).
+
 ## All of them (`--experimental-play-services`)
 
-Stands for the nine flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
+Stands for the ten flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
 runs every fixture's tests with it, so that no pilot takes what is another's.

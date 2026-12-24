@@ -52,6 +52,11 @@ abstract class GmsBinder extends Binder {
     return true;
   }
 
+  /** The service for the client whose {@code request} this is (GetServiceRequest): a new one when each client has its own. */
+  GmsBinder service(Parcel request) {
+    return this;
+  }
+
   @Override
   protected final boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
     if (code == INTERFACE_TRANSACTION) {
@@ -60,7 +65,8 @@ abstract class GmsBinder extends Binder {
     }
     if (code == TX_GET_SERVICE && isService()) {
       data.enforceInterface(BROKER);
-      connected(data.readStrongBinder());
+      IBinder callbacks = data.readStrongBinder();
+      service(data).connected(callbacks);
       if (reply != null) reply.writeNoException();
       return true;
     }
