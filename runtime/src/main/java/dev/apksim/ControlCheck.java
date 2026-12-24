@@ -89,8 +89,24 @@ final class ControlCheck {
     expect("answers: its state has not", !Answers.isFailed(lease.admit(reader, new String[] {"claim", "status"}, 1)));
   }
 
+  private static void clock() throws InterruptedException {
+    SimClock.command(new String[] {"clock", "2026-01-01T09:41:00Z", "frozen"});
+    java.time.Clock kept = SimClock.systemUTC();
+    Thread.sleep(5);
+    long at = java.time.Instant.parse("2026-01-01T09:41:00Z").toEpochMilli();
+    expect("clock: a frozen one stays, for each way to read it", SimClock.currentTimeMillis() == at && kept.instant().toEpochMilli() == at
+        && SimClock.calendar().getTimeInMillis() == at && SimClock.command(new String[] {"clock"}).equals("2026-01-01T09:41:00Z (frozen)"));
+    expect("clock: what is no time changes nothing", Answers.isFailed(SimClock.command(new String[] {"clock", "2026-01-01T09:41:00Z", "frzen"}))
+        && Answers.isFailed(SimClock.command(new String[] {"clock", "noon"})) && SimClock.currentTimeMillis() == at);
+    SimClock.command(new String[] {"clock", String.valueOf(at)});
+    Thread.sleep(5);
+    expect("clock: one that is set runs on", SimClock.currentTimeMillis() > at && kept.instant().toEpochMilli() > at);
+    expect("clock: real", SimClock.command(new String[] {"clock", "real"}).endsWith(" (real)") && Math.abs(SimClock.currentTimeMillis() - System.currentTimeMillis()) < 1000);
+  }
+
   public static void main(String[] args) throws Exception {
     log();
+    clock();
     answers();
     expect("an HTTP request line is recognised", Control.looksLikeHttp("POST / HTTP/1.1") && Control.looksLikeHttp("GET /x?y HTTP/1.0"));
     expect("any method, any case, leading space", Control.looksLikeHttp("PROPFIND / HTTP/1.1") && Control.looksLikeHttp(" post /x HTTP/1.1")

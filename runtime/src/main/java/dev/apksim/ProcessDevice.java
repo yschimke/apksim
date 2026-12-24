@@ -74,7 +74,8 @@ final class ProcessDevice {
     if (a.length < 2) return null;
     return switch (a[0]) {
       case "fontscale" -> new String[] {"fontscale", String.valueOf(config.fontScale)};
-      case "clock" -> new String[] {"clock", String.valueOf(SimClock.offset())};  // an instant would be a little later there
+      case "clock" -> SimClock.frozen() != null ? new String[] {"clock", SimClock.frozen()}
+          : new String[] {"clock", String.valueOf(SimClock.offset())};  // an instant would be a little later there
       case "bluetooth" -> new String[] {"bluetooth", r.contains("(on)") ? "on" : "off"};
       case "battery" -> r.replaceAll("[:%,]", "").split(" ");  // the answer names all of it: "battery: 50%, ac, saver off"
       case "biometrics" -> a[1].equals("auto") ? a : a[1].matches("toggle|enroll|unenroll") ? new String[] {"biometrics", Biometrics.enrolled ? "enroll" : "unenroll"} : null;
@@ -189,7 +190,7 @@ final class ProcessDevice {
 
   /** What the default process told: done as a control command here, in order, once the main loop runs. */
   static void apply(String[] c) {
-    if (c[0].equals("clock")) SimClock.setOffset(Long.parseLong(c[1]));
+    if (c[0].equals("clock")) SimClock.follow(c[1]);
     else Control.submit(new Control.Pending(c));
   }
 
