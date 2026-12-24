@@ -4,7 +4,8 @@
 #   0. The pilot is outside work/apksim.jar.
 #   1. Without the flag: signing in fails, there is no `google` command, and no pilot class is loaded.
 #   2. With it: GoogleSignIn with the second of two accounts, which silentSignIn still has after a relaunch, chosen
-#      after a rotation; a cancelled One Tap; Credential Manager; a passkey, also after a relaunch; accounts added and chosen by the
+#      after a rotation; a cancelled One Tap; Credential Manager; a passkey, also after a relaunch; a restore key taken to an
+#      app without data; accounts added and chosen by the
 #      `google` command; and no account at all.
 #   3. SignInTest under --instrument.
 set -euo pipefail
@@ -101,6 +102,14 @@ drive 'tap-text Use passkey' >/dev/null
 shows 'Passkey'
 drive 'tap-text Passkey' >/dev/null
 shows 'signed {'
+drive 'tap-text Leave restore key' >/dev/null
+shows 'left {'
+KEY="$(drive 'google restore-key export' | grep -oE '[A-Za-z0-9_-]{100,}')" || fail "no restore key"
+stop
+start --fresh --experimental-gms-signin "${ACCOUNTS[@]}" --jvm "-Dapksim.google.restoreKey=$KEY"
+shows 'Restore'
+drive 'tap-text Restore' >/dev/null
+shows 'restored {'
 stop
 start --fresh --experimental-gms-signin
 shows 'Legacy'

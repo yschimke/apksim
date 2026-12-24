@@ -13,7 +13,7 @@ import java.util.function.Consumer;
  */
 final class AccountChooser {
   private static final String USAGE = "usage: google | google accounts EMAIL...|none | google choose ask|first|cancel|EMAIL|PASSKEY_USER"
-      + " | google passkeys [add RP_ID USER [USER_ID]|clear]";
+      + " | google passkeys [add RP_ID USER [USER_ID]|clear] | google restore-key [export|import KEY|clear]";
   private static final String ASK = "ask";
   private static final String FIRST = "first";
   private static final String CANCEL = "cancel";
@@ -38,8 +38,9 @@ final class AccountChooser {
       return "accounts=" + GoogleAccounts.onDevice().stream().map(Account::email).toList() + " choose=" + choice()
           + " signed-in=" + (in == null ? "none" : in.email());
     }
-    if (a[1].equals("passkeys")) {
-      String said = Passkeys.command(app, List.of(a).subList(2, a.length));
+    if (a[1].equals("passkeys") || a[1].equals("restore-key")) {
+      List<String> rest = List.of(a).subList(2, a.length);
+      String said = a[1].equals("passkeys") ? Passkeys.command(app, rest) : RestoreKeys.command(app, rest);
       return said == null ? Answers.failed(USAGE) : said;
     }
     if (a.length < 3) return Answers.failed(USAGE);
