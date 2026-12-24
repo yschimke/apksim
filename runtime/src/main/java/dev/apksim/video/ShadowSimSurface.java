@@ -319,14 +319,32 @@ public class ShadowSimSurface extends ShadowNativeSurface {
     return !ours(handle) && or(() -> ShadowNativeSurface.nativeIsConsumerRunningBehind(handle), false);
   }
 
+  /** Before one of our handles in a parcel, where the native code would write the Surface's buffer queue. */
+  private static final int OURS = 0x53_49_4d_53;
+
+  /**
+   * One of ours stays what it was, as a Surface sent to a service on a device does: a handle of the copy's own, for the
+   * same texture. It was invalid once parcelled, so a car app had no surface for its map.
+   */
   @Implementation
   protected static long nativeReadFromParcel(long handle, Parcel parcel) {
+    int at = parcel.dataPosition();
+    if (parcel.dataAvail() >= 12 && parcel.readInt() == OURS) {
+      java.lang.ref.WeakReference<SurfaceTexture> t = TEXTURES.get(parcel.readLong());
+      return nativeCreateFromSurfaceTexture(t == null ? null : t.get());
+    }
+    parcel.setDataPosition(at);
     return ShadowNativeSurface.nativeReadFromParcel(ours(handle) ? 0 : handle, parcel);
   }
 
   @Implementation
   protected static void nativeWriteToParcel(long handle, Parcel parcel) {
-    ShadowNativeSurface.nativeWriteToParcel(ours(handle) ? 0 : handle, parcel);
+    if (!ours(handle)) {
+      ShadowNativeSurface.nativeWriteToParcel(handle, parcel);
+      return;
+    }
+    parcel.writeInt(OURS);
+    parcel.writeLong(handle);
   }
 
   @Implementation
