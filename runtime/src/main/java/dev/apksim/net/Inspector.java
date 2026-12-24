@@ -295,7 +295,6 @@ public final class Inspector {
   /** As above; `patch`: a patch rule's outcome, "" when it patched the answer, else why it left it as it was (null: no patch rule). */
   static void exchange(Recording.Entry e, int rule, long addedMs, boolean forwarded, String patch) {
     if (!on) return;
-    long id = ids.incrementAndGet();
     String type = e.header(e.respHeaders, "Content-Type");
     // An exchange with no answer at all shows why where its answer's body would be.
     byte[] shown = e.status == 0 && e.error != null && e.respBody.length == 0 ? e.error.getBytes(StandardCharsets.UTF_8) : e.respBody;
@@ -308,7 +307,7 @@ public final class Inspector {
     // enough for the server to relay, and `detail` has the whole address.
     boolean longUrl = e.url.length() > URL_SHOWN;
     String url = longUrl ? e.url.substring(0, URL_SHOWN) + "…" : e.url;
-    String line = "{\"id\":" + id + ",\"t\":" + e.wallMs + ",\"method\":" + q(e.method) + ",\"url\":" + q(url) + (longUrl ? ",\"urlCut\":true" : "") + ",\"status\":" + e.status
+    String rest = ",\"t\":" + e.wallMs + ",\"method\":" + q(e.method) + ",\"url\":" + q(url) + (longUrl ? ",\"urlCut\":true" : "") + ",\"status\":" + e.status
         + ",\"ms\":" + (e.timeMs + addedMs) + ",\"reqBytes\":" + reqBytes + ",\"respBytes\":" + respBytes
         + (type == null ? "" : ",\"type\":" + q(type)) + (rule > 0 ? ",\"rule\":" + rule : "") + (forwarded ? ",\"forwarded\":true" : "")
         + ("HTTP/1.1".equals(e.httpVersion) ? "" : ",\"http\":" + q(e.httpVersion)) + (e.error == null ? "" : ",\"error\":" + q(e.error))
@@ -318,6 +317,8 @@ public final class Inspector {
     // History and each viewer's queue change together, under one lock, so a viewer that joins gets every event once and in
     // order; nothing is written to a socket here (a viewer that stops reading is dropped, never waited for).
     synchronized (events) {
+      long id = ids.incrementAndGet();  // here, so they are numbered in the order they are told in
+      String line = "{\"id\":" + id + rest;
       events.addLast(line);
       while (events.size() > KEEP) events.removeFirst();
       synchronized (details) {
@@ -665,6 +666,19 @@ public final class Inspector {
     if (!(scheme.equals("http") || scheme.equals("https")) || u.getHost() == null || u.getHost().isEmpty()) return "a forward target is an http(s) URL";
     if (u.getRawUserInfo() != null || u.getRawFragment() != null) return "a forward target has no user info and no fragment";
     return null;
+  }
+
+  /** `network exchanges [AFTER_ID]`: the remembered exchanges as `netwatch` tells them, those after that one, as a JSON array on one line. */
+  static String exchanges(String[] a) {
+    if (!on) return Answers.failed("error: the network inspector is off (--network-inspect)");
+    if (a.length > 3 || a.length == 3 && !a[2].matches("[0-9]{1,18}")) return Answers.failed("error: network exchanges [AFTER_ID]");
+    long after = a.length == 3 ? Long.parseLong(a[2]) : 0;
+    StringBuilder b = new StringBuilder("[");
+    synchronized (events) {
+      long id = ids.get() - events.size();  // the last of them has the last number
+      for (String line : events) if (++id > after) b.append(b.length() > 1 ? "," : "").append(line);
+    }
+    return b.append(']').toString();
   }
 
   /** `network detail ID`: the exchange's headers (redacted as recordings are) and bodies (at most {@link #BODY_MAX}), one JSON line. */

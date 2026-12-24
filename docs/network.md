@@ -166,6 +166,8 @@ network failures [clear]     the app's failed requests since launch, with or wit
 network save                 write the recording (or fetch:OUT) now (it is also written 300 ms after each exchange and on exit)
 network reconnect            close the app's open connections, as a change of network does; the app makes them again
                              (after `rec on net` in a running app: connections opened before it are not read, below)
+network exchanges [AFTER_ID] with --network-inspect: the last 300 exchanges, or those of them after that one, as a JSON array
+network detail ID            and one of them with its headers and bodies (docs/pr-preview.md has both forms)
 network wifi [on|off|toggle] Wi-Fi's switch (alone: its state and signal)
 network wifi signal DBM      Wi-Fi's signal in dBm, or `signal level N` (0-4)
 network cellular [on|off|toggle]  mobile data's switch (`mobile` and `data` work too)

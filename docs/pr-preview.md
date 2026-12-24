@@ -169,7 +169,7 @@ or removing a rule closes the connections it concerns, so the app reconnects the
   loopback can be the target; bodies are limited to 4 MB each way there.
 
 Wire: the instance gets `netwatch` on a control connection of its own (`dev.apksim.net.Inspector`: the last 300 exchanges, then
-each as one JSON line); the server relays them to the tab as `n e {json}`. A tab may turn that down (issue 498, opt-in: a socket that
+each as one JSON line; `network exchanges [AFTER_ID]` answers the same lines as one JSON array, for a client that asks now and then); the server relays them to the tab as `n e {json}`. A tab may turn that down (issue 498, opt-in: a socket that
 never sends it gets `n e` as before): `inspect watch off` stops the per-exchange messages, the server still capturing and sending
 `n c {"total": N, "errors": M}` (every exchange since the session began; errors are those with an `error` or a status of 0 or 400-599)
 at most once a second while the count changes; `inspect watch on` sends those of the last 300 exchanges not yet sent to this tab, then everything that arrived,
