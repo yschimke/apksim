@@ -129,7 +129,9 @@ def main():
     total = time.monotonic() - t_start
     print(f"\n{len(CHECKS) - len(failed)}/{len(CHECKS)} quick checks passed in {total:.1f}s ({a.j} workers)", flush=True)
     for name, rc, out in failed:
-        print(f"\n=== FAIL: {name} (exit {rc}) ===\n{out[-4000:]}", file=sys.stderr)
+        # What failed may be above the part shown.
+        cut = "".join(l + "\n" for l in out[:-4000].splitlines() if l.startswith("FAIL"))
+        print(f"\n=== FAIL: {name} (exit {rc}) ===\n{cut}{out[-4000:]}", file=sys.stderr)
     sys.exit(1 if failed else 0)
 
 
