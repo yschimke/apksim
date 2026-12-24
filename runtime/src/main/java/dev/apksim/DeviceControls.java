@@ -151,7 +151,7 @@ final class DeviceControls {
     return hiddenBy != null;
   }
 
-  /** A system screen that a command opens on the app's stack: a tile, the home screen with widgets. */
+  /** A system screen that a command opens on the app's stack: a tile, a watch face, the home screen with widgets. */
   private void startSystemScreen(Intent intent) {
     if (hiddenBy != null) show();
     ActivityController<? extends Activity> top = stack.peek();
@@ -462,7 +462,7 @@ final class DeviceControls {
     if (now - slowTickNanos < 300_000_000L || now - createdNanos < 1_000_000_000L) return;
     slowTickNanos = now;
     if (location != null) location.tick();
-    if (notifications != null || LazySystemServices.isLoaded("notification")) notifications().tick();
+    if ((notifications != null || LazySystemServices.isLoaded("notification")) && !AppProcesses.other()) notifications().tick();
     if (BackgroundWork.used(app) || LazySystemServices.isLoaded("jobscheduler")) background().tick();
     if (SimWindow.isHeadless()) return;
     if (clipboard == null) {
@@ -810,6 +810,18 @@ final class DeviceControls {
       case "tile" -> {
         // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
         return WearTiles.command(app, this::startSystemScreen, a);
+      }
+      case "watchface" -> {
+        // watchface [status | list | show COMPONENT | set SLOT [SOURCE [TYPE]] | style [SETTING=OPTION] | remove]: a watch face of the
+        // app's, on a screen of its own (WearWatchFaces).
+        return WearWatchFaces.command(app, this::startSystemScreen, a);
+      }
+      case "complication" -> {
+        // complication [status | list | show COMPONENT [TYPE] | refresh | tap | remove]: a Wear OS complication of the app's, asked for its
+        // data as a watch face's slot asks (WearComplications). The source runs from the main looper, so a crash there is that looper's.
+        return WearComplications.command(app, () -> {
+          if (hiddenBy != null) show();
+        }, a);
       }
       case "widget" -> {
         // widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize|move|update|configure|remove ID|pin accept|reject]:

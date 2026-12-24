@@ -8,27 +8,24 @@ import com.google.wear.services.ambient.AmbientManager.AmbientComponentListener;
 import com.google.wear.services.ambient.AmbientManager.AmbientTransitionListener;
 
 public final class AmbientOptions {
+  /** Null for a watch face. */
   final Activity activity;
-  final ActivityStateRegistry registry;
+  final AmbientComponentState.Registry registry;
   final AmbientComponentListener listener;
-  final boolean watchFace;
 
-  private AmbientOptions(Activity activity, ActivityStateRegistry registry, AmbientComponentListener listener,
-      boolean watchFace) {
+  private AmbientOptions(Activity activity, AmbientComponentState.Registry registry, AmbientComponentListener listener) {
     this.activity = activity;
     this.registry = registry;
     this.listener = listener;
-    this.watchFace = watchFace;
-  }
-
-  /** A watch face has no activity: the manager keeps its controller ({@link AmbientManager#dispatchAmbient}). */
-  public static AmbientOptions makeWatchFaceOptions(ComponentName watchFace, WatchFaceStateRegistry registry,
-      AmbientComponentListener listener, AmbientTransitionListener transitions) {
-    return new AmbientOptions(null, null, listener, true);
   }
 
   public static AmbientOptions makeActivityOptions(Activity activity, ActivityStateRegistry registry,
       AmbientComponentListener listener, AmbientTransitionListener transitions) {
-    return new AmbientOptions(activity, registry, listener, false);
+    return new AmbientOptions(activity, registry, listener);
+  }
+
+  public static AmbientOptions makeWatchFaceOptions(ComponentName face, WatchFaceStateRegistry registry,
+      AmbientComponentListener listener, AmbientTransitionListener transitions) {
+    return new AmbientOptions(null, registry, listener);
   }
 }

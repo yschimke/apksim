@@ -31,7 +31,6 @@ option	value	cli	serve	beam	mcp	note
 --device	value	yes	yes	yes	yes	
 --device-kind	value	yes	yes	yes	no: undecided	
 --device-profile	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
---dwf-runtime	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	Declarative Watch Face (DWF) runtime APK path
 --engine	value	yes	no: a session's streaming and controls are apksim's own	no: a session's streaming, sandbox and controls are apksim's own	no: its tools use commands only apksim answers	the user's own Android CLI (docs/droidsim-engine.md)
 --exit-after-first-frame	flag	yes	no: a one-shot script mode	no: a one-shot script mode	no: a one-shot script mode	
 --feature	value	yes	yes	yes	yes	
@@ -127,7 +126,7 @@ option	value	cli	serve	beam	mcp	note
 --ui-inspect	value	yes	no: a tab has no `ui` command to read it with	no: a tab has no `ui` command to read it with	yes	
 --uia	value	yes	no: test runs only	no: test runs only	no: test runs only	
 --video	value	yes	yes	yes	yes	
---watchface	value	yes	no: headless Wear Watch Face host	no: headless Wear Watch Face host	no: headless Wear Watch Face host	Wear OS WallpaperService watch face component
+--watchface	value	yes	no: a watch only	no: a watch only	no: a watch only	A watch face of the app's to show at the start (watchface show COMPONENT)
 --wifi	value	yes	yes	yes	yes	
 --wifi-signal	value	yes	yes	yes	yes	
 --window	value	yes	no: serve runs its instances headless	server-only	no: the MCP server has its own window argument	with --instrument: a window that only watches the tests (issue 881)
