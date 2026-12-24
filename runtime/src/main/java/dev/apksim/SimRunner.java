@@ -529,7 +529,7 @@ public class SimRunner extends RobolectricTestRunner {
       }
       if (isLoaded(loader, "dev.apksim.FusedLocationPilot")) resetExperimentalPilot("dev.apksim.FusedLocationPilot");
       if (Plugins.ACTIVE) Plugins.onReset();
-      if (isLoaded(loader, "dev.apksim.wear.WearServices")) dev.apksim.wear.WearServices.reset();
+      if (Device.peek().watch() || isLoaded(loader, "dev.apksim.wear.WearServices")) dev.apksim.wear.WearServices.reset();
       if (isLoaded(loader, "dev.apksim.SignInPilot")) resetExperimentalPilot("dev.apksim.SignInPilot");
       if (mediaCodecInstalled) {
         mediaCodecInstalled = false;

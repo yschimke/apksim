@@ -5,12 +5,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import com.google.android.wearable.compat.WearableActivityController;
-import com.google.wear.services.ambient.AmbientComponentState.ActivityStateRegistry;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 
-/** Activity callbacks for wear-sdk. The shared library owns ambient state, lifecycle filtering and minute ticks. */
+/** The callbacks of activities and watch faces for wear-sdk. The shared library owns ambient state, lifecycle filtering and minute ticks. */
 public final class AmbientManager {
   public static final AmbientManager INSTANCE = new AmbientManager();
 
@@ -26,7 +25,6 @@ public final class AmbientManager {
 
   private record Registration(Executor executor, AmbientCallback callback) {}
 
-  private static final List<Controller> WATCH_FACES = new CopyOnWriteArrayList<>();
   private static final List<Registration> CALLBACKS = new CopyOnWriteArrayList<>();
   private static volatile Bundle details;  // null when interactive
 
@@ -49,7 +47,7 @@ public final class AmbientManager {
     CALLBACKS.removeIf(r -> r.callback == callback);
   }
 
-  /** Tells watch faces and callbacks; activities are told by {@link WearableActivityController#setAmbient}. */
+  /** Tells the callbacks; activities and watch faces are told by {@link WearableActivityController#setAmbient}. */
   public static boolean dispatchAmbient(boolean on, boolean burnIn, boolean lowBit) {
     Bundle b = new Bundle();
     b.putBoolean(EXTRA_BURN_IN_PROTECTION, burnIn);
@@ -57,23 +55,18 @@ public final class AmbientManager {
     boolean changed = on != (details != null);
     details = on ? b : null;
     if (!changed) return false;
-    for (Controller c : WATCH_FACES) {
-      if (on) c.callback.onEnterAmbient(b);
-      else c.callback.onExitAmbient();
-    }
     for (Registration r : CALLBACKS) {
       r.executor.execute(() -> {
         if (on) r.callback.onEnterAmbient(new Bundle(b));
         else r.callback.onExitAmbient();
       });
     }
-    return !WATCH_FACES.isEmpty() || !CALLBACKS.isEmpty();
+    return !CALLBACKS.isEmpty();
   }
 
   /** Between instrumentation tests. */
   public static void reset() {
     details = null;
-    WATCH_FACES.clear();
     CALLBACKS.clear();
   }
 
@@ -99,14 +92,13 @@ public final class AmbientManager {
       implements ConfigurationDetails {}
 
   public static final class Controller {
-    private final ActivityStateRegistry registry;
-    private final WearableActivityController.AmbientCallback callback;
-    private final WearableActivityController delegate;  // null for a watch face
+    private final AmbientComponentState.Registry registry;
+    private final WearableActivityController delegate;
 
     private Controller(AmbientOptions options) {
       registry = options.registry;
       AmbientComponentListener listener = options.listener;
-      callback = new WearableActivityController.AmbientCallback() {
+      delegate = new WearableActivityController("wear-sdk", options.activity, new WearableActivityController.AmbientCallback() {
         @Override public void onEnterAmbient(Bundle extras) {
           if (listener != null) listener.onEnterAmbient(new Details(
               extras.getBoolean(WearableActivityController.EXTRA_BURN_IN_PROTECTION),
@@ -120,29 +112,17 @@ public final class AmbientManager {
         @Override public void onUpdateAmbient() {
           if (listener != null) listener.onUpdateAmbient();
         }
-      };
-      if (options.watchFace) {
-        delegate = null;
-        WATCH_FACES.add(this);
-        Bundle now = details;
-        if (now != null) callback.onEnterAmbient(now);
-        return;
-      }
-      delegate = new WearableActivityController("wear-sdk", options.activity, callback);
+      });
       delegate.onCreate();
       delegate.setAmbientEnabled();
       if (registry != null) registry.controllers.add(delegate);
       if (registry == null || registry.resumed) delegate.onResume();
     }
 
-    public boolean isComponentInAmbient() { return delegate == null ? details != null : delegate.isAmbient(); }
+    public boolean isComponentInAmbient() { return delegate.isAmbient(); }
     public boolean isSystemInAmbient() { return WearableActivityController.ambient(); }
 
     public void destroy() {
-      if (delegate == null) {
-        WATCH_FACES.remove(this);
-        return;
-      }
       if (registry != null) registry.controllers.remove(delegate);
       delegate.onDestroy();
     }

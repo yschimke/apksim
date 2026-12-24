@@ -125,7 +125,7 @@ public final class Sdk {
       return (T) RemoteInteractionsManager.forContext(context);
     }
     if (managerClass == ComplicationsManager.class) {
-      return (T) ComplicationsManager.getInstance();
+      return (T) ComplicationsManager.INSTANCE;
     }
     if (managerClass == WatchFacePushManager.class) {
       return (T) WatchFacePushManager.getInstance();
