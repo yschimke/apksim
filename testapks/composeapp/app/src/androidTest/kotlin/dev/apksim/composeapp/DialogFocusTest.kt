@@ -1,8 +1,11 @@
 package dev.apksim.composeapp
 
+import android.app.Activity
 import android.app.AlertDialog
+import android.app.Application
 import android.app.Dialog
 import android.graphics.PixelFormat
+import android.os.Bundle
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
@@ -93,6 +96,30 @@ class DialogFocusTest {
       }
       idle()
       scenario.onActivity { assertTrue("the activity has the focus back", it.window.decorView.hasWindowFocus()) }
+    }
+  }
+
+  /** A dialog shown in onResume is added before the activity's window is, and is above it all the same. */
+  @Test
+  fun aDialogShownBeforeTheActivitysWindowIsAboveIt() {
+    val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+    val callbacks = object : Application.ActivityLifecycleCallbacks {
+      override fun onActivityResumed(a: Activity) { AlertDialog.Builder(a).setMessage("From onResume").show() }
+      override fun onActivityCreated(a: Activity, state: Bundle?) {}
+      override fun onActivityStarted(a: Activity) {}
+      override fun onActivityPaused(a: Activity) {}
+      override fun onActivityStopped(a: Activity) {}
+      override fun onActivitySaveInstanceState(a: Activity, state: Bundle) {}
+      override fun onActivityDestroyed(a: Activity) {}
+    }
+    app.registerActivityLifecycleCallbacks(callbacks)
+    try {
+      ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        onView(withText("From onResume")).check(matches(isDisplayed()))
+        scenario.onActivity { assertFalse("the activity lost the focus", it.window.decorView.hasWindowFocus()) }
+      }
+    } finally {
+      app.unregisterActivityLifecycleCallbacks(callbacks)
     }
   }
 

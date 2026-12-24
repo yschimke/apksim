@@ -27,7 +27,21 @@ public class ShadowSimWindowManagerImpl extends ShadowWindowManagerImpl {
   @Override
   public void addView(View view, ViewGroup.LayoutParams params) {
     super.addView(view, params);
-    if (params instanceof WindowManager.LayoutParams lp && focusable(lp)) focus(view);
+    if (params instanceof WindowManager.LayoutParams lp && focusable(lp) && !underItsDialog(view)) focus(view);
+  }
+
+  /**
+   * Whether an activity's window has a focusable dialog of the activity above it already: one shown in onCreate or
+   * onResume, before the window was added (Host.stackSubWindows). The dialog keeps the focus then.
+   */
+  public static boolean underItsDialog(View view) {
+    if (!(view.getLayoutParams() instanceof WindowManager.LayoutParams base)
+        || base.type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION || base.token == null) return false;
+    for (View other : roots()) {
+      if (other != view && other.getLayoutParams() instanceof WindowManager.LayoutParams lp
+          && lp.type == WindowManager.LayoutParams.TYPE_APPLICATION && lp.token == base.token && canFocus(other)) return true;
+    }
+    return false;
   }
 
   @Implementation
