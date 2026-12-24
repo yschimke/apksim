@@ -43,7 +43,7 @@ final class WriteLease {
       return "ok " + owner;
     }
     if (mine) last = now;
-    return owner == null || mine || readOnly(a) ? null : Answers.failed(BUSY);
+    return owner == null || mine || readOnly(a) && !Plugins.takes(a) ? null : Answers.failed(BUSY);
   }
 
   private static final String BUSY = "error: write lease held by another client (claim --force to take over)";

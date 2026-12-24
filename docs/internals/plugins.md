@@ -23,7 +23,7 @@ startup time, or memory to ordinary launches or standby JVMs.
 ## SPI (`dev.apksim.plugin`)
 
 - `ApksimPlugin`: `id()`, `order()`, `onInstall(PluginContext)`, `onAppCreated(PluginContext)`,
-  `onCycle(wallNowMs, elapsedNowMs)`, `onReset()`, `onShutdown()`.
+  `onCall(className, method, args)`, `onCycle(wallNowMs, elapsedNowMs)`, `onReset()`, `onShutdown()`.
 - `PluginContext`:
   - `addSystemService(name, supplier)` — lazy Binder lookup via `LazyBinderServices.onMiss`, in place of an empty one that Robolectric has
     under the name (`credential`)
@@ -77,6 +77,8 @@ frameworkShadows=false
 shadows=android.foo.Bar=com.example.ShadowBar:0
 appPackages=com.example.sharedlib
 nativePackages=com.example.devicelib
+# Framework methods whose calls the plugin hears of:
+calls=android.telephony.TelephonyManager.getImei,android.provider.Settings$Secure.getString
 ```
 
 When `frameworkShadows=true`, the launcher opts that launch out of `android-all-flat.jar` and
@@ -99,6 +101,12 @@ A launch with such a plugin does not use the per-APK AOT cache (launch.md), whos
 would come first on the class path.
 
 An app's other processes (app-processes.md) run without the plugins of the first.
+
+`calls` names framework methods, all overloads, whose every call is told to `ApksimPlugin.onCall` before it runs
+(`Plugins.watched`, in front of what `InvokeDynamicSupport` binds), the app's `attachBaseContext` included. In the descriptor
+rather than registered, because a launch binds each method's call site for good at its first call. Name the class that has the method's body
+(`android.app.ApplicationPackageManager`, not `PackageManager`), and a method that is native or that Robolectric or apksim
+has a shadow of: `android-all-flat.jar` calls the others directly. A name that matches nothing is not reported.
 
 ## Who uses it
 

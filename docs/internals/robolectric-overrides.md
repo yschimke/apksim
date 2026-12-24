@@ -60,6 +60,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   cleaned where apksim reports them (`StackTraces`: crashes, test failures, bundles); one the app prints itself shows
   `$$robo$$` frames. `-Dapksim.directCallSites=false` is Robolectric's binding (docs/perf-plan.md, B1).
   `scripts/check-call-sites.sh` (CI) checks re-binding and a binding racing an invalidation (`CallSiteCheck`).
+  With a plugin, `Plugins.watched` goes in front of a method that its descriptor's `calls` names (plugins.md).
   The gap tripwire (`Gaps`): a site bound with no shadow whose method is native (`bindCallSite`: Robolectric's
   handler found none and `isNative`) runs the instrumenter's default body (0/false/null), the class of bug behind
   issue 514 (Visualizer). Only those sites get a counting handle in front (`foldArguments`, one `AtomicLong` per

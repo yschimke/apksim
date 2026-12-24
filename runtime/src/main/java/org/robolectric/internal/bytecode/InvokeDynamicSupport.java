@@ -131,7 +131,7 @@ public class InvokeDynamicSupport {
       }
     }
     try {
-      return mh.asType(type);
+      return dev.apksim.Plugins.ACTIVE ? dev.apksim.Plugins.watched(owner, name, type, isStatic, mh.asType(type)) : mh.asType(type);
     } catch (java.lang.invoke.WrongMethodTypeException e) {
       throw new RuntimeException((isStatic ? owner : type.parameterType(0)) + "." + name, e);
     }
@@ -190,6 +190,7 @@ public class InvokeDynamicSupport {
     }
     // The service report (dev.apksim.ServiceReport), when asked for: a manager's calls and default answers, counted.
     mh = dev.apksim.ServiceReport.wrap(site.getTheClass(), site.getName(), site.type(), site.isStatic(), how, mh);
+    if (dev.apksim.Plugins.ACTIVE) mh = dev.apksim.Plugins.watched(site.getTheClass(), site.getName(), site.type(), site.isStatic(), mh);
     try {
       return bind(site, CLEAN ? cleanStackTraces(mh) : mh, BIND_CALL_SITE, gen);
     } catch (Throwable t) {
