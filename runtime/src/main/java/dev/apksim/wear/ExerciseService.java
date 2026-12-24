@@ -277,6 +277,7 @@ final class ExerciseService extends HealthServices.Service {
   private boolean newFix;
   private final Map<String, Double> readings = new LinkedHashMap<>();  // the values now, but for the heart rate
   private boolean speedOfFix;  // the speed is the last fix's, not `whs speed`'s
+  private boolean elevationOfFix;  // and so for the elevation
   private double climbedFrom = Double.NaN;  // the elevation last counted from while active
   private IBinder listener;
   private boolean endUntold;  // it ended while nobody listened: the next listener hears of it
@@ -519,6 +520,8 @@ final class ExerciseService extends HealthServices.Service {
 
   /** The device is a watch again: an active exercise goes on being told. */
   synchronized void tickAgain() {
+    from = null;  // the ground covered meanwhile does not count
+    if (elevationOfFix) climbedFrom = Double.NaN;
     handler.removeCallbacks(tick);
     if (state == ACTIVE) handler.postDelayed(tick, 1000);
   }
@@ -706,6 +709,7 @@ final class ExerciseService extends HealthServices.Service {
   void read(HealthData.Type type, double value) {
     synchronized (this) {
       if (type == HealthData.SPEED) speedOfFix = false;
+      if (type == HealthData.ELEVATION) elevationOfFix = false;
       set(type, value);
       if (state != PREPARING && !started()) return;
       if (state == ACTIVE) beat();
@@ -742,13 +746,19 @@ final class ExerciseService extends HealthServices.Service {
     pending.merge(type.name(), amount, Double::sum);
   }
 
+  /** Whether somebody put the device elsewhere: nobody covers the ground between these fixes in their time. */
+  private static boolean jumped(Location a, Location b) {
+    double seconds = Math.max(1, (b.getElapsedRealtimeNanos() - a.getElapsedRealtimeNanos()) / 1e9);
+    return a.distanceTo(b) > MAX_SPEED * seconds;
+  }
+
   /** A fix, or null while the device has no location, and the location's availability. */
   void located(Location l, int availability) {
     double covered = 0;
     synchronized (this) {
       boolean moved = gps != availability;
       gps = availability;
-      if (l == null && fix != null && fix.hasAltitude()) climbedFrom = Double.NaN;  // as for the distance
+      boolean elsewhere = l != null && fix != null && jumped(fix, l);
       fix = l;
       if (l == null) from = null;  // the ground covered meanwhile is not known
       if (l != null && l.hasSpeed()) {
@@ -758,7 +768,14 @@ final class ExerciseService extends HealthServices.Service {
         speedOfFix = false;
         set(HealthData.SPEED, Double.NaN);
       }
-      if (l != null && l.hasAltitude()) set(HealthData.ELEVATION, l.getAltitude());
+      if (l != null && l.hasAltitude()) {
+        if (elevationOfFix && elsewhere) climbedFrom = Double.NaN;  // as for the distance
+        elevationOfFix = true;
+        set(HealthData.ELEVATION, l.getAltitude());
+      } else if (elevationOfFix) {
+        elevationOfFix = false;
+        set(HealthData.ELEVATION, Double.NaN);
+      }
       if (state == ACTIVE) beat();
       if (state != PREPARING && !started() || !config.gps) return;
       if (moved) tell(availability(HealthData.LOCATION));
@@ -767,8 +784,7 @@ final class ExerciseService extends HealthServices.Service {
         if (state == ACTIVE) {
           if (from != null) {
             double metres = from.distanceTo(l);
-            double seconds = Math.max(1, (l.getElapsedRealtimeNanos() - from.getElapsedRealtimeNanos()) / 1e9);
-            if (metres > 0 && metres <= MAX_SPEED * seconds) {
+            if (metres > 0 && !jumped(from, l)) {
               covered = metres;
               count(HealthData.DISTANCE, metres);
             }
@@ -872,7 +888,7 @@ final class ExerciseService extends HealthServices.Service {
     endUntold = false;
     fix = from = null;
     readings.clear();
-    speedOfFix = false;
+    speedOfFix = elevationOfFix = false;
     gps = HealthData.LOCATION_ACQUIRING;
     handler.removeCallbacks(tick);
   }

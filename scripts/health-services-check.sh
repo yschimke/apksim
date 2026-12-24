@@ -206,6 +206,13 @@ cat >"$out/flat.gpx" <<'GPX'
 GPX
 if [[ -n "$image" ]]; then drive 'location gpx /work/flat.gpx'; else drive "location gpx $out/flat.gpx"; fi
 shows ', 160, 100.0, 2.5' 'climbed 65 m, 5 down'
+# Without a place there is no elevation, and what was climbed meanwhile does not count, over a pause too.
+sed 's/>100[.0]*</>300</' "$out/flat.gpx" >"$out/high.gpx"
+drive 'whs gps no-gnss'
+shows ', 160, null, 2.5'
+if [[ -n "$image" ]]; then high=/work/high.gpx; else high="$out/high.gpx"; fi
+drive 'tap-text Pause' 'wait 300' 'tap-text Resume' "location gpx $high" 'whs gps tethered'
+shows ', 160, 300.0, 2.5' 'climbed 65 m, 5 down'
 drive 'tap-text End'
 shows 'state ENDED 4' 'steps 110 of 110'
 drive 'sensor steps +9'
