@@ -54,6 +54,7 @@ final class Geofences {
     Boolean inside;  // null until the first fix
     long since;
     boolean dwelt;
+    boolean held;  // crossed by the command: where it says, until the device moves
 
     Fence(SafeParcels.Fields f, PendingIntent intent, int initialTrigger) {
       id = f.string(1);
@@ -92,8 +93,7 @@ final class Geofences {
   private record Event(PendingIntent intent, int transition) {}
 
   private final Map<String, Fence> fences = new LinkedHashMap<>();
-  /** Those the command crossed: where they say, until the device moves from {@link #heldAt}. */
-  private final Set<Fence> held = new HashSet<>();
+  /** Where the device was when the command crossed the {@link Fence#held} ones. */
   private Location heldAt;
 
   /** Adds a GeofencingRequest's, and gives {@code done} the status code. */
@@ -149,17 +149,21 @@ final class Geofences {
     long now = SystemClock.elapsedRealtime();
     dropExpired(now);
     Map<Event, ArrayList<byte[]>> events = new LinkedHashMap<>();
-    if (heldAt == null || heldAt.getLatitude() != fix.getLatitude() || heldAt.getLongitude() != fix.getLongitude()) held.clear();
+    if (heldAt == null || heldAt.getLatitude() != fix.getLatitude() || heldAt.getLongitude() != fix.getLongitude()) letGo();
     float[] distance = new float[1];
     for (Fence f : fences.values()) {
       Location.distanceBetween(f.latitude, f.longitude, fix.getLatitude(), fix.getLongitude(), distance);
-      int made = f.moved(held.contains(f) ? f.inside : distance[0] <= f.radius, now);
+      int made = f.moved(f.held ? f.inside : distance[0] <= f.radius, now);
       for (int transition : new int[] {ENTER, EXIT, DWELL}) {
         if ((made & transition) == 0) continue;
         events.computeIfAbsent(new Event(f.intent, transition), e -> new ArrayList<>()).add(f.parcel);
       }
     }
     events.forEach((event, crossed) -> tell(app, event, crossed, fix));
+  }
+
+  private void letGo() {
+    for (Fence f : fences.values()) f.held = false;
   }
 
   /** False when the app no longer takes them. */
@@ -204,9 +208,9 @@ final class Geofences {
     f.since = now;
     f.dwelt = transition == DWELL;
     Location fix = FusedLocationPilot.lastLocation(app);
-    if (fix != null && (heldAt == null || heldAt.distanceTo(fix) > 0)) held.clear();
+    if (fix != null && (heldAt == null || heldAt.distanceTo(fix) > 0)) letGo();
     heldAt = fix;
-    held.add(f);
+    f.held = true;
     Location where = fix != null ? fix : at(f, f.inside);
     return tell(app, new Event(f.intent, transition), new ArrayList<>(List.of(f.parcel)), where) ? null
         : "error: the app cancelled the PendingIntent of " + id;
@@ -225,7 +229,6 @@ final class Geofences {
 
   void clear() {
     fences.clear();
-    held.clear();
     heldAt = null;
   }
 }
