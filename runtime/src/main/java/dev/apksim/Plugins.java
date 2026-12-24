@@ -7,6 +7,7 @@ import android.app.Application;
 import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
@@ -77,6 +78,8 @@ public final class Plugins {
   private static final List<Predicate<Intent>> BROADCAST_INTERCEPTORS = new CopyOnWriteArrayList<>();
   private static final List<ActivityResultHandler> ACTIVITY_RESULT_HANDLERS = new CopyOnWriteArrayList<>();
   private static final Map<String, CommandHandler> COMMANDS = new ConcurrentHashMap<>();
+  /** Plugins' own screens ({@link PluginContext#showScreen}), which the app's class loader does not have. */
+  private static final Map<String, Class<? extends Activity>> SCREENS = new ConcurrentHashMap<>();
   private static final List<Consumer<Location>> LOCATION_OBSERVERS = new CopyOnWriteArrayList<>();
   private static final List<ResolveInfo> EXTRA_ACTIVITIES = new CopyOnWriteArrayList<>();
   private static final List<ResolveInfo> EXTRA_SERVICES = new CopyOnWriteArrayList<>();
@@ -291,6 +294,7 @@ public final class Plugins {
     BROADCAST_INTERCEPTORS.clear();
     ACTIVITY_RESULT_HANDLERS.clear();
     COMMANDS.clear();
+    SCREENS.clear();
     LOCATION_OBSERVERS.clear();
     EXTRA_ACTIVITIES.clear();
     EXTRA_SERVICES.clear();
@@ -369,6 +373,23 @@ public final class Plugins {
     CommandHandler handler = COMMANDS.get(args[0]);
     if (handler == null) return null;
     return handler.handle(args);
+  }
+
+  /** Whether the command is a plugin's and changes what the app shows ({@link CommandHandler#changesApp}). */
+  static boolean changesApp(String[] args) {
+    if (!ACTIVE || args.length == 0) return false;
+    CommandHandler handler = COMMANDS.get(args[0]);
+    try {
+      return handler != null && handler.changesApp(args);
+    } catch (RuntimeException e) {
+      System.err.println("[apksim] plugin command " + args[0] + ": changesApp: " + e);
+      return false;
+    }
+  }
+
+  /** The class of an activity to start: a plugin's own screen, or null for the app's. */
+  static Class<? extends Activity> screen(String className) {
+    return ACTIVE ? SCREENS.get(className) : null;
   }
 
   /** Notifies registered location observers when {@link LocationSim} emits a fix. */
@@ -526,6 +547,21 @@ public final class Plugins {
       public void addCommand(String name, CommandHandler handler) {
         if (name == null || handler == null) throw new IllegalArgumentException("name and handler required");
         COMMANDS.put(name, handler);
+      }
+
+      @Override
+      public void showScreen(Class<? extends Activity> screen) {
+        ActivityInfo info = new ActivityInfo();
+        info.applicationInfo = app.getApplicationInfo();
+        info.packageName = app.getPackageName();
+        info.name = screen.getName();
+        info.theme = android.R.style.Theme_DeviceDefault_NoActionBar;
+        info.flags = ActivityInfo.FLAG_HARDWARE_ACCELERATED;
+        info.privateFlags = ActivityInfo.PRIVATE_FLAG_DISABLE_ON_BACK_INVOKED_CALLBACK;  // Back is onBackPressed's, whatever the app has
+        info.configChanges = -1;
+        shadowOf(app.getPackageManager()).addOrUpdateActivity(info);
+        SCREENS.put(info.name, screen);
+        Host.startSystemScreen(new Intent().setClassName(info.packageName, info.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       }
 
       @Override

@@ -1467,9 +1467,8 @@ public class Host {
   private final ArrayDeque<AfterInput> afterInput = new ArrayDeque<>();
 
   private static boolean startsActivity(String[] a) {
-    return a[0].equals("open") || a.length > 1 && (a[0].equals("system") && a[1].equals("deliver")
+    return a[0].equals("open") || Plugins.ACTIVE && Plugins.changesApp(a) || a.length > 1 && (a[0].equals("system") && a[1].equals("deliver")
         || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
-        || a[0].equals("car") && a[1].equals("show")
         || a[0].equals("widget") && List.of("show", "add", "configure", "pin").contains(a[1])
         || a[0].equals("launcher") && a[1].equals("open")
         || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action") || a[1].equals("reply")
@@ -1851,6 +1850,13 @@ public class Host {
     return intent.setComponent(new ComponentName(pkg, System.getProperty("apksim.startActivity")));
   }
 
+  /** Starts a screen of a plugin's own over the app's ({@link Plugins}). */
+  static void startSystemScreen(Intent intent) {
+    Host h = current;
+    if (h == null || h.controls == null) throw new IllegalStateException("no running app to show it over");
+    h.controls.startSystemScreen(intent);
+  }
+
   /**
    * Starts the app's activity component NAME (an alias makes its targetActivity, the intent keeps the alias). An
    * implicit intent gets the component it resolved to, on a copy, as a device's activity gets it (TestActivities.launch).
@@ -1861,7 +1867,9 @@ public class Host {
     String className = AppInfo.activityClass(name);
     boolean stopped = controls.leaveWearHome();
     Crashes.app(() -> {
-      Class<? extends Activity> cls = Class.forName(className, true, Host.class.getClassLoader()).asSubclass(Activity.class);
+      Class<? extends Activity> screen = Plugins.ACTIVE ? Plugins.screen(className) : null;
+      Class<? extends Activity> cls = screen != null ? screen
+          : Class.forName(className, true, Host.class.getClassLoader()).asSubclass(Activity.class);
       ActivityController<? extends Activity> top = stack.peek();
       if (top != null && !stopped) top.pause();
       ActivityController<? extends Activity> c = AppTasks.start(intent, () -> Robolectric.buildActivity(cls, started));

@@ -493,11 +493,11 @@ final class FlightRecorder {
       "rotate", "animscale", "memory", "home", "resume", "lock", "unlock", "open", "push", "permission", "location",
       "biometrics", "recreate", "process-death", "keyboard", "clock", "timezone", "bluetooth", "notifications", "jobs",
       "pick", "clipboard", "paste", "bars", "battery", "thermal", "restart", "network", "ambient", "camera", "mic", "sensor", "health", "whs",
-      "screenreader", "tile", "widget", "car", "xr", "glasses", "launcher", "watch", "complication", "watchface", "debug", "cutout");
+      "screenreader", "tile", "widget", "xr", "glasses", "launcher", "watch", "complication", "watchface", "debug", "cutout");
 
   /** A control command (or menu item) about to run (main thread): kept if a replay must repeat it. */
   static void commandRan(String[] a) {
-    if (!input || a.length == 0 || !COMMANDS.contains(a[0])) return;
+    if (!input || a.length == 0 || !COMMANDS.contains(a[0]) && !(Plugins.ACTIVE && Plugins.changesApp(a))) return;
     if (a[0].equals("network") && (a.length == 1 || a[1].equals("status") || a[1].equals("unmatched") || a[1].equals("save")
         || a[1].equals("failures"))) return;
     if (a[0].equals("sensor") && (a.length == 1 || a[1].equals("list"))) return;  // the status query
@@ -509,7 +509,7 @@ final class FlightRecorder {
     if (a[0].equals("complication") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
     if (a[0].equals("watchface") && (a.length == 1 || a[1].equals("status") || a[1].equals("list") || a[1].equals("style") && a.length == 2)) return;  // queries
     if (a[0].equals("tile") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
-    if ((a[0].equals("widget") || a[0].equals("car")) && (a.length == 1 || List.of("status", "info", "list").contains(a[1]))) return;
+    if (a[0].equals("widget") && (a.length == 1 || List.of("status", "info", "list").contains(a[1]))) return;
     if ((a[0].equals("ambient") || a[0].equals("whs")) && a.length == 1) return;  // the status query
     if (a[0].equals("watch") && (a.length == 1 || a.length == 2 && a[1].equals("weather"))) return;  // the status query
     if ((a[0].equals("jobs") || a[0].equals("notifications")) && a.length == 1) return;  // listings
@@ -1177,6 +1177,8 @@ final class FlightRecorder {
       List<byte[]> intents, List<byte[]> states, List<String> notes) {
     for (ActivityController<? extends Activity> c : bottomFirst) {
       Activity act = c.get();
+      // A plugin's own screen is not the app's to restore, and a new process does not know its class (PluginContext.showScreen).
+      if (Plugins.ACTIVE && Plugins.screen(act.getClass().getName()) != null) continue;
       names.add(act.getClass().getName());
       intents.add(marshall(p -> act.getIntent().writeToParcel(p, 0), act.getClass().getName() + "'s intent", notes));
       Bundle b = new Bundle();
@@ -1203,6 +1205,7 @@ final class FlightRecorder {
     List<byte[]> intents = new ArrayList<>(), states = new ArrayList<>();
     Crashes.app(() -> saveActivities(bottomFirst, names, intents, states, notes));
     if (!notes.isEmpty()) throw new IOException(String.join("; ", notes));
+    if (names.isEmpty() && !bottomFirst.isEmpty()) throw new IOException("only a plugin's screen is open");
     try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(file))) {
       writeActivities(out, names, intents, states);
     }

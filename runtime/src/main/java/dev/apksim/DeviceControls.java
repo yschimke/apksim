@@ -155,7 +155,7 @@ final class DeviceControls {
   }
 
   /** A system screen that a command opens on the app's stack: a tile, a watch face, the home screen with widgets. */
-  private void startSystemScreen(Intent intent) {
+  void startSystemScreen(Intent intent) {
     if (hiddenBy != null) show();
     ActivityController<? extends Activity> top = stack.peek();
     if (top != null) top.get().startActivity(intent);
@@ -897,10 +897,6 @@ final class DeviceControls {
         // widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize|move|update|configure|remove ID|pin accept|reject]:
         // the app's home screen widgets, on a home screen that draws them (WidgetScreen).
         return WidgetScreen.command(app, this::startSystemScreen, a);
-      }
-      case "car" -> {
-        // car [status|info|list|show [SERVICE]|back|finish]: the app's CarAppService on a car's screen (CarScreen).
-        return CarScreen.command(app, this::startSystemScreen, a);
       }
       case "sensor" -> {
         // sensor [list|accel X Y Z|gyro X Y Z|tilt P R|shake|light LUX|proximity near|far|steps N|heart-rate BPM|worn yes|no|NAME off|on]: Sensors.

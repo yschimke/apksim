@@ -58,7 +58,6 @@ frame callback that posts itself again for as long as it lives, as performance S
   on the app's own path: `Replaced` and `Kept` are in the test APK too, `Added`, `Helper` and `ByName` only in the
   plugin. `DexContainer.kt` writes a DEX 041 container of two classes, as no build tool does by default. Building `:app:assembleDebugAndroidTest` builds both; neither is
   installed.
-  Its `car` module (`dev.apksim.car`) is a Car App Library app with no launcher activity (car-apps.md); CI uses its R8 build, `./gradlew :car:assembleMinified`.
   Its `xr` module (`dev.apksim.xrfixture`) is an app for a headset, with SceneCore and with Compose for XR (xr.md); CI uses its R8 build, `./gradlew :xr:assembleMinified`.
   Its `glasses` module (`dev.apksim.glassesfixture`) is a phone app with a screen on AI glasses, of Jetpack Projected and Jetpack Compose Glimmer (glasses.md); CI uses its R8 build, `./gradlew :glasses:assembleMinified`.
   Its `webrtc` module (`dev.apksim.webrtc`, stream-webrtc-android) is an app of its own because the test app must stay

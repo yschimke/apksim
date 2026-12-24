@@ -49,12 +49,16 @@ mkdir -p "$TMP/src/testplugin" "$TMP/classes/META-INF"
 cat > "$TMP/src/testplugin/DemoPlugin.java" <<'EOF'
 package testplugin;
 
+import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.widget.Button;
 import dev.apksim.plugin.ApksimPlugin;
+import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -93,6 +97,31 @@ public final class DemoPlugin implements ApksimPlugin {
           + " cycles=" + cycles.get() + " resolved=" + resolved + " sys=" + (sys != null)
           + " role=" + ctx.deviceRole();
     });
+    ctx.addCommand("demoscreen", new CommandHandler() {
+      @Override
+      public String handle(String[] args) {
+        ctx.showScreen(DemoScreen.class);
+        return "ok";
+      }
+
+      @Override
+      public boolean changesApp(String[] args) {
+        return !args[1].equals("status");  // throws without an argument: the command must run all the same
+      }
+    });
+  }
+
+  /** The plugin's own screen, which the app's class loader does not have. */
+  public static final class DemoScreen extends Activity {
+    @Override
+    protected void onCreate(Bundle state) {
+      super.onCreate(state);
+      Button button = new Button(this);
+      button.setText("Demo screen");
+      button.setAllCaps(false);
+      button.setOnClickListener(v -> button.setText("Demo tapped"));
+      setContentView(button);
+    }
   }
 
   @Override
@@ -134,9 +163,15 @@ done
 
 OUT="$(python3 "$ROOT/scripts/drive.py" "$PORT" demo)"
 echo "demo command output: $OUT"
+# A screen of the plugin's own: shown over the app's, used, and gone with Back.
+SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 'settle 5000 300' activity 'tap-text Demo screen' \
+  'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
 
+[[ "$(grep -c "testplugin.DemoPlugin.DemoScreen" <<<"$SCREEN")" == 2 ]] || { echo "FAIL: the plugin's screen did not open, close and open again: $SCREEN" >&2; exit 1; }
+grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plugin's screen: $SCREEN" >&2; exit 1; }
+grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
 grep -q "greeting=hi_plugin" <<<"$OUT" || { echo "FAIL: missing option value in $OUT" >&2; exit 1; }
 grep -q "installed=true" <<<"$OUT" || { echo "FAIL: onInstall not called: $OUT" >&2; exit 1; }
 grep -q "appCreated=true" <<<"$OUT" || { echo "FAIL: onAppCreated not called: $OUT" >&2; exit 1; }
