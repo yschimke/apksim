@@ -5,18 +5,50 @@ Behind an app on a watch are screens of the system: the watch face, and the list
 `--launcher` on a watch those screens are real ones. Issue 1052.
 
 ## What it does
-- `WearHome` (runtime): the watch face (time and date, no app's face) and the list of the app's launcher activities.
+- `WearHome` (runtime): the watch face (time and date, no app's face), the list of the app's launcher activities, and its notifications.
 - `DeviceControls.hide` shows it where `home` led to the still picture: `home`, Back on the last activity, KEYCODE_HOME.
 - The crown's button (`key STEM_PRIMARY`) goes to the face from an app and from the list, and to the list from the face, as
   the Pixel Watch guides describe it. The app no longer gets that key. Without the option it does, as before.
 - Back goes from the list to the face, and does nothing on the face. `rotary` scrolls the list.
-- A tap on an app: a task that is there comes to the front as it is, whichever activity started it. An activity with a
+- A tap on an app: a task that is there comes to the front as it is, whichever activity started it. A singleTask activity in it gets the
+  intent and finishes those above it, and a singleTop one on top gets it, as a device's launcher has it. An activity with a
   `taskAffinity` of its own starts, and the task behind it stays stopped. apksim has one stack, so a task is the
   activities from one that was started as NEW_TASK with another affinity up to the next such one; they move to the top together.
 - The last activity finishing leaves the process running behind the face, where apksim ends without the option. So does
   `--no-activity`, which starts at the face.
-- `launcher` answers `app`, `face` or `apps` (`home` or `lock` when the still picture is up); `launcher face|apps` goes there.
+- `launcher` answers `app`, `face`, `apps`, `notifications` or `tiles` (`home` or `lock` when the still picture is up); `launcher face|apps|notifications|tiles` goes there.
 - `lock` still shows the still picture, over the face too, and `unlock` leads back. `device phone` brings the app back, as a phone has no such screens.
+
+## Notifications
+A swipe up on the face, or `launcher notifications`, leads to the list of what the app has posted (`WearNotifications`), and the face has
+a dot while there is any. A tap opens one: its whole text, messages and picture, then Open (its contentIntent), its actions and
+Dismiss. An action with a RemoteInput leads to a screen with its label, a field and its choices. Back goes up a level each time.
+
+- They are drawn from the notification's extras, as a watch does. RemoteViews an app made for a phone's shade are not used.
+- The actions are the WearableExtender's where it has any. A group's summary is left out when others of the group are there, and goes with the last of them.
+- What a tap does is `Notifications`' own, so the screen and the `notifications` command do the same.
+- The screens follow what the app posts and takes back (`WearHome.tick`, with `Notifications.tick`), not under a finger, and stay where they were scrolled to. An open one is drawn again only for itself. One a reply is being typed on stays as it is,
+  until its notification is gone. The manager is not loaded for an app that posts none.
+
+## Ongoing activities
+A workout, timer or call that `androidx.wear.ongoing` puts into an ongoing notification: the newest is at the bottom of the face with
+its icon and status, and all are above the apps in the list with their titles too. A tap sends its touch intent. `notifications ongoing` lists them
+(also without `--launcher`), `notifications ongoing N` taps one.
+
+- `WearOngoing` reads the library's VersionedParcelable from its parcel, by field number, as a watch does. The app's copy of the library is not
+  called, since R8 renames its methods. The names of the two kinds of part are in the parcel, and the library keeps those.
+- What the activity does not say is the notification's: its title, text, small icon and contentIntent. So is all of it when the parcel cannot be read.
+- Timers count with SystemClock.elapsedRealtime, from `WearHome.tick`. A message posted for the next second would keep `settle` from ever answering.
+
+## Tiles
+A swipe to the left on the face, or `launcher tiles`, leads to the app's tiles (`WearTiles.carousel`): all of them, in the order of `tile list`. A
+swipe goes to the next or the one before, and before the first is the face. `tile show` puts one there too and needs no activity for it, so
+the app is stopped behind its tile as on a watch, and `ProcessLifecycleOwner` says so. `tile remove` takes one out until `tile show` names it.
+
+- The tile is bound and entered when it is on the screen, and left and unbound when it is not. The next ones are not asked for ahead.
+- What a tile starts comes to the front. Back out of the app's last activity leads to that tile, `home` and the crown to the face.
+- A swipe is told from a tap in `WearHome.Root`, before the tile sees its end, and the tile gets a cancel: a button would take it for a click.
+- The drawing is the tile host's (wear-tiles.md), so this too needs a source checkout. Without one `launcher tiles` says so, and a swipe shows it.
 
 ## Why a window and not an activity
 It is a window over the stopped activities, of the application's WindowManager. An activity of apksim's in the app's stack would be in
@@ -39,13 +71,26 @@ the recorded `home`.
 ## Checked
 - `scripts/wear-home-check.sh APK OUT [IMAGE]` (`ci-smoke.sh`'s part `wear`), with the fixture's `LifeActivity`, which shows the
   callbacks it got, and `OtherActivity`, of another affinity.
-- Home Assistant's released Wear APK, signed out: the list shows its two launcher activities, and a tap returns to where it was.
+- `WEAR_NOTIFICATIONS=1 scripts/wear-home-check.sh`, with the fixture's `NotifyActivity`: replies typed and chosen, the actions, Open, Clear all.
+- `WEAR_ONGOING=1 scripts/wear-home-check.sh`, with the fixture's `OngoingTestActivity`: a stopwatch that counts, a timer that stands, a status
+  the app changes, taps, and the end. The same with the fixture built with R8, by hand.
+- `WEAR_TILES=1 scripts/wear-home-check.sh`: swipes, also over a button, an activity a tile starts, `tile show` and `tile remove`.
+- Home Assistant's released Wear APK, signed out: its tiles, by swipes; the list shows its two launcher activities, and a tap returns to where it was.
 - `apksim replay` of a recording with `--launcher`: the frames of the face and of the list are the same.
 - No watch was compared. The crown's button follows Pixel Watch guides; other makers let the user assign it.
 
 ## Not done
 - Ambient on the face: `ambient on` reaches the app's activities only.
-- Notifications, ongoing activities, a tile carousel, the app's own watch face.
-- Swipes between the screens.
+- The app's own watch face.
+- A tile's state (what its buttons counted) is lost when it is swiped away or an activity it started is in front. A watch keeps it.
+- `lock` over one of these screens leads back to the app after `unlock`, not to that screen. `tile show` behind the lock screen is an activity,
+  as without `--launcher`.
+- Tiles do not follow the finger, and nothing says which of them is shown.
+- Ongoing activities' animated icons, and a second one on the face. Those posted in one turn of the main thread have one time, so which is the newest is open.
+- CI has no Wear app built with R8 that has an ongoing activity.
+- A notification that comes while the app or the face is in front is not shown over it, whatever its importance.
+- Other apps' notifications, and those a phone sends to its watch.
+- Voice and emoji for a reply.
+- A swipe to the right on the face, and one down.
 - Recents: one stack holds every task, so an app started from the list is above the one it left, and Back from it leads there.
 - `serve`, `beam` and `mcp` do not take the option.
