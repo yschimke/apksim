@@ -255,7 +255,8 @@ final class Chromium implements Engine {
     return jar;
   }
 
-  @Override public void create(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark) {
+  @Override public void create(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark,
+      java.util.Set<String> handled, long before) {
     run(() -> {
       Page p = new Page(id);
       p.size(width, height, openWidth, openHeight, density);
@@ -1938,6 +1939,7 @@ final class Chromium implements Engine {
       url = n.url;
       if (coming == n) coming = null;
       pending = null;
+      if (n.app == null && there != null && there.app != null && there.app == newest) newest = null;  // the app's page has gone on by itself, and so may the next
       there = n;
       placed(null);
       composed = "";
@@ -2439,7 +2441,21 @@ final class Chromium implements Engine {
       String to = r.optString("url") + r.optString("urlFragment"), method = r.optString("method", "GET");
       n.url = to;
       if (n.file) {
-        goOn(request, null);
+        if (asked) {  // a server has led it there
+          goOn(request, null);
+          return;
+        }
+        asked = true;
+        Page by = page;
+        n.task = by.intercept(r, null, to, method, false, reply -> {
+          if (nav != n) return;
+          back();
+          if (reply.body() == null) return;
+          by.instead(n, reply.status(), reply.headers(), reply.body().length());
+          reply.body().free();
+        }, () -> {
+          if (nav == n) goOn(request, null);
+        });
         return;
       }
       if (asked) {

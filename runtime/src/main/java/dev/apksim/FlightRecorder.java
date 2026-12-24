@@ -492,7 +492,7 @@ final class FlightRecorder {
   private static final Set<String> COMMANDS = Set.of("appearance", "locale", "fontscale", "device", "skin", "size", "fold", "window",
       "rotate", "animscale", "memory", "home", "resume", "lock", "unlock", "open", "push", "permission", "location",
       "biometrics", "recreate", "process-death", "keyboard", "clock", "timezone", "bluetooth", "notifications", "jobs",
-      "pick", "clipboard", "paste", "bars", "battery", "thermal", "restart", "network", "ambient", "camera", "sensor", "health", "whs",
+      "pick", "clipboard", "paste", "bars", "battery", "thermal", "restart", "network", "ambient", "camera", "mic", "sensor", "health", "whs",
       "screenreader", "tile", "widget", "car", "xr", "glasses", "launcher", "watch", "complication", "watchface", "debug", "cutout");
 
   /** A control command (or menu item) about to run (main thread): kept if a replay must repeat it. */

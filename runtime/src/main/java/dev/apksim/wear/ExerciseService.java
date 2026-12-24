@@ -1,12 +1,12 @@
 package dev.apksim.wear;
 
-import dev.apksim.Answers;
 import android.location.Location;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.SystemClock;
+import dev.apksim.Answers;
 import dev.apksim.Sensors;
 import dev.apksim.SimClock;
 import java.util.ArrayList;

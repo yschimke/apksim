@@ -547,4 +547,81 @@ final class PageScripts {
           return to(what instanceof Request ? what.url : String(what)) === refused ? ask.call(self, refused) : ask.apply(self, arguments);
         }}.fetch;
       })()""";
+
+  /**
+   * For a view that has some of the web left to PageHandled: WebKit hands no Blob, File or FormData over with such a request, only text and bytes.
+   * So a page's fetch, XMLHttpRequest and sendBeacon have them read into bytes first, with the type they would have been sent as. Not what
+   * a worker or an HTML form sends, nor by a synchronous XMLHttpRequest, nor a beacon while the page is going.
+   */
+  static final String BODIES = """
+      (function () {
+        var ask = self.fetch, R = Request, X = XMLHttpRequest.prototype, open = X.open, send = X.send, header = X.setRequestHeader, abort = X.abort;
+        var beacon = navigator.sendBeacon, opened = new WeakMap();
+        function kind(o) { return Object.prototype.toString.call(o).slice(8, -1); }  // also of another frame's
+        function lost(body) { return /^(Blob|File|FormData)$/.test(kind(body)); }
+        // What a beacon may have in all, by the Fetch standard: false tells its page to send it in another way.
+        function tooMuch(body) {
+          if (kind(body) !== 'FormData') return body.size > 65536;
+          var all = 0;
+          body.forEach(function (v, name) { all += 100 + name.length + (typeof v === 'string' ? new Blob([v]).size : v.size); });
+          return all > 65536;
+        }
+        self.fetch = {fetch(what, init) {
+          var own = init == null ? undefined : init.body, whole = own == null && kind(what) === 'Request' && !what.bodyUsed && !/^(GET|HEAD)$/.test(what.method);
+          if (!lost(own) && !whole) return ask.apply(self, arguments);
+          return (async function () {
+            var r = new R(what, init), body = await r.arrayBuffer();
+            return ask.call(self, r.url, {method: r.method, headers: r.headers, body: body.byteLength ? body : undefined, mode: r.mode === 'navigate' ? 'same-origin' : r.mode,
+              credentials: r.credentials, cache: r.cache, redirect: r.redirect, referrer: r.referrer === 'about:client' ? undefined : r.referrer,
+              referrerPolicy: r.referrerPolicy, integrity: r.integrity, keepalive: r.keepalive, signal: r.signal});
+          })();
+        }}.fetch;
+        X.open = {open(method, url, later) {
+          if (opened.get(this)?.aborted) delete this.readyState;
+          opened.set(this, {later: arguments.length < 3 || !!later, typed: false});
+          return open.apply(this, arguments);
+        }}.open;
+        X.setRequestHeader = {setRequestHeader(name) {
+          var result = header.apply(this, arguments), o = opened.get(this);
+          if (o && String(name).toLowerCase() === 'content-type') o.typed = true;
+          return result;
+        }}.setRequestHeader;
+        X.abort = {abort() {
+          var x = this, o = opened.get(x);
+          if (o && o.aborted) return;
+          if (!o || !o.sending) return abort.apply(x, arguments);
+          // WebKit still sees an unsent request. Abort it before any handler can open a new one.
+          var stopped = {aborted: true};
+          opened.set(x, stopped);
+          abort.apply(x, arguments);
+          Object.defineProperty(x, 'readyState', {value: 4, configurable: true});
+          x.dispatchEvent(new Event('readystatechange'));
+          [x.upload, x].forEach(function (at) { ['abort', 'loadend'].forEach(function (e) { at.dispatchEvent(new ProgressEvent(e)); }); });
+          if (opened.get(x) === stopped) Object.defineProperty(x, 'readyState', {value: 0, configurable: true});
+        }}.abort;
+        X.send = {send(body) {
+          var x = this, o = opened.get(x);
+          if (o && o.aborted) throw new DOMException('The request is not open.', 'InvalidStateError');
+          if (!lost(body) || !o || !o.later) return send.apply(x, arguments);
+          if (o.sending) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
+          o.sending = true;
+          var r = new Response(body), type = r.headers.get('content-type');
+          r.arrayBuffer().then(function (bytes) {
+            if (opened.get(x) !== o) return;
+            o.sending = false;
+            if (type && !o.typed) header.call(x, 'Content-Type', type);
+            send.call(x, bytes);
+          });
+        }}.send;
+        if (beacon) navigator.sendBeacon = {sendBeacon(url, body) {
+          if (!lost(body)) return beacon.apply(navigator, arguments);
+          if (tooMuch(body)) return false;
+          var r = new Response(body), type = r.headers.get('content-type') || '';
+          var simple = !type || /^(text\\/plain|application\\/x-www-form-urlencoded|multipart\\/form-data)/i.test(type);
+          r.arrayBuffer().then(function (bytes) {
+            return ask.call(self, url, {method: 'POST', body: bytes, headers: type ? {'Content-Type': type} : {}, mode: simple ? 'no-cors' : 'cors', credentials: 'include', keepalive: true});
+          }).catch(function () {});
+          return true;
+        }}.sendBeacon;
+      })()""";
 }

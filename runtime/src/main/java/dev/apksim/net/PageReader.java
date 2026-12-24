@@ -5,8 +5,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -14,6 +12,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * One connection of a page's whose requests the app may answer itself (WebViewClient.shouldInterceptRequest): HTTP/1.1,
@@ -25,9 +25,9 @@ final class PageReader {
   /** Which WebView a request is of: a header webview.m's rules put on it, which no server gets from here. */
   static final String TAG = "X-Apksim-View";
 
-  private static final Set<Integer> REDIRECTS = Set.of(301, 302, 303, 307, 308);
+  static final Set<Integer> REDIRECTS = Set.of(301, 302, 303, 307, 308);
   /** Of an app's answer: what this connection says for itself, and what Chromium does not take from there. */
-  private static final Set<String> NOT_THE_APPS = Set.of("content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "trailer",
+  static final Set<String> NOT_THE_APPS = Set.of("content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "trailer",
       "set-cookie", "content-encoding");
   /** A kept connection the server has not heard on for this long is not trusted with a request that cannot be sent twice. */
   private static final long FRESH = 1_000_000_000L;
@@ -140,7 +140,7 @@ final class PageReader {
     }
   }
 
-  private record Head(String first, List<String> lines) {
+  record Head(String first, List<String> lines) {
     static Head read(InputStream in) throws IOException {
       String first = DeviceProxy.line(in, 256 * 1024);  // an address may hold a whole picture
       if (first == null) return null;
@@ -184,7 +184,7 @@ final class PageReader {
     }
   }
 
-  private static final long CHUNKED = -2;
+  static final long CHUNKED = -2;
 
   /** Until the page or a server ends it. */
   void run() throws IOException {
@@ -275,7 +275,7 @@ final class PageReader {
     return true;
   }
 
-  private static String oneLine(String s) {
+  static String oneLine(String s) {
     return s == null ? "" : s.replaceAll("[\\x00-\\x1f\\x7f]+", " ");
   }
 
@@ -390,17 +390,50 @@ final class PageReader {
     return ended(rest, 0);
   }
 
-  private static String resolved(String from, String to) {
-    try {
-      URI u = new URI(from).resolve(to);
-      if (u.getHost() == null) return u.toString();
-      // Written as `origin` is.
-      String scheme = u.getScheme().toLowerCase(Locale.ROOT), path = u.getRawPath();
-      return scheme + "://" + u.getHost().toLowerCase(Locale.ROOT) + (u.getPort() < 0 || u.getPort() == (scheme.equals("https") ? 443 : 80) ? "" : ":" + u.getPort())
-          + (path == null || path.isEmpty() ? "/" : path) + (u.getRawQuery() == null ? "" : "?" + u.getRawQuery());
-    } catch (URISyntaxException | IllegalArgumentException e) {
-      return to;
+  private static final Pattern PARTS = Pattern.compile("(?i)(?:([a-z][a-z0-9+.-]*):)?(?://([^/?#]*))?([^?#]*)(\\?[^#]*)?(#.*)?", Pattern.DOTALL);
+
+  /** Where an answer leads, with its #place, as browsers write an address: java.net.URI refuses what they leave as it is (| and { in a query). */
+  static String resolved(String from, String to) {
+    Matcher base = PARTS.matcher(from), m = PARTS.matcher(to.strip().replaceAll("[\t\r\n]", ""));
+    if (!base.matches() || !m.matches() || base.group(1) == null || base.group(2) == null) return to;
+    if (m.group(1) != null && !(m.group(1).matches("(?i)https?") && m.group(2) != null)) return to;  // an app's own
+    String scheme = (m.group(1) != null ? m.group(1) : base.group(1)).toLowerCase(Locale.ROOT), at = m.group(2), path = m.group(3), query = m.group(4);
+    if (at == null) {
+      at = base.group(2);
+      if (path.isEmpty()) {
+        path = base.group(3);
+        if (query == null) query = base.group(4);
+      } else if (!path.startsWith("/")) {
+        path = base.group(3).substring(0, base.group(3).lastIndexOf('/') + 1) + path;
+      }
     }
+    at = at.substring(at.lastIndexOf('@') + 1).toLowerCase(Locale.ROOT);
+    String usual = scheme.equals("https") ? ":443" : ":80";
+    if (at.endsWith(usual)) at = at.substring(0, at.length() - usual.length());
+    return scheme + "://" + at + escaped(straight(path), " \"<>`{}^") + (query == null ? "" : escaped(query, " \"<>'")) + (m.group(5) == null ? "" : escaped(m.group(5), " \"<>`"));
+  }
+
+  /** Without "." and "..". */
+  private static String straight(String path) {
+    List<String> all = new ArrayList<>();
+    String[] parts = path.split("/", -1);
+    for (int i = path.startsWith("/") ? 1 : 0; i < parts.length; i++) {
+      boolean last = i + 1 == parts.length, up = parts[i].matches("(?i)(\\.|%2e){2}");
+      if (up && !all.isEmpty()) all.removeLast();
+      if (!up && !parts[i].matches("(?i)\\.|%2e")) all.add(parts[i]);
+      else if (last) all.add("");
+    }
+    return "/" + String.join("/", all);
+  }
+
+  /** What an address may not hold; a header's text has a byte in each character. */
+  private static String escaped(String s, String not) {
+    StringBuilder b = new StringBuilder();
+    for (char c : s.toCharArray()) {
+      if (c > ' ' && c < 0x7f && not.indexOf(c) < 0 || c > 0xff) b.append(c);
+      else b.append(String.format("%%%02X", (int) c));
+    }
+    return b.toString();
   }
 
   /** As much as `length` says, as it is. -1: until it ends. `to` null: nobody wants it. */

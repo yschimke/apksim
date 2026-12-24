@@ -236,6 +236,36 @@ def renamed_bar():
     settle()
 
 
+def live_regions():
+    """Live regions whose events have no text: a provider's node (as Compose's are), a view and a layout around one. Each
+    is announced once for each change of what it says, and not behind a sheet that hides it from accessibility."""
+    say("screenreader on")
+    say("open apksim://own-nodes?bars=live")
+    settle()
+    say("screenreader log clear")
+
+    def tap():
+        say("tap 400 900")
+        time.sleep(0.5)
+        return say("screenreader log")
+
+    said = ("bar one", "Saved", "Copied")
+    log = tap()
+    for text, what in zip(said, ("a node", "a TextView", "a layout")):
+        check(log.count(f'live "{text}"') == 1, f"{what} that is a live region is announced, once ({log[:200]})")
+    check("bar two" not in log, "a node that is none is not")
+    check("Done behind" not in log, f"nor a region behind a sheet ({log[:200]})")
+    log = tap()
+    check(all(log.count(f'live "{t}"') == 1 for t in said), f"a change that leaves the text as it was is not announced ({log[:300]})")
+    tap()
+    log = tap()
+    check(all(log.count(f'live "{t}"') == 2 for t in said) and log.count('live "Saving"') == 1,
+          f"a text that changes away and back is announced both times ({log[:400]})")
+    say("back")
+    say("screenreader off")
+    settle()
+
+
 def late_chart():
     """`wait until` for a node of a view that comes only after it is asked, and keeps its nodes to itself until accessibility is on."""
     say("open apksim://own-nodes?bars=late")
@@ -411,6 +441,7 @@ def main():
     charts_without_bars()
     taps_by_name()
     renamed_bar()
+    live_regions()
     empty_beside()
     check("accessibility=on" not in say("screenreader status"), "an app of views and Compose is not told that its tree is read")
     if args.late:

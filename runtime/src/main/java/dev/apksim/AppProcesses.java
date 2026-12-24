@@ -312,7 +312,7 @@ final class AppProcesses {
       "skipLibraries", "bluetooth", "wifi", "cellular", "wifiSignal", "animScale", "nativeFallthrough", "logcat", "classCache",
       "baselineProfile", "compatTable", "providerFailures", "networkProfile", "networkHost", "networkTrust", "debugInfo",
       "crashes", "network", "networkMatch", "networkUnmatched", "networkIgnoreQuery", "networkIgnoreHeader", "networkLoose",
-      "networkReplayTiming", "networkReplayMark", "networkRedact", "audio", "mute", "virtualAudio", "aaudio", "video", "camera",
+      "networkReplayTiming", "networkReplayMark", "networkRedact", "audio", "mute", "virtualAudio", "aaudio", "video", "camera", "mic",
       "cameraSizes", "location", "sensors", "ble", "biometricsEnrolled", "biometricsAutoMatch", "moveSharedData",
       "firstInstallTime", "systemLimits", "experimental.gmsLocation", "wear.sdkInt",
       "wear.dynamicColor", "gles", "gles.dir", "gles.sdk", "gles.installed");

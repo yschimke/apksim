@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.JavascriptInterface
+import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -23,7 +24,7 @@ import android.widget.TextView
  * waited, and evaluateJavascript's answer. The page is green with a colour in each corner. ?url=URL loads that instead,
  * ?input a long page with a button, four fields and a list that scrolls, which says in the "bridge" line what it was given,
  * ?link=URL a green page that is a link there. With &hidden the view is not shown, with &throws the app throws when asked
- * about the link.
+ * about the link. With &alert=URL the app never answers an alert(), and loads that instead.
  * Drives scripts/webview-check.py; WebViewPageTest gives [WebViewActivity] pages of its own (the extra "blank").
  */
 class WebViewActivity : Activity() {
@@ -78,6 +79,12 @@ class WebViewActivity : Activity() {
 
       override fun onProgressChanged(view: WebView, progress: Int) {
         title.text = "title: ${view.title}, progress $progress"
+      }
+
+      override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+        val next = intent.data?.getQueryParameter("alert") ?: return super.onJsAlert(view, url, message, result)
+        view.post { view.loadUrl(next) }
+        return true
       }
     }
     setContentView(LinearLayout(this).apply {

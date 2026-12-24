@@ -96,6 +96,8 @@ def main():
         prints("content read --uri content://dev.apksim.peer.notes/file", "a file from the peer's provider")
         status, out = shell(f"content call --uri {NOTES} --method nothing --arg a --extra n:i:3")
         check("shell: content call", status == 0 and out == "Result: Bundle[{}]\n", out)
+        status, out = shell(f"content call --uri {NOTES} --method whoami")
+        check("shell: the provider sees another caller than the app", status == 0 and "other=true" in out, out)
         status, out = shell(f"content query --uri {SECRET}")
         check("shell: a provider that is not exported refuses it", status == 1 and "SecurityException" in out and "not exported" in out, out)
         right, answer = send(f"content query {SECRET}")

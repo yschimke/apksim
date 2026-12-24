@@ -234,7 +234,8 @@ class WebViewFilesTest {
 
   private companion object {
     const val ASSETS = "file:///android_asset/web"
-    /** Chromium on Linux: of the clip it has the sound alone. */
-    const val NO_HEVC = "!v.canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"')"
   }
 }
+
+/** Chromium on Linux: of the clip it has the sound alone. */
+internal const val NO_HEVC = "!document.createElement('video').canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"')"
