@@ -234,7 +234,7 @@ Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, AP
        apksim beam [--port N] [--max N]    run browser sessions' apps on this Mac; beam saved|run ID: kept ones (docs/beam.md)
        apksim --instrument TEST.apk [-e KEY VALUE]... APP.apk
        apksim os [--control PORT|auto] APP.apk [APP.apk...]   several apps in one window: home, recents, switching
-       apksim os --headless [--control PORT|auto] APP.apk [APP.apk...] [-- OPTIONS]   the same device without a window
+       apksim os --headless [--control PORT|auto] [--control-token-file FILE] [--open] APP.apk [APP.apk...] [-- OPTIONS]   the same device without a window
        apksim skin add|list|show|preview|remove|export   device skins (docs/skins.md)
        apksim map CRAWL_DIR [--site DIR|--file FILE.html]   a crawl's screens as a map in the browser (docs/app-map.md)
        apksim replay [--apk APK] [--live-network] [OPTIONS] BUNDLE.apkrec   a flight recording replayed (docs/replay.md)
