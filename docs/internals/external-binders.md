@@ -122,7 +122,7 @@ answer is made up here; nothing goes to Google.
   signature that is noise: an app or a server that verifies it refuses it.
 - **Scope:** `GoogleSignIn` (sign-in, silent sign-in, sign-out, revoke), `Identity`'s sign-in client (One Tap, the button), its
   authorization client (every scope is granted without asking; the access token is made up) and credential saving, and
-  Credential Manager: Google's two options and passwords.
+  Credential Manager: Google's two options, passwords and passkeys.
 - **Credential Manager** does not go through Play services from Android 14 on: AndroidX asks the system's `credential` service,
   which `CredentialService` stands in for.
 - **The chooser** (`AccountChooser`) is a dialog over the app, not Google's sheet; a rotation brings it back over the new activity. A test run has nobody to choose, so the first
@@ -131,11 +131,19 @@ answer is made up here; nothing goes to Google.
   `none`) replaces them, until the app ends; an app signed in with one that is gone is signed out. `google choose first`, `cancel` or an EMAIL answers the chooser without showing it,
   from the next one on; an account that is not offered cancels it. `google choose ask` shows it, in a test run too. A test starts
   again from the launch's accounts.
+- **Passkeys** (`Passkeys`, `WebAuthn`) are real P-256 keys, so the app's server verifies a registration and a sign-in. The answers and errors are as
+  Google Password Manager's (Play services 26.48): `none` attestation, its AAGUID, both flags of a backup, a counter of 0. A passkey belongs to the
+  first Google account of the device and is offered while that account is the first. `google passkeys` lists them, `google passkeys clear` removes
+  them, and `google passkeys add RP_ID USER [USER_ID]` makes one as another phone would and gives its public key. **Not checked:** the site's
+  `assetlinks.json`, without which a device refuses (said once on stderr for each site). There is no screen lock and no other phone by QR code. With
+  nothing to offer the app hears that the user closed the sheet for another device, as on a device, or `NoCredentialException` when it
+  prefers what is immediately available. `google choose` answers the sheet for a new one too: `cancel` refuses, anything else but `ask` agrees, as a
+  test run does.
 - **What is kept**, in the app's data (`apksim.google` preferences): the accounts that signed in, the last one first, which is what
-  "filter by authorized accounts" and silent sign-in go by, whether it signed out, and saved passwords in the clear.
+  "filter by authorized accounts" and silent sign-in go by, whether it signed out, saved passwords and the private keys of passkeys in the clear.
 - **Test runs:** `GoogleSignIn` starts the client's own `SignInHubActivity` for a result, which a test run records and does not
   open (instrumentation-tests.md). Starting it with `startActivitySync` works; `Identity` and Credential Manager need nothing.
-- **Not done:** passkeys, phone number hints, account linking, One Tap's automatic sign-in without a tap, `AccountManager`, and
+- **Not done:** the old FIDO2 client (`play-services-fido`), passkeys through One Tap, restore credentials, phone number hints, account linking, One Tap's automatic sign-in without a tap, `AccountManager`, and
   apps that use Google's servers with the token.
 - **Verification:** `scripts/signin-pilot-check.sh`, by hand as the ones above. `-PauthClient=20.7.0` builds the fixture with another
   release of the client (22.0.0 no longer has `GoogleSignIn`).

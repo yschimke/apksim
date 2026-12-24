@@ -1,13 +1,17 @@
 package dev.apksim.signin;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.ParcelFileDescriptor;
+import androidx.credentials.CreatePublicKeyCredentialRequest;
 import androidx.credentials.GetPasswordOption;
+import androidx.credentials.GetPublicKeyCredentialOption;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
@@ -16,8 +20,17 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.MessageDigest;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.interfaces.ECPublicKey;
+import java.security.spec.X509EncodedKeySpec;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -128,6 +141,91 @@ public class SignInTest {
     assertTrue(after(() -> activity.createPassword("cancel", "cobol")).startsWith("created "));
     google("choose cancel");  // and not the one of that name
     assertTrue(after(() -> activity.credential(new GetPasswordOption())).contains("Cancel"));
+  }
+
+  /** As a server does it: the key from the registration verifies what the sign-in brings. */
+  @Test
+  public void aPasskeySignsIn() throws Exception {
+    assertEquals("failed GetCredentialCancellationException", after(() -> passkey("[]")));
+    JSONObject made = answer("registered ", () -> register("bXktdXNlcg"));
+    JSONObject registered = made.getJSONObject("response");
+    PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(bytes(registered, "publicKey")));
+    assertEquals("{\"credProps\":{\"rk\":true}}", made.getString("clientExtensionResults"));
+    byte[] data = bytes(registered, "authenticatorData");
+    assertEquals(0x5d, data[32]);
+    assertArrayEquals(Base64.getUrlDecoder().decode(made.getString("id")), Arrays.copyOfRange(data, 55, 71));
+    byte[] attestation = bytes(registered, "attestationObject");  // ends with the data, whose end is the key
+    assertArrayEquals(data, Arrays.copyOfRange(attestation, attestation.length - data.length, attestation.length));
+    assertArrayEquals(new byte[] {0x58, (byte) data.length}, Arrays.copyOfRange(attestation, attestation.length - data.length - 2, attestation.length - data.length));
+    byte[] y = ((ECPublicKey) key).getW().getAffineY().toByteArray();
+    assertEquals(y[y.length - 1], data[data.length - 1]);
+
+    JSONObject signed = answer("signed ", () -> passkey("[]")).getJSONObject("response");
+    JSONObject client = new JSONObject(new String(bytes(signed, "clientDataJSON")));
+    assertEquals("webauthn.get c2lnbg", client.getString("type") + " " + client.getString("challenge"));
+    byte[] certificate = activity.getPackageManager().getPackageInfo(activity.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES)
+        .signingInfo.getApkContentsSigners()[0].toByteArray();
+    assertEquals("android:apk-key-hash:" + Base64.getUrlEncoder().withoutPadding().encodeToString(sha256(certificate)), client.getString("origin"));
+    assertEquals("bXktdXNlcg", signed.getString("userHandle"));
+    Signature signature = Signature.getInstance("SHA256withECDSA");
+    signature.initVerify(key);
+    signature.update(bytes(signed, "authenticatorData"));
+    signature.update(sha256(bytes(signed, "clientDataJSON")));
+    assertTrue(signature.verify(bytes(signed, "signature")));
+
+    String id = "[{\"type\": \"public-key\", \"id\": \"" + made.getString("id") + "\"}]";
+    assertEquals(made.getString("id"), answer("signed ", () -> passkey(id)).getString("id"));
+    assertEquals("failed GetPublicKeyCredentialDomException", after(() -> passkey(id.replace("\"id\": \"", "\"id\": \"A"))));
+    String again = MainActivity.registration("b3RoZXI").replaceFirst("\\{", "{\"excludeCredentials\": " + id + ",");
+    assertEquals("failed InvalidStateError", after(() -> activity.create(new CreatePublicKeyCredentialRequest(again))));
+    String rsa = MainActivity.registration("b3RoZXI").replace("-7", "-257");
+    assertEquals("failed NotSupportedError", after(() -> activity.create(new CreatePublicKeyCredentialRequest(rsa))));
+  }
+
+  @Test
+  public void passkeysAreTheAccounts() throws Exception {
+    answer("registered ", () -> register("bXktdXNlcg"));
+    answer("registered ", () -> register("bXktdXNlcg"));  // instead of the first
+    assertEquals(1, google("passkeys").split("@example.com id=", -1).length - 1);
+    google("accounts grace@example.com");
+    assertEquals("passkeys=[]", google("passkeys"));
+    assertEquals("failed GetCredentialCancellationException", after(() -> passkey("[]")));
+    assertTrue(google("passkeys add example.com hopper Z3JhY2U").startsWith("ok hopper@example.com id="));
+    assertEquals("Z3JhY2U", answer("signed ", () -> passkey("[]")).getJSONObject("response").getString("userHandle"));
+    assertTrue(google("passkeys add example.com lovelace YWRh").startsWith("ok "));
+    assertEquals("Z3JhY2U", answer("signed ", () -> passkey("[]")).getJSONObject("response").getString("userHandle"));  // the older
+    google("choose lovelace");
+    assertEquals("YWRh", answer("signed ", () -> passkey("[]")).getJSONObject("response").getString("userHandle"));
+    google("choose cancel");
+    assertEquals("failed CreateCredentialCancellationException", after(() -> register("bXktdXNlcg")));
+    assertEquals("failed GetCredentialCancellationException", after(() -> passkey("[]")));
+    google("choose first");
+    assertEquals("ok", google("passkeys clear"));
+    assertEquals("passkeys=[]", google("passkeys"));
+    google("accounts none");
+    assertEquals("failed NotAllowedError", after(() -> register("bXktdXNlcg")));
+  }
+
+  private void register(String userId) {
+    activity.create(new CreatePublicKeyCredentialRequest(MainActivity.registration(userId)));
+  }
+
+  private void passkey(String allowed) {
+    activity.credential(new GetPublicKeyCredentialOption(MainActivity.signIn(allowed)));
+  }
+
+  private JSONObject answer(String kind, Runnable action) throws Exception {
+    String said = after(action);
+    assertTrue(said, said.startsWith(kind));
+    return new JSONObject(said.substring(kind.length()));
+  }
+
+  private static byte[] bytes(JSONObject from, String name) throws Exception {
+    return Base64.getUrlDecoder().decode(from.getString(name));
+  }
+
+  private static byte[] sha256(byte[] bytes) throws Exception {
+    return MessageDigest.getInstance("SHA-256").digest(bytes);
   }
 
   @Test
