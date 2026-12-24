@@ -88,7 +88,6 @@ final class WearTiles {
         if (!Files.isRegularFile(host)) {
           return Answers.failed("error: no tile host at " + host + ": tiles need a source checkout of apksim, where scripts/build-tile-host.sh builds it");
         }
-        answerUpdateRequests();
         start.accept(intent(app, tile));
         return "ok " + tile.flattenToShortString();
       }
@@ -185,7 +184,7 @@ final class WearTiles {
       // The data after the tile's name holds the id of one of several of that tile, and only one is shown here.
       ComponentName tile = data.readTypedObject(ComponentName.CREATOR);
       new Handler(Looper.getMainLooper()).post(() -> {
-        if (current != null && current.tile.equals(tile)) current.host("update");
+        if (current != null && current.tile.equals(tile)) current.update();
       });
       return true;
     }
@@ -291,6 +290,8 @@ final class WearTiles {
 
     private void show() {
       current = this;
+      // Here and not in the command: a restored activity and a replay come without one.
+      answerUpdateRequests();
       error = null;
       tile = getIntent().getParcelableExtra(TILE, ComponentName.class);
       boolean first = !ADDED.containsKey(tile);
@@ -333,6 +334,19 @@ final class WearTiles {
       } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
         // It is the one that does not work.
       }
+    }
+
+    /** The app asked for it, not the user: a tile host from before there were updates keeps the tile it has. */
+    private void update() {
+      if (view == null) return;
+      try {
+        view.getClass().getMethod("update");
+      } catch (NoSuchMethodException e) {
+        System.err.println("[apksim] tile " + tile.flattenToShortString()
+            + ": the app asked for an update, which this tile host cannot do: build it again with scripts/build-tile-host.sh and restart");
+        return;
+      }
+      host("update");
     }
 
     private String status() {

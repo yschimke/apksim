@@ -37,7 +37,7 @@ for one of the system's files, so an app that targets API 34 does not stop it fo
 - The timeline's entry for the current time, drawn again when the next one is due, and a new request after the tile's
   freshness interval.
 - `TileService.getUpdater(context).requestUpdate(...)`: the library binds `androidx.wear.tiles.action.BIND_UPDATE_REQUESTER` of
-  the system UI's package, which `WearTiles` answers through `ExternalBinders` from the first `tile show` on, by the wire
+  the system UI's package, which `WearTiles` answers through `ExternalBinders` from the first tile on the screen on, by the wire
   format (the interface has two calls and the tile host has no part in it). The tile shown is asked for again, also when an
   activity is above it. A request already out is answered first and updates come a second apart (`TileView.update`), as an
   app may ask for one while it answers. How far apart a watch keeps them was not measured. For any other tile there is
@@ -52,6 +52,8 @@ for one of the system's files, so an app that targets API 34 does not stop it fo
 
 - **A tile host that does not work is not the app's crash.** One cut short, or built for another apksim, puts the reason in
   the same places, the app's run goes on, and the next `tile show` loads the file again.
+  One from before updates (`TileView` has no `update`) keeps the tile it shows when the app asks for one, and stderr says
+  to build it again and restart (this instance keeps the one it loaded). Tried by hand only.
 - `tile show` waits behind the input answered before it, as `open` does (`Host.startsActivity`).
 
 `TileActivity` is registered with the PackageManager when a tile is first shown, and with

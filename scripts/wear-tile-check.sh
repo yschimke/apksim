@@ -116,13 +116,18 @@ shown 'Tile error: '
 expect 'its status' '.DeepTile error: ' tile
 # A tile that asks for an update in each request is drawn, and again, a second apart. No settle: it never is.
 expect 'an eager tile' '-> ok' 'tile show .EagerTile'
-drawn=0
-for _ in $(seq 1 60); do
-  drawn="$(drive tile | tee -a "$out/control.log" | sed -n 's/.*EagerTile shown .* renders=\([0-9]*\).*/\1/p')"
-  if (( ${drawn:-0} >= 3 )); then break; fi
-  sleep 0.25
-done
-(( ${drawn:-0} >= 3 )) || { echo "wear-tile-check: a tile that asks for updates was drawn ${drawn:-0} times, not 3" >&2; exit 1; }
+# eager N WHEN: waits until it was drawn N times.
+eager() {
+  local drawn=0
+  for _ in $(seq 1 60); do
+    drawn="$(drive tile | tee -a "$out/control.log" | sed -n 's/.*EagerTile shown .* renders=\([0-9]*\).*/\1/p')"
+    if (( ${drawn:-0} >= $1 )); then return; fi
+    sleep 0.25
+  done
+  echo "wear-tile-check: a tile that asks for updates was drawn ${drawn:-0} times $2, not $1" >&2
+  exit 1
+}
+eager 3 'when shown'
 # The first tile was left, not removed: the user still has it.
 expect 'back to the first' '-> ok' 'tile show .CounterTile'
 shown 'Events aelelelele'
@@ -132,6 +137,18 @@ shown 'Events aelelelelele'
 expect 'taking it away' 'tile -> no tile' 'tile remove' 'wait 500' tile
 expect 'a new one' '-> ok' 'tile show .CounterTile'
 shown 'Events aelelelelelelrae'
+# Last, restored in a new JVM (which has not heard of the tiles added), with no `tile show` there: its updates are answered too.
+expect 'the eager tile again' '-> ok' 'tile show .EagerTile'
+eager 1 'when shown again'
+task=0123456789abcdef0123456789abcdef
+drive "kill-restore $task" >>"$out/control.log" 2>&1 || true  # the socket closes
+restored=
+for _ in $(seq 1 240); do
+  if APKSIM_DRIVE_TRIES=1 python3 "$root/scripts/drive.py" "$port" 'kill-restore status' 2>/dev/null | grep -q "$task"; then restored=1; break; fi
+  sleep 0.25
+done
+[[ -n "$restored" ]] || { echo "wear-tile-check: the app was not restored" >&2; exit 1; }
+eager 2 'after a restore'
 drive quit >/dev/null
 # The green bar is a drawable of the app's, named by the tile and drawn by the host; the buttons are round.
 python3 "$root/scripts/wear-tile-pixels.py" "$out/tile.png"
