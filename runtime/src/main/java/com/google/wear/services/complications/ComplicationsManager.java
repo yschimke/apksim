@@ -1,44 +1,47 @@
 package com.google.wear.services.complications;
 
-import android.content.ComponentName;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import android.os.OutcomeReceiver;
+import java.util.List;
+import java.util.concurrent.Executor;
 
 /**
- * Stand-in for {@code com.google.wear.services.complications.ComplicationsManager} (Wear SDK API 34+).
- * Tracks active complication slots and data source bindings for watch faces and tests.
+ * The part of wear-sdk through which an app updates its own complications, which androidx's
+ * ComplicationDataSourceUpdateRequester uses from Android 16. apksim's `complication` command is the watch face behind it.
  */
-public class ComplicationsManager {
-  public record SlotConfig(int slotId, ComponentName provider, int type) {}
+public final class ComplicationsManager {
+  /** The one the command holds. */
+  private static volatile Host host;
 
-  private static final ComplicationsManager INSTANCE = new ComplicationsManager();
-  private final Map<Integer, SlotConfig> slots = new LinkedHashMap<>();
+  /** Not of the Wear SDK: who shows the complications. */
+  public interface Host {
+    void active(Executor executor, OutcomeReceiver<List<ActiveComplicationConfig>, Throwable> receiver);
+    void update(int id, ComplicationData data, Executor executor, OutcomeReceiver<Void, Throwable> receiver);
+  }
+
+  public static final ComplicationsManager INSTANCE = new ComplicationsManager();
 
   private ComplicationsManager() {}
 
-  public static ComplicationsManager getInstance() {
-    return INSTANCE;
+  /** Not of the Wear SDK. */
+  public static void setHost(Host h) {
+    host = h;
   }
 
-  public synchronized void setComplicationDataSource(int slotId, ComponentName provider, int type) {
-    if (provider == null) slots.remove(slotId);
-    else slots.put(slotId, new SlotConfig(slotId, provider, type));
+  public void getActiveComplicationConfigsAsync(
+      Executor executor, OutcomeReceiver<List<ActiveComplicationConfig>, Throwable> receiver) {
+    Host h = host;
+    if (h == null) executor.execute(() -> receiver.onResult(List.of()));
+    else h.active(executor, receiver);
   }
 
-  public synchronized SlotConfig getSlot(int slotId) {
-    return slots.get(slotId);
+  public void updateComplication(int id, ComplicationData data, Executor executor, OutcomeReceiver<Void, Throwable> receiver) {
+    Host h = host;
+    if (h == null) executor.execute(() -> receiver.onError(notActive(id)));
+    else h.update(id, data, executor, receiver);
   }
 
-  public synchronized Map<Integer, SlotConfig> getSlots() {
-    return Collections.unmodifiableMap(new LinkedHashMap<>(slots));
-  }
-
-  public synchronized void clear() {
-    slots.clear();
-  }
-
-  public static void reset() {
-    INSTANCE.clear();
+  /** Not of the Wear SDK. */
+  public static Exception notActive(int id) {
+    return new IllegalArgumentException("complication " + id + " is not active");
   }
 }
