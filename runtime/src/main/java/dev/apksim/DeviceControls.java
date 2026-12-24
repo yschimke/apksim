@@ -725,12 +725,12 @@ final class DeviceControls {
       }
       case "tile" -> {
         // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
-        return WearTiles.command(app, intent -> {
-          if (hiddenBy != null) show();
-          ActivityController<? extends Activity> top = stack.peek();
-          if (top != null) top.get().startActivity(intent);
-          else app.startActivity(intent);
-        }, a);
+        return WearTiles.command(app, this::startScreen, a);
+      }
+      case "watchface" -> {
+        // watchface [status | list | show COMPONENT | set SLOT [SOURCE [TYPE]] | style [SETTING=OPTION] | remove]: a watch face of the
+        // app's, on a screen of its own (WearWatchFaces).
+        return WearWatchFaces.command(app, this::startScreen, a);
       }
       case "complication" -> {
         // complication [status | list | show COMPONENT [TYPE] | refresh | tap | remove]: a Wear OS complication of the app's, asked for its
@@ -1056,6 +1056,14 @@ final class DeviceControls {
     if (!"home".equals(hiddenBy)) return;
     if (SystemLink.linked()) System.err.println("[apksim] bringing the app's own task to the front: not done under apksim os");
     else show();
+  }
+
+  /** Starts a screen of apksim's own (a tile, a watch face) over the app's. */
+  private void startScreen(Intent intent) {
+    if (hiddenBy != null) show();
+    ActivityController<? extends Activity> top = stack.peek();
+    if (top != null) top.get().startActivity(intent);
+    else app.startActivity(intent);
   }
 
   /** Brings the app back from the home or lock screen. */

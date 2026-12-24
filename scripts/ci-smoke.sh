@@ -1088,8 +1088,12 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
   [[ -f "$tiles" ]] || tiles="$ROOT/work/runtime/wear-tile-host.apk"
   if [[ -f "$tiles" || "${SMOKE_WEAR:-}" == required ]]; then
     WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-tile-check.sh" "$wear" "$OUT/wear-tile" "$IMAGE"
+    # Without the face's APK, the complication check above has said so.
+    if [[ -f "$face" || "${SMOKE_WEAR:-}" == required ]]; then
+      WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-watch-face-check.sh" "$face" "$OUT/wear-watch-face" "$IMAGE"
+    fi
   else
-    echo "wear-tile-check: skipped (no $tiles: scripts/build-tile-host.sh builds it)"
+    echo "wear-tile-check, wear-watch-face-check: skipped (no $tiles: scripts/build-tile-host.sh builds it)"
   fi
 else
   echo "wear-check: skipped (no $wear: ../composeapp/gradlew assembleDebug in testapks/wearapp builds it)"
