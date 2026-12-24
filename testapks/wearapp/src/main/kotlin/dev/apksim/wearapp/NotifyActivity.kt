@@ -17,7 +17,7 @@ import android.widget.TextView
 
 /**
  * Posts notifications to act on (scripts/notification-reply-check.sh): a message that takes a reply, one with other
- * actions on a watch than on a phone, and one that is ongoing. [NotifyReceiver] posts again what it was told.
+ * actions on a watch than on a phone, one that is ongoing, and a group of two with its summary. [NotifyReceiver] posts again what it was told.
  */
 class NotifyActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,10 +41,16 @@ class NotifyActivity : Activity() {
       .addAction(action("Open on phone", PendingIntent.FLAG_IMMUTABLE).build())
       .extend(Notification.WearableExtender().addAction(action("Run again", PendingIntent.FLAG_IMMUTABLE).build()))
       .build())
+    group(4, "Lunch at noon?", false)
+    group(5, "Yes", false)
+    group(6, "2 new messages", true)
     manager().notify(3, builder(this).setContentTitle("Trip").setContentText("Day 3 of 14").setOngoing(true)
       .addAction(action("Note", PendingIntent.FLAG_IMMUTABLE).addRemoteInput(RemoteInput.Builder("text").build()).build())
       .build())
   }
+
+  private fun group(id: Int, text: String, summary: Boolean) = manager().notify(id, builder(this).setContentTitle("Team")
+    .setContentText(text).setGroup("team").setGroupSummary(summary).build())
 
   private fun action(title: String, flag: Int) = action(this, title, flag)
 }

@@ -1,12 +1,15 @@
 #!/bin/bash
 # The watch's own screens behind the Wear fixture (--launcher, docs/internals/wear-home.md), against the local runtime or a
 # Linux image: wear-home-check.sh APK OUTPUT [IMAGE]
+# WEAR_NOTIFICATIONS=1: the notifications under the face instead (NotifyActivity), read, answered and dismissed there.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$(mkdir -p "$2" && cd "$2" && pwd)"
 port="${WEAR_PORT:-7551}"
 cp "$1" "$out/wear.apk"
-args=(--headless --device watch --launcher --activity .LifeActivity --clock 2030-03-04T09:41:00Z --timezone UTC --control "$port")
+start=.LifeActivity
+[[ -z "${WEAR_NOTIFICATIONS:-}" ]] || start=.NotifyActivity
+args=(--headless --device watch --launcher --permissions grant --activity "$start" --clock 2030-03-04T09:41:00Z --timezone UTC --control "$port")
 drive() { APKSIM_DRIVE_TRIES=900 python3 "$root/scripts/drive.py" "$port" "$@"; }
 if [[ -n "${3:-}" ]]; then
   name=apksim-wear-home-$$
@@ -43,7 +46,73 @@ shown() {
   grep -q '^wait until .* -> ok ' <<<"$got" || { printf 'wear-home-check: no "%s" on the screen\n%s\n' "$1" "$got" >&2; drive launcher nodes >&2; exit 1; }
 }
 
+# png FILE...: each is one.
+png() {
+  python3 - "$@" <<'P'
+import sys
+for path in sys.argv[1:]:
+    if open(path, 'rb').read(8) != b'\x89PNG\r\n\x1a\n': sys.exit(f'{path} is no PNG')
+P
+}
+
 rm -f "$out/control.log"
+if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
+  shown Notifications
+  drive home >/dev/null
+  expect 'the dot on the face' 'desc="5 notifications"' 'settle 10000 300' nodes
+  expect 'a swipe up on the face' 'launcher -> notifications' 'swipe 227 350 227 100' 'settle 10000 300' launcher
+  expect 'the list' 'Are you coming?' nodes
+  expect 'a screenshot' '-> ok' "shot $shots/notifications.png"
+  # The summary of a group that is there is not in the list. One posted again leaves the list where it was scrolled to.
+  got="$(drive nodes | tee -a "$out/control.log")"
+  [[ "$got" != *'2 new messages'* ]] || { echo "wear-home-check: a group's summary beside the group" >&2; exit 1; }
+  expect 'the end of the list' 'clickable text="Clear all"' 'rotary 12' 'settle 10000 300' nodes
+  expect 'a post meanwhile' 'clickable text="Clear all"' 'notifications action 1 2' 'wait 700' 'settle 10000 300' nodes
+  drive 'rotary -12' 'settle 10000 300' >/dev/null
+  # A reply that is typed, on the screen with the label of its RemoteInput; then one of its choices.
+  expect 'the message' '-> tapped' 'tap-text Ana'
+  shown 'Mark read'
+  expect 'its reply' '-> tapped' 'tap-text Reply'
+  shown 'Reply to Ana'
+  expect 'typing' '-> ok' 'type See you soon'
+  expect 'sending' '-> tapped' 'tap-text Send'
+  shown 'typed: See you soon'
+  expect 'the reply again' '-> tapped' 'tap-text Reply'
+  shown 'On my way'
+  expect 'a choice' '-> tapped' 'tap-text On my way'
+  shown 'chosen: On my way'
+  # The words of a choice, but typed.
+  expect 'the reply once more' '-> tapped' 'tap-text Reply'
+  shown 'Reply to Ana'
+  expect 'typing a choice' '-> tapped' 'type On my way' 'tap-text Send'
+  shown 'typed: On my way'
+  expect 'an action' '-> tapped' 'tap-text Mark read'
+  shown 'pressed: Mark read'
+  # Back leads to the list. The app takes back what is shown, and the screen follows.
+  expect 'Back to the list' 'launcher -> notifications' back 'settle 10000 300' launcher
+  shown 'Build finished'
+  # Its own action for a watch, and its contentIntent, which starts an activity and takes the notification away.
+  expect 'another one' '-> tapped' 'tap-text Build finished'
+  shown 'Run again'
+  expect 'all of its text' 'ran out of memory after two minutes' nodes
+  expect 'opening it' '-> tapped' 'tap-text Open'
+  shown 'Round row 0'
+  expect 'the app in front' 'launcher -> app' launcher
+  # Clear all leaves the one that is ongoing.
+  expect 'clearing' '-> ok' 'launcher notifications' 'settle 10000 300' 'rotary 12' 'settle 10000 300'
+  expect 'clearing' '-> tapped' 'tap-text Clear all'
+  shown 'Day 3 of 14'
+  expect 'the one left' 'notifications -> 1: Trip' notifications
+  expect 'Back to the face' 'launcher -> face' back 'settle 10000 300' launcher
+  expect 'the dot again' 'desc="1 notification"' nodes
+  drive 'clock 2030-03-04T09:41:00Z' 'notifications clear' >/dev/null
+  shown 9:41
+  expect 'none' 'text="No notifications"' 'launcher notifications' 'settle 10000 300' nodes
+  drive quit >/dev/null
+  png "$out/notifications.png"
+  echo "The app's notifications showed under the watch face, and were answered, opened and dismissed there"
+  exit 0
+fi
 shown 'LifeActivity csr'
 expect 'the app in front' 'launcher -> app' launcher
 # Home: the app is stopped and the face has the simulated time. The activity is not told of any screen in front of it.
@@ -108,9 +177,5 @@ expect 'a restart behind the face' 'launcher -> app' home 'settle 10000 300' res
 expect 'another device' 'launcher -> error: no launcher' home 'settle 10000 300' 'device phone' 'settle 10000 300' launcher
 expect 'the app on it' '=resumed' stack
 drive quit >/dev/null
-python3 - "$out/face.png" "$out/apps.png" <<'P'
-import sys
-for path in sys.argv[1:]:
-    if open(path, 'rb').read(8) != b'\x89PNG\r\n\x1a\n': sys.exit(f'{path} is no PNG')
-P
+png "$out/face.png" "$out/apps.png"
 echo "The watch face and the list of apps showed, and the app stopped behind them and came back"
