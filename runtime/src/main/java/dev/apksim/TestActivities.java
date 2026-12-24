@@ -1770,6 +1770,7 @@ public final class TestActivities {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }
         if (Plugins.ACTIVE) Plugins.onInstall(app);
+        if (instance && Boolean.getBoolean("apksim.strictMode")) StrictModeWatch.on();  // --strict-mode: the app's providers and onCreate too
         try {
           InstallState.beforeApplicationOnCreate(app);
         } catch (Throwable crash) {

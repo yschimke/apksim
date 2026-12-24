@@ -390,6 +390,10 @@ public class Host {
             ContentCommand.answer(app, cmd);  // likewise
             continue;
           }
+          if (cmd.args[0].equals("leaks")) {
+            Leaks.answer(cmd);  // likewise
+            continue;
+          }
           if (cmd.args[0].equals("settle")) {
             // Answered later, from the loop, once the UI is quiet (or it gives up).
             Settle next;
@@ -4052,6 +4056,9 @@ public class Host {
       }
       case "ping" -> {
         return "pong";
+      }
+      case "strictmode" -> {
+        return StrictModeWatch.command(a);
       }
       case "ui" -> {
         // ui [rev | tree | find SELECTOR | node ID | at X Y | names | recompositions | attributes]: the UI hierarchy for an
