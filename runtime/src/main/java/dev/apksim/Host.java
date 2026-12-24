@@ -2121,7 +2121,7 @@ public class Host {
   }
 
   /** FLAG_ACTIVITY_NO_HISTORY on the intent that started it, or android:noHistory in the manifest. */
-  private static boolean noHistory(Activity a) {
+  static boolean noHistory(Activity a) {
     Intent started = a.getIntent();  // null once an app calls setIntent(null)
     if (started != null && (started.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0) return true;
     try {

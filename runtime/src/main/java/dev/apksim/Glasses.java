@@ -266,6 +266,10 @@ final class Glasses {
       stack.push(made[0] = c);
       c.setup();
       for (ActivityController<? extends Activity> old : cleared) if (!old.get().isFinishing()) old.get().finish();
+      // As on the phone (Host.updateActivityStack): a no-history activity ends once an opaque one covers it.
+      if (top != null && !top.get().isFinishing() && !c.get().isFinishing() && !Host.seeThrough(c.get()) && Host.noHistory(top.get())) {
+        top.get().finish();
+      }
       return null;
     });
     arrange();
