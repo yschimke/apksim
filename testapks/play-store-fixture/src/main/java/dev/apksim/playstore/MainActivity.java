@@ -26,12 +26,20 @@ import com.google.android.play.core.appupdate.AppUpdateManagerFactory;
 import com.google.android.play.core.appupdate.AppUpdateOptions;
 import com.google.android.play.core.install.InstallStateUpdatedListener;
 import com.google.android.play.core.install.model.AppUpdateType;
+import com.google.android.play.core.integrity.IntegrityManagerFactory;
+import com.google.android.play.core.integrity.IntegrityServiceException;
+import com.google.android.play.core.integrity.IntegrityTokenRequest;
+import com.google.android.play.core.integrity.IntegrityTokenResponse;
+import com.google.android.play.core.integrity.StandardIntegrityException;
+import com.google.android.play.core.integrity.StandardIntegrityManager.PrepareIntegrityTokenRequest;
+import com.google.android.play.core.integrity.StandardIntegrityManager.StandardIntegrityTokenProvider;
+import com.google.android.play.core.integrity.StandardIntegrityManager.StandardIntegrityTokenRequest;
 import com.google.android.play.core.review.ReviewManager;
 import com.google.android.play.core.review.ReviewManagerFactory;
 import java.util.ArrayList;
 import java.util.List;
 
-/** A shop with a coin (used up), and a subscription, updates and a review, and in one line what the store last said. */
+/** A shop with a coin (used up), and a subscription, updates, a review and a token of Play Integrity, and in one line what the store last said. */
 public class MainActivity extends Activity {
   static final String COIN = "coin";
   static final String PRO = "pro";
@@ -68,6 +76,8 @@ public class MainActivity extends Activity {
     button(column, "Update meanwhile", () -> update(AppUpdateType.FLEXIBLE));
     button(column, "Restart", this::completeUpdate);
     button(column, "Review", this::review);
+    button(column, "Integrity", () -> classicToken("0123456789abcdef0123456789abcdef"));
+    button(column, "Put right", () -> putRight(5));
     setContentView(column);
     updates = AppUpdateManagerFactory.create(this);
     updates.registerListener(installing);
@@ -276,5 +286,39 @@ public class MainActivity extends Activity {
     ReviewManager reviews = ReviewManagerFactory.create(this);
     tell(reviews.requestReviewFlow(), "no review", info ->
         tell(reviews.launchReviewFlow(this, info), "no review", nothing -> show("reviewed")));
+  }
+
+  private IntegrityTokenResponse token;
+  StandardIntegrityTokenProvider provider;
+
+  private <T> void integrity(Task<T> task, Then<T> next) {
+    result = null;
+    task.addOnSuccessListener(next::then).addOnFailureListener(e -> show("integrity "
+        + (e instanceof IntegrityServiceException c ? c.getErrorCode() : e instanceof StandardIntegrityException s ? s.getErrorCode() : e)));
+  }
+
+  void classicToken(String nonce) {
+    integrity(IntegrityManagerFactory.create(this).requestIntegrityToken(IntegrityTokenRequest.builder().setNonce(nonce).build()), t -> {
+      token = t;
+      show("token " + t.token());
+    });
+  }
+
+  /** The screen that puts right what the token says. */
+  @SuppressWarnings("deprecation")
+  void putRight(int type) {
+    integrity(token.showDialog(this, type), code -> show("dialog " + code));
+  }
+
+  void prepareStandard(long project) {
+    integrity(IntegrityManagerFactory.createStandard(this).prepareIntegrityToken(
+        PrepareIntegrityTokenRequest.builder().setCloudProjectNumber(project).build()), p -> {
+          provider = p;
+          show("prepared");
+        });
+  }
+
+  void standardToken(String hash) {
+    integrity(provider.request(StandardIntegrityTokenRequest.builder().setRequestHash(hash).build()), t -> show("token " + t.token()));
   }
 }
