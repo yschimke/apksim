@@ -24,22 +24,5 @@
         <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
       </intent-filter>
     </service>
-
-    <service
-        android:name=".DemoComplicationService"
-        android:exported="true">
-      <intent-filter>
-        <action android:name="android.support.wearable.complications.ACTION_COMPLICATION_UPDATE_REQUEST" />
-      </intent-filter>
-    </service>
-
-    <service
-        android:name=".DemoWatchFaceService"
-        android:exported="true"
-        android:permission="android.permission.BIND_WALLPAPER">
-      <intent-filter>
-        <action android:name="android.service.wallpaper.WallpaperService" />
-      </intent-filter>
-    </service>
   </application>
 </manifest>
