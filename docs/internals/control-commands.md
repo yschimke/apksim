@@ -168,7 +168,8 @@ a Kotlin connection's non-null parameters threw on (a running instance died on i
 `BindServiceTest`). Broadcasts (`ShadowSimBroadcastReceiver`, issue 452): each ordered delivery to a registered receiver has its own
 PendingResult. Robolectric sets it on the receiver object when the delivery is queued, so two ordered broadcasts
 (`sendOrderedBroadcast`, `am broadcast`) queued to one receiver before either ran both finished the second's and the
-second `finish()` threw "Broadcast already finished", ending the app (`BroadcastQueueTest`). In a running
+second `finish()` threw "Broadcast already finished", ending the app (`BroadcastQueueTest`). `bindService` with Android 14's
+`BindServiceFlags` goes the way of the int forms; Robolectric lacks both, and they returned false. In a running
 instance startService runs the instance that is bound (`BoundServices.start`): it outlives its bindings, and after
 stopSelf or stopService it lives until the last BIND_AUTO_CREATE one goes (`apksim://started-service`). Starts and stops
 are posted to the main looper as binds are, so all four take effect in the order the app called them. Not done: `stopSelf(id)`
