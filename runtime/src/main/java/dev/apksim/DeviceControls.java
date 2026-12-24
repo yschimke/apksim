@@ -917,6 +917,10 @@ final class DeviceControls {
           return Answers.failed("error: " + e.getMessage());
         }
       }
+      case "data" -> {
+        // data save DIR [replace]: what the app keeps, in a folder --data-from starts from (SavedData).
+        return SavedData.command(app, a);
+      }
       case "battery" -> {
         // battery [LEVEL] [ac|usb|wireless|unplugged] [saver on|off] (Battery).
         return Battery.command(app, a);

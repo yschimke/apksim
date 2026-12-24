@@ -307,6 +307,8 @@ SharedPreferences, so its listeners hear of it; every %XX in a name, a key or a 
 files. Reading takes no lease; the log shows neither a statement nor a value. Not done: nothing tells Room of a `db ... write`,
 so its Flows run again only when the app writes next; DataStore is read only, because the app keeps
 its own copy in memory; a proto DataStore is not listed; replays do not repeat these; another process of the app (`--processes declared`) is not asked.
+`data save DIR [replace]` (`SavedData`) writes the app's data folder, /sdcard, the Settings values and the granted runtime permissions into DIR (%20 for a space), which
+`--data-from DIR` starts a launch from (storage-and-device.md), and answers JSON: `path`, `package`, `versionCode`, `files`, `bytes`, `permissions`, `notes`.
 `thermal [none|light|moderate|severe|critical|emergency|shutdown]` (`Thermal`, issue 149): PowerManager's thermal status,
 NONE at launch; `addThermalStatusListener(Executor, listener)` registers (Robolectric's shadow covered only the one-argument
 overload, and the real one threw "Thermal status listener failed to set"), is called at once with the status and again on

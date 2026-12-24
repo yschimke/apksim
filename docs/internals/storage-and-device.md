@@ -8,6 +8,17 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `work/cache/data/<pkg>/default` (or `instance-N` when several run); `--fresh` empties the slot it takes first.
   `work/` is a checkout's state folder; an installed release's is `~/Library/Application Support/apksim` (a space in
   the path; launch.md "State folders"), and data slots and their `.device/` folders are under its `cache/data` the same way.
+  `SavedData`: `data save DIR` clones the slot and its `.device/` folder as a flight recorder checkpoint does (`FlightRecorder.cloneSlot`:
+  each database the app has open is held in a read transaction, so its copy is of one commit; on the main thread, after waiting for
+  `SharedPreferences.apply()` writes), with `apksim-data.json` (version, granted runtime permissions). It is written beside DIR and renamed.
+  `--data-from DIR` empties the slot the launch takes and copies that in before `Application.onCreate`, `SlotDevice.take` and the permission grants;
+  not again when the app restarts its process, is updated or is force-stopped. Another package's data ends the launch; another versionCode is only
+  said in the log, as an update keeps the data. A self-restarted app gets the saved permissions again, as no slot keeps any. Not for `--instrument`. As with
+  `--data-file`, preferences that `Application.attachBaseContext` opens are read before the copy. `--setting`, `--sdcard-file` and `--data-file` are applied on top. DIR is its
+  owner's alone (0700). A copy that `cp` could not finish has none of the open databases, so it is tried three times and then the save fails. On a Mac the app's sandbox
+  does not write in the home folder outside the state folder, so DIR has to be elsewhere, `/tmp` for one (or `--no-sandbox`). Not kept: the activity stack (`rec checkpoint`
+  has it), notifications, alarms. AndroidKeyStore keys are in the data folder, so they are kept, in the clear. Other processes of the app (`--processes declared`) may write meanwhile; `notes` says so.
+  `scripts/saved-data-check.py` checks it. Not run on a Mac.
   `SlotDevice`: what a device keeps outside the app's data, beside the slot in `<slot>.device/`, taken with the slot
   before Application.onCreate (warm or cold): `sdcard/` is external storage (`/sdcard`, its public folders such as
   Download inside it, mounted; Robolectric's was two temp folders per process, "removed"; the File overloads too:
