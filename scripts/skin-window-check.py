@@ -8,6 +8,7 @@ skin store, and the test app runs with it:
   - `shot --skin` is the frame's size scaled to the display, transparent outside the device, the frame's pixels on the
     bezel and over the camera hole, and the app's own pixels (`shot`) in the screen;
   - a rotation turns the frame and the cutout with it (ROTATION_90: the camera on the left);
+  - `cutout` gives a display without a skin the cutouts Developer options simulate;
   - an unknown skin stops the launch with exit 2.
 With --window (Mac only) the app runs in a window behind the others, and clicks sent through the window (`window click`)
 check that the screen's corners land at the app's corners, the floating button counts a click, and the bezel takes none.
@@ -406,6 +407,20 @@ def main():
             check(gap is not None and 6 <= gap <= 12, f"streamed right icons end about 8 dp before the rotated camera ({gap} dp)")
         ins = reply(drive("rotate right", "wait 800", "skin off", "wait 500", "insets"), "insets")
         check("DecorView Insets{left=0, top=48," in ins and "cutout=" not in ins, "skin off restores the status bar")
+        out = drive("cutout tall", "wait 500", "insets", "rotate right", "wait 800", "cutout", "wait 100")
+        ins = reply(out, "insets")
+        check("cutout=[315,0][507,96] safe=Insets{left=0, top=96," in ins and "DecorView Insets{left=0, top=96," in ins,
+              f"cutout tall: a notch of 96 x 48 dp, and a status bar as tall ({ins[:160]})")
+        check(reply(out, "cutout") == "tall [Rect(0, 315 - 96, 507)] safe=Rect(96, 0 - 0, 0)", "turned with the display")
+        ins = reply(drive("insets", "rotate left", "wait 800"), "insets")
+        check("safe=Insets{left=96, top=0, right=0," in ins and "DecorView Insets{left=0, top=56," in ins, f"and the app's window has it there ({ins[:160]})")
+        for name, top, bottom in ("hole", 97, 0), ("double", 64, 64), ("corner", 96, 0):
+            ins = reply(drive(f"cutout {name}", "wait 500", "insets"), "insets")
+            check(f"safe=Insets{{left=0, top={top}, right=0, bottom={bottom}}}" in ins, f"cutout {name} ({ins[:160]})")
+        ins = reply(drive("cutout waterfall", "wait 500", "insets"), "insets")
+        check("safe=Insets{left=40, top=0, right=40," in ins, f"cutout waterfall: insets at the long edges ({ins[:160]})")
+        ins = reply(drive("cutout none", "wait 500", "insets"), "insets")
+        check("DecorView Insets{left=0, top=48," in ins and "cutout=" not in ins, "cutout none: the plain display")
         out = drive("skin fixture", "device tablet", "skin")
         check("does not frame 2560x1600" in reply(out, "device tablet") and reply(out, "skin").startswith("off"),
               "another device's shape turns the skin off")

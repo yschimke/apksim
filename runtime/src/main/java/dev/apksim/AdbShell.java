@@ -2645,6 +2645,9 @@ final class AdbShell {
       case "location" -> {
         return LocationSim.testRunCommand(app(), a);
       }
+      case "cutout" -> {
+        return Cutouts.testRunCommand(app(), a);
+      }
       case "fold" -> {
         return Fold.testRunCommand(a);  // until the next test's setup
       }

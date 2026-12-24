@@ -88,7 +88,7 @@ final class ProcessDevice {
       case "location" -> a[1].equals("gpx") ? new String[] {"location", "gpx", Storage.absolute(a[2]).toString()} : a;
       case "debug" -> a[1].equals("rtl") && a.length == 3
           ? new String[] {"debug", "rtl", DeviceControls.forcedRtl() ? "on" : "off"} : null;
-      case "locale", "timezone", "thermal" -> a;
+      case "locale", "timezone", "thermal", "cutout" -> a;
       default -> null;
     };
   }
@@ -128,7 +128,7 @@ final class ProcessDevice {
   /** The launch option that is the same as C, or null where there is none. */
   private static String option(String[] c) {
     return switch (c[0]) {
-      case "appearance", "locale", "timezone", "bluetooth" -> c[0];
+      case "appearance", "locale", "timezone", "bluetooth", "cutout" -> c[0];
       case "fontscale" -> "fontScale";
       case "animscale" -> "animScale";
       case "network" -> c[1].equals("wifi") ? c.length > 3 ? "wifiSignal" : "wifi" : c[1].equals("cellular") ? "cellular" : "networkProfile";
