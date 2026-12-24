@@ -4,10 +4,10 @@ import android.os.Looper;
 import android.os.MessageQueue;
 import android.view.DisplayEventReceiver;
 import java.lang.ref.WeakReference;
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.robolectric.annotation.ClassName;
 import org.robolectric.annotation.Filter;
@@ -15,6 +15,7 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowDisplayEventReceiver;
+import org.robolectric.shadows.ShadowSystem;
 import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
@@ -34,9 +35,10 @@ public class ShadowSimDisplayEventReceiver extends ShadowDisplayEventReceiver {
   /**
    * Those that wait for a vsync. Robolectric has one next vsync for the process, and the first receiver made uses it up,
    * asked or not. A Choreographer that does not get the vsync it asked for never asks again, so only one thread's, the
-   * main one's as a rule, had any frames.
+   * main one's as a rule, had any frames. With the time each asked at: the clock is at a vsync's time shortly before
+   * the vsync is given, and one that asks in between, after a frame that ran late, waits for the next.
    */
-  private static final Set<Side> WAITING = new LinkedHashSet<>();
+  private static final Map<Side, Long> WAITING = new LinkedHashMap<>();
   /** The vsync is being given to those: one that asks again meanwhile waits for the next. Guarded by WAITING. */
   private static boolean giving;
   /** The first receiver made. Robolectric's reference is weak, and without it there would be no vsyncs. */
@@ -65,7 +67,7 @@ public class ShadowSimDisplayEventReceiver extends ShadowDisplayEventReceiver {
     Side side = SIDES.get(receiverPtr);
     // Before the vsync is asked for: one that comes in between takes it along.
     synchronized (WAITING) {
-      if (side != null) WAITING.add(side);
+      if (side != null) WAITING.put(side, ShadowSystem.nanoTime());
     }
     boolean none = ShadowChoreographer.getNextVsyncTimeNanos() == 0;
     ShadowDisplayEventReceiver.nativeScheduleVsync(receiverPtr);
@@ -77,15 +79,31 @@ public class ShadowSimDisplayEventReceiver extends ShadowDisplayEventReceiver {
   @Override
   protected void onVsync(long frameTimeNanos, int frame, Object vsyncEventData) {
     List<Side> others = List.of();
+    boolean mine = true;
+    Side next = null;
     synchronized (WAITING) {
       if (!giving && !WAITING.isEmpty()) {
-        WAITING.removeIf(s -> s.receiver.refersTo(realReceiver));
-        others = List.copyOf(WAITING);
-        WAITING.clear();
+        others = new ArrayList<>();
+        for (var i = WAITING.entrySet().iterator(); i.hasNext();) {
+          var asked = i.next();
+          boolean self = asked.getKey().receiver.refersTo(realReceiver);
+          if (asked.getValue() >= frameTimeNanos) {
+            next = asked.getKey();
+            if (self) mine = false;
+            continue;
+          }
+          if (!self) others.add(asked.getKey());
+          i.remove();
+        }
         giving = !others.isEmpty();
       }
     }
-    super.onVsync(frameTimeNanos, frame, vsyncEventData);
+    // What the late ones asked for may have been this vsync.
+    if (next != null && ShadowChoreographer.getNextVsyncTimeNanos() == 0) {
+      ReflectionHelpers.callInstanceMethod(next.made, "scheduleVsync");
+      RealTimeClock.vsyncWanted();
+    }
+    if (mine) super.onVsync(frameTimeNanos, frame, vsyncEventData);
     if (others.isEmpty()) return;
     try {
       // Each comes back here, and posts its frame to its own looper.

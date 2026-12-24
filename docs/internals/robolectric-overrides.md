@@ -282,6 +282,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     asked for asks for no other, so with frames at vsyncs (running instances, `--realtime-clock`) one on another thread
     had no frame at all: Google's Watch Face Format runtime drew one frame a second for a hand that sweeps at 15. An app
     with such a frame loop now keeps the loop at its frame rate, as on a device: `settle` and the idle memory trim wait.
+    The clock is at a vsync's time shortly before the vsync is given, so one that asks at that time, after a frame that
+    ran an interval late, waits for the next: else its next frame had the time of the one before.
     Not done: until the first frame is drawn each vsync asked for moves the clock on at once (`Host`), now also for a loop
     on another thread. `native-pace-check.py` has the pace in an instance. Checked by `ChoreographerThreadConformanceTest`.
   - `SimRunner.setUpApplicationState` turns 37's lock-free MessageQueue off (`setUseDeliQueue(false)`): it leaves
