@@ -155,6 +155,7 @@ public final class DemoPlugin implements ApksimPlugin {
     });
     ctx.addCommand("ui broken", args -> "error: a part that fails");
     ctx.addCommand("ui demo", args -> "a part of ui, " + args.length + " words");
+    ctx.addCommand("ui find", args -> "in place of apksim's own");
   }
 
   /** The plugin's own screen, which the app's class loader does not have. */
@@ -215,12 +216,17 @@ SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 's
   'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
 # The calls it hears of. A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
 PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" democalls demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
+# In place of a command that only reads, a plugin's is still a write under a write lease.
+LEASE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' claim 2>&1; python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' 'ui stats' 'claim --force' 'claim release' 2>&1 || true)"
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
 
 [[ "$(grep -c "testplugin.DemoPlugin.DemoScreen" <<<"$SCREEN")" == 2 ]] || { echo "FAIL: the plugin's screen did not open, close and open again: $SCREEN" >&2; exit 1; }
 grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plugin's screen: $SCREEN" >&2; exit 1; }
 grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
+echo "$LEASE"
+[ "$(grep -c "in place of apksim's own" <<<"$LEASE")" = 1 ] && grep -q 'ui find x -> error: write lease held' <<<"$LEASE" && grep -q 'ui stats -> {' <<<"$LEASE" || {
+  echo "FAIL: a write lease let another client run a plugin's command" >&2; exit 1; }
 for WANT in 'heard [getInstalledPackages[5], getString[' ', android_id]] and answered' 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
   grep -qF "$WANT" <<<"$PARTS" || { echo "FAIL: no '$WANT' in: $PARTS" >&2; exit 1; }
 done

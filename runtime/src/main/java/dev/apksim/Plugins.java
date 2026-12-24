@@ -426,6 +426,11 @@ public final class Plugins {
     return run(part(args), args);
   }
 
+  /** A plugin answers this one in place of apksim's own, so what that one does says nothing about it. */
+  static boolean takes(String[] args) {
+    return part(args) != null;
+  }
+
   private static CommandHandler part(String[] args) {
     return ACTIVE && args.length > 1 ? COMMANDS.get(args[0] + " " + args[1]) : null;
   }
