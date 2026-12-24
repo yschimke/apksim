@@ -57,6 +57,7 @@ CHECKS = [
     ("instrument runners check", ["scripts/check-instrument-runners.sh"]),
     ("Launch selection check", ["scripts/launch-priority-check.sh"]),
     ("serve pacing check", ["scripts/check-pacer.sh"]),
+    ("@CriticalNative calls on Linux", ["scripts/critical-thunk-check.sh"]),
     ("AChoreographer on displays of other rates", ["scripts/choreographer-check.sh"]),
     ("GitHub issue claims", ["node", "--test", "scripts/issue-claims-check.mjs"]),
     ("Browser frame playout under simulated jitter", ["node", "scripts/playout-check.cjs"]),
@@ -130,7 +131,9 @@ def main():
     total = time.monotonic() - t_start
     print(f"\n{len(CHECKS) - len(failed)}/{len(CHECKS)} quick checks passed in {total:.1f}s ({a.j} workers)", flush=True)
     for name, rc, out in failed:
-        print(f"\n=== FAIL: {name} (exit {rc}) ===\n{out[-4000:]}", file=sys.stderr)
+        # What failed may be above the part shown.
+        cut = "".join(l + "\n" for l in out[:-4000].splitlines() if l.startswith("FAIL"))
+        print(f"\n=== FAIL: {name} (exit {rc}) ===\n{cut}{out[-4000:]}", file=sys.stderr)
     sys.exit(1 if failed else 0)
 
 

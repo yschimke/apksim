@@ -841,10 +841,39 @@ public final class TestActivities {
       post(() -> permissionsResult(a, requestCode, permissions, results, deviceId));
     }
 
+    /**
+     * With the sender's fill-in intent, which Robolectric keeps for a test to read and does not send: a widget's or a
+     * notification's list row says with it which row was tapped. As there, the flags to set and clear are not applied.
+     */
+    @Implementation
+    @Override
+    public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int flagsMask, int flagsValues,
+        int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
+      if (fillIn == null || !(sender instanceof org.robolectric.fakes.RoboIntentSender robo)) {
+        super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+        return;
+      }
+      sendFilledIn(robo, fillIn, requestCode, options);
+    }
+
     @org.robolectric.util.reflector.ForType(Activity.class)
     interface ActivityReflector {
       @org.robolectric.util.reflector.Direct
       void onBackPressed();
+    }
+  }
+
+  private static void sendFilledIn(org.robolectric.fakes.RoboIntentSender sender, Intent fillIn, int requestCode, Bundle options)
+      throws android.content.IntentSender.SendIntentException {
+    try {
+      ReflectionHelpers.callInstanceMethod(org.robolectric.shadows.ShadowPendingIntent.class, Shadow.extract(sender.getPendingIntent()), "send",
+          ReflectionHelpers.ClassParameter.from(Context.class, RuntimeEnvironment.getApplication()), ReflectionHelpers.ClassParameter.from(int.class, 0),
+          ReflectionHelpers.ClassParameter.from(Intent.class, fillIn), ReflectionHelpers.ClassParameter.from(android.app.PendingIntent.OnFinished.class, null),
+          ReflectionHelpers.ClassParameter.from(android.os.Handler.class, null), ReflectionHelpers.ClassParameter.from(String.class, null),
+          ReflectionHelpers.ClassParameter.from(Bundle.class, options), ReflectionHelpers.ClassParameter.from(int.class, requestCode));
+    } catch (RuntimeException e) {
+      if (e.getCause() instanceof android.app.PendingIntent.CanceledException c) throw new android.content.IntentSender.SendIntentException(c);
+      throw e;
     }
   }
 
@@ -1205,6 +1234,7 @@ public final class TestActivities {
     @Override
     protected android.content.ComponentName startService(Intent service) {
       android.content.ComponentName c = super.startService(service);
+      if (AppProcesses.on && AppProcesses.startService(service)) return c;
       if (!testRun()) BackgroundWork.startService(service);
       return c;
     }
@@ -1213,10 +1243,39 @@ public final class TestActivities {
     @Override
     protected boolean stopService(Intent service) {
       boolean recorded = super.stopService(service);
+      Boolean elsewhere = AppProcesses.on ? AppProcesses.stopService(service) : null;
+      if (elsewhere != null) return elsewhere;
       return testRun() ? recorded : BackgroundWork.stopService(service);
     }
 
+    // Android 14's forms, with the flags in a BindServiceFlags. Robolectric has only those with an int, so these ran
+    // the framework's code, which asks the activity manager: false, and the service was never made.
+    @Implementation(minSdk = 34)  // UPSIDE_DOWN_CAKE
+    protected boolean bindService(Intent intent, android.content.ServiceConnection connection, Context.BindServiceFlags flags) {
+      return bindService(intent, connection, (int) flags.getValue());
+    }
+
+    @Implementation(minSdk = 34)
+    protected boolean bindService(Intent intent, Context.BindServiceFlags flags, java.util.concurrent.Executor executor,
+        android.content.ServiceConnection connection) {
+      return bindService(intent, (int) flags.getValue(), executor, connection);
+    }
+
+    @Implementation(minSdk = 34)
+    protected boolean bindServiceAsUser(Intent intent, android.content.ServiceConnection connection, Context.BindServiceFlags flags,
+        android.os.UserHandle user) {
+      return bindServiceAsUser(intent, connection, (int) flags.getValue(), user);
+    }
+
     @org.robolectric.annotation.RealObject private Context self;
+
+    /** As an activity's: a widget its app hosts from another context starts what its rows open this way. */
+    @Implementation
+    protected void startIntentSender(android.content.IntentSender sender, Intent fillIn, int flagsMask, int flagsValues, int extraFlags, Bundle options)
+        throws android.content.IntentSender.SendIntentException {
+      if (sender instanceof org.robolectric.fakes.RoboIntentSender robo) sendFilledIn(robo, fillIn, -1, options);
+      else sender.sendIntent(self, 0, fillIn, null, null);
+    }
 
     /** The package's loader, as on a device: for the app's own, a PathClassLoader (AppLoader). */
     @Implementation
@@ -1818,7 +1877,7 @@ public final class TestActivities {
       // one is unbound as usual. Only a connection whose every bind was refused has nothing to call back.
       boolean wasRefused = refused.remove(connection);
       // (Both: one connection may be bound to a service here and to another app's.)
-      boolean remote = RemoteServices.unbind(connection);
+      boolean remote = RemoteServices.unbind(connection) | (AppProcesses.on && AppProcesses.unbind(connection));
       boolean external = ExternalBinders.unbind(connection);
       if (!BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection) && !remote && !external) {
         List<android.content.ServiceConnection> robolectric = ReflectionHelpers.getField(this, "boundServiceConnections");
@@ -1845,7 +1904,8 @@ public final class TestActivities {
     private int bindHere(Intent intent, int flags, java.util.concurrent.Executor executor, android.content.ServiceConnection connection) {
       // What a test set up through ShadowApplication stays Robolectric's.
       if (setUpByTest(intent)) return ExternalBinders.NOT_HANDLED;
-      if (!BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, executor, connection)
+      if (!(AppProcesses.on && AppProcesses.bind(intent, flags, executor, connection))
+          && !BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, executor, connection)
           && !RemoteServices.bind(intent, flags, executor, connection)) {
         int ext = ExternalBinders.bind(intent, executor, connection);
         if (ext == ExternalBinders.REFUSED) {

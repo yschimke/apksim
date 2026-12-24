@@ -225,9 +225,10 @@ public final class WearablePilot {
       notifyAll();
     }
 
-    /** Waits until at most {@code left} lines are still to be written, or none will be any more. */
-    synchronized void awaitWritten(int left) throws InterruptedException {
+    /** Waits until at most {@code left} lines are still to be written: false if they never will be. */
+    synchronized boolean awaitWritten(int left) throws InterruptedException {
       while (unwritten > left && !ended) wait();
+      return unwritten <= left;
     }
 
     boolean checkError() {
@@ -631,13 +632,14 @@ public final class WearablePilot {
     return !out.checkError();
   }
 
-  /** Waits until at most {@code left} lines to {@code node} are still to be written to the socket. */
-  void awaitSent(String node, int left) {
+  /** Waits until at most {@code left} lines to {@code node} are still to be written to the socket: false if the node left. */
+  boolean awaitSent(String node, int left) {
     WireOut out = brokerServer != null ? nodeWriters.get(node) : peerOut;
     try {
-      if (out != null) out.awaitWritten(left);
+      return out != null && out.awaitWritten(left);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+      return false;
     }
   }
 

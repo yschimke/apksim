@@ -28,6 +28,10 @@ public class ShadowSimProcess extends ShadowProcess {
     String name = manifest.getProcessName();
     if (name == null || name.isEmpty()) name = pkg;
     if (name.startsWith(":")) name = pkg + name;
+    if (AppProcesses.on) {
+      if (AppProcesses.uid() >= 0) ShadowProcess.setUid(AppProcesses.uid());
+      name = AppProcesses.name(name);
+    }
     ShadowProcess.setProcessName(name);
     DevicePaths.processStarts(name);
   }

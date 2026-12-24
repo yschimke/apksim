@@ -301,7 +301,7 @@ properties, CPU affinity; libandroid's asset calls, `assets`; native.md), ioctl'
 argument, bionic-only fortify calls, h_errno and ATrace (`ioctl`, `bionicExtras`), overloads bound by their long JNI
 names with a nested class in the signature (`overloaded`), bionic's structs (guard bytes after each), flags, signal and
 resource numbers, multibyte and variadic functions and dlopen's failures (`libcfixture.c`, `LoaderFixture.checkLibc`), the processors' files and the kernel's others,
-`process_vm_readv` and `nftw` (`processorfixture.c`), `<fts.h>` (`ftsfixture.c`), which library's `JNI_OnLoad` runs when the loaded one has none (`onloaddepsfixture.c`),
+`process_vm_readv` and `nftw` (`processorfixture.c`), `<fts.h>` (`ftsfixture.c`), which library's `JNI_OnLoad` runs when the loaded one has none (`onloaddepsfixture.c`), what a `JNI_OnLoad` that fails does to the load (`onloadresultfixture.c`),
 imports nothing implements and GL in Java's context (`missingfixture.c`, `glesfixture.c`, a library of their own), inotify (`inotifyfixture.c`, its own library, run by `InotifyTest`), native EGL and windows (`eglfixture.c`, its own library, run by `NativeEglTest`: skipped
 on a Mac without a GLES library, never in the Linux images), JNI `IsAssignableFrom`'s argument order (`assignable`), and `onloadfixture.c`'s pair (a library loaded
 first as another's DT_NEEDED, then by the app: its JNI_OnLoad must run; `nativeLibraryDir` and `mapLibraryName` as
@@ -822,4 +822,5 @@ The device-difference probe catches framework getters that answer null, a defaul
   a sub-window (PopupWindow, attached dialog; `Host.stackSubWindows`, issue 613) sits just above its parent window
   (below it for the media types, by sublayer) and under windows added on top of the parent later, as Host
   draws them and sends touches down; every window list (UiAutomation, dump, `nodes`, bundles) uses it. Sorting by
-  window type put a popup opened before a dialog above the dialog. Test app: `apksim://dialogs?open=popupfull|fullpopup`.
+  window type put a popup opened before a dialog above the dialog. One activity's own window is under its dialogs whichever
+  was added first (ActivityRecord's rule): a dialog shown in onCreate or onResume was hidden behind it, without the focus. Test app: `apksim://dialogs?open=popupfull|fullpopup`.
