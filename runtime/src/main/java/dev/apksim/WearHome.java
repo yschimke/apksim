@@ -356,15 +356,56 @@ final class WearHome {
   private View apps() {
     LinearLayout list = list("Apps");
     PackageManager pm = app.getPackageManager();
-    List<ResolveInfo> found = pm.queryIntentActivities(
-        new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.getPackageName()), 0);
     for (WearOngoing o : ongoing()) {
       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
       lp.topMargin = dp(4);
       list.addView(row(o), lp);
     }
-    for (ResolveInfo r : found) list.addView(row(pm, r));
+    for (ResolveInfo r : launchable(app)) list.addView(row(pm, r));
     return scroll(list);
+  }
+
+  /** The list's entries: the app's launcher activities. */
+  private static List<ResolveInfo> launchable(Application app) {
+    return app.getPackageManager().queryIntentActivities(
+        new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.getPackageName()), 0);
+  }
+
+  private static ComponentName name(ResolveInfo r) {
+    return new ComponentName(r.activityInfo.packageName, r.activityInfo.name);
+  }
+
+  /** What an entry of the list starts. */
+  private static Intent intent(ComponentName name) {
+    return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        .setComponent(name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+  }
+
+  /** {@code launcher list}: the entries, numbered as {@link #find} takes them. */
+  static String listed(Application app) {
+    StringBuilder out = new StringBuilder();
+    int i = 0;
+    for (ResolveInfo r : launchable(app)) {
+      out.append(out.isEmpty() ? "" : " ; ").append(++i).append(": ").append(name(r).flattenToShortString())
+          .append(" \"").append(r.loadLabel(app.getPackageManager())).append('"');
+    }
+    return out.isEmpty() ? "none" : out.toString();
+  }
+
+  /** What a tap on an entry starts, by its number, its component as {@code --activity} takes one, or its label; null: there is no such entry. */
+  static Intent find(Application app, String which) {
+    String pkg = app.getPackageName();
+    String cls = which.startsWith(pkg + "/") ? which.substring(pkg.length() + 1) : which;
+    if (cls.startsWith(".")) cls = pkg + cls;
+    int i = 0, simple = 0;
+    ComponentName named = null, labelled = null;
+    for (ResolveInfo r : launchable(app)) {
+      if (which.equals(String.valueOf(++i)) || r.activityInfo.name.equals(cls)) return intent(name(r));
+      if (r.activityInfo.name.endsWith("." + cls) && simple++ == 0) named = name(r);
+      if (labelled == null && which.equalsIgnoreCase(r.loadLabel(app.getPackageManager()).toString())) labelled = name(r);
+    }
+    if (simple == 1) return intent(named);
+    return labelled == null ? null : intent(labelled);
   }
 
   private List<WearOngoing> ongoing() {
@@ -467,9 +508,7 @@ final class WearHome {
     } catch (RuntimeException e) {
       // An icon the framework cannot load here: the name is enough.
     }
-    ComponentName name = new ComponentName(r.activityInfo.packageName, r.activityInfo.name);
-    return row(r.loadLabel(pm), icon, false, v -> start.accept(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        .setComponent(name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)));
+    return row(r.loadLabel(pm), icon, false, v -> start.accept(intent(name(r))));
   }
 
   private View row(CharSequence words, Drawable picture, boolean selected, View.OnClickListener tapped) {
