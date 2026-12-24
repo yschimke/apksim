@@ -63,6 +63,9 @@ final class WriteLease {
       case "network" -> a.length == 1 || a.length == 2 && (sub.equals("failures") || sub.equals("status"))
           || (a.length == 2 || a.length == 3) && sub.equals("exchanges") || a.length == 3 && sub.equals("detail");
       case "notifications" -> a.length == 1 || sub.equals("actions") || sub.equals("ongoing") && a.length == 2;
+      case "db" -> !java.util.Arrays.asList(a).contains("write");
+      case "prefs" -> a.length == 1 || sub.equals("get");
+      case "datastore" -> true;
       case "launcher" -> a.length == 1 || sub.equals("status") || sub.equals("list");
       case "device", "window", "keyboard", "permission", "jobs", "rec", "skin", "audio",
           "video", "maxfps", "touchmode", "gaps", "battery" -> a.length == 1;

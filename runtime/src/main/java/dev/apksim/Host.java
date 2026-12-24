@@ -382,6 +382,10 @@ public class Host {
           // Logged so a scripted session can be followed afterwards. Not each move of a drag (a browser sends one per
           // frame) or the redraws a stream asks for, and not what is typed (CommandLog).
           if (!(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move")) && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync")) System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), CommandLog.shown(cmd.args));
+          if (cmd.args[0].equals("db")) {
+            AppData.db(app, cmd);  // answered from a thread of its own
+            continue;
+          }
           if (cmd.args[0].equals("settle")) {
             // Answered later, from the loop, once the UI is quiet (or it gives up).
             Settle next;

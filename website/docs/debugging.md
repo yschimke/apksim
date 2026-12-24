@@ -14,6 +14,7 @@ title: "Debug Android apps: breakpoints, logcat, layout"
   screen reader. `next`, `previous` and `activate` then move the focus and double-tap, and each reply is what would be
   spoken ("Save, Button, double tap to activate"). `traversal` lists every stop in order, with "Unlabeled" where a
   label is missing, and `log` returns what was said and announced. It is text only, with no speech engine, and not yet available in `--instrument` test runs.
+- **Databases and preferences.** `db` lists the app's SQLite databases with their tables, `db app.db SELECT * FROM item` answers rows as JSON, and `db app.db write UPDATE ...` changes them; one the app has open is asked through the app, so rows not yet written back from its WAL and in-memory databases are there. `prefs` reads and sets SharedPreferences, and `datastore` reads Preferences DataStore. A screen that watches a Room query does not update after a `write`.
 - **The UI hierarchy.** `ui tree` answers every window, view and Compose layout node as one JSON tree, as Layout Inspector shows them: bounds, modifiers, semantics, the layout XML a view came from, and with `ui names on` each composable's name and file:line; `ui recompositions on` counts recompositions and skips per composable; `ui at X Y` finds the node under a point and `ui node ID` gives one node's details. See [UI inspection](ui-inspection.md).
 
 ## GPU fallbacks

@@ -51,7 +51,16 @@ final class ControlCheck {
     expect("log: typed text is a length", logged("type a b").equals("type (3 characters)") && logged("type64 YWI=").equals("type64 (4 Base64 characters)")
         && logged("autofill fill a=b").equals("autofill fill (3 characters)") && logged("devpush p.k abc").equals("devpush p.k (3 characters)")
         && logged("system deliver p.k a=b").equals("system deliver p.k (3 characters)")
-        && logged("notifications reply 1 a b").equals("notifications reply 1 (3 characters)"));
+        && logged("notifications reply 1 a b").equals("notifications reply 1 (3 characters)")
+        && logged("db a.db SELECT 1").equals("db a.db (8 characters)") && logged("prefs set f k string v").equals("prefs set f k (8 characters)")
+        && logged("prefs put f k v").equals("prefs put (5 characters)"));
+    for (String sql : new String[] {"SELECT 1", "with x as (select 1) select * from x", "EXPLAIN QUERY PLAN SELECT 1", "PRAGMA user_version", "PRAGMA table_info('a')"}) {
+      expect("db: reads: " + sql, AppData.Sql.reads(sql));
+    }
+    for (String sql : new String[] {"DELETE FROM a", "WITH x AS (SELECT '--') DELETE FROM a", "EXPLAIN PRAGMA query_only=1", "EXPLAIN QUERY PLAN PRAGMA foreign_keys=ON",
+        "EXPLAIN /**/ PRAGMA query_only", "PRAGMA user_version=2", "PRAGMA user_version(2)", "/* SELECT */ DROP TABLE a", "BEGIN", ""}) {
+      expect("db: may write: " + sql, !AppData.Sql.reads(sql));
+    }
     expect("log: the reply to an unknown key repeats a name, not a character", CommandLog.unknownKey("NO_SUCH_KEY").equals("unknown key: NO_SUCH_KEY")
         && CommandLog.unknownKey("!").startsWith("unknown key: ") && !CommandLog.unknownKey("!").contains("!")
         && !CommandLog.unknownKey("\u00df").contains("\u00df"));
@@ -71,6 +80,12 @@ final class ControlCheck {
     WriteLease.Client reader = new WriteLease.Client();
     lease.admit(new WriteLease.Client(), new String[] {"claim"}, 0);
     expect("answers: a write lease's refusal has failed", Answers.isFailed(lease.admit(reader, new String[] {"tap"}, 1)));
+    for (String[] reads : new String[][] {{"db", "a.db", "SELECT", "1"}, {"prefs"}, {"prefs", "get", "f"}, {"datastore"}}) {
+      expect("lease: a read: " + String.join(" ", reads), lease.admit(reader, reads, 1) == null);
+    }
+    for (String[] writes : new String[][] {{"db", "a.db", "write", "DELETE"}, {"prefs", "set", "f", "k", "int", "1"}, {"prefs", "clear", "f"}}) {
+      expect("lease: a write: " + String.join(" ", writes), Answers.isFailed(lease.admit(reader, writes, 1)));
+    }
     expect("answers: its state has not", !Answers.isFailed(lease.admit(reader, new String[] {"claim", "status"}, 1)));
   }
 
