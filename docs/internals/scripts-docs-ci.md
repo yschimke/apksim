@@ -990,6 +990,10 @@ through com.google.android.support:wearable's `RotaryEncoder`, the buttons after
 
 `scripts/wear-home-check.sh APK OUT [IMAGE]` starts the fixture with `--launcher` and goes through the watch's own screens (wear-home.md): the
 crown's button, the list, Back, the callbacks the app gets, and the last activity finishing. It is in part `wear` too.
+`WEAR_NOTIFICATIONS=1` reads and answers the app's notifications there instead, and `WEAR_ONGOING=1` follows its ongoing activities. `WEAR_TILES=1` swipes through its tiles, with the tile host.
+
+`scripts/notification-reply-check.sh APK OUT [IMAGE]` replies to the fixture's notifications and presses their actions, on a watch and on a
+phone. It is in part `wear` too, for the fixture.
 `scripts/wear-complication-check.sh APK OUT [IMAGE]` asks the fixture's complications for their data (wear-complications.md), in part `wear`.
 `scripts/wear-watch-face-check.sh APK FORMATFACE.apk OUT [IMAGE]` shows its watch face and one without code (wear-watch-faces.md) after the tiles, with the same tile host;
 `wear-watch-face-pixels.py` reads its screenshots.
