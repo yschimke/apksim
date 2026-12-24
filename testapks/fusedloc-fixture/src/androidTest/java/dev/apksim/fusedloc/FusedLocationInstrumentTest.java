@@ -1,6 +1,8 @@
 package dev.apksim.fusedloc;
 
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.location.Location;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
@@ -8,6 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.gms.common.ConnectionResult;
 import com.google.android.gms.common.GoogleApiAvailability;
+import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.location.FusedLocationProviderClient;
 import com.google.android.gms.location.LocationCallback;
 import com.google.android.gms.location.LocationListener;
@@ -20,10 +23,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -57,22 +59,6 @@ public final class FusedLocationInstrumentTest {
     Assert.assertEquals(37.7749, loc.getLatitude(), 0.0001);
     Assert.assertEquals(-122.4194, loc.getLongitude(), 0.0001);
     Assert.assertEquals(5.0f, loc.getAccuracy(), 0.1f);
-  }
-
-  /** A device that stands still goes on giving fixes, so a request made a while after its last move gets one. */
-  @Test
-  public void theDeviceGivesFixesWithoutBeingMoved() throws Exception {
-    CountDownLatch never = new CountDownLatch(1);
-    never.await(2500, TimeUnit.MILLISECONDS);  // on apksim this moves a test run's clock, which Thread.sleep does not
-    FusedLocationProviderClient client = LocationServices.getFusedLocationProviderClient(
-        InstrumentationRegistry.getInstrumentation().getTargetContext());
-    CountDownLatch fix = new CountDownLatch(1);
-    LocationListener listener = location -> fix.countDown();
-    client.requestLocationUpdates(
-        new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000).build(), listener, Looper.getMainLooper());
-    Assert.assertTrue("no fix", fix.await(5, TimeUnit.SECONDS));
-    client.removeLocationUpdates(listener);
-    never.await(100, TimeUnit.MILLISECONDS);
   }
 
   private final Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -110,7 +96,7 @@ public final class FusedLocationInstrumentTest {
     return new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, ms);
   }
 
-  /** The fix there is comes at once. LocationUpdatesTest has the next ones. */
+  /** The fix there is comes at once. fused-location-pilot-check.sh has the next ones: `location` is not for test runs. */
   @Test
   public void aCallbackAndAListenerGetTheFix() throws Exception {
     Queue<Location> called = new ConcurrentLinkedQueue<>(), heard = new ConcurrentLinkedQueue<>();
@@ -129,11 +115,34 @@ public final class FusedLocationInstrumentTest {
     done(fused.removeLocationUpdates(listener));
   }
 
+  /** Not simulated, and said so: an app must not wait for updates that never come. */
+  @Test
+  public void updatesToAPendingIntentFail() {
+    PendingIntent intent = PendingIntent.getBroadcast(app, 0, new Intent("fused.UPDATE").setPackage(app.getPackageName()),
+        PendingIntent.FLAG_MUTABLE);
+    Assert.assertThrows(ApiException.class, () -> done(fused.requestLocationUpdates(every(1000).build(), intent)));
+  }
+
   @Test
   public void getCurrentLocationIsTheFix() throws Exception {
     Location l = done(fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null));
     Assert.assertNotNull(l);
     Assert.assertEquals(37.7749, l.getLatitude(), 0.0001);
+  }
+
+  /**
+   * A device completes it with null; updates go on waiting for a fix. Only in a run without {@code --location}:
+   * fused-location-pilot-check.sh runs it by itself, as a test run cannot take the fix away.
+   */
+  @Test
+  public void withoutAFixGetCurrentLocationIsNullAndUpdatesWait() throws Exception {
+    Assume.assumeTrue("needs a run without --location", done(fused.getLastLocation()) == null);
+    Assert.assertNull(done(fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)));
+    Queue<Location> heard = new ConcurrentLinkedQueue<>();
+    LocationListener listener = heard::add;
+    done(fused.requestLocationUpdates(every(1000).build(), listener, Looper.getMainLooper()));
+    Assert.assertNull(poll(heard, 1500));
+    done(fused.removeLocationUpdates(listener));
   }
 
   @Test

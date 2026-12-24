@@ -161,9 +161,6 @@ final class ActivityResults {
       System.err.println("[apksim] file picker waiting (" + mime + "): answer with `pick FILE...` or `pick cancel`");
       return;
     }
-    if (Plugins.ACTIVE && Plugins.handleActivityResult(requester.get(), intent, (code, data) -> deliver(r, code, data))) {
-      return;
-    }
     // Sharing and links go to the Mac here too: libraries start a chooser for its result (expo-sharing). The answer is
     // the one a device's chooser gives, which does not tell what was done with it.
     if (!DeviceControls.openOnHost(intent)) System.err.println("[apksim] no activity for " + intent + ": answered RESULT_CANCELED");

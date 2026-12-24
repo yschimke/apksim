@@ -190,21 +190,10 @@ JSON of the server's send call, with or without its outer `message`: `android` (
 data. Times, lights and the words for a priority or visibility become what the server makes of them for the device. The other
 targets and `fcm_options` are ignored, and a control line's runs of spaces become one. It works in a test run
 as well (`executeShellCommand("apksim push '{...}'")`). `push token` prints the token the Firebase client keeps in the app's
-data; it has one only with `--experimental-gms-messaging` (external-binders.md). Behind the home or lock screen
+data; it has one only with a plugin that answers for Play services (plugins.md). Behind the home or lock screen
 `getRunningAppProcesses` and `getMyMemoryState` (`ShadowSimActivityManager`) no longer say the app is in front (a foreground service does not count), so the client then shows a notification
 message itself, as on a device; in front, and in a test run, the app's service is told of it.
-`google` is there only with `--experimental-gms-signin` (external-binders.md "Opt-in Google sign-in pilot").
-`gms-location [activity NAME|auto [CONFIDENCE]|geofence ID enter|exit|dwell]` is there only with `--experimental-gms-location`
-(external-binders.md "Opt-in Fused Location pilot").
-`map` is there only with `--experimental-gms-maps` (external-binders.md "Opt-in Google Maps pilot").
-`adid`, `sms`, `scan`, `blockstore` and `referrer` are there only with `--experimental-gms-utilities` (external-binders.md "Opt-in pilot of the smaller services").
-`ads` is there only with `--experimental-gms-ads` (external-binders.md "Opt-in Google Mobile Ads pilot").
-`pay` is there only with `--experimental-gms-wallet` (external-binders.md "Opt-in Google Pay pilot").
-`cast` is there only with `--experimental-gms-cast` (external-binders.md "Opt-in Google Cast pilot").
-`nearby` is there only with `--experimental-gms-nearby` (external-binders.md "Opt-in Nearby Connections pilot").
-`matter` and `thread` are there only with `--experimental-gms-home` (external-binders.md "Opt-in Google Home pilot").
-`billing`, `update`, `review` and `integrity` are there only with `--experimental-play-store` (external-binders.md "Opt-in Play Store pilot"), which adds them
-through `ExternalBinders.registerCommand`.
+The commands of Google's services (`google`, `billing`, `map`, `cast` ...) come with android-simulator's Play services plugin (plugins.md).
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
 find and talk to (apksim answers their IBluetoothScan/IBluetoothGatt binders), in running instances and test runs
