@@ -522,6 +522,8 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.camera.ShadowSimCameraManager")) dev.apksim.camera.ShadowSimCameraManager.reset();
       if (isLoaded(loader, "dev.apksim.ExternalBinders")) ExternalBinders.clear();
       if (isLoaded(loader, "dev.apksim.wear.HealthServices")) dev.apksim.wear.HealthServices.reset();
+      if (isLoaded(loader, "dev.apksim.wear.Weather")) dev.apksim.wear.Weather.reset();
+      if (isLoaded(loader, "dev.apksim.wear.WatchState")) dev.apksim.wear.WatchState.reset();
       if (isLoaded(loader, "com.google.android.wearable.compat.WearableActivityController")) {
         com.google.android.wearable.compat.WearableActivityController.reset();
       }

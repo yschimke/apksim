@@ -114,7 +114,7 @@ public final class HealthServices {
     return passive;
   }
 
-  /** `sensor heart-rate`, `sensor steps` or `sensor reset`. */
+  /** `sensor heart-rate`, `sensor worn`, `sensor steps` or `sensor reset`. */
   private static void bodyChanged(boolean reset) {
     MeasureService m;
     ExerciseService e;
@@ -168,7 +168,7 @@ public final class HealthServices {
 
   static int heartRateAvailability() {
     int set = heartRateSet;
-    return set != 0 ? set : Float.isNaN(Sensors.heartRate()) ? HealthData.ACQUIRING : HealthData.AVAILABLE;
+    return set != 0 ? set : !Sensors.worn() ? HealthData.OFF_BODY : Float.isNaN(Sensors.heartRate()) ? HealthData.ACQUIRING : HealthData.AVAILABLE;
   }
 
   /** The device's place, null while its GPS has none. */

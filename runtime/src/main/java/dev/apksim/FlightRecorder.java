@@ -486,7 +486,7 @@ final class FlightRecorder {
       "rotate", "animscale", "memory", "home", "resume", "lock", "unlock", "open", "push", "permission", "location",
       "biometrics", "recreate", "process-death", "keyboard", "clock", "timezone", "bluetooth", "notifications", "jobs",
       "pick", "clipboard", "paste", "bars", "battery", "thermal", "restart", "network", "ambient", "camera", "sensor", "health", "whs",
-      "screenreader", "tile", "widget", "launcher");
+      "screenreader", "tile", "widget", "launcher", "watch");
 
   /** A control command (or menu item) about to run (main thread): kept if a replay must repeat it. */
   static void commandRan(String[] a) {
@@ -498,6 +498,7 @@ final class FlightRecorder {
     if (a[0].equals("tile") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
     if (a[0].equals("widget") && (a.length == 1 || List.of("status", "info", "list").contains(a[1]))) return;
     if ((a[0].equals("ambient") || a[0].equals("whs")) && a.length == 1) return;  // the status query
+    if (a[0].equals("watch") && (a.length == 1 || a.length == 2 && a[1].equals("weather"))) return;  // the status query
     if ((a[0].equals("jobs") || a[0].equals("notifications")) && a.length == 1) return;  // listings
     // The system shell's: hearing of changes and reading them change nothing the app sees.
     if (a[0].equals("notifications") && (a[1].equals("watch") || a[1].equals("shell"))) return;

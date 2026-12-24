@@ -1,5 +1,10 @@
 package dev.apksim.fusedloc;
 
+import static dev.apksim.fusedloc.Device.await;
+import static dev.apksim.fusedloc.Device.location;
+import static dev.apksim.fusedloc.Device.move;
+import static dev.apksim.fusedloc.Device.next;
+import static dev.apksim.fusedloc.Device.pause;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -13,7 +18,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.location.Location;
 import android.os.Looper;
-import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -30,13 +34,10 @@ import com.google.android.gms.location.LocationSettingsResponse;
 import com.google.android.gms.location.Priority;
 import com.google.android.gms.tasks.CancellationTokenSource;
 import com.google.android.gms.tasks.Task;
-import java.io.InputStream;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -70,41 +71,6 @@ public final class LocationUpdatesTest {
   @After
   public void stop() throws Exception {
     await(client.removeLocationUpdates(callback));
-  }
-
-  /**
-   * Lets the main thread work, and time pass, for a moment: apksim runs a test's body on the main thread, where a wait
-   * on a latch does both (Thread.sleep would leave the clock alone, and Tasks.await is refused there).
-   */
-  private static void pause() throws InterruptedException {
-    new CountDownLatch(1).await(10, TimeUnit.MILLISECONDS);
-  }
-
-  private static <T> T await(Task<T> task) throws Exception {
-    long end = SystemClock.uptimeMillis() + 5000;
-    while (!task.isComplete() && SystemClock.uptimeMillis() < end) pause();
-    assertTrue("no answer within 5 s", task.isComplete());
-    if (task.getException() != null) throw task.getException();
-    return task.getResult();
-  }
-
-  /** The next of {@code queue}, or null when none comes within {@code millis}. */
-  private static <T> T next(Queue<T> queue, long millis) throws Exception {
-    long end = SystemClock.uptimeMillis() + millis;
-    while (queue.isEmpty() && SystemClock.uptimeMillis() < end) pause();
-    return queue.poll();
-  }
-
-  private static void location(String arguments) throws Exception {
-    ParcelFileDescriptor out = InstrumentationRegistry.getInstrumentation().getUiAutomation()
-        .executeShellCommand("apksim location " + arguments);
-    try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(out)) {
-      assertEquals("ok", new String(in.readAllBytes()).trim());
-    }
-  }
-
-  private static void move(String latitude, String longitude) throws Exception {
-    location(latitude + " " + longitude);
   }
 
   private static LocationRequest.Builder everySecond() {

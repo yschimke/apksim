@@ -6,21 +6,25 @@ import static dev.apksim.SafeParcels.readArgument;
 import static dev.apksim.SafeParcels.writeBoolField;
 import static dev.apksim.SafeParcels.writeParcelableField;
 
+import android.Manifest;
 import android.app.Application;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.location.Location;
 import android.os.Binder;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.Process;
 import android.os.RemoteException;
 import android.provider.Settings;
 import java.util.List;
 
 /**
- * {@code IGoogleLocationManagerService}, the service behind {@code FusedLocationProviderClient} and
- * {@code SettingsClient}. Clients of 21.x make the calls with a status callback, which the features listed here say are
+ * {@code IGoogleLocationManagerService}, the service behind {@code FusedLocationProviderClient}, {@code GeofencingClient},
+ * {@code ActivityRecognitionClient} and {@code SettingsClient}. Clients of 21.x make the calls with a status callback, which the features listed here say are
  * answered; the ones before them, and 21.x without those features, make the older calls.
  */
 final class LocationService extends GmsBinder {
@@ -35,13 +39,24 @@ final class LocationService extends GmsBinder {
   private static final String CANCEL_TOKEN = "com.google.android.gms.common.internal.ICancelToken";
 
   private static final List<String> FEATURES = List.of("get_current_location", "get_last_location_with_request",
-      "location_updates_with_callback", "google_location_accuracy_enabled");
+      "location_updates_with_callback", "google_location_accuracy_enabled", "geofences_with_callback");
 
+  private static final String GEOFENCER_CALLBACKS = "com.google.android.gms.location.internal.IGeofencerCallbacks";
+
+  private static final int TX_REMOVE_GEOFENCES_OF_INTENT = 2;
+  private static final int TX_REMOVE_GEOFENCES_WITH_IDS = 3;
+  private static final int TX_ACTIVITY_UPDATES_EVERY = 5;
+  private static final int TX_REMOVE_ACTIVITY_UPDATES = 6;
   private static final int TX_LAST_LOCATION = 7;
   private static final int TX_AVAILABILITY = 34;
+  private static final int TX_ADD_GEOFENCES_FOR_IDS = 57;
   private static final int TX_UPDATE_REQUEST = 59;
   private static final int TX_CHECK_SETTINGS = 63;
   private static final int TX_FLUSH = 67;
+  private static final int TX_ACTIVITY_UPDATES = 70;
+  private static final int TX_ACTIVITY_TRANSITIONS = 72;
+  private static final int TX_REMOVE_ACTIVITY_TRANSITIONS = 73;
+  private static final int TX_REMOVE_GEOFENCES_FOR_IDS = 74;
   private static final int TX_LAST_LOCATION_FOR_PACKAGE = 80;
   private static final int TX_LAST_LOCATION_WITH_REQUEST = 82;
   private static final int TX_CURRENT_LOCATION = 87;
@@ -51,6 +66,8 @@ final class LocationService extends GmsBinder {
   private static final int TX_AVAILABILITY_TO_RECEIVER = 91;
   private static final int TX_CURRENT_LOCATION_TO_RECEIVER = 92;
   private static final int TX_ACCURACY_ENABLED = 95;
+  private static final int TX_ADD_GEOFENCES = 97;
+  private static final int TX_REMOVE_GEOFENCES = 98;
 
   private static final int OPERATION_ADD = 1;
   private static final int GRANULARITY_COARSE = 1;
@@ -58,10 +75,10 @@ final class LocationService extends GmsBinder {
   private final Application app;
   private final LocationUpdates updates;
 
-  LocationService(Application app, LocationUpdates updates) {
+  LocationService(Application app) {
     super(DESCRIPTOR, FEATURES);
     this.app = app;
-    this.updates = updates;
+    this.updates = FusedLocationPilot.UPDATES;
   }
 
   @Override
@@ -154,12 +171,84 @@ final class LocationService extends GmsBinder {
       case TX_FLUSH -> {  // no fix is held back, so there is none to deliver first
         IBinder callback = data.readStrongBinder();
         requirePermission();
-        updates.onMain(() -> sendProviderResult(callback));
+        FusedLocationPilot.onMain(() -> sendProviderResult(callback));
         reply.writeNoException();
       }
       case TX_CHECK_SETTINGS -> {
         readArgument(data);
         sendSettings(data.readStrongBinder());
+        reply.writeNoException();
+      }
+      case TX_ADD_GEOFENCES, TX_ADD_GEOFENCES_FOR_IDS -> {
+        SafeParcels.Fields request = readArgument(data);
+        PendingIntent intent = pendingIntent(data);
+        IBinder callback = data.readStrongBinder();
+        String[] ids = request.objects(1).stream().map(f -> f.string(1)).toArray(String[]::new);
+        FusedLocationPilot.GEOFENCES.add(app, request, intent, status -> {
+          if (code == TX_ADD_GEOFENCES) {
+            sendStatus(callback, status, null);
+          } else {
+            send(callback, GEOFENCER_CALLBACKS, 1, p -> {
+              p.writeInt(status);
+              p.writeStringArray(ids);
+            });
+          }
+        });
+        reply.writeNoException();
+      }
+      case TX_REMOVE_GEOFENCES -> {
+        SafeParcels.Fields request = readArgument(data);
+        PendingIntent intent = request.parcelable(2, PendingIntent.CREATOR);
+        List<String> ids = intent == null ? request.strings(1) : null;
+        IBinder callback = data.readStrongBinder();
+        FusedLocationPilot.GEOFENCES.remove(ids, intent, () -> sendStatus(callback, STATUS_SUCCESS, null));
+        reply.writeNoException();
+      }
+      case TX_REMOVE_GEOFENCES_FOR_IDS -> {
+        SafeParcels.Fields request = readArgument(data);
+        removeGeofences(request.strings(1), request.parcelable(2, PendingIntent.CREATOR), data.readStrongBinder());
+        reply.writeNoException();
+      }
+      case TX_REMOVE_GEOFENCES_WITH_IDS -> {
+        List<String> ids = data.createStringArrayList();
+        removeGeofences(ids, null, data.readStrongBinder());
+        reply.writeNoException();
+      }
+      case TX_REMOVE_GEOFENCES_OF_INTENT -> {
+        PendingIntent intent = pendingIntent(data);
+        removeGeofences(null, intent, data.readStrongBinder());
+        reply.writeNoException();
+      }
+      case TX_ACTIVITY_UPDATES, TX_ACTIVITY_UPDATES_EVERY -> {
+        long interval;
+        if (code == TX_ACTIVITY_UPDATES) {
+          interval = readArgument(data).longer(1, 0);
+        } else {
+          interval = data.readLong();
+          data.readInt();  // always true
+        }
+        PendingIntent intent = pendingIntent(data);
+        IBinder callback = code == TX_ACTIVITY_UPDATES ? data.readStrongBinder() : null;
+        requireActivityPermission();
+        FusedLocationPilot.ACTIVITIES.requestUpdates(app, intent, interval, () -> sendStatus(callback, STATUS_SUCCESS, null));
+        reply.writeNoException();
+      }
+      case TX_REMOVE_ACTIVITY_UPDATES -> {
+        FusedLocationPilot.ACTIVITIES.removeUpdates(pendingIntent(data), () -> {});
+        reply.writeNoException();
+      }
+      case TX_ACTIVITY_TRANSITIONS -> {
+        SafeParcels.Fields request = readArgument(data);
+        PendingIntent intent = pendingIntent(data);
+        IBinder callback = data.readStrongBinder();
+        requireActivityPermission();
+        FusedLocationPilot.ACTIVITIES.requestTransitions(app, intent, request, () -> sendStatus(callback, STATUS_SUCCESS, null));
+        reply.writeNoException();
+      }
+      case TX_REMOVE_ACTIVITY_TRANSITIONS -> {
+        PendingIntent intent = pendingIntent(data);
+        IBinder callback = data.readStrongBinder();
+        FusedLocationPilot.ACTIVITIES.removeTransitions(intent, () -> sendStatus(callback, STATUS_SUCCESS, null));
         reply.writeNoException();
       }
       default -> {
@@ -187,6 +276,30 @@ final class LocationService extends GmsBinder {
     if (FusedLocationPilot.hasFinePermission(app) || FusedLocationPilot.hasCoarsePermission(app)) return;
     throw new SecurityException("uid " + app.getApplicationInfo().uid + " does not have any of "
         + "[android.permission.ACCESS_FINE_LOCATION, android.permission.ACCESS_COARSE_LOCATION].");
+  }
+
+  /** As older clients ask for it, whose callback is told what was removed. */
+  private static void removeGeofences(List<String> ids, PendingIntent intent, IBinder callback) {
+    boolean byId = intent == null;
+    FusedLocationPilot.GEOFENCES.remove(byId ? ids : null, intent, () -> send(callback, GEOFENCER_CALLBACKS, byId ? 2 : 3, p -> {
+      p.writeInt(STATUS_SUCCESS);
+      if (byId) p.writeStringArray(ids.toArray(String[]::new));
+      else writeNullable(p, intent, 0);
+    }));
+  }
+
+  /** Asked for since Android 10; before, the permission was Play services' own, given at install. */
+  private void requireActivityPermission() {
+    if (app.getApplicationInfo().targetSdkVersion < Build.VERSION_CODES.Q
+        || app.checkPermission(Manifest.permission.ACTIVITY_RECOGNITION, Process.myPid(), Process.myUid())
+            == PackageManager.PERMISSION_GRANTED) {
+      return;
+    }
+    throw new SecurityException("Activity detection usage requires the android.permission.ACTIVITY_RECOGNITION permission");
+  }
+
+  private static PendingIntent pendingIntent(Parcel data) {
+    return data.readInt() == 0 ? null : PendingIntent.CREATOR.createFromParcel(data);
   }
 
   private static void writeNullable(Parcel p, Parcelable value, int flags) {
