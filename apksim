@@ -284,6 +284,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --experimental-gms-ads        opt-in source-checkout pilot of Google Mobile Ads: plain test banners, native and full-screen ads, no network
   --experimental-gms-wallet     opt-in source-checkout pilot of Google Pay and Wallet passes: a made-up card, nothing charged
   --experimental-gms-cast       opt-in source-checkout pilot of Google Cast: made-up receivers that play in time and show nothing
+  --experimental-gms-nearby     opt-in source-checkout pilot of Nearby Connections: made-up phones to find, connect to and swap files with
   --experimental-play-services  opt-in: all of the Play services pilots above and --experimental-gms-wearable
 
 Full reference: https://github.com/aglose/apksim#devices-and-launch-options
@@ -903,11 +904,16 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       EXP_JAR="$ROOT/work/experimental/gms-cast.jar"
       [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-cast: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
       EXTRA+=("-Dapksim.experimental.gmsCast=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
+    # Opt-in pilot of Nearby Connections: as the ones above.
+    --experimental-gms-nearby)
+      EXP_JAR="$ROOT/work/experimental/gms-nearby.jar"
+      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-nearby: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
+      EXTRA+=("-Dapksim.experimental.gmsNearby=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
     # All of Google's pilots above, and the Wearable Data Layer.
     --experimental-play-services)
       shift
       set -- --experimental-gms-location --experimental-gms-messaging --experimental-gms-signin --experimental-play-store \
-        --experimental-gms-maps --experimental-gms-utilities --experimental-gms-ads --experimental-gms-wallet --experimental-gms-cast --experimental-gms-wearable "$@" ;;
+        --experimental-gms-maps --experimental-gms-utilities --experimental-gms-ads --experimental-gms-wallet --experimental-gms-cast --experimental-gms-nearby --experimental-gms-wearable "$@" ;;
     # Scripted BLE peripherals (dev.apksim.ble, docs/ble.md): a JSON file or a preset (heart-rate, battery). Repeatable.
     --ble) EXTRA+=("-Dapksim.ble.${BLE_N:-0}=$2"); BLE_N=$((${BLE_N:-0} + 1)); shift 2 ;;
     # Health Connect records to start with (dev.apksim.health, docs/health-connect.md): a JSON file or a preset (week).

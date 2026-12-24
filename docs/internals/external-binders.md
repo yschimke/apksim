@@ -326,7 +326,29 @@ and every token are made up: nothing is charged, nothing goes to the network, an
   `Cast.CastApi` and remote display clients, and the codes of `getCastReasonCodeForCastStatusCode`. Android 17's local network permission does not hide the receivers.
 - **Verification:** `scripts/cast-pilot-check.sh`, by hand as the ones above. Clients 21.0.0, 21.5.0, 22.1.0 and 23.0.0 pass its tests (`-Pcast=VERSION` for the fixture's build).
 
+## Opt-in Nearby Connections pilot
+
+`--experimental-gms-nearby` (`experimental/gms-nearby`, own jar) answers `Nearby.getConnectionsClient` of an unmodified `play-services-nearby`. No radio and no network is used: who is near
+is what the `nearby` command says, nobody to begin with.
+
+- **The service (`NearbyConnections`):** `INearbyConnectionService`, calls 2001 to 2012: advertising, discovery, asking for a connection, accepting and rejecting it, payloads, their
+  cancelling, disconnecting. One for the app, whose client is one too. The app hears nothing back of what it ends itself.
+- **What starts:** advertising and discovery fail with the code of the first permission that is missing, in the order an Android 17 emulator was seen to ask: `ACCESS_WIFI_STATE` 8032,
+  `CHANGE_WIFI_STATE` 8033, then `BLUETOOTH_ADVERTISE` 8038 to advertise, or `NEARBY_WIFI_DEVICES` 8029, `BLUETOOTH_SCAN` 8037, coarse (8034) and fine location (8036) to discover. Starting twice is
+  8001 and 8002, another strategy beside an active one 8008.
+- **The phones (`NearbyPhone`):** `nearby add NAME` brings one near, which is found if it advertises what the app looks for (`service=ID` limits it to one, `id=ID` gives it that endpoint id); `nearby connect PHONE` has it
+  ask the app, which must advertise. A connection is there when both sides have accepted: the phones do at once, or `nearby answer reject`, or `ask`, which leaves it to `nearby accept|reject PHONE`.
+- **Payloads (`NearbyPayloads`):** what the app sends is read to its end by a thread, with its progress, and a line of it is in what `nearby` says. `nearby send PHONE TEXT`, `send-bytes`
+  (base64), `send-stream` and `send-file PHONE PATH` are the phone's (a stream longer than a pipe holds is there once the app has read it, and fails when it closes it before); a file comes into Download/Nearby and has a path, a uri and a descriptor. `nearby transfer fail` breaks all that the app
+  sends, `nearby fail CODE` refuses what it starts or asks for. A stream of the app's that neither ends nor has more to read keeps its thread after it is cancelled, until the app closes it.
+- **Guessed, not seen on a device:** the code for accepting what nobody asked (8011) or twice (8009), and that a received file has a path as well (on Android 11 and later a device may leave it out), and that what is on its way fails
+  when the app disconnects.
+- **Not done:** two instances that find each other, the limits of the star and point-to-point strategies, location or Bluetooth switched off, a file's progress in more than two steps,
+  the Bluetooth permissions that a device gives an app targeting 30 or lower unasked, the older `Nearby.Connections` of `GoogleApiClient`, Nearby Messages (which Google has ended), Fast Pair and UWB.
+- **Verification:** `scripts/nearby-pilot-check.sh`, by hand as the ones above, Clients 18.7.0, 19.3.0 and 19.5.1 pass its tests (`-Pnearby=VERSION` for the fixture's build; 18.0 has no
+  `onBandwidthChanged`, which the fixture needs).
+
 ## All of them (`--experimental-play-services`)
 
-Stands for the ten flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
+Stands for the eleven flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
 runs every fixture's tests with it, so that no pilot takes what is another's.
