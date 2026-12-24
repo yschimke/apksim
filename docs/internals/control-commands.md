@@ -403,6 +403,8 @@ step goal, and ambient or interactive. `sensor` and `ambient` set those; the ste
 the Watch Face Format's, such as `partly-cloudy`; a wrong one is answered with the list. Alone it says what is set. An error on another device.
 `launcher [status|face|apps]` (`WearHome`, on a watch started with `--launcher`): the watch face or the list of apps, in front of the
 stopped app; `launcher` answers `app`, `face` or `apps`. See wear-home.md.
+`car [status|info|list|show [SERVICE]|back|finish]` (`CarScreen`): the app's car screens (`androidx.car.app`), by a host of apksim's own; see car-apps.md.
+`show` answers at once, `car` then says `starting`, the template on the screen or `error: WHY`, and `info` is JSON.
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
 so apksim gives SystemUi a behaviour of its own (a proxy: bottom, or the side of a phone turned sideways), and
