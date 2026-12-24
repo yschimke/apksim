@@ -29,6 +29,14 @@ synthetic package/service visibility on `PackageManager`:
   test of the run, when the first one ended while it connected. Such a bind is made again when the service is registered for the next
   test, and so is one made between the two. Both Play services pilots and Health Services use it (`EndsAtOnceTest`,
   `ExternalBindersIsolationTest`).
+- **Activities (`ExternalBinders.registerActivities`):** stands in for activities of other apps. `Host.updateActivityStack` asks it
+  before anything else about a start, and a test run (`ShadowSimInstrumentation.execStartActivity`) about each start
+  too; the answer to one for a result goes to `onActivityResult`. A PendingIntent the app starts for a result comes the same way: Robolectric does not
+  say which activity started it, so `ShadowSimActivity.startIntentSenderForResult` notes it. A start from a platform
+  `Fragment` (deprecated; AndroidX's start from their activity) is not answered in a test run. Nothing registered: one null check.
+
+- **Commands (`ExternalBinders.registerCommand`):** a control command of an integration, in a running instance and a test run
+  (`adb shell apksim`). Asked only for a name nobody else has, so without the integration it stays "unknown command".
 
 ## Opt-in Fused Location pilot (`--experimental-gms-location`, #1011)
 
@@ -80,3 +88,74 @@ in both live launches and `--instrument` runs.
   verifies out-of-JAR packaging, disabled zero-classload baseline, fine/coarse-only/date-line/
   revoked/cleared/fresh-launch cases, and the fixture's tests under `--instrument` (`FusedLocationInstrumentTest`,
   `LocationUpdatesTest`, `GeofencesTest`, `ActivityRecognitionTest`). `-PlocationClient=21.4.0` builds the fixture with another release of the client.
+
+## Opt-in Firebase Cloud Messaging pilot (`--experimental-gms-messaging`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-messaging/` into `work/experimental/gms-messaging.jar`.
+
+- **Scope:** the registration token. `FirebaseMessaging.getToken`, `deleteToken` and `onNewToken` work, and topics with the
+  clients that ask Play services for them. The messages themselves come from the `push` command (control-commands.md), which needs no pilot.
+- **The token** has a real one's form (the app's installation id, then `:APA91b...`) and is made up: a server cannot
+  send to it. The app keeps it with its data, and asking again gives the same one until it is deleted.
+- **How the client asks:** not through the broker. It binds `com.google.android.c2dm.intent.REGISTER` and sends that Messenger
+  a Message (`what` 1: a token, its deletion or a topic; 3 and 4 are one way; 5: notifications Play services showed for the
+  app, always none), answered to its `replyTo` with the same `arg1`. It takes Play services to be there only when that package holds
+  `com.google.android.c2dm.permission.SEND`.
+- **The installation id as the registration** (`firebase_messaging_installation_id_enabled` in the manifest, Firebase 25 on) goes
+  through `ICloudMessagingService`, which is answered. The client first wants a token from Firebase Installations, a server, so
+  offline or for a made-up project that way fails before it gets here.
+- **Test runs:** `onNewToken` was not called there with client 20.3.0; it is with 23.4.1 and 26.0.3. Probably the old one starts a
+  service for it, which a test run records and does not run.
+- **Not done:** topics in clients that ask the server themselves, upstream messages, notifications shown by Play services for the app
+  (delegation).
+- **Verification:** `scripts/messaging-pilot-check.sh`, by hand as the one above. `-PmessagingClient=23.4.1` builds the
+  fixture with another release of the client.
+
+## Opt-in Google sign-in pilot (`--experimental-gms-signin`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-signin/` into `work/experimental/gms-signin.jar`. Every
+answer is made up here; nothing goes to Google.
+
+- **Accounts:** `--jvm "-Dapksim.google.accounts=ada.lovelace@example.com grace@example.com"`, by default
+  `test.user@example.com`, and `none` for a device without one. The name comes from the address, and the id is the same each time.
+- **ID tokens** have the claims of Google's (`aud` the server client id asked for, `nonce`, `sub`, `email`, name) and a
+  signature that is noise: an app or a server that verifies it refuses it.
+- **Scope:** `GoogleSignIn` (sign-in, silent sign-in, sign-out, revoke), `Identity`'s sign-in client (One Tap, the button), its
+  authorization client (every scope is granted without asking; the access token is made up) and credential saving, and
+  Credential Manager: Google's two options and passwords.
+- **Credential Manager** does not go through Play services from Android 14 on: AndroidX asks the system's `credential` service,
+  which `CredentialService` stands in for.
+- **The chooser** (`AccountChooser`) is a dialog over the app, not Google's sheet; a rotation brings it back over the new activity. A test run has nobody to choose, so the first
+  account is taken there.
+- **What is kept**, in the app's data (`apksim.google` preferences): the accounts that signed in, the last one first, which is what
+  "filter by authorized accounts" and silent sign-in go by, whether it signed out, and saved passwords in the clear.
+- **Test runs:** `GoogleSignIn` starts the client's own `SignInHubActivity` for a result, which a test run records and does not
+  open (instrumentation-tests.md). Starting it with `startActivitySync` works; `Identity` and Credential Manager need nothing.
+- **Not done:** passkeys, phone number hints, account linking, One Tap's automatic sign-in without a tap, `AccountManager`, and
+  apps that use Google's servers with the token.
+- **Verification:** `scripts/signin-pilot-check.sh`, by hand as the ones above. `-PauthClient=20.7.0` builds the fixture with another
+  release of the client (22.0.0 no longer has `GoogleSignIn`).
+
+## Opt-in Play Store pilot (`--experimental-play-store`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-play-store/` into `work/experimental/gms-play-store.jar`. Nothing
+is paid and nothing goes to Google.
+
+- **Scope:** Play Billing: `IInAppBillingService` of `com.android.vending`, for product details (and the older SKU details), the
+  purchase flow with accounts and replaced subscriptions, purchases, consuming, acknowledging and the billing country (US).
+- **Versions:** it answers calls up to version 20 of the interface, what billing 8 needs to query products. A newer client asks for
+  its newest first, hears it is not there and does without: alternative billing, billing programs and external offers are absent.
+- **Products:** `--jvm -Dapksim.play.products=FILE`, a JSON array such as
+  `[{"id":"pro","type":"subs","title":"Pro","price":"$4.99","currency":"USD","period":"P1M","trial":"P7D"}]`, where only the
+  id is needed. With none described, whatever the app asks for is sold, under its id, for $1.99 or $4.99 a month. Once one is, the others are not found.
+- **The purchase screen** is a dialog over the app (`Sheet`, shared with the account chooser): buy, pay later (a pending purchase) or cancel.
+  A test run buys at once. The billing library opens an activity of its own first, so a test run needs `--start-activities`.
+- **`billing`** (a control command, there only with the flag) says what is sold and bought. `billing product {JSON}` adds one to sell;
+  `billing grant ID [inapp|subs]` (by default the type the app looked it up with), `billing complete ID` (a pending one is paid) and `billing revoke ID` are what happens away from the
+  app, and the app's listener hears the first two; `billing purchase ask|buy|pending|cancel|decline` is how the screen ends from now on;
+  `billing available on|off`.
+- **Purchases** are kept in the app's data (`apksim.play` preferences), so they are there after a relaunch and gone with `--fresh`. Their
+  signature is made up: an app that checks it with its own key refuses the purchase, and so does a server that asks Google.
+- **Not done:** renewals and expiry of subscriptions, quantities above one, in-app messages, price changes, `serializedDocid`.
+- **Verification:** `scripts/play-store-pilot-check.sh`, by hand as the ones above. `-PbillingClient=7.1.1` builds the fixture with another
+  release of the client.

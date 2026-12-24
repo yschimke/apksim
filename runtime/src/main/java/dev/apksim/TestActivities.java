@@ -710,6 +710,22 @@ public final class TestActivities {
           && (info.launchMode != ActivityInfo.LAUNCH_MULTIPLE || (intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0);
     }
 
+    /** The activity in startIntentSenderForResult: Robolectric's start of the PendingIntent does not name it. */
+    static Activity sending;
+
+    @Implementation
+    @Override
+    public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int flagsMask,
+        int flagsValues, int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
+      Activity before = sending;
+      sending = realActivity;
+      try {
+        super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+      } finally {
+        sending = before;
+      }
+    }
+
     /** The app says its screen is complete, which ends the start of a Baseline Profile being recorded. */
     @Implementation
     @Override
@@ -803,21 +819,6 @@ public final class TestActivities {
       if (testRun()) {
         Activity a = realActivity;
         post(() -> finished(a));
-      }
-    }
-
-    /** Within startIntentSenderForResult, whose start names no activity (ShadowSimInstrumentation's execStartActivity). */
-    static final ThreadLocal<Boolean> sendsForResult = ThreadLocal.withInitial(() -> false);
-
-    @Implementation
-    @Override
-    public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int mask, int values,
-        int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
-      sendsForResult.set(true);
-      try {
-        super.startIntentSenderForResult(sender, requestCode, fillIn, mask, values, extraFlags, options);
-      } finally {
-        sendsForResult.set(false);
       }
     }
 
@@ -1657,6 +1658,15 @@ public final class TestActivities {
         if (Boolean.getBoolean("apksim.experimental.gmsLocation")) {
           SimRunner.installExperimentalPilot("dev.apksim.FusedLocationPilot", app);
         }
+        if (Boolean.getBoolean("apksim.experimental.gmsMessaging")) {
+          SimRunner.installExperimentalPilot("dev.apksim.MessagingPilot", app);
+        }
+        if (Boolean.getBoolean("apksim.experimental.gmsSignin")) {
+          SimRunner.installExperimentalPilot("dev.apksim.SignInPilot", app);
+        }
+        if (Boolean.getBoolean("apksim.experimental.playStore")) {
+          SimRunner.installExperimentalPilot("dev.apksim.PlayStorePilot", app);
+        }
         if (Boolean.getBoolean("apksim.experimental.gmsWearable")) {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }
@@ -1866,10 +1876,18 @@ public final class TestActivities {
       }
       // Robolectric sends a PendingIntent.getActivity's start with request code 0 and no activity to answer: that is no start
       // for a result, but for startIntentSenderForResult's. Tests see the start as Robolectric records it.
-      int code = target == null && !ShadowSimActivity.sendsForResult.get() && !testRun() ? -1 : requestCode;
-      Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, code, options);
+      int asked = target == null && ShadowSimActivity.sending == null && !testRun() ? -1 : requestCode;
+      Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, asked, options);
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       AppTasks.requested(intent, who);
+      if (testRun() && r == null && ExternalBinders.hasActivities()) {
+        Activity from = target != null ? target : ShadowSimActivity.sending;
+        post(() -> ExternalBinders.startActivity(from, intent, (code, data) -> {
+          if (from != null && requestCode >= 0) {
+            org.robolectric.Shadows.shadowOf(from).internalCallDispatchActivityResult(null, requestCode, code, data);
+          }
+        }));
+      }
       if (testRun() && requestCode < 0) {
         Intent copy = new Intent(intent);
         AppTasks.requested(copy, who);
