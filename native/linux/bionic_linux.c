@@ -426,6 +426,9 @@ static void *s_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t o
 // png_struct). glibc's _setjmp saves the registers only (68 and 180 bytes), and the mask is the JVM's anyway: the
 // sigprocmask (../bionic_signals.c) never changes it. glibc has no `sigsetjmp` symbol (a macro there), so that one was missing too.
 // These must be glibc's own entry points, not wrappers: setjmp returns twice into its caller's frame.
+// So is this one, by name: built with FORTIFY, as Ubuntu's gcc does by default, <setjmp.h> makes longjmp __longjmp_chk, which
+// aborts for a jump to another stack at a lower address, and a coroutine library makes those. Bionic has no such check.
+extern void unchecked_longjmp(struct __jmp_buf_tag *there, int value) __asm__("_longjmp") __attribute__((noreturn));
 
 // ---------------------------------------------------------------- pthread
 // Android's pthread_mutex_t is 40 bytes and pthread_attr_t 56; glibc's are 48 and 64 on arm64 (on x86_64 they match,
@@ -985,7 +988,7 @@ static const Entry table[] = {
     E("pthread_attr_setscope", s_attr_setscope), E("pthread_attr_getscope", s_attr_getscope),
 #endif
     E("setjmp", _setjmp), E("sigsetjmp", _setjmp), E("_setjmp", _setjmp),
-    E("longjmp", _longjmp), E("siglongjmp", _longjmp), E("_longjmp", _longjmp),
+    E("longjmp", unchecked_longjmp), E("siglongjmp", unchecked_longjmp), E("_longjmp", unchecked_longjmp),
     E("fwrite", s_fwrite), E("__fwrite_chk", s_fwrite_chk), E("fputs", s_fputs), E("fputc", s_fputc), E("fflush", s_fflush), E("fprintf", s_fprintf),
     E("vfprintf", s_vfprintf), E("fscanf", s_fscanf), E("vfscanf", s_vfscanf), E("fwprintf", s_fwprintf), E("vfwprintf", s_vfwprintf),
     E("fwscanf", s_fwscanf),
