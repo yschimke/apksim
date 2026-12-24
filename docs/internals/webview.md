@@ -8,7 +8,7 @@ WebView work; issue 916 has the wider design). Before, `android.webkit.WebView` 
 what it was given and loaded nothing. On Linux a Chromium that is on the machine does the same ("Linux" below), and without one Linux, like `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
 (`ShadowKnownGaps$ShadowAnnouncedWebView`), which says so once.
 
-**Pages have no dialogs or back yet, nor files on a Mac** (on Linux they have the app's own), and each of these says so when an app meets it.
+**Pages have no dialogs yet, nor files on a Mac** (on Linux they have the app's own), and each of these says so when an app meets it.
 Message ports are missing without a word ("Not done" below).
 
 ## The parts
@@ -293,8 +293,8 @@ there is no page. A tap and a key do give a page that right, and the clipboard i
   requests, `forms`). Where a first load ended without a page it loads that again. `isReload` goes by the address asked for, not by where a redirect ended. An error of 400 or
   more is `onReceivedHttpError`, before `onPageStarted`; its reason is the usual one for the number, as WebKit does not say the server's. A server
   that wants a password gets none, so its 401 page shows.
-- 204 and 205: only `onPageFinished`. A file (`Content-Disposition: attachment`, a type WebKit cannot show, or one that only WebKit shows, as a PDF: `onlyWebKitShows`): nothing, and a line on stderr, as there is no
-  `DownloadListener` yet. The page stays for both. If that was still loading WebKit has given up the rest of it, without a word, so its
+- 204 and 205: only `onPageFinished`. A file (`Content-Disposition: attachment`, a type WebKit cannot show, or one that only WebKit shows, as a PDF: `onlyWebKitShows`): the app's
+  `DownloadListener` ("Posts, headers and files" below). The page stays for both. If that was still loading WebKit has given up the rest of it, without a word, so its
   `onPageFinished` comes then (`endsWithout`). A page that breaks off after it is there: `onPageFinished`, no error.
 - A page that fails: started, `onReceivedError`, finished. `PageErrors` has Android's code and Chromium's name: WebKit says of every connection
   the proxy did not get only that it was lost, so the proxy is asked why (`PageProxy.failure`), then WebKit's own number is used. A
@@ -304,8 +304,8 @@ there is no page. A tap and a key do give a page that right, and the clipboard i
 - `history.pushState` and `replaceState`: `doUpdateVisitedHistory`, and `getUrl` follows. A move to a `#place`: `onPageFinished` too. For
   pages from the web only; of a text's own moves nothing is heard. All of it is read from `_committedURL`: WKWebView's `URL` is that of a link on its way.
 - After a failed load the page before is gone to the app, though WebKit still has it (`gone`): an address in it with a `#place` is loaded, not moved to.
-- Any other address, and `postUrl`: started, `onReceivedError`, finished, and the known gap `webview-network` once for `file:`, `content:` (`ERROR_UNKNOWN`
-  with `net::ERR_ACCESS_DENIED`) and a post (`net::ERR_INTERNET_DISCONNECTED`); `ERROR_UNSUPPORTED_SCHEME` for the rest. The page stays; if it was still loading
+- Any other address: started, `onReceivedError`, finished, and the known gap `webview-network` once for `file:` and `content:` (`ERROR_UNKNOWN`
+  with `net::ERR_ACCESS_DENIED`); `ERROR_UNSUPPORTED_SCHEME` for the rest. The page stays; if it was still loading
   its own `onPageFinished` is not heard after that, as a device has its error page in that place. None of the codes was compared with a device.
 - The user agent is an Android WebView's of the version the stand-in package has (`Mac.CHROMIUM`), with this device's Android version, model and build, "Mobile"
   on a phone, unless the app sets one. `WebSettings.getDefaultUserAgent` says the same.
@@ -382,6 +382,18 @@ that never ends, is asked for once more by the page itself, which then shows it 
 `setAcceptCookie(false)` they are taken out, what a server sets is removed again, and `document.cookie` is empty. Those of other sites are kept from a page
 by `--test-third-party-cookie-phaseout`: without it a frame of another site had its `SameSite=None` cookie.
 
+**Back and forward, posts, headers and downloads** are those of the next sections; what is Chromium's own about them:
+- **Items** ("Back and forward") are the entries of `Page.getNavigationHistory` (`item`), which `EV_COMMITTED` and `EV_PLACE` wait for; what is told after them waits too (`tells`).
+  A page that calls `pushState` while it loads may be an entry further by then, so a new entry with the address is the one, and one that has been replaced already gets a number of its own.
+  While one document makes way for the next Chromium answers "Not attached to an active page": it is asked again. A load of the address that is there replaces the entry with a new one, which keeps the old one's number (`names`).
+- **Going to an item** is `Page.navigateToHistoryEntry`, for another document after the scout has fetched it, as for any load. The back-forward cache is off.
+- The empty page a tab begins with is taken out of the list, or `history.back()` of an app's first page would lead there.
+- **A form's answer** is in the browser's list as an ordinary address, as the document came through the scout: `answersForm` knows better, and Java refuses the page's own way back to it.
+- **Headers** of `loadUrl` are added to the scout's request, and taken from it once a redirect leaves the site (`sameSite`, by Guava's list of public suffixes).
+- **Downloads:** `<a download>` is kept from going in the `navigate` event, and the scout asks the server what the file is (`wantsFile`); what the page made itself (`blob:`, `data:`) is looked at in the page.
+  A download of a frame, or of a page without that event, is Chromium's `Page.downloadWillBegin`, after which the server is asked once more.
+- A page's own `history.back()` to one of the app's texts asks the server for the text's base address; a Mac passes over it.
+
 ### Checked on Linux
 The tests differ in three places: the two above, and a date field, which takes a day and a month as well as a year. `-Dapksim.webview.testPages=true` answers the
 `apksim-test:` addresses here too (at `https://apksim-test.invalid/`), and `-Dapksim.webview.trace=true` prints what goes to the browser and comes back.
@@ -390,6 +402,26 @@ Checked on Linux x86-64 in a container, as root, with version 159 of Chrome for 
 whole interface is a page of its assets: started, a note written, and there after a restart. A page adds 19 to 25 MB to the app's process; `chrome-headless-shell`'s own
 processes hold about 390 MB (resident, shared pages counted more than once). Web addresses: against the servers of `scripts/webview-fixture.py` and by hand a gzipped document, one of 6 MB and one
 that takes 8 s. Not checked: a site on the internet (the container reaches none), arm64, Chrome itself, a system Chromium from a package or a snap, not as root, a visible window.
+
+## Back and forward
+`PageHistory` is the list (`canGoBack`, `goBack`, `copyBackForwardList`, `clearHistory`, `saveState`...). WebKit's own is not enough: it has no item for
+`loadDataWithBaseURL`'s texts, which leaves it at the page before, nor for a load that failed, whose error page has an entry on a device.
+- **An entry knows WebKit's item** by a number webview.m gives each (`numberOf`). `EV_COMMITTED` and `EV_PLACE` say which one WebKit is at, and whether the
+  one said before has gone (`item`). `PageHistory.arrived` places the page by that: a known item is the page's own `history.back()` or something put in
+  its own place (`location.replace`, `replaceState` keep the item); a new one comes after the current entry and ends what was ahead of it.
+- **Going there** (`SimWebView.go`): to the item, while WebKit has it; else the text or the address is loaded again, and also from a text to any but the item WebKit is at
+  (it took a `#place` of the page before for a move in that page, and the text stayed). It is a load of the app's like any
+  other, so it is queued, stopped and replaced like one, and `target` is the entry it will take. Until it is there `goBack` counts from the target,
+  as in Chromium: two at once go back two.
+- **The app hears** of a load without `shouldOverrideUrlLoading`, but for a redirect. Over a `pushState` it is only `doUpdateVisitedHistory`, over a `#place`
+  `onPageFinished` too (WebKit's type 3, and for the latter a type 0 after it, which `itemPlace` drops).
+- **An answer to a form** is `net::ERR_CACHE_MISS`, a POST, as on a device for one that may not be cached; `reload()` then asks `onFormResubmission`. WebKit would post
+  it again by itself, for the page's own `history.back()` as well: `policy` refuses that. What had been sent is not known after `restoreState` or a crash: then
+  it stays that error. A `pushState` or `#place` within such a page is reached without a load (`Entry.document`),
+  and from another page it is an ordinary address (`Entry.moved`).
+- WebKit's page cache is off (`_setUsesPageCache:`): a page gone back to starts anew, as in a device's WebView, and WebKit scrolls it to where it was. A text, or an entry
+  restored or failed, has no item and starts at the top.
+- `saveState` writes addresses, titles and texts, not what forms had sent. `restoreState` loads the current entry. 50 entries at most, Chromium's number.
 
 ## Cookies
 An app has one set of cookies: what it gives `CookieManager` is in its pages' requests, and a sign-in on a page is there for `getCookie`.
@@ -408,21 +440,42 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
   WebView does.
 - Callbacks come later, on the Looper of the thread that asked; without one it is an `IllegalStateException`.
 
-`WebViewNetworkTest` has a script set a cookie and call the app at once, 2,000 times: `getCookie` had it each time. In a trial outside apksim 1 in 200 came too late
+`WebViewNetworkTest` has a script set a cookie and call the app at once, 2,000 times: `getCookie` had it each time, or on a busy Mac all but one or two. In a trial outside apksim 1 in 200 came too late
 (WebKit's page process hands it on by itself), so that may happen.
+
+## Posts, headers and files
+- `postUrl` is a page's form that the app fills in: `nativePost` puts the request among `forms`, by a number no decision has, and the load is the
+  one that sends a form again. So a reload asks `onFormResubmission`, going back is `ERR_CACHE_MISS`, and an error is a `POST`'s. One to the
+  address of the page there is no reload. An address that is none of the web goes to `loadUrl`, which the framework sees to itself.
+- `loadUrl`'s headers go on the request. As in Chromium they are kept by address (`SimWebView.headers`, the last 100 of the view), so `goBack()` and a load that is tried again send them, and
+  `loadUrl` of the address without any forgets them, however the app writes it (`written`). By the address asked for: not where a redirect led, nor after `restoreState`. A new window the page opens has none. WebKit's own `reload` sends them by itself, but its list does not: an entry with headers is loaded, not gone to,
+  so what was typed there is lost, and the page's own `history.forward()` has nothing. `User-Agent` stays the settings', and NUL, CR or LF is an `IllegalArgumentException`.
+- **They stay on their site.** WebKit sends them along wherever a redirect leads, a sign-in's token too; Chromium drops them on another site. So
+  that redirect, once the app has let it go, is refused and its address loaded without them (`leaves:`). It takes the place of the load as any
+  second one does ("One load at a time"), and Java hears of one load. `thereWith` has the same for the app's `reload()`: a session may have ended since, whose
+  server then redirects to a sign-in elsewhere. For a page's own `location.reload()` WebKit sends none. https and http are one site, as in Chromium. A site is what `_CFHostIsDomainTopLevel` (private, Apple's list of public
+  suffixes) leaves of a host's name; without it, the host.
+- A file is known by its response, which is refused. A page's own link to one is asked about first, as any. `<a download>` is no navigation: It
+  becomes a `WKDownload`: of the web by a request of its own (`fetches:`), as WebKit drops the click's when the same script goes on to another page, and after Java has opened the web where
+  that is closed yet (`GOES_FILE`); for `blob:` and `data:` WebKit's own, which such a script does lose. It is ended as soon as its response says what it is. Nothing is saved: a device leaves that to the app too. The
+  listener is called once the page is back in its place, so `getUrl` is the page's. The size is the server's `Content-Length`, -1 without. A server's error to `<a download>` is not heard.
+  With no listener a line on stderr says so, once for each address.
 
 ## Not done
 - A page cannot go to a `data:` address in its main frame: WebKit itself refuses it after the decision. The app hears
   `shouldOverrideUrlLoading` and `onPageFinished`, no error; what a device does was not compared.
 - Without a `WebViewClient` a page's own navigation starts no other app, as it would on a device.
 - `isReload` is false for a page that reloads itself (`location.reload()`).
-- `file:`, `content:`, `file:///android_asset/` and `file:///android_res/` on a Mac, `postUrl`, headers given to `loadUrl`, `shouldInterceptRequest`: known gap
+- `file:`, `content:`, on a Mac also `file:///android_asset/` and `file:///android_res/`, `shouldInterceptRequest`: known gap
   `webview-network`, for the last at the first page that opens the web in a client that has such a method. `X-Requested-With` is not sent.
-- No back list (`canGoBack` is false, `goBack` does nothing): `webview-history`, once there is a page to go back to.
+- Back and forward: an answer to a form is never shown from a cache, and a page's own `history.back()` to one does nothing. A page's `history.back()` goes by
+  WebKit's list, so it passes over texts and failed pages; `history.length` counts none of them either. Entries a page made without a touch are not
+  skipped, as Chromium may do. Moves within a text, and of a frame, are not entries. WebKit's list is in the order pages came: after a restored entry was gone back to,
+  the page's own `history.back()` may lead to one ahead of it. None of it was compared with a device.
 - On a Mac a `Secure` cookie of `http://localhost` is there for `getCookie`, as in Chromium, but WebKit sends it to `https:` only.
 - `setAcceptThirdPartyCookies` does nothing: WebKit keeps cookies of others from a page, as Android does by default, and can be told otherwise only for all
   pages at once. A cookie that does not say `SameSite` goes along from other sites; Chromium takes it for `Lax` in an app that targets Android 12.
-- `onReceivedSslError`, `onReceivedHttpAuthRequest`, `DownloadListener`, `onCreateWindow` are never called. The app's `network_security_config` does not hold for pages, nor for its
+- `onReceivedSslError`, `onReceivedHttpAuthRequest`, `onCreateWindow` are never called. The app's `network_security_config` does not hold for pages, nor for its
   own sockets.
 - A server that leaves out an intermediate certificate fails, as the JDK fetches none; Chromium does.
 - On a Mac its own addresses are not seen by the proxy: they are not recorded, shaped or taken offline. An address with a port browsers do not go to
@@ -448,8 +501,8 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
-`WebViewPageTest` (24 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (24, the same),
-`WebViewNetworkTest` (37, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
+`WebViewPageTest` (27 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
+`WebViewNetworkTest` (53, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with
