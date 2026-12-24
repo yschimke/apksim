@@ -168,7 +168,9 @@ a Kotlin connection's non-null parameters threw on (a running instance died on i
 `BindServiceTest`). Broadcasts (`ShadowSimBroadcastReceiver`, issue 452): each ordered delivery to a registered receiver has its own
 PendingResult. Robolectric sets it on the receiver object when the delivery is queued, so two ordered broadcasts
 (`sendOrderedBroadcast`, `am broadcast`) queued to one receiver before either ran both finished the second's and the
-second `finish()` threw "Broadcast already finished", ending the app (`BroadcastQueueTest`). In a running
+second `finish()` threw "Broadcast already finished", ending the app (`BroadcastQueueTest`). An explicit broadcast is only its component's: Robolectric delivers it to every receiver whose
+filter has the action too, so each is asked again as it is delivered (not done: a receiver registered at run time of the same class still
+gets it). `bindService` with Android 14's `BindServiceFlags` goes the way of the int forms; Robolectric lacks both, and they returned false. In a running
 instance startService runs the instance that is bound (`BoundServices.start`): it outlives its bindings, and after
 stopSelf or stopService it lives until the last BIND_AUTO_CREATE one goes (`apksim://started-service`). Starts and stops
 are posted to the main looper as binds are, so all four take effect in the order the app called them. Not done: `stopSelf(id)`
@@ -387,6 +389,9 @@ already covers the SDK classes outside `dev/apksim`. `--device watch|watch-small
 streamed frames and default `shot` / first-frame `--shot` captures (unless `shot --raw`). Not done: a round mask in the Mac window, complications.
 `tile [status|list|show COMPONENT|refresh|remove]` (`WearTiles`): a Wear OS tile of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
 component as `--activity` does and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
+`widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`): the
+app's home screen widgets, on a home screen that draws them; see app-widgets.md. PROVIDER is as `--activity`'s component, `add` answers the widget's id,
+and `info` is JSON.
 `watch [step-goal N]` (`dev.apksim.wear.WatchState`): on a watch, whether it is worn, the heart rate, the steps of the
 step goal, and ambient or interactive. `sensor` and `ambient` set those; the step goal, which nothing else has, is set here
 (10000 at launch and in each test). `WatchState` is where a watch face or a complication reads them, and its `onChange` tells of a change.
