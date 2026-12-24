@@ -43,7 +43,7 @@ final class SignInServices {
   }
 
   private static byte[] status(int code, String message) {
-    return SignInPilot.bytes(p -> GmsBinder.writeStatus(p, code, message, null));
+    return SafeParcels.bytes(p -> GmsBinder.writeStatus(p, code, message, null));
   }
 
   /** ISignInService of GoogleSignInClient: silentSignIn, signOut and revokeAccess (signing in is an activity). */
@@ -141,7 +141,7 @@ final class SignInServices {
         }
         if (account.google()) GoogleAccounts.authorize(SignInPilot.app(), account);
         answer.result(Activity.RESULT_OK, new Intent().putExtra("status", status(STATUS_SUCCESS, null))
-            .putExtra("sign_in_credential", SignInPilot.bytes(p -> {
+            .putExtra("sign_in_credential", SafeParcels.bytes(p -> {
               int o = beginSafeParcel(p);
               writeStringField(p, 1, account.email());
               if (account.google()) {

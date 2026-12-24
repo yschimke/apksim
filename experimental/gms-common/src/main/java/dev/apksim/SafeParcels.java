@@ -103,6 +103,25 @@ final class SafeParcels {
     finishField(p, pos);
   }
 
+  /** The bytes of an object, as a client reads it from an extra. */
+  static byte[] bytes(Consumer<Parcel> writer) {
+    Parcel p = Parcel.obtain();
+    try {
+      writer.accept(p);
+      return p.marshall();
+    } finally {
+      p.recycle();
+    }
+  }
+
+  /** The fields of an object in {@code bytes}. */
+  static Fields read(byte[] bytes) {
+    Parcel p = Parcel.obtain();  // (not recycled: the fields are read from it later)
+    p.unmarshall(bytes, 0, bytes.length);
+    p.setDataPosition(0);
+    return read(p);
+  }
+
   /** An object of a Parcelable class in the app, whose name its library keeps, for an extra the app reads as one. */
   static Parcelable clientObject(android.app.Application app, String name, Consumer<Parcel> writer) {
     Parcel p = Parcel.obtain();

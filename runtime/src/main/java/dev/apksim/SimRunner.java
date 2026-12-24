@@ -525,6 +525,7 @@ public class SimRunner extends RobolectricTestRunner {
       }
       if (isLoaded(loader, "dev.apksim.FusedLocationPilot")) resetExperimentalPilot("dev.apksim.FusedLocationPilot");
       if (isLoaded(loader, "dev.apksim.SignInPilot")) resetExperimentalPilot("dev.apksim.SignInPilot");
+      if (isLoaded(loader, "dev.apksim.WalletPilot")) resetExperimentalPilot("dev.apksim.WalletPilot");
       if (mediaCodecInstalled) {
         mediaCodecInstalled = false;
         dev.apksim.video.ShadowSimMediaCodec.resetInstalled();

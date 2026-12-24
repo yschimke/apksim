@@ -191,6 +191,7 @@ message itself, as on a device; in front, and in a test run, the app's service i
 `map` is there only with `--experimental-gms-maps` (external-binders.md "Opt-in Google Maps pilot").
 `adid`, `sms`, `scan`, `blockstore` and `referrer` are there only with `--experimental-gms-utilities` (external-binders.md "Opt-in pilot of the smaller services").
 `ads` is there only with `--experimental-gms-ads` (external-binders.md "Opt-in Google Mobile Ads pilot").
+`pay` is there only with `--experimental-gms-wallet` (external-binders.md "Opt-in Google Pay pilot").
 `billing`, `update`, `review` and `integrity` are there only with `--experimental-play-store` (external-binders.md "Opt-in Play Store pilot"), which adds them
 through `ExternalBinders.registerCommand`.
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
