@@ -1,5 +1,6 @@
 package dev.apksim.wear;
 
+import dev.apksim.Answers;
 import com.google.android.wearable.compat.WearableActivityController;
 import com.google.wear.services.ambient.AmbientManager;
 import dev.apksim.SimClock;
@@ -92,27 +93,27 @@ public final class WatchState {
         for (int i = 2; i < a.length; i++) {
           switch (a[i]) {
             case "offbody" -> {
-              if (i + 1 >= a.length) return "error: usage: watch state offbody on|off";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch state offbody on|off");
               offBody = parseBool(a[++i]);
             }
             case "burnin" -> {
-              if (i + 1 >= a.length) return "error: usage: watch state burnin on|off";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch state burnin on|off");
               burnInProtection = parseBool(a[++i]);
             }
             case "lowbit" -> {
-              if (i + 1 >= a.length) return "error: usage: watch state lowbit on|off";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch state lowbit on|off");
               lowBitAmbient = parseBool(a[++i]);
             }
             case "unread" -> {
-              if (i + 1 >= a.length) return "error: usage: watch state unread N";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch state unread N");
               unreadNotifications = Math.max(0, Integer.parseInt(a[++i]));
             }
             case "stepgoal" -> {
-              if (i + 1 >= a.length) return "error: usage: watch state stepgoal N";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch state stepgoal N");
               stepGoal = Math.max(0, Integer.parseInt(a[++i]));
             }
             default -> {
-              return "error: unknown watch state field: " + a[i];
+              return Answers.failed("error: unknown watch state field: " + a[i]);
             }
           }
         }
@@ -131,40 +132,40 @@ public final class WatchState {
         for (int i = 2; i < a.length; i++) {
           switch (a[i]) {
             case "condition" -> {
-              if (i + 1 >= a.length) return "error: usage: watch weather condition NAME";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch weather condition NAME");
               condition = a[++i].toUpperCase(Locale.ROOT);
             }
             case "temp" -> {
-              if (i + 1 >= a.length) return "error: usage: watch weather temp C";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch weather temp C");
               temp = Float.parseFloat(a[++i]);
               feels = temp;
             }
             case "feels" -> {
-              if (i + 1 >= a.length) return "error: usage: watch weather feels C";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch weather feels C");
               feels = Float.parseFloat(a[++i]);
             }
             case "high" -> {
-              if (i + 1 >= a.length) return "error: usage: watch weather high C";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch weather high C");
               high = Float.parseFloat(a[++i]);
             }
             case "low" -> {
-              if (i + 1 >= a.length) return "error: usage: watch weather low C";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch weather low C");
               low = Float.parseFloat(a[++i]);
             }
             case "humidity" -> {
-              if (i + 1 >= a.length) return "error: usage: watch weather humidity PCT";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch weather humidity PCT");
               humidity = Integer.parseInt(a[++i]);
             }
             case "uv" -> {
-              if (i + 1 >= a.length) return "error: usage: watch weather uv N";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch weather uv N");
               uv = Integer.parseInt(a[++i]);
             }
             case "location" -> {
-              if (i + 1 >= a.length) return "error: usage: watch weather location NAME";
+              if (i + 1 >= a.length) return Answers.failed("error: usage: watch weather location NAME");
               location = a[++i].replace('_', ' ');
             }
             default -> {
-              return "error: unknown watch weather field: " + a[i];
+              return Answers.failed("error: unknown watch weather field: " + a[i]);
             }
           }
         }
@@ -172,7 +173,7 @@ public final class WatchState {
         return formatWeather();
       }
       default -> {
-        return "error: usage: watch state [offbody|burnin|lowbit|unread|stepgoal ...] | watch weather [condition|temp|high|low|humidity|uv|location ...]";
+        return Answers.failed("error: usage: watch state [offbody|burnin|lowbit|unread|stepgoal ...] | watch weather [condition|temp|high|low|humidity|uv|location ...]");
       }
     }
   }

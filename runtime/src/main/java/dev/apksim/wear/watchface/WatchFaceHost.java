@@ -1,5 +1,6 @@
 package dev.apksim.wear.watchface;
 
+import dev.apksim.Answers;
 import android.app.Application;
 import android.app.Service;
 import android.content.ComponentName;
@@ -127,13 +128,13 @@ public final class WatchFaceHost {
       return sb.toString();
     }
     if ("request".equals(a[1])) {
-      if (a.length < 3) return "error: usage: complication request COMPONENT [SLOT] [TYPE]";
+      if (a.length < 3) return Answers.failed("error: usage: complication request COMPONENT [SLOT] [TYPE]");
       ComponentName cn = resolveComponent(app, a[2], discoverComplications(app));
       int slot = a.length > 3 ? Integer.parseInt(a[3]) : 1;
       int type = a.length > 4 ? Integer.parseInt(a[4]) : 3; // SHORT_TEXT
       return requestComplicationUpdate(app, cn, slot, type);
     }
-    return "error: usage: complication list|request COMPONENT [SLOT] [TYPE]";
+    return Answers.failed("error: usage: complication list|request COMPONENT [SLOT] [TYPE]");
   }
 
   private static String requestComplicationUpdate(Application app, ComponentName cn, int slot, int type) {
@@ -174,7 +175,7 @@ public final class WatchFaceHost {
       return "ok complication " + cn.flattenToShortString() + " slot=" + slot + " type=" + type
           + " binder=" + (binder != null) + " transacted=" + updated;
     } catch (Throwable t) {
-      return "error: complication request failed: " + t;
+      return Answers.failed("error: complication request failed: " + t);
     }
   }
 
@@ -191,7 +192,7 @@ public final class WatchFaceHost {
       return sb.toString();
     }
     return switch (a[1]) {
-      case "show" -> a.length < 3 ? "error: usage: watchface show COMPONENT" : showWatchFace(app, a[2]);
+      case "show" -> a.length < 3 ? Answers.failed("error: usage: watchface show COMPONENT") : showWatchFace(app, a[2]);
       case "ambient" -> {
         if (a.length < 3) yield "ambient=" + WatchState.ambient();
         boolean on = "on".equalsIgnoreCase(a[2]);
@@ -199,9 +200,9 @@ public final class WatchFaceHost {
         yield "ok watchface ambient=" + on;
       }
       case "tap" -> {
-        if (activeFace == null) yield "error: no active watchface";
+        if (activeFace == null) yield Answers.failed("error: no active watchface");
         BoundWatchFace bf = FACES.get(activeFace);
-        if (bf == null) yield "error: watchface not bound";
+        if (bf == null) yield Answers.failed("error: watchface not bound");
         BoundWatchFace updated = new BoundWatchFace(bf.component, bf.controller, bf.binder, bf.engine, bf.tapCount + 1);
         FACES.put(activeFace, updated);
         yield "ok watchface tap count=" + updated.tapCount;
@@ -218,13 +219,13 @@ public final class WatchFaceHost {
         }
         yield "dwf runtime=" + rt + " exists=" + exists + " renderer=" + renderer + " formatVersion=" + fmtVer;
       }
-      default -> "error: usage: watchface list|show COMPONENT|ambient on|off|tap X Y|dwf";
+      default -> Answers.failed("error: usage: watchface list|show COMPONENT|ambient on|off|tap X Y|dwf");
     };
   }
 
   public static String showWatchFace(Application app, String componentSpec) {
     ComponentName cn = resolveComponent(app, componentSpec, discoverWatchFaces(app));
-    if (cn == null) return "error: watchface component not found: " + componentSpec;
+    if (cn == null) return Answers.failed("error: watchface component not found: " + componentSpec);
     try {
       BoundWatchFace bf = FACES.get(cn);
       if (bf == null) {
@@ -243,7 +244,7 @@ public final class WatchFaceHost {
       activeFace = cn;
       return "ok watchface " + cn.flattenToShortString() + " engine=" + (bf.engine != null);
     } catch (Throwable t) {
-      return "error: failed to start watchface " + cn.flattenToShortString() + ": " + t;
+      return Answers.failed("error: failed to start watchface " + cn.flattenToShortString() + ": " + t);
     }
   }
 

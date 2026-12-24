@@ -32,7 +32,7 @@ final class Control {
       done.countDown();
     }
 
-    /** For a command that threw, whatever its answer says ({@link Answers} reads the others). */
+    /** For a command that did not do what it was asked: `checked COMMAND` answers `failed`. */
     void fail(String r) {
       failed = true;
       finish(r);
@@ -161,22 +161,22 @@ final class Control {
             reply = args[1].equals("bound") ? RemoteServices.bound(Integer.parseInt(args[2]), args[3], Integer.parseInt(args[4]))
                 : RemoteServices.ended(Integer.parseInt(args[2]));
           } catch (Exception e) {
-            reply = "error: " + e;
+            reply = Answers.failed("error: " + e);
           }
-          out.println(answer(args, reply, checked));
+          out.println(answer(reply, Answers.isFailed(reply), checked));
           continue;
         }
         // The streams above and replies to provider requests already in flight are instance plumbing.
         // Keep those links up even if a control client claims writes. Gate everything else, including tabshell.
         String decision = leases.admit(client, args);
         if (decision != null) {
-          // A refusal is not the command's answer, which Answers knows; `claim status` is.
-          out.println(checked && decision.startsWith("error: ") ? "failed " + decision : answer(args, decision, checked));
+          out.println(answer(decision, Answers.isFailed(decision), checked));
           continue;
         }
         if (args[0].equals("tabshell")) {
           // tabshell: an adb shell line from a browser tab (TabShell), run here: its commands wait for Host's loop.
-          out.println(answer(args, TabShell.run(args), checked));
+          String reply = TabShell.run(args);
+          out.println(answer(reply, Answers.isFailed(reply), checked));
           continue;
         }
         if (args.length > 1 && args[0].equals("network") && (args[1].equals("rule") || args[1].equals("detail")) && dev.apksim.net.Net.inspecting()) {
@@ -188,9 +188,9 @@ final class Control {
           try {
             reply = dev.apksim.net.Net.command(args);
           } catch (RuntimeException e) {
-            reply = "error: " + e;  // as Host's loop answers a command that throws; the connection stays
+            reply = Answers.failed("error: " + e);  // as Host's loop answers a command that throws; the connection stays
           }
-          out.println(answer(args, reply, checked));
+          out.println(answer(reply, Answers.isFailed(reply), checked));
           continue;
         }
         if (args[0].equals("ui")) {
@@ -199,23 +199,23 @@ final class Control {
           // Not logged as a `control` line: a client following the screen asks ten times a second.
           String reply = Inspect.fromControl(args);
           if (reply != null) {
-            out.println(answer(args, reply, checked));
+            out.println(answer(reply, Answers.isFailed(reply), checked));
             continue;
           }
         }
         Pending p = new Pending(args);
         submit(p);
         String reply = p.await();
-        out.println(p.failed && checked ? "failed " + oneLine(reply) : answer(args, reply, checked));
+        out.println(answer(reply, p.failed, checked));
       }
     } catch (IOException | InterruptedException | RuntimeException e) {
       // The client went away (or sent a bad stream request).
     }
   }
 
-  private static String answer(String[] args, String reply, boolean checked) {
+  private static String answer(String reply, boolean failed, boolean checked) {
     String line = oneLine(reply);
-    return checked ? (Answers.failed(args, line) ? "failed " : "ok ") + line : line;
+    return checked ? (failed ? "failed " : "ok ") + line : line;
   }
 
   private static boolean waited(String id) {

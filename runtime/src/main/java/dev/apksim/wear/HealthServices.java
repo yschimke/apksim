@@ -1,5 +1,6 @@
 package dev.apksim.wear;
 
+import dev.apksim.Answers;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -164,7 +165,7 @@ public final class HealthServices {
     } catch (NumberFormatException e) {
       // answered below
     }
-    if (!(amount >= 0 && amount <= 1e9)) return "error: usage: whs [distance METRES | calories KCAL | floors N]";
+    if (!(amount >= 0 && amount <= 1e9)) return Answers.failed("error: usage: whs [distance METRES | calories KCAL | floors N]");
     add(type, amount);
     return "ok";
   }

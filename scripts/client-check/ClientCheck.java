@@ -433,17 +433,23 @@ public class ClientCheck {
       check("hands back an error as the answer", !unknown.isEmpty() && app.command("ping").equals("pong"), unknown);
       check("a checked command returns its answer", app.run("ping").equals("pong"), app.run("ping"));
       for (String wrong : List.of("no-such-command", "tap-text nothing shows this", "tap", "key NO_SUCH_KEY", "open nobody://takes.this",
-          "wait until nonsense", "swipe 1", "ui node v999999", "permission nope X", "location 999 5", "sensor heart-rate 72", "zoom in", "record stop")) {
+          "wait until nonsense", "swipe 1", "ui node v999999", "permission nope X", "location 999 5", "sensor heart-rate 72", "zoom in", "record stop",
+          "window front", "record start /no/such/folder/a.avi", "pick a.png", "biometrics match", "permission allow", "notifications open 3", "jobs run 3", "push a=b",
+          "location gpx /no/such/file", "system unbind 9", "keyboard nonsense", "bars nonsense", "rec on nonsense", "ui find nonsense=1", "ui at 1", "claim use nobody",
+          "tabshell nonsense", "settle nonsense", "wait until text=nothing-shows-this timeout=1")) {
         String said = refused(() -> app.run(wrong));
         check("a failed command throws: " + wrong, said.startsWith(wrong.split(" ")[0] + ": "), said);
       }
       check("a failure names no argument", !refused(() -> app.run("tap s3cret 1")).startsWith("tap s3cret"), "it does");
-      for (String fine : List.of("tap 5 5", "activity", "settle", "permission", "permission status", "notifications", "gaps", "location 51.5 -0.12", "resume", "nodes")) {
+      for (String fine : List.of("tap 5 5", "activity", "settle", "permission", "permission status", "notifications", "gaps", "location 51.5 -0.12", "resume", "nodes",
+          "home", "home", "resume", "claim status", "biometrics", "tile", "ui rev", "wait until text=nothing-shows-this absent")) {
         String said = refused(() -> app.run(fine));
         check("a command that worked does not: " + fine, said.equals("no refusal"), said);
       }
       app.run("clipboard set error: this is the app's text");
       check("the app's own text is no failure", app.run("clipboard").equals("error: this is the app's text"), app.command("clipboard"));
+      app.run("sysfs /sys/apksim-check usage: a file's text");
+      check("a file's text is no failure", app.run("sysfs /sys/apksim-check").equals("usage: a file's text"), app.command("sysfs /sys/apksim-check"));
       ApksimInfo info = app.info();
       check("tells the device", info.device().equals("tablet") && info.kind().equals("tablet") && info.width() == image.getWidth()
           && info.height() == image.getHeight() && info.density() == 2 && info.rotation() == 0 && !info.round() && info.apiLevel() >= 37, info);

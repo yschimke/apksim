@@ -116,7 +116,13 @@ shown 'Tile error: '
 expect 'its status' '.DeepTile error: ' tile
 # A tile that asks for an update in each request is drawn, and again, a second apart. No settle: it never is.
 expect 'an eager tile' '-> ok' 'tile show .EagerTile'
-expect 'its third update' '-> ok ' 'wait until textContains=Eager 3 present 15000'
+drawn=0
+for _ in $(seq 1 60); do
+  drawn="$(drive tile | tee -a "$out/control.log" | sed -n 's/.*EagerTile shown .* renders=\([0-9]*\).*/\1/p')"
+  if (( ${drawn:-0} >= 3 )); then break; fi
+  sleep 0.25
+done
+(( ${drawn:-0} >= 3 )) || { echo "wear-tile-check: a tile that asks for updates was drawn ${drawn:-0} times, not 3" >&2; exit 1; }
 # The first tile was left, not removed: the user still has it.
 expect 'back to the first' '-> ok' 'tile show .CounterTile'
 shown 'Events aelelelele'

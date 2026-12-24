@@ -1,5 +1,6 @@
 package dev.apksim.wear.launcher;
 
+import dev.apksim.Answers;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -70,7 +71,7 @@ public final class WearLauncherHost {
         yield status();
       }
       case "swipe" -> {
-        if (a.length < 3) yield "error: usage: launcher swipe left|right";
+        if (a.length < 3) yield Answers.failed("error: usage: launcher swipe left|right");
         if ("left".equalsIgnoreCase(a[2])) {
           if (carouselTiles.isEmpty()) yield status();
           tileIndex = Math.min(carouselTiles.size() - 1, tileIndex + 1);
@@ -86,15 +87,15 @@ public final class WearLauncherHost {
             WearServices.showTile(carouselTiles.get(tileIndex).flattenToShortString());
           }
         } else {
-          yield "error: usage: launcher swipe left|right";
+          yield Answers.failed("error: usage: launcher swipe left|right");
         }
         yield status();
       }
       case "tile" -> {
-        if (a.length < 3) yield "error: usage: launcher tile INDEX";
+        if (a.length < 3) yield Answers.failed("error: usage: launcher tile INDEX");
         int idx = Integer.parseInt(a[2]);
         if (idx < 0 || idx >= carouselTiles.size()) {
-          yield "error: tile index out of range (0.." + (carouselTiles.size() - 1) + ")";
+          yield Answers.failed("error: tile index out of range (0.." + (carouselTiles.size() - 1) + ")");
         }
         tileIndex = idx;
         surface = Surface.TILE;
@@ -106,10 +107,10 @@ public final class WearLauncherHost {
         yield status();
       }
       case "pick" -> {
-        if (a.length < 3) yield "error: usage: launcher pick INDEX";
+        if (a.length < 3) yield Answers.failed("error: usage: launcher pick INDEX");
         int idx = Integer.parseInt(a[2]);
         if (idx < 0 || idx >= watchFaces.size()) {
-          yield "error: watchface index out of range (0.." + (watchFaces.size() - 1) + ")";
+          yield Answers.failed("error: watchface index out of range (0.." + (watchFaces.size() - 1) + ")");
         }
         WatchFaceHost.showWatchFace(app, watchFaces.get(idx).flattenToShortString());
         surface = Surface.WATCHFACE;
@@ -128,7 +129,7 @@ public final class WearLauncherHost {
         }
         yield "launcher surface=APPS count=" + names.size() + (names.isEmpty() ? "" : " " + String.join(" ", names));
       }
-      default -> "error: usage: launcher status|enable|home|swipe left|right|tile N|picker|pick N|apps";
+      default -> Answers.failed("error: usage: launcher status|enable|home|swipe left|right|tile N|picker|pick N|apps");
     };
   }
 

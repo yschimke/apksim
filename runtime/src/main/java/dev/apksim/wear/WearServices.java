@@ -1,5 +1,6 @@
 package dev.apksim.wear;
 
+import dev.apksim.Answers;
 import android.app.Application;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,7 +29,7 @@ public final class WearServices {
 
   /** {@code tile show COMPONENT}: its answer. */
   public static String showTile(String component) {
-    return device == null ? "error: no window" : device.apply(new String[] {"tile", "show", component});
+    return device == null ? Answers.failed("error: no window") : device.apply(new String[] {"tile", "show", component});
   }
 
   /** Registers lazy Wear platform Binders (Weather) and configures DWF runtime if requested. */

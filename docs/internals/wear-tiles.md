@@ -40,7 +40,8 @@ for one of the system's files, so an app that targets API 34 does not stop it fo
   the system UI's package, which `WearTiles` answers through `ExternalBinders` from the first `tile show` on, by the wire
   format (the interface has two calls and the tile host has no part in it). The tile shown is asked for again, also when an
   activity is above it. A request already out is answered first and updates come a second apart (`TileView.update`), as an
-  app may ask for one while it answers. How far apart a watch keeps them was not measured. For any other there is nothing to do, as `tile show` asks for it.
+  app may ask for one while it answers. How far apart a watch keeps them was not measured. For any other tile there is
+  nothing to do, as `tile show` asks for it.
 - Showing another tile, or Back, sends leave and unbinds, no more: the user still has the tile, and an app may delete its
   settings when one is removed. It keeps its id, and the add event is sent the first time only. `tile remove` is the user
   taking it away.
