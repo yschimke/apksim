@@ -127,6 +127,10 @@ answer is made up here; nothing goes to Google.
   which `CredentialService` stands in for.
 - **The chooser** (`AccountChooser`) is a dialog over the app, not Google's sheet; a rotation brings it back over the new activity. A test run has nobody to choose, so the first
   account is taken there.
+- **The `google` command** says which accounts the device has and who is signed in to the app. `google accounts EMAIL...` (or
+  `none`) replaces them, until the app ends; an app signed in with one that is gone is signed out. `google choose first`, `cancel` or an EMAIL answers the chooser without showing it,
+  from the next one on; an account that is not offered cancels it. `google choose ask` shows it, in a test run too. A test starts
+  again from the launch's accounts.
 - **What is kept**, in the app's data (`apksim.google` preferences): the accounts that signed in, the last one first, which is what
   "filter by authorized accounts" and silent sign-in go by, whether it signed out, and saved passwords in the clear.
 - **Test runs:** `GoogleSignIn` starts the client's own `SignInHubActivity` for a result, which a test run records and does not

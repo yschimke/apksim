@@ -190,6 +190,7 @@ as well (`executeShellCommand("apksim push '{...}'")`). `push token` prints the 
 data; it has one only with `--experimental-gms-messaging` (external-binders.md). Behind the home or lock screen
 `getRunningAppProcesses` and `getMyMemoryState` (`ShadowSimActivityManager`) no longer say the app is in front (a foreground service does not count), so the client then shows a notification
 message itself, as on a device; in front, and in a test run, the app's service is told of it.
+`google` is there only with `--experimental-gms-signin` (external-binders.md "Opt-in Google sign-in pilot").
 `map` is there only with `--experimental-gms-maps` (external-binders.md "Opt-in Google Maps pilot").
 `adid`, `sms`, `scan`, `blockstore` and `referrer` are there only with `--experimental-gms-utilities` (external-binders.md "Opt-in pilot of the smaller services").
 `billing`, `update` and `review` are there only with `--experimental-play-store` (external-binders.md "Opt-in Play Store pilot"), which adds them

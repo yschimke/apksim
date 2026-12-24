@@ -62,8 +62,19 @@ final class GoogleAccounts {
 
   private GoogleAccounts() {}
 
+  private static volatile String changed;  // by the `google accounts` command
+
+  static void reset() {
+    changed = null;
+  }
+
+  static void change(String accounts) {
+    changed = accounts;
+  }
+
   static List<Account> onDevice() {
-    String given = System.getProperty("apksim.google.accounts", DEFAULT).trim();
+    String now = changed;
+    String given = now != null ? now : System.getProperty("apksim.google.accounts", DEFAULT).trim();
     List<Account> out = new ArrayList<>();
     if (given.equals("none")) return out;
     for (String email : given.split("[,\\s]+")) {
@@ -83,10 +94,11 @@ final class GoogleAccounts {
         .sorted(Comparator.comparingInt(a -> known.indexOf(a.email()))).toList();
   }
 
-  /** The one signed in to the app, null after a sign-out. */
+  /** The one signed in to the app, null after a sign-out or once the device no longer has it. */
   static Account current(Application app) {
-    List<Account> known = authorized(app);
-    return known.isEmpty() || store(app).getBoolean(SIGNED_OUT, false) ? null : known.get(0);
+    if (store(app).getBoolean(SIGNED_OUT, false)) return null;
+    String last = store(app).getString(AUTHORIZED, "").split(" ")[0];
+    return onDevice().stream().filter(a -> a.email().equals(last)).findFirst().orElse(null);
   }
 
   static void authorize(Application app, Account account) {
