@@ -37,7 +37,8 @@ window, so adding it failed for any app (`ShadowSimWindowlessWindowManager`).
   by the app, would be. Back on a panel is the activity's `onBackPressed`, as the
   library's own callback has it.
 - State, visibility and transform callbacks tell the app what changed. `requestFullSpaceMode` is granted to the activity
-  in front only, and `android.window.PROPERTY_XR_ACTIVITY_START_MODE` is followed.
+  in front only, and `android.window.PROPERTY_XR_ACTIVITY_START_MODE` is followed, as is
+  `createBundleForFullSpaceLaunch` for an activity the app starts.
 
 ## The room (`Room`, `Perception`)
 A floor 1.2 m below the origin, three walls and a table, drawn as lines and given to the app as planes with their
@@ -56,7 +57,7 @@ a headset it is an error.
 ## What was checked
 `scripts/xr-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`, on `testapks/composeapp/xr`'s `minified` build
 (SceneCore and ARCore for Jetpack XR 1.0.0, Compose for XR 1.0.0-rc02): Home and Full Space, panels pressed and typed in
-from the front and the side, move and resize, planes, head, an anchor, a spatial row with an orbiter, Back, and pixels.
+from the front and the side, move and resize, passthrough heard by the app, an activity started in Full Space, planes, head, an anchor, a spatial row with an orbiter, Back, and pixels.
 The debug build was run by hand. Nothing was compared with a headset or the Android XR emulator: the default sizes, the
 metre and the room are this device's own.
 

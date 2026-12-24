@@ -105,7 +105,7 @@ final class WearWatchFaces {
         try {
           if (a[2].endsWith(".apk")) {
             face = runtime(app);
-            Path installed = copy(Path.of(a[2]));
+            Path installed = copy(Storage.absolute(a[2]));
             format = installed.toString();
             try {
               name = install(app, installed);
@@ -201,7 +201,7 @@ final class WearWatchFaces {
   private static Path copy(Path apk) {
     try {
       Path dir = Files.createDirectories(SlotDevice.currentDir().resolve("watch-faces"));
-      String name = Integer.toHexString(apk.toAbsolutePath().toString().hashCode());
+      String name = Integer.toHexString(apk.toString().hashCode());
       Path to = dir.resolve(name + "-" + Files.size(apk) + "-" + Files.getLastModifiedTime(apk).toMillis() + ".apk");
       if (!Files.exists(to)) {
         Path part = dir.resolve(name + ".part");

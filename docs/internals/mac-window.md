@@ -168,7 +168,7 @@ GpuBitmaps check on `--device tablet`.
 received ("broadcasts: TURNING_OFF OFF") and the Bluetooth features (`scripts/adb-check.py` switches it with `svc`); its
 text is white on the blue, so a changed line differs by more than a replay's per-channel delta of 64 (the theme's dark
 text did not: a replay "matched" with the line changed, found by `scripts/pr-evidence-check.py`).
-`apksim://notify?kind=urgent|progress|ongoing|plain` opens `NotifyActivity`, which posts one notification of that kind
+`apksim://notify?kind=urgent|progress|ongoing|signin|plain` opens `NotifyActivity`, which posts one notification of that kind
 and finishes (urgent on a high-importance channel: a heads-up; progress with a bar and two actions; ongoing, which
 cannot be dismissed); each opens `apksim://composeapp/trips`. For the system shell's notification shade
 (`scripts/multiapp-check.sh`); the app needs POST_NOTIFICATIONS.

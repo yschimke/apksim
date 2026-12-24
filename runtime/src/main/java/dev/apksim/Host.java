@@ -1013,6 +1013,7 @@ public class Host {
     }
     String name = intent.getComponent().getClassName();
     if (controls.away()) controls.show();
+    controls.startedAnew();
     while (nextStart() != null) {
       // Starts not yet acted on belong to the activities being dropped.
     }
@@ -1458,7 +1459,8 @@ public class Host {
         || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
         || a[0].equals("car") && a[1].equals("show")
         || a[0].equals("widget") && List.of("show", "add", "configure", "pin").contains(a[1])
-        || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action")));
+        || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action") || a[1].equals("reply")
+            || a[1].equals("ongoing") && a.length > 2));
   }
 
   /** How long, on the app's clock, a `drag` stays still at its end before lifting, so it does not fling. */
@@ -2206,7 +2208,10 @@ public class Host {
       // (One started for another app's result is a new activity: an onNewIntent would lose its token.)
       if (!forResult && token == 0 && deliverToRunning(c.getClassName(), next)) continue;
       List<ActivityController<? extends Activity>> cleared = clearsTask(next) ? new ArrayList<>(stack) : List.of();
+      boolean full = start.options != null && Device.headset() && start.options.getBoolean(dev.apksim.xr.XrScene.START_FULL_SPACE);
+      if (full) dev.apksim.xr.XrScene.startFull(AppInfo.activityClass(c.getClassName()));
       start(c.getClassName(), next);
+      if (full) dev.apksim.xr.XrScene.started(stack.isEmpty() ? null : stack.peek().get());
       // The task's earlier activities finish (issue 892), and a no-history one (a splash, a sign-in screen) once an
       // opaque start covers it, as a device finishes it on stop: the loops below stop and destroy them.
       Activity top = stack.peek().get();
