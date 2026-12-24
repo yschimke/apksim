@@ -55,56 +55,74 @@ final class ProcessNotifications {
   /** Set while another process's change is made here, which is not one of this process's to pass on. */
   private static final ThreadLocal<Boolean> APPLYING = new ThreadLocal<>();
 
-  /** In the other processes: how many changes to each notification the default process has not acknowledged. */
-  private static final Map<Key, Integer> PENDING = new ConcurrentHashMap<>();
-  /** The key of a cancelAll there. */
-  private static final Key ALL = new Key("(all)", Integer.MIN_VALUE);
+  /** In the other processes: how many changes of each {@link #subject} the default process has not acknowledged. */
+  private static final Map<String, Integer> PENDING = new ConcurrentHashMap<>();
+  private static final String ALL = "all";
+  /** Held while a change is made here and queued for the others, so that both are in one order. Nothing is called under it. */
+  static final Object ORDER = new Object();
 
   private ProcessNotifications() {}
 
-  private static boolean pending(Key key) {
-    return PENDING.containsKey(key) || PENDING.containsKey(ALL);
-  }
-
-  /** The app is about to make this change in this process: POST, CANCEL or CANCEL_ALL. */
-  static void changing(int op, String tag, int id) {
-    if (APPLYING.get() == null && AppProcesses.other()) PENDING.merge(op == CANCEL_ALL ? ALL : new Key(tag, id), 1, Integer::sum);
-  }
-
-  /** What tells the process that made C that it has its place in the order; null for one that needs none. */
-  static Change ack(Change c) {
+  /** What a change is of: a later one of the same makes it void. */
+  private static String subject(Change c) {
     return switch (c.op) {
-      case POST, CANCEL -> new Change(ACK, c.tag, c.id, null);
-      case CANCEL_ALL -> new Change(ACK, ALL.tag, ALL.id, null);
-      default -> null;
+      case POST, CANCEL -> notification(c.tag, c.id);
+      case CANCEL_ALL -> ALL;
+      case CHANNEL -> "channel " + ((NotificationChannel) c.value).getId();
+      case NO_CHANNEL -> "channel " + c.tag;
+      case GROUP -> "group " + ((NotificationChannelGroup) c.value).getId();
+      case NO_GROUP -> "group " + c.tag;
+      default -> throw new IllegalArgumentException("notification change " + c.op);
     };
   }
 
-  private static void acknowledged(Key key) {
-    PENDING.computeIfPresent(key, (k, n) -> n > 1 ? n - 1 : null);
+  private static String notification(String tag, int id) {
+    return "notification " + id + " " + tag;
   }
 
-  /** The app made this change in this process ({@link ShadowSimNotificationManager}). */
-  static void changed(int op, String tag, int id, android.os.Parcelable value) {
-    if (APPLYING.get() != null) return;
-    if (op == CANCEL) FOREGROUND.remove(new Key(tag, id));
-    if (op == CANCEL_ALL) FOREGROUND.clear();
+  private static boolean pending(String subject) {
+    return PENDING.containsKey(subject) || subject.startsWith("notification ") && PENDING.containsKey(ALL);
+  }
+
+  /** What tells the process that made C that it has its place in the order. */
+  static Change ack(Change c) {
+    return new Change(ACK, subject(c), 0, null);
+  }
+
+  private static void acknowledged(String subject) {
+    PENDING.computeIfPresent(subject, (k, n) -> n > 1 ? n - 1 : null);
+  }
+
+  /** The app makes a change in this process ({@link ShadowSimNotificationManager}): LOCAL makes it here. */
+  static void change(int op, String tag, int id, android.os.Parcelable value, Runnable local) {
+    if (APPLYING.get() != null) {
+      local.run();
+      return;
+    }
     if (op == POST) reduce((Notification) value);
-    Change c = new Change(op, tag, id, value), ack = ack(c);
-    if (!AppProcesses.tellNotifications(c) && ack != null) acknowledged(new Key(ack.tag, ack.id));
+    synchronized (ORDER) {
+      local.run();  // first: what it throws for a wrong argument is the app's
+      Change c = new Change(op, tag, id, value);
+      if (op == CANCEL) FOREGROUND.remove(new Key(tag, id));
+      if (op == CANCEL_ALL) FOREGROUND.clear();
+      if (AppProcesses.tellNotifications(c) && AppProcesses.other()) PENDING.merge(subject(c), 1, Integer::sum);
+    }
   }
 
   /** Makes a change of process FROM's here: on the main thread, which shows the notifications. */
   static void apply(Change c, String from) {
+    if (c.op == ACK) {
+      acknowledged(c.tag);
+      return;
+    }
+    if (pending(subject(c))) return;
     Application app = RuntimeEnvironment.getApplication();
     NotificationManager m = app.getSystemService(NotificationManager.class);
     Key key = new Key(c.tag, c.id);
     APPLYING.set(true);
     try {
       switch (c.op) {
-        case ACK -> acknowledged(key);
         case POST -> {
-          if (pending(key)) return;
           Notification n = (Notification) c.value;
           // An update by notify() is still the service's: the system keeps the flag, whoever posts it.
           if ((n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0) FOREGROUND.put(key, from);
@@ -112,13 +130,12 @@ final class ProcessNotifications {
           m.notify(c.tag, c.id, n);
         }
         case CANCEL -> {
-          if (pending(key)) return;
           m.cancel(c.tag, c.id);
           FOREGROUND.remove(key);
         }
         case CANCEL_ALL -> {
           for (StatusBarNotification n : m.getActiveNotifications()) {
-            if (!pending(new Key(n.getTag(), n.getId()))) m.cancel(n.getTag(), n.getId());
+            if (!pending(notification(n.getTag(), n.getId()))) m.cancel(n.getTag(), n.getId());
           }
           FOREGROUND.clear();
         }

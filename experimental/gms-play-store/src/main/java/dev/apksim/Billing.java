@@ -138,6 +138,7 @@ final class Billing {
   }
 
   synchronized int consume(String token) throws JSONException {
+    if (!available) return BILLING_UNAVAILABLE;
     List<JSONObject> all = purchases(null);
     for (JSONObject p : all) {
       if (!p.getString("purchaseToken").equals(token)) continue;
@@ -150,6 +151,7 @@ final class Billing {
   }
 
   synchronized int acknowledge(String token) throws JSONException {
+    if (!available) return BILLING_UNAVAILABLE;
     List<JSONObject> all = purchases(null);
     for (JSONObject p : all) {
       if (!p.getString("purchaseToken").equals(token)) continue;

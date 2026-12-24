@@ -31,7 +31,7 @@ PKG 1`, `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `wm
 global|system|secure` (`animator_duration_scale` = `animscale`, `font_scale` = `fontscale`, global `bluetooth_on` =
 `bluetooth`), `svc wifi|data enable|disable`, `cmd wifi set-wifi-enabled enabled|disabled` and `cmd phone data enable|disable` (= `network wifi|cellular`), `svc bluetooth enable|disable` and `cmd bluetooth_manager enable|disable|wait-for-state:STATE_X` (=
 `bluetooth`), `dumpsys bluetooth_manager` (enabled, state, address, name), `cmd uimode night yes|no`, `getprop`
-(`sys.boot_completed=1` once the app is up), `run-as PKG`, `ls/cat/rm/mkdir`, `dumpsys` (below), and
+(`sys.boot_completed=1` once the app is up, and what `--build` gave a field), `run-as PKG`, `ls/cat/rm/mkdir`, `dumpsys` (below), and
 `adb shell apksim CMD...` for any control command. `adb shell dumpsys SERVICE` is `Dumpsys`: text in the layout of a device's dump where tools grep it, built from state
 this process keeps, and only that (no battery stats or per-uid policy). `activity activities` has `Display #0`, the
 task, one `Hist #N: ActivityRecord{hash u0 PKG/.Act t1}` per stack entry with its `state=RESUMED|PAUSED|STOPPED`

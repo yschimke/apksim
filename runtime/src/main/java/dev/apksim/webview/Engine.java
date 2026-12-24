@@ -37,7 +37,7 @@ interface Engine {
   void transparent(long id, boolean transparent);
 
   void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
-      long form, long item, boolean anew, String[] headers);
+      long form, long item, boolean anew, String[] headers, String encoding);
 
   void post(long id, long form, byte[] url, byte[] body);
 
@@ -61,13 +61,32 @@ interface Engine {
 
   void focus(long id, boolean focused);
 
+  /** The answer to EV_BRIDGE, or to EV_DIALOG: null is cancelled, else what was typed or "". */
   void answer(long call, String result);
+
+  /** From the next load on the app may have an answer of its own for what page `id` asks for (shouldInterceptRequest). */
+  void ask(long id);
+
+  /** Whether requests can say whose they are, without which the app is not asked about the web's. */
+  default boolean asks() {
+    return true;
+  }
+
+  // What answers EV_TASK and EV_INTERCEPT, in the order of Mac's native ones.
+
+  boolean taskResponse(long key, String type, long length, String part);
+
+  boolean taskAnswer(long key, int status, String[] headers);
+
+  boolean taskData(long key, byte[] data, int length);
+
+  void taskEnd(long key, int failed);
 
   /** Pages are about to have the web: what is asked of them from here on waits for {@link #open}. */
   void opening();
 
-  /** Pages reach the web through this proxy; `why` there is none, else null. On a thread that may wait. */
-  void open(PageProxy proxy, String why);
+  /** Pages reach the web through this proxy, or without `internet` what the app answers there; `why` there is none, else null. On a thread that may wait. */
+  void open(PageProxy proxy, boolean internet, String why);
 
   /** Whether pages take only the server's own certificate for a host. */
   default boolean onlyItsOwn(String host) {

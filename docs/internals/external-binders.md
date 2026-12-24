@@ -122,16 +122,32 @@ answer is made up here; nothing goes to Google.
   signature that is noise: an app or a server that verifies it refuses it.
 - **Scope:** `GoogleSignIn` (sign-in, silent sign-in, sign-out, revoke), `Identity`'s sign-in client (One Tap, the button), its
   authorization client (every scope is granted without asking; the access token is made up) and credential saving, and
-  Credential Manager: Google's two options and passwords.
+  Credential Manager: Google's two options, passwords and passkeys.
 - **Credential Manager** does not go through Play services from Android 14 on: AndroidX asks the system's `credential` service,
-  which `CredentialService` stands in for.
+  which `CredentialService` stands in for. Only restore keys still go to Play services.
 - **The chooser** (`AccountChooser`) is a dialog over the app, not Google's sheet; a rotation brings it back over the new activity. A test run has nobody to choose, so the first
   account is taken there.
+- **The `google` command** says which accounts the device has and who is signed in to the app. `google accounts EMAIL...` (or
+  `none`) replaces them, until the app ends; an app signed in with one that is gone is signed out. `google choose first`, `cancel` or an EMAIL answers the chooser without showing it,
+  from the next one on; an account that is not offered cancels it. `google choose ask` shows it, in a test run too. A test starts
+  again from the launch's accounts.
+- **Passkeys** (`Passkeys`, `WebAuthn`) are real P-256 keys, so the app's server verifies a registration and a sign-in. The answers and errors are as
+  Google Password Manager's (Play services 26.48): `none` attestation, its AAGUID, both flags of a backup, a counter of 0. A passkey belongs to the
+  first Google account of the device and is offered while that account is the first. `google passkeys` lists them, `google passkeys clear` removes
+  them, and `google passkeys add RP_ID USER [USER_ID]` makes one as another phone would and gives its public key. **Not checked:** the site's
+  `assetlinks.json`, without which a device refuses (said once on stderr for each site). There is no screen lock and no other phone by QR code. With
+  nothing to offer the app hears that the user closed the sheet for another device, as on a device, or `NoCredentialException` when it
+  prefers what is immediately available. `google choose` answers the sheet for a new one too: `cancel` refuses, anything else but `ask` agrees, as a
+  test run does.
+- **Restore Credentials** (`RestoreKeys`): the one key an app leaves for the user's next phone, with the answers of Play services 26.48, `largeBlob`
+  too. `google restore-key` shows it, `google restore-key clear` removes it. `google restore-key export` prints it as one word. For an app that
+  starts on a new phone, launch with `--fresh --jvm -Dapksim.google.restoreKey=KEY`; `google restore-key import KEY` is for one that runs already. A key for the cloud needs a screen lock
+  and end-to-end encrypted backup on a device; here it is always made.
 - **What is kept**, in the app's data (`apksim.google` preferences): the accounts that signed in, the last one first, which is what
-  "filter by authorized accounts" and silent sign-in go by, whether it signed out, and saved passwords in the clear.
+  "filter by authorized accounts" and silent sign-in go by, whether it signed out, saved passwords and the private keys of passkeys and the restore key in the clear.
 - **Test runs:** `GoogleSignIn` starts the client's own `SignInHubActivity` for a result, which a test run records and does not
   open (instrumentation-tests.md). Starting it with `startActivitySync` works; `Identity` and Credential Manager need nothing.
-- **Not done:** passkeys, phone number hints, account linking, One Tap's automatic sign-in without a tap, `AccountManager`, and
+- **Not done:** the old FIDO2 client (`play-services-fido`), passkeys through One Tap, phone number hints, account linking, One Tap's automatic sign-in without a tap, `AccountManager`, and
   apps that use Google's servers with the token.
 - **Verification:** `scripts/signin-pilot-check.sh`, by hand as the ones above. `-PauthClient=20.7.0` builds the fixture with another
   release of the client (22.0.0 no longer has `GoogleSignIn`).
@@ -218,7 +234,28 @@ made up and kept with the app's data, so `--fresh` gives new ones.
 - **`ProviderInstaller`** finds a `ProviderInstallerImpl` that has nothing to do.
 - **Verification:** `scripts/utilities-pilot-check.sh`, by hand as the ones above.
 
+## Opt-in Google Mobile Ads pilot
+
+`--experimental-gms-ads` (`experimental/gms-ads`, own jar) gives an app with an unmodified `play-services-ads` plain test ads. Nothing goes to
+the network. Without it the client in the app carries on by itself, with its own copy of Google's ads code, requests and WebView.
+
+- **How the client gets there:** it takes the newer of its own ads module and that of Play services. `AdsPilot` makes the provider of Play
+  services' modules known, `AdsModule` (`DynamiteLoaderImpl`) says that there is a very new `com.google.android.gms.ads.dynamite` and no other
+  module, and the client then loads `AdManagerCreatorImpl` and the like by name. The provider is not the system's, which makes the client ask the
+  loader and not look for files.
+- **Banners** (`AdBanner`) have the size the app asks for, say "Test ad" and the unit, and hear a click. An inline adaptive one is at most 250 dp high. **Interstitial, rewarded, rewarded
+  interstitial and app open ads** (`AdScreen`) are a dialog over the app, shown once each; the reward is 10 coins, as that of Google's test unit.
+- **The `ads` command:** `ads` says whether the app has initialized the client, and what was loaded. `ads load ok|no-fill|network|invalid|internal`
+  is how the next loads end. `ads show ask|watch|skip|click|fail` is how the next full-screen ads go: `ask` waits for a tap, the rest shows
+  nothing. It is `watch` in a test run. `ads click` clicks the banner shown last.
+- **Settings of Play services:** the client reads some in Play services' package, so `GmsPackages` gives that a data folder, which is not
+  there. Before, an app with ads crashed at `MobileAds.initialize` with any of the pilots here.
+- **Not done:** native ads (an `AdLoader` ends with "no fill"), the ad inspector (closed at once), preloading, paid events, mediation. A full-screen ad does not pause the app's
+  activity, as Google's `AdActivity` does.
+- **Verification:** `scripts/ads-pilot-check.sh`, by hand as the ones above. Clients 23.6.0, 24.9.0 and 25.6.0 pass its tests (`-Pads=VERSION` for the
+  fixture's build), and 22.6.0 does without the call of `isCollapsible`, which it lacks.
+
 ## All of them (`--experimental-play-services`)
 
-Stands for the seven flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
+Stands for the eight flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
 runs every fixture's tests with it, so that no pilot takes what is another's.

@@ -19,6 +19,7 @@ import android.os.Parcelable;
 import android.os.SystemClock;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -113,8 +114,8 @@ final class LocationUpdates {
       updates.add(u);
       Location last = FusedLocationPilot.lastLocation(app);
       available = last != null;
-      if (receiver.callback() != null) tellAvailable(receiver.callback(), available);
-      if (last != null && FusedLocationPilot.age(last) <= request.maxAge()) deliver(app, u, last, SystemClock.elapsedRealtime());
+      tellAvailable(u);
+      if (updates.contains(u) && last != null && FusedLocationPilot.age(last) <= request.maxAge()) deliver(app, u, last, SystemClock.elapsedRealtime());
     });
   }
 
@@ -128,7 +129,10 @@ final class LocationUpdates {
   /** One location, not older than {@code maxAge}: the last, or the next within {@code duration}, else null. */
   Runnable current(Application app, long maxAge, long duration, boolean coarse, Consumer<Location> answer) {
     asked = true;
-    Current c = new Current(fix -> answer.accept(FusedLocationPilot.forApp(app, fix, coarse)));
+    Current c = new Current(fix -> taken(() -> {
+      answer.accept(FusedLocationPilot.forApp(app, fix, coarse));
+      return true;
+    }));
     waiting.add(c);
     FusedLocationPilot.onMain(() -> {
       if (!waiting.contains(c)) return;  // cancelled meanwhile
@@ -155,7 +159,7 @@ final class LocationUpdates {
     boolean now = fix != null;
     if (now != available) {
       available = now;
-      for (Update u : updates) if (u.receiver.callback() != null) tellAvailable(u.receiver.callback(), now);
+      for (Update u : updates) tellAvailable(u);
     }
     if (fix == null) return;
     for (Current c : waiting) {
@@ -183,13 +187,19 @@ final class LocationUpdates {
     u.last = fix;
     u.lastAt = now;
     if (++u.delivered >= u.request.maxUpdates()) updates.remove(u);
+    if (!taken(() -> tell(app, u.receiver, l))) updates.remove(u);
+  }
+
+  /**
+   * Runs the client's code on this thread, which may throw: an executor that was shut down, say. On a device it runs in
+   * the app's own process, where a callback that throws is logged, and the next receiver is told all the same.
+   */
+  private static boolean taken(BooleanSupplier call) {
     try {
-      if (!tell(app, u.receiver, l)) updates.remove(u);
+      return call.getAsBoolean();
     } catch (RuntimeException e) {
-      // The client's code, on this thread: an executor that was shut down, say. On a device it runs in the app's own
-      // process, where a callback that throws is logged.
-      System.err.println("[apksim] Play services stand-in: a location update was not taken: " + e);
-      updates.remove(u);
+      System.err.println("[apksim] Play services stand-in: a location was not taken: " + e);
+      return false;
     }
   }
 
@@ -237,11 +247,14 @@ final class LocationUpdates {
     return fill;
   }
 
-  private static void tellAvailable(IBinder callback, boolean available) {
-    GmsBinder.send(callback, CALLBACK, 2, p -> {
+  /** Tells a LocationCallback, the only receiver that hears of it, and drops the request of one that can't be told. */
+  private void tellAvailable(Update u) {
+    IBinder callback = u.receiver.callback();
+    if (callback == null) return;
+    if (!taken(() -> GmsBinder.send(callback, CALLBACK, 2, p -> {
       p.writeInt(1);
       writeAvailability(p, available);
-    });
+    }))) updates.remove(u);
   }
 
   /** A LocationAvailability: its status is below 1000 when there is a location. */

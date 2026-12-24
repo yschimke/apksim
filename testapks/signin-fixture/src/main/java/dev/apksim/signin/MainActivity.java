@@ -11,8 +11,13 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.credentials.ClearCredentialStateRequest;
+import androidx.credentials.CreateCredentialRequest;
 import androidx.credentials.CreateCredentialResponse;
 import androidx.credentials.CreatePasswordRequest;
+import androidx.credentials.CreatePublicKeyCredentialRequest;
+import androidx.credentials.CreatePublicKeyCredentialResponse;
+import androidx.credentials.CreateRestoreCredentialRequest;
+import androidx.credentials.CreateRestoreCredentialResponse;
 import androidx.credentials.Credential;
 import androidx.credentials.CredentialManager;
 import androidx.credentials.CredentialManagerCallback;
@@ -20,11 +25,16 @@ import androidx.credentials.CredentialOption;
 import androidx.credentials.GetCredentialRequest;
 import androidx.credentials.GetCredentialResponse;
 import androidx.credentials.GetPasswordOption;
+import androidx.credentials.GetPublicKeyCredentialOption;
+import androidx.credentials.GetRestoreCredentialOption;
 import androidx.credentials.PasswordCredential;
 import androidx.credentials.PrepareGetCredentialResponse;
+import androidx.credentials.PublicKeyCredential;
+import androidx.credentials.RestoreCredential;
 import androidx.credentials.exceptions.ClearCredentialException;
 import androidx.credentials.exceptions.CreateCredentialException;
 import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.BeginSignInRequest;
 import com.google.android.gms.auth.api.identity.GetSignInIntentRequest;
@@ -72,6 +82,10 @@ public class MainActivity extends Activity {
     button(column, "Save password", this::savePassword);
     button(column, "Credential", () -> credential(googleId(false)));
     button(column, "Credential button", () -> credential(new GetSignInWithGoogleOption.Builder(CLIENT).setNonce("n3").build()));
+    button(column, "Create passkey", () -> create(new CreatePublicKeyCredentialRequest(registration("bXktdXNlcg"))));
+    button(column, "Use passkey", () -> credential(new GetPublicKeyCredentialOption(signIn("[]"))));
+    button(column, "Leave restore key", () -> create(new CreateRestoreCredentialRequest(registration("bXktdXNlcg"), true)));
+    button(column, "Restore", () -> credential(new GetRestoreCredentialOption(signIn("[]"))));
     setContentView(column);
   }
 
@@ -178,6 +192,14 @@ public class MainActivity extends Activity {
           show("password " + p.getId() + "/" + p.getPassword());
           return;
         }
+        if (c instanceof PublicKeyCredential key) {
+          show("signed " + key.getAuthenticationResponseJson());
+          return;
+        }
+        if (c instanceof RestoreCredential key) {
+          show("restored " + key.getAuthenticationResponseJson());
+          return;
+        }
         GoogleIdTokenCredential google = GoogleIdTokenCredential.createFrom(c.getData());
         show("credential " + google.getId() + " " + google.getDisplayName() + " " + claims(google.getIdToken()));
       }
@@ -209,24 +231,47 @@ public class MainActivity extends Activity {
   }
 
   void createPassword(String user, String password) {
+    create(new CreatePasswordRequest(user, password));
+  }
+
+  void create(CreateCredentialRequest request) {
     result = null;
-    CredentialManager.create(this).createCredentialAsync(this, new CreatePasswordRequest(user, password), new CancellationSignal(),
+    CredentialManager.create(this).createCredentialAsync(this, request, new CancellationSignal(),
         getMainExecutor(), new CredentialManagerCallback<CreateCredentialResponse, CreateCredentialException>() {
           @Override
           public void onResult(CreateCredentialResponse response) {
-            show("created " + response.getClass().getSimpleName());
+            show(response instanceof CreatePublicKeyCredentialResponse key ? "registered " + key.getRegistrationResponseJson()
+                : response instanceof CreateRestoreCredentialResponse key ? "left " + key.getResponseJson()
+                : "created " + response.getClass().getSimpleName());
           }
 
           @Override
           public void onError(CreateCredentialException e) {
-            show("failed " + e.getClass().getSimpleName());
+            show("failed " + (e instanceof CreatePublicKeyCredentialDomException dom ? dom.getDomError().getClass() : e.getClass()).getSimpleName());
           }
         });
   }
 
+  /** What a server asks a new passkey with, for a user id. */
+  static String registration(String userId) {
+    return """
+        {"rp": {"id": "example.com", "name": "Example"},
+         "user": {"id": "%s", "name": "ada", "displayName": "Ada L"},
+         "challenge": "Y3JlYXRl", "pubKeyCredParams": [{"type": "public-key", "alg": -7}], "extensions": {"credProps": true}}
+        """.formatted(userId);
+  }
+
+  static String signIn(String allowed) {
+    return "{\"rpId\": \"example.com\", \"challenge\": \"c2lnbg\", \"allowCredentials\": " + allowed + "}";
+  }
+
   void clearState() {
+    clearState(ClearCredentialStateRequest.TYPE_CLEAR_CREDENTIAL_STATE);
+  }
+
+  void clearState(String kind) {
     result = null;
-    CredentialManager.create(this).clearCredentialStateAsync(new ClearCredentialStateRequest(), new CancellationSignal(),
+    CredentialManager.create(this).clearCredentialStateAsync(new ClearCredentialStateRequest(kind), new CancellationSignal(),
         getMainExecutor(), new CredentialManagerCallback<Void, ClearCredentialException>() {
           @Override
           public void onResult(Void nothing) {

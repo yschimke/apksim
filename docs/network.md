@@ -41,7 +41,7 @@ the app is back on its own connections.
 
 On a Mac a WebView's web pages go the same way as the app's own requests: recorded, replayed, shaped, taken offline, sent to
 a fixture server and shown in the inspector, for the page, what is in it, `fetch` and WebSockets. With `--no-network` a page
-reaches what the options map or replay (an address in digits too, unless it is this Mac's own), and `http://localhost`. Three things differ. This Mac's own addresses
+reaches what the options map or replay (an address in digits too, unless it is this Mac's own), and `http://localhost`. Four things differ. What the app answers itself (`shouldInterceptRequest`) never becomes an exchange. This Mac's own addresses
 (`http://127.0.0.1:PORT`, its LAN address) are reached directly, so a page from there is not recorded or shaped; give a
 local server a name with `--network-host` for that. Hosts that browsers know as https-only from a built-in list (`github.com`,
 every `.dev` name and many more) take only their own certificate, so their exchanges are not recorded. And a page's certificate is
@@ -166,6 +166,8 @@ network failures [clear]     the app's failed requests since launch, with or wit
 network save                 write the recording (or fetch:OUT) now (it is also written 300 ms after each exchange and on exit)
 network reconnect            close the app's open connections, as a change of network does; the app makes them again
                              (after `rec on net` in a running app: connections opened before it are not read, below)
+network exchanges [AFTER_ID] with --network-inspect: the last 300 exchanges, or those of them after that one, as a JSON array
+network detail ID            and one of them with its headers and bodies (docs/pr-preview.md has both forms)
 network wifi [on|off|toggle] Wi-Fi's switch (alone: its state and signal)
 network wifi signal DBM      Wi-Fi's signal in dBm, or `signal level N` (0-4)
 network cellular [on|off|toggle]  mobile data's switch (`mobile` and `data` work too)
@@ -224,7 +226,8 @@ The recording is a standard HAR (Chrome DevTools, Charles and most proxies read 
 by hand. Per entry: `startedDateTime`, `time`, `request` (method, url, httpVersion, headers, queryString, `postData`
 with mimeType and text), `response` (status, statusText, headers, `content` with size, mimeType, text and
 `encoding: base64` for binary), `timings` (connect, send, wait, receive). Text bodies are stored as text; gzip bodies
-are stored decoded with `content._apksimGzip: true` and re-encoded on replay (only for a client that accepts gzip).
+are stored decoded with `content._apksimGzip: true` and re-encoded on replay (only for a client that accepts gzip). A browser's
+HAR has every body decoded under the `Content-Encoding` it came with, without that mark: it is replayed the same way.
 An exchange over HTTP/2 has `httpVersion: "HTTP/2"`, its URL and method from the pseudo-headers (which are not
 listed again as headers), and header names in lower case as they were sent. Each entry names its `connection` and
 `serverIPAddress`. Extensions (HAR allows `_` fields):

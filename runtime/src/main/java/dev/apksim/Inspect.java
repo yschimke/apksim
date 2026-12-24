@@ -180,7 +180,7 @@ final class Inspect {
   /** The snapshot for the current revision from a thread that is not the main one: the last one, or a new capture. */
   private static InspectTree.Snapshot current(boolean all) throws InterruptedException {
     InspectTree.Snapshot s = last;
-    if (s != null && s.rev == rev() && s.all == all) return s;
+    if (s != null && s.rev == rev() && s.all == all && !LateTrees.pages()) return s;
     Request r = new Request(all);
     PENDING.add(r);
     Host.wake();
@@ -221,9 +221,10 @@ final class Inspect {
         case "tree" -> {
           Tree t = Tree.parse(a);
           if (t.error != null) return Answers.failed(t.error);
-          if (t.since == rev()) return "{\"rev\":" + t.since + ",\"unchanged\":true}";
+          if (t.since == rev() && !LateTrees.pages()) return "{\"rev\":" + t.since + ",\"unchanged\":true}";
           if (TestActivities.testRun()) return Answers.failed(NOT_IN_TEST_RUNS);
           InspectTree.Snapshot s = current(t.all);
+          if (t.since == s.rev) return "{\"rev\":" + t.since + ",\"unchanged\":true}";  // a page was asked first
           return t.reply(s, json(s, t.since));
         }
         case "at" -> {

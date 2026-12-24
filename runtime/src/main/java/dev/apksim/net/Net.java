@@ -759,6 +759,9 @@ public final class Net {
       case "rule" -> {
         return Inspector.rule(a);
       }
+      case "exchanges" -> {
+        return Inspector.exchanges(a);
+      }
       case "detail" -> {
         return Inspector.detail(a);
       }

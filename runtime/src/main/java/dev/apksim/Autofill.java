@@ -160,6 +160,7 @@ final class Autofill {
       return;
     }
     List<View> roots = rootViews.get();
+    if (LateTrees.pagesWaking(roots)) return;  // a page's form, as it is now
     nextLookNanos = now + 500_000_000L;
     if (fills > 0) {
       verify();

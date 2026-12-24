@@ -108,7 +108,10 @@ public class BillingTest {
 
   @Test
   public void billingIsNotAvailable() throws Exception {
+    after(() -> activity.buy("coin", "inapp"));
     assertEquals("ok", shell("apksim billing available off"));
+    assertEquals("acknowledged 3", after(activity::acknowledge));
+    assertEquals("consumed 3", after(activity::consume));
     assertEquals("details 3 none", after(() -> activity.describe("coin", "inapp")));
   }
 }

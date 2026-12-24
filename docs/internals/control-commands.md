@@ -87,7 +87,7 @@ an OnBackAnimationCallback on top of the window's dispatcher, else an androidx O
 callback through its dispatchOnBack* methods (by reflection: an R8 app's renamed ones get a plain Back); commit is the
 Back; the shell's predictive back, docs/multi-app.md), `location LAT LNG|walk|run|bike|drive|gpx FILE|none`,
 `network [online|offline|3g|lossy|latency MS|bandwidth KBPS|latency MS bandwidth KBPS|unmatched [clear]|failures [clear]|save|reconnect]` (see "Network";
-`failures`: the app's failed requests since launch, counted with or without a `--network` option, `NetFailures`),
+`exchanges [AFTER_ID]`, `detail ID` and `rule ...`: the inspector's, answered off Host's loop, `Inspector`; `failures`: the app's failed requests since launch, counted with or without a `--network` option, `NetFailures`),
 `network wifi [on|off|toggle|signal DBM|signal level N]` and `network cellular [on|off|toggle]` (`Radios`: Wi-Fi and
 mobile data as a phone's two switches, and Wi-Fi's signal; `--wifi on|off`, `--cellular on|off`, `--wifi-signal
 DBM|level:N` at launch; Wi-Fi off with mobile data on makes a metered TYPE_MOBILE/TRANSPORT_CELLULAR network the default,
@@ -153,7 +153,7 @@ the permission is granted or denied, as on a device. `scripts/permission-request
 `apksim://permissions`; a request in a test run: instrumentation-tests.md.
 Background work (`BackgroundWork`): started services run (and stop on stopSelf), JobScheduler jobs run once their
 delay passes (charging/idle ones wait for `jobs run ID`; WorkManager rides on this), alarms fire on the simulated clock
-(Robolectric's auto-schedule) and reach manifest receivers. `jobs [run ID]`, `services`, `alarms` list them.
+(Robolectric's auto-schedule) and reach manifest receivers. `jobs [run ID]`, `services`, `alarms` list them, with `--processes declared` those of every process.
 Bound services (`BoundServices`, from `TestActivities.ShadowSimInstrumentation`'s bindService/unbindService, so in
 test runs and running instances alike): Robolectric never runs a service on bind and calls onServiceConnected with a
 registered binder, else with (null, null). For a service in the app's own manifest apksim binds as a device does: a
@@ -190,8 +190,10 @@ as well (`executeShellCommand("apksim push '{...}'")`). `push token` prints the 
 data; it has one only with `--experimental-gms-messaging` (external-binders.md). Behind the home or lock screen
 `getRunningAppProcesses` and `getMyMemoryState` (`ShadowSimActivityManager`) no longer say the app is in front (a foreground service does not count), so the client then shows a notification
 message itself, as on a device; in front, and in a test run, the app's service is told of it.
+`google` is there only with `--experimental-gms-signin` (external-binders.md "Opt-in Google sign-in pilot").
 `map` is there only with `--experimental-gms-maps` (external-binders.md "Opt-in Google Maps pilot").
 `adid`, `sms`, `scan`, `blockstore` and `referrer` are there only with `--experimental-gms-utilities` (external-binders.md "Opt-in pilot of the smaller services").
+`ads` is there only with `--experimental-gms-ads` (external-binders.md "Opt-in Google Mobile Ads pilot").
 `billing`, `update` and `review` are there only with `--experimental-play-store` (external-binders.md "Opt-in Play Store pilot"), which adds them
 through `ExternalBinders.registerCommand`.
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
@@ -483,7 +485,7 @@ exploration, and the command is held at the head of the queue (`Host.heldQuery`)
 provider has a first child, or 3 s, once for each class until one of its views has a tree (`apksim://own-nodes?bars=none`: an empty chart was waited for again after each
 `recreate`). The 3 s are the class's, not the view's: an empty chart made and laid out again every 200 ms held the query, and all commands behind it, for good (`bars=churn`), as would one beside a full chart of its class if that ended the wait (`bars=mixed`).
 `wait until` is not held: it asks at each check, as the screen it waits for may come after it (`bars=late`), its timeout runs meanwhile, and nothing counts as absent before the first tree. `wait-tree` does both. A view that throws as it is asked is not waited for: the query meets the exception itself and answers `error:` (`bars=broken`; thrown from the wait, it ended the app). `ui tree` and `at`, answered on the control thread, wait in `Inspect.serve`, and `uiautomator dump` in
-`AdbShell`. *The side effect*: accessibility stays on to the end of the process, the app builds its tree with every frame and may behave as with a
+`AdbShell`. A WebView's page is asked by the same commands, each time, and without accessibility (webview.md "What a page shows"). *The side effect*: accessibility stays on to the end of the process, the app builds its tree with every frame and may behave as with a
 service connected; stderr and `screenreader status` say so. Observers (recorder, bundles, `settle`) never enable it, nor a test run,
 whose UiAutomation does. An accessibility event moves `ui rev`, whoever enabled accessibility, as such a tree changes without a frame, and with it ends what `ui-tree fast` kept (`bars=renamed`). Robolectric's
 list of every event sent, which nothing empties, is kept in test runs only. `flutter-check.py` `semantics`; `ui-inspect-check.py`

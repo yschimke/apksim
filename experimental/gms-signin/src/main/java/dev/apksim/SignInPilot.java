@@ -21,10 +21,13 @@ import java.util.function.Supplier;
 /**
  * Opt-in pilot of signing in with Google for unmodified clients ({@code --experimental-gms-signin}), built into
  * {@code work/experimental/gms-signin.jar}: {@code GoogleSignIn}, {@code Identity} (One Tap, authorization, saved
- * passwords) and Credential Manager. The accounts and every token are made up ({@link GoogleAccounts}).
+ * passwords), Credential Manager and Restore Credentials. The accounts and every token are made up ({@link GoogleAccounts}).
  */
 public final class SignInPilot {
   private static final String SIGN_IN = "com.google.android.gms.auth.GOOGLE_SIGN_IN";
+  private static final String RESTORE_ACTION = "com.google.android.gms.auth.blockstore.restorecredential.service.START_RESTORE_CRED";
+  private static final ComponentName RESTORE =
+      new ComponentName(GmsPackages.GMS, "com.google.android.gms.auth.blockstore.restorecredential.service.RestoreCredentialService");
   /** Our own, in PendingIntents given to the client: an entry of WAITING. */
   private static final String CONTINUE = "dev.apksim.google.CONTINUE";
   private static final String TICKET = "ticket";
@@ -47,7 +50,11 @@ public final class SignInPilot {
     service(app, "identity.service.signin.", "IdentitySignInService", SignInServices.OneTap::new);
     service(app, "identity.service.authorization.", "AuthorizationService", SignInServices.Authorization::new);
     service(app, "identity.service.credentialsaving.", "CredentialSavingService", SignInServices.Saving::new);
+    RestoreKeys.install(app);
+    GmsPackages.install(app, RESTORE, RESTORE_ACTION);
+    ExternalBinders.registerLasting(RESTORE, i -> i != null && RESTORE_ACTION.equals(i.getAction()), i -> new RestoreKeys());
     CredentialService.install(app);
+    ExternalBinders.registerCommand("google", args -> AccountChooser.command(app, args));
     ExternalBinders.registerActivities((from, intent, answer) -> start(app, from, intent, answer));
   }
 
@@ -59,6 +66,8 @@ public final class SignInPilot {
     synchronized (WAITING) {
       WAITING.clear();
     }
+    GoogleAccounts.reset();
+    AccountChooser.reset();
   }
 
   private static void service(Application app, String service, String name, Supplier<Binder> binder) {
