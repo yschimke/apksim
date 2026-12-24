@@ -124,7 +124,7 @@ answer is made up here; nothing goes to Google.
   authorization client (every scope is granted without asking; the access token is made up) and credential saving, and
   Credential Manager: Google's two options, passwords and passkeys.
 - **Credential Manager** does not go through Play services from Android 14 on: AndroidX asks the system's `credential` service,
-  which `CredentialService` stands in for.
+  which `CredentialService` stands in for. Only restore keys still go to Play services.
 - **The chooser** (`AccountChooser`) is a dialog over the app, not Google's sheet; a rotation brings it back over the new activity. A test run has nobody to choose, so the first
   account is taken there.
 - **The `google` command** says which accounts the device has and who is signed in to the app. `google accounts EMAIL...` (or
@@ -139,11 +139,15 @@ answer is made up here; nothing goes to Google.
   nothing to offer the app hears that the user closed the sheet for another device, as on a device, or `NoCredentialException` when it
   prefers what is immediately available. `google choose` answers the sheet for a new one too: `cancel` refuses, anything else but `ask` agrees, as a
   test run does.
+- **Restore Credentials** (`RestoreKeys`): the one key an app leaves for the user's next phone, with the answers of Play services 26.48, `largeBlob`
+  too. `google restore-key` shows it, `google restore-key clear` removes it. `google restore-key export` prints it as one word. For an app that
+  starts on a new phone, launch with `--fresh --jvm -Dapksim.google.restoreKey=KEY`; `google restore-key import KEY` is for one that runs already. A key for the cloud needs a screen lock
+  and end-to-end encrypted backup on a device; here it is always made.
 - **What is kept**, in the app's data (`apksim.google` preferences): the accounts that signed in, the last one first, which is what
-  "filter by authorized accounts" and silent sign-in go by, whether it signed out, saved passwords and the private keys of passkeys in the clear.
+  "filter by authorized accounts" and silent sign-in go by, whether it signed out, saved passwords and the private keys of passkeys and the restore key in the clear.
 - **Test runs:** `GoogleSignIn` starts the client's own `SignInHubActivity` for a result, which a test run records and does not
   open (instrumentation-tests.md). Starting it with `startActivitySync` works; `Identity` and Credential Manager need nothing.
-- **Not done:** the old FIDO2 client (`play-services-fido`), passkeys through One Tap, restore credentials, phone number hints, account linking, One Tap's automatic sign-in without a tap, `AccountManager`, and
+- **Not done:** the old FIDO2 client (`play-services-fido`), passkeys through One Tap, phone number hints, account linking, One Tap's automatic sign-in without a tap, `AccountManager`, and
   apps that use Google's servers with the token.
 - **Verification:** `scripts/signin-pilot-check.sh`, by hand as the ones above. `-PauthClient=20.7.0` builds the fixture with another
   release of the client (22.0.0 no longer has `GoogleSignIn`).
