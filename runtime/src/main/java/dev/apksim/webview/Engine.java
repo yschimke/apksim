@@ -61,7 +61,14 @@ interface Engine {
 
   void focus(long id, boolean focused);
 
+  /** The answer to EV_BRIDGE, or to EV_DIALOG: null is cancelled, else what was typed or "". */
   void answer(long call, String result);
+
+  /** Whether the app may have an answer of its own for what a page asks for (shouldInterceptRequest): then each is an EV_INTERCEPT. */
+  default void intercepts(long id, boolean may) {}
+
+  /** The answer to EV_INTERCEPT. No `headers`: the app has none, and it is the web's. No `body`: it could not be read. */
+  default void intercepted(long call, int status, String[] headers, byte[] body) {}
 
   /** Pages are about to have the web: what is asked of them from here on waits for {@link #open}. */
   void opening();

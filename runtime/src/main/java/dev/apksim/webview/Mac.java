@@ -38,7 +38,8 @@ public final class Mac {
   static final int EV_STATE = 1, EV_STARTED = 2, EV_COMMITTED = 3, EV_FINISHED = 4, EV_ERROR = 5, EV_POLICY = 6, EV_BRIDGE = 7, EV_EVAL = 8,
       EV_FRAME = 9, EV_SIZE = 10, EV_DIALOG = 11, EV_CRASHED = 12, EV_BLOCKED = 13, EV_STOPPED = 14, EV_INPUT = 15,
       EV_PAGE = 16, EV_COPIED = 17, EV_SAME = 18, EV_TAKE_FOCUS = 19, EV_STILL = 20, EV_PLACE = 21, EV_RESOURCE = 22,
-      EV_HTTP_ERROR = 23, EV_FAILED_PART = 24, EV_DOWNLOAD = 25;
+      EV_HTTP_ERROR = 23, EV_FAILED_PART = 24, EV_DOWNLOAD = 25,
+      EV_INTERCEPT = 26;
 
   static final int GOES_MAIN = 1, GOES_REDIRECT = 2, GOES_GESTURE = 4, GOES_HISTORY = 8, GOES_NEW_WINDOW = 16, GOES_FILE = 32;
 
@@ -259,6 +260,14 @@ public final class Mac {
     throw new IllegalStateException("the bridge thread has ended");
   }
 
+  /** On threads of their own, as Chromium asks: an app may read a file there, or wait for its own server. */
+  private static java.util.concurrent.ExecutorService askers;
+
+  private static void ask(Runnable r) {
+    if (askers == null) askers = java.util.concurrent.Executors.newCachedThreadPool(x -> daemon(x, "apksim-webview-asks"));
+    askers.execute(r);
+  }
+
   private static void events() {
     for (;;) {
       Engine.Event e;
@@ -293,6 +302,19 @@ public final class Mac {
               if (v != null) result = v.bridge.call(s[0]);
             } finally {
               engine.answer(key, result);
+            }
+          });
+          case EV_INTERCEPT -> ask(() -> {
+            SimWebView.Answer a = null;
+            try {
+              if (v != null) a = v.intercept(s, e.b() != 0, e.c() != 0);
+            } catch (RuntimeException | Error x) {  // the app's, which ends it on its main thread, as Chromium has it
+              onMain(() -> {
+                throw x;
+              });
+            } finally {
+              if (a == null) engine.intercepted(key, 0, null, null);
+              else engine.intercepted(key, a.status(), a.headers(), a.body());
             }
           });
           default -> {

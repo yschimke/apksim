@@ -8,11 +8,11 @@ WebView work; issue 916 has the wider design). Before, `android.webkit.WebView` 
 what it was given and loaded nothing. On Linux a Chromium that is on the machine does the same ("Linux" below), and without one Linux, like `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
 (`ShadowKnownGaps$ShadowAnnouncedWebView`), which says so once.
 
-**Pages have no dialogs yet, nor files on a Mac** (on Linux they have the app's own), and each of these says so when an app meets it.
+**On a Mac pages have no dialogs, no files and no `shouldInterceptRequest` yet** (on Linux they have them, of files the app's own), and each of these says so when an app meets it.
 Message ports are missing without a word ("Not done" below).
 
 ## The parts
-- `SimRunner.addLazyShadows` replaces three shadows, named as strings: `WebViewShadows$ShadowSimWebSettings` (the user agent), `$ShadowSimWebView` (no methods of its
+- `SimRunner.addLazyShadows` replaces these shadows, named as strings: `WebViewShadows$ShadowSimJsResult` (empty, so that the framework's own code runs: Robolectric's told nobody of an answer), `WebViewShadows$ShadowSimWebSettings` (the user agent), `$ShadowSimWebView` (no methods of its
   own but the package query, so the framework's own `WebView` class runs) and `$ShadowSimWebViewFactory`, whose
   `getProvider` makes the providers. The rest of the factory (storage, statics) answers as before; `CookieManager` is `ShadowSimCookieManager` (Cookies, below).
 - `SimWebView`: the `WebViewProvider`, `ViewDelegate` and `ScrollDelegate` of one WebView, a `java.lang.reflect.Proxy` that
@@ -342,6 +342,16 @@ What differs from webview.m, and why:
 - **Keys** come with the Mac's numbers and names, which `Keys` turns into Chromium's. Editing commands are `document.execCommand`, and paste is an event with the
   device's clipboard: the browser's own clipboard is not read.
 - **The network** is a paragraph of its own, below.
+- **The app's answers** (`shouldInterceptRequest`). Only a client that overrides either method is asked (`Engine.intercepts`): for others nothing changes. Each http or https
+  request that Fetch holds is then an `EV_INTERCEPT`, which `Mac` hands to a thread of its own (`apksim-webview-asks`), as a device's are not the main one: several at once, so
+  one that waits holds up no other. The answer is read whole and is `Fetch.fulfillRequest`'s; without one the request goes on as before. A document's is asked for before it is
+  fetched (`Scout.first`), so it comes after `shouldOverrideUrlLoading`, and an answer with a file's type or a status of 400 or more is what a server's would be (`instead`).
+  What the client throws ends the app, on its main thread. As on a device a redirect is not asked about, nor `file:///android_asset/`, and an answer without a stream is a 404. It needs no network: an app
+  without the `INTERNET` permission has its pages this way too (`WebViewAssetLoader`), and what it does not answer is then `net::ERR_INTERNET_DISCONNECTED`.
+  Not as on a device: `data:` and other schemes are not asked about, `Set-Cookie` in an answer is dropped, a large one is held in memory, and an answer does not start before it is all there.
+- **Dialogs.** `alert`, `confirm` and `prompt` are an `EV_DIALOG`: `WebChromeClient` is asked first, then the framework's own `JsDialogHelper` shows its dialog; without a
+  client, or an activity to show it in, it is cancelled. Until it is answered the page's scripts stand still, and so do `evaluateJavascript`, input and pictures, so `settle` does not
+  wait for the page meanwhile (`SimWebView.dialog`). A load of the app's cancels it. `beforeunload` is not asked about: the page is left.
 - **The app's own files** (`file:///android_asset/`, `file:///android_res/`) load at their address, documents and parts. `fetch()` and modules from
   there fail, as with Android's defaults (`setAllowFileAccessFromFileURLs(true)` changes nothing yet).
 - Its sandbox is on, except as root or with `APKSIM_CHROMIUM_NO_SANDBOX=1`. Site isolation is off, as in Android's WebView: frames of other
@@ -466,7 +476,7 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
   `shouldOverrideUrlLoading` and `onPageFinished`, no error; what a device does was not compared.
 - Without a `WebViewClient` a page's own navigation starts no other app, as it would on a device.
 - `isReload` is false for a page that reloads itself (`location.reload()`).
-- `file:`, `content:`, on a Mac also `file:///android_asset/` and `file:///android_res/`, `shouldInterceptRequest`: known gap
+- `file:`, `content:`, on a Mac also `file:///android_asset/` and `file:///android_res/` and `shouldInterceptRequest`: known gap
   `webview-network`, for the last at the first page that opens the web in a client that has such a method. `X-Requested-With` is not sent.
 - Back and forward: an answer to a form is never shown from a cache, and a page's own `history.back()` to one does nothing. A page's `history.back()` goes by
   WebKit's list, so it passes over texts and failed pages; `history.length` counts none of them either. Entries a page made without a touch are not
@@ -481,7 +491,7 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 - On a Mac its own addresses are not seen by the proxy: they are not recorded, shaped or taken offline. An address with a port browsers do not go to
   (`http://127.0.0.1:1/`) shows about:blank and no error.
 - Known gap `webview-input`: pickers for date, time, colour and files, pinch zoom, and selecting text with a long press (no handles,
-  no copy and paste menu). `alert`, `confirm`, `prompt`: `webview-dialogs`, each answered as dismissed.
+  no copy and paste menu). On a Mac `alert`, `confirm` and `prompt`: `webview-dialogs`, each answered as dismissed.
 - Arguments of a `@JavascriptInterface` method are converted more kindly than Chromium is known to (`JsBridge.toJava`): `'2'`
   for an `int` is 2, where Chromium gives 0, and `undefined` for a `String` is null, where it gives `"undefined"`. That is
   from what is known of Chromium's code: compare with a device before changing it.
@@ -502,6 +512,7 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
 `WebViewPageTest` (27 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
+`WebViewAnswersTest` (13, with `-e webviewAnswers true`, on Linux alone; in an app with the `INTERNET` permission and in one without),
 `WebViewNetworkTest` (54, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 

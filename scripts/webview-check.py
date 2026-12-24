@@ -26,6 +26,8 @@ slow     WebViewNavigationTest's cases with pages that take their time or never 
          stopped or replaced at once. `settle` waits for the page behind a tapped link, or behind one that goes on by itself, and not for one that hangs in a hidden
          view; no address is given to the Mac's Safe Browsing service; an app that throws from shouldOverrideUrlLoading crashes
          as such
+answers  on Linux: what the app answers to a page's requests (shouldInterceptRequest) and to its alert, confirm and prompt, in an app
+         with the INTERNET permission and in one without
 broken   a page that cannot be made (WebKit's rules have no folder to go to): an error, and every script gets an answer
 screen   apksim://webview in a cold launch and in a warm one (with --no-network): the callbacks on screen, the page's colours in `shot`
          right after `settle`, the memory it adds to the process (budget 40 MB, against another screen of the app), that
@@ -52,15 +54,18 @@ BLANK = ROOT / "testapks/gaps-fixture/gaps-fixture-quiet.apk"
 PAGE_TEST = "dev.apksim.composeapp.WebViewPageTest"
 INPUT_TEST = "dev.apksim.composeapp.WebViewInputTest"
 NAVIGATION_TEST = "dev.apksim.composeapp.WebViewNavigationTest"
+ANSWERS_TEST = "dev.apksim.composeapp.WebViewAnswersTest"
 NETWORK_TEST = "dev.apksim.composeapp.WebViewNetworkTest"
 # The addresses the tests' pages name have nobody there, and no resolver is asked for them.
 UNREACHED = [a for h in ("example", "other", "bank", "no") for a in ("--network-host", f"{h}.invalid=127.0.0.1:1")]
 REFUSED = ("-e", "webviewUnreached", "net::ERR_CONNECTION_REFUSED")
 TEST_PAGES = ("--jvm", "-Dapksim.webview.testPages=true")
-PARTS = ["static", "cost", "tests", "offline", "closed", "clock", "broken", "web", "slow", "screen", "input"]
+PARTS = ["static", "cost", "tests", "answers", "offline", "closed", "clock", "broken", "web", "slow", "screen", "input"]
 MAC = sys.platform == "darwin"
 if not MAC:
     PARTS = [p for p in PARTS if p not in ("static", "offline")]
+else:
+    PARTS.remove("answers")
 failures = 0
 
 
@@ -137,12 +142,25 @@ def tests(out, port):
     suite(out, "tests", *UNREACHED, extras=REFUSED)
 
 
+def answers(out, port):
+    """shouldInterceptRequest and the dialogs, which only Chromium's pages have; for an app without the INTERNET permission too."""
+    for name, apk in (("answers", APP), ("answers-closed", without_internet(out))):
+        suite(out, name, "--network-host", "answers.apksim.invalid=127.0.0.1:1", tests=ANSWERS_TEST, least=13, skips=0, extras=("-e", "webviewAnswers", "true"), app=apk)
+    log = out / "answers-throws.log"
+    with contextlib.suppress(OSError), app(log, port) as (say, proc):  # it is gone before `quit`
+        say("open apksim://webview?answers&url=https://answers.apksim.invalid/")
+        code = proc.wait(timeout=30)
+    text = log.read_text(errors="replace")
+    check("an app that throws from shouldInterceptRequest crashes as such", code == 10 and "FATAL EXCEPTION: main" in text
+          and "IllegalStateException: thrown by shouldInterceptRequest" in text, f"exit {code}\n{text[-1500:]}")
+
+
 def offline(out, port):
     suite(out, "offline", "--no-network")
 
 
-def closed(out, port):
-    """The permission by another name in the binary manifest: nothing here checks the signature."""
+def without_internet(out):
+    """The app with the permission by another name in the binary manifest: nothing here checks the signature."""
     app = out / "closed.apk"
     with zipfile.ZipFile(APP) as old, zipfile.ZipFile(app, "w") as new:
         for item in old.infolist():
@@ -152,6 +170,11 @@ def closed(out, port):
                 assert (name + "T").encode("utf-16-le") in data
                 data = data.replace((name + "T").encode("utf-16-le"), (name + "X").encode("utf-16-le"))
             new.writestr(item, data)
+    return app
+
+
+def closed(out, port):
+    app = without_internet(out)
     log = suite(out, "closed", tests=",".join([PAGE_TEST + "#noNetworkForAnyAddress", NAVIGATION_TEST + "#aFrameIsAskedForOnlyWhereItIsNoWebAddress",
                 NAVIGATION_TEST + "#aPageThatIsRefusedAnAddressWhileItLoadsSettles", *(f"{PAGE_TEST}#{case}" for case in ("aTextSharesItsCookiesWithTheApp", "aTextLeavesNoCookies", "aTextLeavesNoCookiesEither"))]), least=6, skips=0, app=app)
     check("the log says once that it is the permission", log.count("webview: the app has no INTERNET permission") == 1)
@@ -297,11 +320,11 @@ def web(out, port):
     with servers(out) as (ports, options, asked):
         log = suite(out, "web", *options, tests=NETWORK_TEST, least=54, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
         said = log.count(". WebView has no files")  # of the first test that meets it
-        check(f"and that shouldInterceptRequest is not called ({said})", said == 1)
+        check(f"and that shouldInterceptRequest is {'not called' if MAC else 'no gap'} ({said})", said == MAC)
         for case in ("aTextMayNameTheWeb", "aTextMayNameWhatIsBesideIt", "aScriptMayNameWhatIsBesideIt", "aTextMayHaveAFileToFetch"):  # each the first to need the web
             log = suite(out, f"web-{case}", *options, tests=f"{NETWORK_TEST}#{case}", least=1, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
             said = log.count("known gaps: the app called WebViewClient.shouldInterceptRequest. WebView has no files")
-            check(f"and the log says of a client with shouldInterceptRequest that it is not called ({said})", said == (case == "aTextMayNameWhatIsBesideIt"))
+            check(f"and the log says of a client with shouldInterceptRequest that it is not called only on a Mac ({said})", said == (MAC and case == "aTextMayNameWhatIsBesideIt"))
         for launch in ("first", "second"):  # of one app with its data: a sign-in on a page lasts, with a date or without
             with app(out / f"kept-{launch}.log", port, *options, *(["--fresh"] if launch == "first" else [])) as (say, proc):
                 if launch == "first":

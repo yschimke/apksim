@@ -108,11 +108,12 @@ On an Apple Silicon Mac with macOS 14 or later, and on Linux with a Chromium, a 
 - Keys and text go to the page's focused field. The on-screen keyboard (`keyboard soft on`) comes and goes with it, and suits the field's type. A `<select>` opens a dialog.
 - `postUrl` works, and headers passed to `loadUrl` are sent, to that address and its site only.
 - A file, a PDF too, or an `<a download>` link calls the app's `DownloadListener`, also for `blob:` and `data:` addresses. The page stays.
+- On Linux `shouldInterceptRequest` is asked for each web address, also in an app without the `INTERNET` permission (`WebViewAssetLoader` works), and `alert`, `confirm` and `prompt` go to the `WebChromeClient` or show Android's dialog.
 - Copy and paste in a page use the simulated device's clipboard.
 
 What does not work yet:
 
-- **Files.** `loadUrl` with `file://` gives `onReceivedError`; on a Mac so do the app's own files at `file:///android_asset/` and `file:///android_res/`, which load on Linux. `shouldInterceptRequest` is not called.
+- **Files.** `loadUrl` with `file://` gives `onReceivedError`; on a Mac so do the app's own files at `file:///android_asset/` and `file:///android_res/`, which load on Linux.
 - **A page's first request, sometimes.** A page given as text gets its network when it, or a script the app runs in it, is seen to need one. A script that puts an address together out of parts is not: its first request fails, stderr says so, and the next ones work.
 - **Cookies of other sites.** Pages do not get them, whatever `setAcceptThirdPartyCookies` says.
 - **Pages that show while they arrive, on Linux.** A page shows once its server has sent all of its HTML. One that takes longer than 5 seconds is asked for a second time, and then shows as it comes.
@@ -123,7 +124,7 @@ What does not work yet:
 - **The page in `nodes`.** Text in a page cannot be found with `tap-text` or by UiAutomator: tap by coordinates.
 - **Very long pages.** A `WebView` as high as its page, in a `ScrollView` for example, is drawn for its first 16,384 pixels at most.
 - **Drawing a page that is in no window** (to make an image of it) works a moment after `onPageFinished`, not within it.
-- **`alert`, `confirm` and `prompt`** are dismissed at once.
+- **`shouldInterceptRequest`, `alert`, `confirm` and `prompt` on a Mac.** The app is not asked for its own answers to requests, and the dialogs are dismissed at once. Both work on Linux.
 
 On a Mac pages are drawn by its WebKit, not by Chromium, so they can look slightly different from a device.
 

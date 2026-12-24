@@ -362,6 +362,26 @@ final class Chromium implements Engine {
     });
   }
 
+  private final Map<Long, Consumer<Reply>> asks = new HashMap<>();  // shouldInterceptRequest's, in progress
+
+  @Override public void intercepts(long id, boolean may) {
+    with(id, p -> p.intercepts = may);
+  }
+
+  @Override public void intercepted(long call, int status, String[] headers, byte[] body) {
+    run(() -> {
+      Consumer<Reply> then = asks.remove(call);
+      if (then == null) return;
+      if (headers == null) {
+        then.accept(null);
+        return;
+      }
+      JSONArray all = new JSONArray();
+      for (int i = 0; i + 1 < headers.length; i += 2) all.put(json("name", headers[i], "value", headers[i + 1]));
+      then.accept(new Reply(status, all, body));
+    });
+  }
+
   @Override public void answer(long call, String result) {
     run(() -> {
       Page p = calls.remove(call);
@@ -682,6 +702,7 @@ final class Chromium implements Engine {
     boolean old;         // the app has asked for another since, and hears of that one
     boolean back;        // through the page's history, which Java has not been asked about yet
     int touch;
+    boolean appAsked;            // whether it has an answer of its own
     boolean file;        // for the app's DownloadListener, not for the page
     String[] with;       // headers the app gave, for the site it gave them for; null once a redirect has left that
     JSONObject asks;     // the request that Chromium holds
@@ -741,6 +762,9 @@ final class Chromium implements Engine {
     private String composed = "";
     private final StringBuilder bridged = new StringBuilder();  // the first pieces of a long call
     private long bridgeCall;  // the one whose dialog is open, 0: none
+    private boolean asksPerson;  // and it is one of the page's own
+    private boolean intercepts;  // the app may have an answer of its own for what is asked for
+    private final Map<String, JSONObject> framesAsk = new HashMap<>();  // of the requests in `frames`: what they are
 
     boolean shown, force, frameOut;
     private boolean armed;
@@ -869,6 +893,7 @@ final class Chromium implements Engine {
 
     void forget() {
       gone = true;
+      if (coming != null && coming.scout != null) coming.scout.back();
       pages.remove(id, this);
       sessions.remove(session, this);
       targets.remove(target, this);
@@ -1049,6 +1074,7 @@ final class Chromium implements Engine {
     // -------------------------------------------------------------- loads
 
     void load(Load l) {
+      if (bridgeCall != 0 && asksPerson) dialog((String) null);  // Chromium would wait for it with the page before
       refuseAll();
       leave();
       newest = l;
@@ -1315,6 +1341,10 @@ final class Chromium implements Engine {
       } else if (scouted(to)) {
         n.scout = scout();
         n.scout.go(this, n);
+      } else if (intercepts && web(to)) {  // without the web there is only what the app has
+        JSONObject r = json("headers", json("User-Agent", userAgent == null ? "" : userAgent, "Accept", DOCUMENT, "Upgrade-Insecure-Requests", "1"));
+        emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(to));
+        intercept(r, n.with, to, n.post != null ? "POST" : "GET", Mac.GOES_MAIN | n.touch, reply -> given(n, reply), () -> lost(n, "net", "net::ERR_INTERNET_DISCONNECTED"));
       } else if (held(to)) {
         lost(n, "net", "net::ERR_INTERNET_DISCONNECTED");
       } else if (scheme(to).equals("data") && n.app == null) {
@@ -1450,24 +1480,106 @@ final class Chromium implements Engine {
     }
 
     private void refuse(String request) {
+      framesAsk.remove(request);
       send("Fetch.failRequest", json("requestId", request, "errorReason", "Aborted"), null);
+    }
+
+    /** The app's own answer (shouldInterceptRequest) goes to `has`; `not` is what comes of the request where it has none. */
+    private void intercept(JSONObject r, String[] with, String url, String method, int flags, Consumer<Reply> has, Runnable not) {
+      if (!intercepts || r == null) {
+        not.run();
+        return;
+      }
+      List<String> s = new ArrayList<>(List.of(withoutPlace(here(url)), method));
+      JSONArray headers = headers(r, with, with);
+      for (int i = 0; i < headers.length(); i++) {
+        JSONObject h = headers.optJSONObject(i);
+        s.addAll(List.of(h.optString("name"), h.optString("value")));
+      }
+      long call = next++;
+      asks.put(call, reply -> {
+        if (gone) return;
+        if (reply == null) not.run();
+        else has.accept(reply);
+      });
+      Chromium.this.emit(Mac.EV_INTERCEPT, id, call, flags & Mac.GOES_MAIN, flags & Mac.GOES_GESTURE, s.toArray(String[]::new));
+    }
+
+    /** The app's answer to a request of the page's. */
+    private void had(String request, Reply r) {
+      if (r.body() == null) send("Fetch.failRequest", json("requestId", request, "errorReason", "Failed"), null);
+      else fulfil(request, r);
+    }
+
+    /** The app's answer to a navigation, before Chromium has been sent there. */
+    private void given(Nav n, Reply r) {
+      if (coming != n || n.old) return;
+      if (r.body() == null) lost(n, "net", "net::ERR_FAILED");
+      else if (!instead(n, r.status(), r.headers(), r.body().length)) had(n, r);
+    }
+
+    /** Whether no page comes of what a server or the app has answered, but a file or nothing. The app hears of that, and of an error's page. */
+    private boolean instead(Nav n, int status, JSONArray headers, long length) {
+      String type = value(headers, "Content-Type"), mime = type.replaceFirst(";.*", "").trim().toLowerCase(Locale.ROOT);
+      boolean file = value(headers, "Content-Disposition").trim().toLowerCase(Locale.ROOT).startsWith("attachment") || !shows(mime);
+      if (n.file || file && status != 204 && status != 205) {
+        nothing(n, "apksim.download");
+        if (n.file && status >= 400) return true;
+        emit(Mac.EV_DOWNLOAD, id, length, 0, 0, withoutPlace(n.url), value(headers, "Content-Disposition"), mime);
+        return true;
+      }
+      if (status == 204 || status == 205) {
+        nothing(n, "NSURLErrorDomain");
+        return true;
+      }
+      if (status >= 400) {
+        JSONObject all = new JSONObject();
+        for (int i = 0; headers != null && i < headers.length(); i++) {
+          JSONObject h = headers.optJSONObject(i);
+          Browser.put(all, h.optString("name"), h.optString("value"));
+        }
+        java.util.regex.Matcher charset = java.util.regex.Pattern.compile("(?i)charset=\"?([^\\s;\"]+)").matcher(type);
+        httpError(true, status, withoutPlace(n.url), n.post != null ? "POST" : "GET", mime, charset.find() ? charset.group(1) : "", all);
+      }
+      return false;
     }
 
     private void fulfil(String request, Reply r) {
       send("Fetch.fulfillRequest", json("requestId", request, "responseCode", r.status(), "responsePhrase", "-", "responseHeaders", r.headers(),  // without a phrase it takes no 999
-          "body", Base64.getEncoder().encodeToString(r.body())), null);
+          "body", Base64.getEncoder().encodeToString(r.body())), a -> {
+        if (a.error() != null) send("Fetch.failRequest", json("requestId", request, "errorReason", "Failed"), null);  // a header of the app's that is none, say
+      });
     }
 
     /** The document of a navigation that Chromium waits for. */
     private void serve(Nav n, String request) {
       if (n.app != null && n.app.text != null) fulfil(request, Reply.of(n.app.mime + ";charset=utf-8", n.app.text));
       else if (n.reply != null && n.reply.body() != null) fulfil(request, n.reply);
-      else if (n.with != null && n.asks != null && webOpen && sameSite(there(n.url), n.asks.optString("url"))) send("Fetch.continueRequest", json("requestId", request, "headers", headers(n.asks, n.with, n.with)), null);
-      else proceed(request + " ", there(n.url));
+      else {
+        String to = there(n.url);
+        String[] with = n.with != null && n.asks != null && sameSite(to, n.asks.optString("url")) ? n.with : null;
+        JSONObject r = web(to) && !n.appAsked ? n.asks : null;  // the app's own files are not asked for
+        intercept(r, with, to, r == null ? "GET" : r.optString("method", "GET"), Mac.GOES_MAIN | n.touch, reply -> {
+          emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(to));
+          if (reply.body() != null && instead(n, reply.status(), reply.headers(), reply.body().length)) refuse(request);
+          else had(request, reply);
+        }, () -> {
+          if (with != null && webOpen) send("Fetch.continueRequest", json("requestId", request, "headers", headers(n.asks, with, with)), null);
+          else proceed(request + " ", to);
+        });
+      }
     }
 
     private void proceed(String request, String url) {
       String at = request.substring(0, request.indexOf(' '));
+      JSONObject r = framesAsk.remove(at);
+      if (r != null && web(url)) {  // a frame's
+        intercept(r, null, url, r.optString("method", "GET"), 0, reply -> {
+          emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(url));
+          had(at, reply);
+        }, () -> proceed(request, url));
+        return;
+      }
       if (ownFile(url)) {
         byte[] body = file(url);
         if (body == null) send("Fetch.failRequest", json("requestId", at, "errorReason", "Failed"), null);
@@ -1475,6 +1587,8 @@ final class Chromium implements Engine {
       } else if (webOpen && web(url)) {
         emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(url));
         send("Fetch.continueRequest", json("requestId", at), null);
+      } else if (intercepts && web(url)) {
+        blocked(at, url);
       } else if (held(url)) {
         refuse(at);
       } else {
@@ -1693,6 +1807,7 @@ final class Chromium implements Engine {
             return;
           }
           frames.put(next, request + " " + to);
+          if (r != null) framesAsk.put(request, r);
           emit(Mac.EV_POLICY, id, next++, byTouch(), 0, here(to), r == null ? "GET" : r.optString("method", "GET"));
           return;
         }
@@ -1727,16 +1842,23 @@ final class Chromium implements Engine {
         proceed(request + " ", to);
         return;
       }
-      if (webOpen && web(to)) {
+      if ((webOpen || intercepts) && web(to)) {
         if (to.endsWith("/favicon.ico") && p.optString("resourceType").equals("Other")) {
           refuse(request);
           return;
         }
         boolean first = !p.has("redirectedRequestId") && r != null && !r.optString("method").equals("OPTIONS");
         if (first) emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(to));
-        send("Fetch.continueRequest", json("requestId", request), null);
+        intercept(first ? r : null, null, to, first ? r.optString("method", "GET") : "", 0, reply -> had(request, reply), () -> {
+          if (webOpen) send("Fetch.continueRequest", json("requestId", request), null);
+          else blocked(request, to);
+        });
         return;
       }
+      blocked(request, to);
+    }
+
+    private void blocked(String request, String to) {
       send("Fetch.failRequest", json("requestId", request, "errorReason", "InternetDisconnected"), null);
       if (!to.endsWith("/favicon.ico")) emit(Mac.EV_BLOCKED, id, 0, 0, 0, to);
     }
@@ -1822,8 +1944,13 @@ final class Chromium implements Engine {
     private void dialog(JSONObject p) {
       String message = p.optString("message"), type = p.optString("type");
       if (!message.startsWith(Mac.BRIDGE)) {
-        if (!type.equals("beforeunload")) emit(Mac.EV_DIALOG, id, 0, 0, 0, type);
-        send("Page.handleJavaScriptDialog", json("accept", type.equals("beforeunload")), null);
+        if (type.equals("beforeunload")) {
+          dialog("");
+          return;
+        }
+        asksPerson = true;
+        calls.put(bridgeCall = next++, this);
+        emit(Mac.EV_DIALOG, id, bridgeCall, 0, 0, type, message, p.optString("defaultPrompt"), here(p.optString("url")));
         return;
       }
       String said = message.substring(Mac.BRIDGE.length());
@@ -1834,6 +1961,7 @@ final class Chromium implements Engine {
       }
       long call = next++;
       bridgeCall = call;
+      asksPerson = false;
       calls.put(call, this);
       emit(Mac.EV_BRIDGE, id, call, 0, 0, bridged + said);
       bridged.setLength(0);
@@ -2262,6 +2390,17 @@ final class Chromium implements Engine {
       from = to;
       page.emit(Mac.EV_STARTED, page.id, n.of(), n.app != null ? n.app.token : 0, 0, to);  // now as a browser writes it
       page.emit(Mac.EV_RESOURCE, page.id, 0, 0, 0, r.optString("url"));
+      Page by = page;
+      n.appAsked = true;
+      by.intercept(r, n.with, to, n.post != null ? "POST" : method, Mac.GOES_MAIN | n.touch, reply -> {
+        if (nav != n) return;
+        back();
+        by.given(n, reply);
+      }, () -> first(n, request, r));
+    }
+
+    private void first(Nav n, String request, JSONObject r) {
+      if (nav != n) return;
       if (n.post == null && !n.validate && n.with == null) {
         goOn(request, null);
         return;
@@ -2315,30 +2454,11 @@ final class Chromium implements Engine {
         });
         return;
       }
-      String type = value(headers, "Content-Type"), mime = type.replaceFirst(";.*", "").trim().toLowerCase(Locale.ROOT);
       Page by = page;
-      boolean file = value(headers, "Content-Disposition").trim().toLowerCase(Locale.ROOT).startsWith("attachment") || !shows(mime);
-      if (n.file || file && status != 204 && status != 205) {
+      String length = value(headers, "Content-Length").trim();
+      if (by.instead(n, status, headers, length.matches("\\d{1,18}") ? Long.parseLong(length) : -1)) {
         back();
-        by.nothing(n, "apksim.download");
-        if (n.file && status >= 400) return;
-        String length = value(headers, "Content-Length").trim();
-        by.emit(Mac.EV_DOWNLOAD, by.id, length.matches("\\d{1,18}") ? Long.parseLong(length) : -1, 0, 0, withoutPlace(n.url), value(headers, "Content-Disposition"), mime);
         return;
-      }
-      if (status == 204 || status == 205) {
-        back();
-        by.nothing(n, "NSURLErrorDomain");
-        return;
-      }
-      if (status >= 400) {
-        JSONObject all = new JSONObject();
-        for (int i = 0; headers != null && i < headers.length(); i++) {
-          JSONObject h = headers.optJSONObject(i);
-          Browser.put(all, h.optString("name"), h.optString("value"));
-        }
-        java.util.regex.Matcher charset = java.util.regex.Pattern.compile("(?i)charset=\"?([^\\s;\"]+)").matcher(type);
-        by.httpError(true, status, withoutPlace(n.url), n.post != null ? "POST" : "GET", mime, charset.find() ? charset.group(1) : "", all);
       }
       JSONArray kept = new JSONArray();
       for (int i = 0; headers != null && i < headers.length(); i++) {
@@ -2393,6 +2513,9 @@ final class Chromium implements Engine {
 
   /** A document that is still coming after this long is one that shows as it comes: its page asks for it once more, and waits for it itself. */
   private static final int ENDLESS_SECONDS = 5;
+
+  /** What Chromium says it takes for a page. */
+  private static final String DOCUMENT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7";
 
   private static String value(JSONArray headers, String name) {
     for (int i = 0; headers != null && i < headers.length(); i++) {

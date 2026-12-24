@@ -234,7 +234,7 @@ too, and looks no name up itself.
   connection. A connection has two virtual threads.
 
 Checked by `scripts/check-page-proxy.sh` with the JDK's client, and with WebKit by `webview-check.py` part `web` (a recording and its replay, offline, the reasons
-of failures, `--no-network`). Not done: `shouldInterceptRequest`,
+of failures, `--no-network`). Not done:
 reading a relayed host, https to a name with an underscore under `noNetwork`, replay or a rule, a server's chain for
 `onReceivedSslError`, client certificates. If an app has put Conscrypt first
 among the security providers, the JDK's TLS fails ("Could not generate XDH keypair"), here as in the engine; with Bouncy

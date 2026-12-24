@@ -21,6 +21,8 @@ import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
 import android.webkit.WebMessagePort;
 import android.webkit.WebResourceError;
+import android.webkit.JsDialogHelper;
+import android.webkit.JsPromptResult;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -78,7 +80,8 @@ final class SimWebView {
   private final PageInput input;
   private final PageField field;
 
-  private WebViewClient client;
+  private volatile WebViewClient client;  // intercept() reads it on another thread
+  private boolean intercepts;
   private WebChromeClient chrome;
   private DownloadListener downloads;
 
@@ -241,6 +244,7 @@ final class SimWebView {
     page = Mac.create(this, webView, Math.min(w, MAX_SIDE), drawnHeight(w, h), openWidth, openHeight, density, settings.getUserAgentString(), dark());
     if (Color.alpha(background) < 255) Mac.engine.transparent(page.id(), true);
     shown = focused = false;
+    if (intercepts) Mac.engine.intercepts(page.id(), true);
     updateShown();
     updateFocus();
     return page;
@@ -254,7 +258,7 @@ final class SimWebView {
     form = pageForm = 0;
     pageAt = null;
     loading = undrawn = shown = started = committed = unfinished = false;
-    deciding = 0;  // webview.m answers what is open
+    deciding = dialog = 0;  // webview.m answers what is open
     coming = null;
     target = next = null;
     text = null;
@@ -299,10 +303,10 @@ final class SimWebView {
   private void busy() {
     if (page == null) return;
     boolean drawn = shown && webView.getWidth() > 0 && webView.getHeight() > 0;
-    long left = !answers.isEmpty() || inputDrawn < inputDone && drawn ? sentAt + LOST_NANOS - System.nanoTime() : 0;
+    long left = dialog == 0 && (!answers.isEmpty() || inputDrawn < inputDone && drawn) ? sentAt + LOST_NANOS - System.nanoTime() : 0;
     handler.removeCallbacks(lost);
     if (left > 0) handler.postDelayed(lost, left / 1_000_000 + 1);
-    Mac.busy(page.id(), loading && (shown || !served) || undrawn && drawn ? "a WebView page is loading" : left > 0 ? "a WebView page has input" : null);
+    Mac.busy(page.id(), dialog != 0 ? null : loading && (shown || !served) || undrawn && drawn ? "a WebView page is loading" : left > 0 ? "a WebView page has input" : null);
   }
 
   // ---------------------------------------------------------------- loading
@@ -350,7 +354,7 @@ final class SimWebView {
       blank(to);
     } else if (scheme.equals("data") || scheme.equals("about") || testPage(scheme) || file(to)) {
       load("loadUrl", asciiUrl(to), null, null, to, null, false, 0);
-    } else if (web(scheme) && internet()) {
+    } else if (web(scheme) && reaches()) {
       load("loadUrl", to.trim().getBytes(StandardCharsets.UTF_8), null, null, to.trim(), null, true, 0);
     } else {
       refuse(to, "WebView.loadUrl", "GET", () -> open(to));
@@ -377,14 +381,44 @@ final class SimWebView {
       return;
     }
     Mac.open();
-    if (client == null) return;
-    for (Class<?> last : new Class<?>[] {WebResourceRequest.class, String.class}) {
-      try {
-        if (client.getClass().getMethod("shouldInterceptRequest", WebView.class, last).getDeclaringClass() != WebViewClient.class)
-          KnownGaps.used("webview-network", "WebViewClient.shouldInterceptRequest");
-      } catch (NoSuchMethodException e) {
-        throw new AssertionError(e);
-      }
+    if (HostOs.MAC && intercepts) KnownGaps.used("webview-network", "WebViewClient.shouldInterceptRequest");
+  }
+
+  /** Whether a page can come from a web address: the app may have it itself, and needs no permission for that. */
+  private boolean reaches() {
+    return internet() || intercepts && !HostOs.MAC;
+  }
+
+  /** What the app has for an address: `headers` are names and values, no `body` is one that broke off. */
+  record Answer(int status, String[] headers, byte[] body) {}
+
+  /** The app's answer to a request, or null for the web's. `s`: address, method, names and values of its headers. Not on the main thread. */
+  Answer intercept(String[] s, boolean main, boolean gesture) {
+    WebViewClient c = client;
+    if (c == null) return null;
+    Map<String, String> asks = new HashMap<>();
+    for (int i = 2; i + 1 < s.length; i += 2) asks.put(s[i], s[i + 1]);
+    WebResourceResponse r = c.shouldInterceptRequest(webView, new Request(Uri.parse(s[0]), main, s[1], false, gesture, asks));
+    if (r == null) return null;
+    List<String> all = new ArrayList<>();
+    boolean typed = false;
+    if (r.getResponseHeaders() != null) for (Map.Entry<String, String> h : r.getResponseHeaders().entrySet()) {
+      String name = h.getKey();
+      // The body comes whole, and only CookieManager sets an app's cookies.
+      if (name == null || h.getValue() == null || name.matches("(?i)content-length|transfer-encoding|set-cookie")) continue;
+      typed |= name.equalsIgnoreCase("Content-Type");
+      all.addAll(List.of(name, h.getValue()));
+    }
+    String mime = r.getMimeType(), charset = r.getEncoding();
+    if (!typed && mime != null && !mime.isEmpty()) all.addAll(List.of("Content-Type", charset == null || charset.isEmpty() ? mime : mime + "; charset=" + charset));
+    String[] headers = all.toArray(new String[0]);
+    java.io.InputStream in = r.getData();
+    if (in == null) return new Answer(404, headers, new byte[0]);  // as Chromium has it, whatever its status
+    try (in) {
+      return new Answer(r.getStatusCode() == 0 ? 200 : r.getStatusCode(), headers, in.readAllBytes());
+    } catch (java.io.IOException e) {
+      System.err.println("[apksim] webview: the app's answer for " + s[0] + " could not be read: " + e);
+      return new Answer(0, headers, null);
     }
   }
 
@@ -445,7 +479,7 @@ final class SimWebView {
       loadUrl(to);  // as a device does
       return;
     }
-    if (!internet()) {
+    if (!reaches()) {
       refuse(to, "WebView.postUrl", "POST", () -> postUrl(to, body));
       return;
     }
@@ -500,6 +534,7 @@ final class SimWebView {
    */
   private void load(String call, byte[] data, String mime, String base, String shownUrl, String dataUrl, boolean needsWeb, long form, long item) {
     overtake();
+    dialog = 0;  // Chromium cancels it with this load
     target = next;
     next = null;
     if (form != 0) again = sendsAgain(shownUrl, form);
@@ -581,7 +616,7 @@ final class SimWebView {
 
   /** What a page goes to loads, or is refused. */
   private boolean loads(String scheme) {
-    return web(scheme) && internet() || scheme.equals("data") || scheme.equals("about") || scheme.equals("blob") || testPage(scheme);
+    return web(scheme) && reaches() || scheme.equals("data") || scheme.equals("about") || scheme.equals("blob") || testPage(scheme);
   }
 
   /** One of the app's own files, where the engine asks for them (Chromium: on a Mac they are refused as web addresses are). */
@@ -710,13 +745,17 @@ final class SimWebView {
 
   // ---------------------------------------------------------------- what fails
 
-  private record Request(Uri url, boolean main, String method, boolean redirect, boolean gesture) implements WebResourceRequest {
+  private record Request(Uri url, boolean main, String method, boolean redirect, boolean gesture, Map<String, String> headers) implements WebResourceRequest {
+    Request(Uri url, boolean main, String method, boolean redirect, boolean gesture) {
+      this(url, main, method, redirect, gesture, new HashMap<>());
+    }
+
     @Override public Uri getUrl() { return url; }
     @Override public boolean isForMainFrame() { return main; }
     @Override public boolean isRedirect() { return redirect; }
     @Override public boolean hasGesture() { return gesture; }
     @Override public String getMethod() { return method; }
-    @Override public Map<String, String> getRequestHeaders() { return new HashMap<>(); }
+    @Override public Map<String, String> getRequestHeaders() { return headers; }
   }
 
   private static final class Failure extends WebResourceError {
@@ -949,7 +988,10 @@ final class SimWebView {
       case Mac.EV_COPIED -> webView.getContext().getSystemService(android.content.ClipboardManager.class)
           .setPrimaryClip(android.content.ClipData.newPlainText(null, s[0]));
       case Mac.EV_TAKE_FOCUS -> moveFocus(n[2] != 0 ? View.FOCUS_LEFT : View.FOCUS_RIGHT, n[2] != 0 ? View.FOCUS_UP : View.FOCUS_DOWN);
-      case Mac.EV_DIALOG -> KnownGaps.used("webview-dialogs", s[0] + "() in a page");
+      case Mac.EV_DIALOG -> {
+        if (n[2] == 0) KnownGaps.used("webview-dialogs", s[0] + "() in a page");
+        else asks(n[2], s[0], s[1], s[2], s[3]);
+      }
       case Mac.EV_CRASHED -> {
         System.err.println("[apksim] webview: " + (n[2] != 0 ? "no page can be shown: " + s[0] : "the page's process ended"));
         String was = url;
@@ -1223,6 +1265,47 @@ final class SimWebView {
     view.setMeasuredDimension(width, height);
   }
 
+  // ---------------------------------------------------------------- alert, confirm, prompt
+
+  private long dialog;  // the one that is open, 0: none. Its page's scripts wait, and with them everything asked of the page
+
+  /** As WebContentsClientAdapter: the app's WebChromeClient first, then the framework's own dialog; without either it is cancelled. */
+  private void asks(long call, String type, String message, String text, String of) {
+    dialog = call;
+    busy();
+    JsPromptResult result = new JsPromptResult(r -> {
+      if (dialog == call) dialog = 0;
+      Mac.engine.answer(call, !r.getResult() ? null : type.equals("prompt") ? java.util.Objects.requireNonNullElse(((JsPromptResult) r).getStringResult(), "") : "");
+      busy();
+    });
+    if (chrome == null) {
+      result.cancel();
+      return;
+    }
+    boolean taken = switch (type) {
+      case "alert" -> chrome.onJsAlert(webView, of, message, result);
+      case "confirm" -> chrome.onJsConfirm(webView, of, message, result);
+      default -> chrome.onJsPrompt(webView, of, message, text, result);
+    };
+    if (taken) return;
+    int kind = switch (type) {
+      case "alert" -> JsDialogHelper.ALERT;
+      case "confirm" -> JsDialogHelper.CONFIRM;
+      default -> JsDialogHelper.PROMPT;
+    };
+    android.content.Context activity = webView.getContext();
+    while (!(activity instanceof android.app.Activity) && activity instanceof android.content.ContextWrapper w) activity = w.getBaseContext();
+    try {
+      if (activity instanceof android.app.Activity) {
+        new JsDialogHelper(result, kind, text, message, of).showDialog(activity);
+        return;
+      }
+    } catch (android.view.WindowManager.BadTokenException e) {
+      // it is cancelled, as without an activity
+    }
+    result.cancel();
+  }
+
   // ---------------------------------------------------------------- input, on its way to the page
 
   static final int INSERT = 0, COMPOSE = 1, KEEP = 2;  // webview.m, nativeText
@@ -1419,6 +1502,21 @@ final class SimWebView {
 
   public void setWebViewClient(WebViewClient client) {
     this.client = client;
+    boolean may = overrides(client, "shouldInterceptRequest", WebView.class, WebResourceRequest.class)
+        || overrides(client, "shouldInterceptRequest", WebView.class, String.class);
+    if (may == intercepts) return;
+    intercepts = may;
+    if (page != null) Mac.engine.intercepts(page.id(), may);
+  }
+
+  private static boolean overrides(WebViewClient client, String name, Class<?>... types) {
+    try {
+      return client != null && client.getClass().getMethod(name, types).getDeclaringClass() != WebViewClient.class;
+    } catch (NoSuchMethodException e) {
+      throw new AssertionError(e);
+    } catch (LinkageError e) {  // a client that names a class the app lacks, in some method nobody calls
+      return true;
+    }
   }
 
   public WebViewClient getWebViewClient() {
