@@ -358,7 +358,7 @@ public final class XrScene {
       captureExecutor = executor;
       onCapture = callback;
     }
-    tellCapture(Node.POINTER_CAPTURE_STATE_ACTIVE, executor, callback);
+    tellCapture(capturing() ? Node.POINTER_CAPTURE_STATE_ACTIVE : Node.POINTER_CAPTURE_STATE_PAUSED, executor, callback);
   }
 
   /** Whether the pointer is a node's now: not while its scene's activity is behind another. */
@@ -422,7 +422,10 @@ public final class XrScene {
   /** The activity in front, or null. */
   public static void front(Activity activity) {
     Activity was = front;
-    if (was == activity) return;
+    if (was == activity) {
+      forget();  // one behind it may be gone
+      return;
+    }
     boolean had = capturing();
     front = activity;
     forget();
@@ -435,16 +438,20 @@ public final class XrScene {
   }
 
   /** What destroyed activities had: their callbacks refer to them. */
-  private static synchronized void forget() {
-    for (java.util.Iterator<Map.Entry<Activity, Session>> it = sessions.entrySet().iterator(); it.hasNext(); ) {
-      Map.Entry<Activity, Session> e = it.next();
-      if (!e.getKey().isDestroyed()) continue;
-      Node scene = e.getValue().scene;
-      it.remove();
-      if (scene == null) continue;
-      subscriptions.keySet().removeIf(s -> s.node.under(scene.state));
-      if (captured != null && captured.under(scene.state)) stopCapture(captured);
+  private static void forget() {
+    SceneNode released = null;  // told without the lock: an executor may call at once
+    synchronized (XrScene.class) {
+      for (java.util.Iterator<Map.Entry<Activity, Session>> it = sessions.entrySet().iterator(); it.hasNext(); ) {
+        Map.Entry<Activity, Session> e = it.next();
+        if (!e.getKey().isDestroyed()) continue;
+        Node scene = e.getValue().scene;
+        it.remove();
+        if (scene == null) continue;
+        subscriptions.keySet().removeIf(s -> s.node.under(scene.state));
+        if (captured != null && captured.under(scene.state)) released = captured;
+      }
     }
+    if (released != null) stopCapture(released);
   }
 
   /** Between tests. */
@@ -868,6 +875,7 @@ public final class XrScene {
           if (Math.abs(at[0]) > metres[0] / 2 || Math.abs(at[1]) > metres[1] / 2) continue;
           best = t;
           normal = XrMath.unit(XrMath.cross(XrMath.column(world, 0), XrMath.column(world, 1)));
+          if (XrMath.dot(normal, XrMath.column(world, 2)) < 0) normal = XrMath.minus(new float[3], normal);  // mirrored
         }
       }
     }

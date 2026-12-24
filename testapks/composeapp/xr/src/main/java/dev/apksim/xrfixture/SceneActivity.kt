@@ -3,6 +3,7 @@ package dev.apksim.xrfixture
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -28,6 +29,7 @@ import androidx.xr.runtime.math.Quaternion
 import androidx.xr.runtime.math.Vector3
 import androidx.xr.scenecore.MovableComponent
 import androidx.xr.scenecore.PanelEntity
+import androidx.xr.scenecore.PointerCaptureComponent
 import androidx.xr.scenecore.ResizableComponent
 import androidx.xr.scenecore.SpatialCapability
 import androidx.xr.scenecore.createBundleForFullSpaceLaunch
@@ -83,11 +85,17 @@ class SceneActivity : ComponentActivity() {
     val space = scene.activitySpace  // an entity without a parent is not shown
     val pressed = text("pressed 0")
     val typed = EditText(this).apply { hint = "Type here" }
-    PanelEntity.create(session, column(Color.rgb(220, 235, 255), pressed, button("Press") {
+    lateinit var controls: PanelEntity
+    controls = PanelEntity.create(session, column(Color.rgb(220, 235, 255), pressed, button("Press") {
       pressed.text = "pressed ${++presses}"
     }, typed, button("Half") { scene.spatialEnvironment.preferredPassthroughOpacity = 0.5f },
       button("Straight to panels") {
         startActivity(Intent(this, ComposeActivity::class.java), createBundleForFullSpaceLaunch(session, Bundle()))
+      }, button("Capture and leave") {
+        // Paused once the next activity is in front, and stopped with this one.
+        controls.addComponent(PointerCaptureComponent.create(session, mainExecutor, { Log.i("xrfixture", "capture: $it") }, {}))
+        startActivity(Intent(this, ComposeActivity::class.java))
+        finish()
       }), IntSize2d(640, 480), "Controls", Pose(Vector3(-0.95f, 0f, 0.1f)), space)
 
     val moved = text("not moved")

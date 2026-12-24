@@ -91,6 +91,15 @@ shown 'Second 1'
 expect 'the first is its own' 'text="First 0"' nodes "shot $shots/compose.png"
 expect 'back' ok back
 shown 'XR fixture'
+
+# A captured pointer: paused behind another activity, stopped with its own.
+expect 'Full Space once more' tapped 'tap-text Full Space'
+shown 'spatial: true'
+expect 'a capture' tapped 'tap-text Capture and leave'
+shown 'Compose in Home Space'
+[[ -z "${3:-}" ]] || docker logs "$name" >"$out/runtime.log" 2>&1
+[[ "$(grep -o 'capture: [A-Z]*' "$out/runtime.log" | tr '\n' ' ')" == 'capture: ACTIVE capture: PAUSED capture: STOPPED ' ]] \
+  || { echo "xr-check: the pointer's capture:" >&2; grep 'capture: ' "$out/runtime.log" >&2; exit 1; }
 if grep -q 'the app crashed' "$out/runtime.log"; then echo "xr-check: the app crashed" >&2; exit 1; fi
 python3 - "$out/panels.png" <<'PY'
 import struct, sys, zlib

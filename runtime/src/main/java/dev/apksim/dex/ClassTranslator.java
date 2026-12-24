@@ -483,13 +483,9 @@ public final class ClassTranslator implements Opcodes {
     String ret = m.ret(), args = "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)";
     String method = switch (ret.charAt(0)) {
       case 'Z' -> "callBoolean";
-      case 'B' -> "callByte";
-      case 'S' -> "callShort";
-      case 'C' -> "callChar";
       case 'I' -> "callInt";
       case 'J' -> "callLong";
       case 'F' -> "callFloat";
-      case 'D' -> "callDouble";
       case 'V', 'L', '[' -> "call";
       default -> throw new IllegalStateException(ret);
     };

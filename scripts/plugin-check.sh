@@ -7,8 +7,7 @@
 #    runs lifecycle hooks (onInstall, onAppCreated, onCycle, onShutdown), dispatches control
 #    commands (addCommand), registers lazy system/bound services, and forces a cold launch.
 set -euo pipefail
-# 5. A library of the app's whose native methods the plugin answers (the test app's androidx.graphics.path), also once the
-#    app has a per-APK AOT cache; a checkpoint refused with only the plugin's screen open.
+# 5. A checkpoint refused with only the plugin's screen open.
 #   plugin-check.sh [APK]                  this checkout
 #   plugin-check.sh --image IMAGE APK      the Linux image: the plugin is compiled here, all else runs in the image
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
