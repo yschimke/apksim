@@ -30,26 +30,12 @@ public final class ManifestProperties {
 
   private static final Map<String, List<Entry>> BY_APK = new ConcurrentHashMap<>();
 
-  /** Properties a package's application has without its manifest saying so (the Watch Face Format runtime's), by package. */
-  private static final Map<String, Property> DECLARED = new ConcurrentHashMap<>();
-
   private ManifestProperties() {}
-
-  /** Gives {@code packageName}'s application the property {@code name}; for {@link #get} only. */
-  public static void declare(String packageName, String name, int value) {
-    DECLARED.put(packageName + "/" + name, new Property(name, value, false, packageName, null));
-  }
-
-  public static void clearDeclared() {
-    DECLARED.clear();
-  }
 
   /** The property {@code name} of a package's application, or of its component {@code className}. */
   public static Property get(PackageManager pm, String name, String packageName, String className)
       throws PackageManager.NameNotFoundException {
     if (name == null || packageName == null) throw new NullPointerException(name == null ? "propertyName" : "packageName");
-    Property declared = className == null ? DECLARED.get(packageName + "/" + name) : null;
-    if (declared != null) return declared;
     for (Entry e : of(pm, packageName)) {
       if (e.property.getName().equals(name) && java.util.Objects.equals(e.property.getClassName(), className)) return e.property;
     }

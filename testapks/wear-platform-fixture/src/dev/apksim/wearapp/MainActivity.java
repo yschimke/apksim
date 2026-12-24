@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
@@ -139,11 +138,6 @@ public class MainActivity extends Activity {
 
   private void updateStatus() {
     int sdk = Sdk.VERSION.WEAR_SDK_INT;
-    String dwfProp = "none";
-    try {
-      PackageManager.Property p = getPackageManager().getProperty("com.google.wear.watchface.format.version", getPackageName());
-      dwfProp = String.valueOf(p.isInteger() ? p.getInteger() : p.getString());
-    } catch (Throwable ignored) {}
     String wearVer = Settings.Global.getString(getContentResolver(), "wear_os_version_string");
     float vScroll = ViewConfiguration.get(this).getScaledVerticalScrollFactor();
     boolean hasRotaryDev = false;
@@ -154,7 +148,6 @@ public class MainActivity extends Activity {
     RemoteInteractionsManager rim = Sdk.getWearManager(this, RemoteInteractionsManager.class);
     int remoteStatus = rim != null ? rim.getStatus() : -1;
     String line = "sdk=" + sdk
-        + " dwf=" + dwfProp
         + " wearOs=" + wearVer
         + " vScroll=" + Math.round(vScroll)
         + " rotaryDev=" + hasRotaryDev

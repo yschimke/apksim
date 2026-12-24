@@ -19,15 +19,13 @@ with zero startup or memory regression on ordinary phone launches and standby JV
    `isApiVersionAtLeast`), `AmbientManager` (`createController(Context, AmbientOptions)` +
    `AmbientComponentState`), `RemoteInteractionsManager`, `WearSettings` (`isStatusBarEnabled`,
    `isDynamicColorThemingEnabled`, `isWristDetectionAutoLockingEnabled`), `ComplicationsManager`,
-   `WatchFacePushManager`, and `DisplayOffloadService`. `ambient on [burnin] [lowbit]` and `ambient off`
+   `WatchFacePushManager` (slots in memory only: a pushed face is not shown), and `DisplayOffloadService`. `ambient on [burnin] [lowbit]` and `ambient off`
    drive both legacy `WearableActivityController` and modern `AmbientManager`.
-2. **Watch settings and declared properties:** `DeviceSettings` has a watch's `Settings.Global`/`Secure` defaults.
-   `ManifestProperties.declare` gives a package a property its manifest lacks (the Watch Face Format runtime's version).
+2. **Watch settings:** `DeviceSettings` has a watch's `Settings.Global`/`Secure` defaults.
 3. **Shared lazy external Binder seam:** `dev.apksim.ExternalBinders` (from #1051).
 4. **Health Services:** health-services.md.
 5. **Tiles:** wear-tiles.md. `--tile COMPONENT` runs `tile show` once the app is up.
-6. **Complications, Watch Faces & DWF (`dev.apksim.wear.watchface.WatchFaceHost`):**
-   `--watchface COMPONENT`, `--dwf-runtime APK`, `complication list|request`, `watchface list|show|ambient|tap|dwf`.
+6. **Complications and watch faces:** wear-complications.md and wear-watch-faces.md. `--watchface COMPONENT` runs `watchface show` once the app is up.
 7. **Watch state and weather (`dev.apksim.wear.WatchState`, `Weather`):** `sensor worn`, `watch`, `watch step-goal N` and
    `watch weather ...` (control-commands.md, wear-weather.md).
 8. **The watch's own screens behind an app (`WearHome`, `--launcher`):** wear-home.md.
