@@ -427,15 +427,6 @@
                 <data android:scheme="apksim" android:host="anr" />
             </intent-filter>
         </activity>
-        <!-- apksim://debugtools?leak=1&amp;strict=slow|context|unclosed|own: a leaked activity and a StrictMode violation (`leaks`, `strictmode`). -->
-        <activity android:name=".DebugToolsActivity" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="apksim" android:host="debugtools" />
-            </intent-filter>
-        </activity>
         <!-- apksim://crash?kind=coroutine|post|worker|bare|resume|config|destroy|handled|chained: an uncaught exception (issue 104). -->
         <activity android:name=".CrashActivity" android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|keyboardHidden">
