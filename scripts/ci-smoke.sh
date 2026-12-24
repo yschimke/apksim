@@ -162,6 +162,13 @@ app_first_checks() {
   # too (testapks/library-fixture; a hidden Joiner throws NoSuchMethodError before the first frame).
   cp "$ROOT/testapks/library-fixture/library-fixture.apk" "$OUT/"
   APKSIM="docker run --rm --platform $PLATFORM -v $OUT:/work $IMAGE" "$ROOT/scripts/library-fixture-check.sh" --launch-only
+  # A Car App Library app's templates on the `car` command's host (docs/internals/car-apps.md), from R8's build of it.
+  CAR_APK="$(dirname "$APK")/../../../../../car/build/outputs/apk/minified/car-minified.apk"
+  if [[ -f "$CAR_APK" ]]; then
+    "$ROOT/scripts/car-check.sh" "$CAR_APK" "$OUT/car" "$IMAGE"
+  elif [[ "${SMOKE_WEBRTC:-}" == required ]]; then  # the legs whose artifact must have the fixtures
+    echo "no $CAR_APK: linux-build builds it (:car:assembleMinified) and the testapp artifact carries it" >&2; exit 1
+  fi
   # The JVM client (client/) starts the image's launcher and drives it, on the image's JRE.
   "$ROOT/scripts/client-check.sh" --image "$IMAGE"
   # Lazy external binder registration, PackageManager service discovery, multi-service & rebind tokens, and SimRunner teardown isolation (#1051).

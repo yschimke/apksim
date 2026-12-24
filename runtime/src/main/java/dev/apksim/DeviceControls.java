@@ -137,6 +137,14 @@ final class DeviceControls {
     return hiddenBy != null;
   }
 
+  /** A system screen that a command opens on the app's stack: a tile, a car's. */
+  private void startSystemScreen(Intent intent) {
+    if (hiddenBy != null) show();
+    ActivityController<? extends Activity> top = stack.peek();
+    if (top != null) top.get().startActivity(intent);
+    else app.startActivity(intent);
+  }
+
   private String push(String spec) {
     // Play Services hands a message to the app's FCM receiver (FirebaseInstanceIdReceiver) as this broadcast; FCM
     // then queues it for the app's FirebaseMessagingService, which BackgroundWork starts.
@@ -725,12 +733,11 @@ final class DeviceControls {
       }
       case "tile" -> {
         // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
-        return WearTiles.command(app, intent -> {
-          if (hiddenBy != null) show();
-          ActivityController<? extends Activity> top = stack.peek();
-          if (top != null) top.get().startActivity(intent);
-          else app.startActivity(intent);
-        }, a);
+        return WearTiles.command(app, this::startSystemScreen, a);
+      }
+      case "car" -> {
+        // car [status|info|list|show [SERVICE]|back|finish]: the app's CarAppService on a car's screen (CarScreen).
+        return CarScreen.command(app, this::startSystemScreen, a);
       }
       case "sensor" -> {
         // sensor [list|accel X Y Z|gyro X Y Z|tilt P R|shake|light LUX|proximity near|far|steps N|heart-rate BPM|NAME off|on]: Sensors.
