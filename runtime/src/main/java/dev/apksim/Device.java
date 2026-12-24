@@ -102,12 +102,22 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
 
   /** Phones, foldables and tablets have a status bar and gesture navigation; desktop and TV have neither. */
   boolean systemBars() {
-    return !kind.equals("desktop") && !kind.equals("tv") && !kind.equals("watch") && !kind.equals("auto");
+    return !kind.equals("desktop") && !kind.equals("tv") && !kind.equals("watch") && !kind.equals("auto") && !kind.equals("xr");
   }
 
   /** A Wear OS watch: round screen, UI_MODE_TYPE_WATCH, no system bars of its own. */
   boolean watch() {
     return kind.equals("watch");
+  }
+
+  /** An Android XR headset: its spaces are {@link dev.apksim.xr.XrScene}'s. */
+  boolean xr() {
+    return kind.equals("xr");
+  }
+
+  /** Whether the device in use is a headset, asked without loading anything of one. */
+  static boolean headset() {
+    return peek().xr();
   }
 
   /** Android Automotive: a landscape head unit, UI_MODE_TYPE_CAR, no phone system bars. */
