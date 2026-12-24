@@ -831,13 +831,19 @@ final class Chromium implements Engine {
       }
       atItem = found;
       documents.put(found, of);
-      return of != null && of.app != null && of.app.text != null ? 0 : names.getOrDefault(found, found) << 1 | (gone ? 1 : 0);
+      Set<Long> there = new java.util.HashSet<>(List.of(found));  // what has gone from the list goes here too, documents and all
+      for (int i = 0; i < all.length(); i++) there.add(all.optJSONObject(i).optLong("id"));
+      documents.keySet().retainAll(there);
+      long name = names.getOrDefault(found, found);
+      names.keySet().retainAll(there);
+      return of != null && of.app != null && of.app.text != null ? 0 : name << 1 | (gone ? 1 : 0);
     }
 
     /** The browser's number of one that Java names. */
     private long named(long item) {
-      for (Map.Entry<Long, Long> e : names.entrySet()) if (e.getValue() == item && !names.containsValue(e.getKey())) item = Math.max(item, e.getKey());
-      return item;
+      long now = item;
+      for (Map.Entry<Long, Long> e : names.entrySet()) if (e.getValue() == item) now = Math.max(now, e.getKey());
+      return now;
     }
 
     /** Whether a form's answer was there, which came by a load of ours: Chromium would ask for it as for any page. */
@@ -1456,7 +1462,7 @@ final class Chromium implements Engine {
     private void serve(Nav n, String request) {
       if (n.app != null && n.app.text != null) fulfil(request, Reply.of(n.app.mime + ";charset=utf-8", n.app.text));
       else if (n.reply != null && n.reply.body() != null) fulfil(request, n.reply);
-      else if (n.with != null && n.asks != null && webOpen) send("Fetch.continueRequest", json("requestId", request, "headers", headers(n.asks, n.with, n.with)), null);
+      else if (n.with != null && n.asks != null && webOpen && sameSite(there(n.url), n.asks.optString("url"))) send("Fetch.continueRequest", json("requestId", request, "headers", headers(n.asks, n.with, n.with)), null);
       else proceed(request + " ", there(n.url));
     }
 
@@ -1753,6 +1759,7 @@ final class Chromium implements Engine {
       requests.clear();
       blank = false;
       looked();
+      n.reply = null;  // Chromium has it
       bridged.setLength(0);
       if (openWidth > 0 || openHeight) layout();
       if (n.old) {
