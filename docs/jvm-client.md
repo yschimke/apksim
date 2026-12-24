@@ -26,7 +26,7 @@ try (ApksimInstance app = ApksimLaunch.of(Path.of("/opt/apksim/apksim"), Path.of
   or throws `ApksimCommandException` with that answer when the command failed: nothing shows the text, no activity takes the link, a wrong argument.
   Its message has the command's name and that answer, which may repeat a wrong argument, but adds no arguments itself. A tap or a key has succeeded once it is queued. `command` returns
   any answer as it is, `error: ...` included. Commands from several threads take turns. The ones that turn the connection into a feed
-  (`stream`, which is `frames()`, `netwatch`, `logwatch` and the like) are refused.
+  (`stream`, which is `frames()`, `netwatch`, `hostwatch`, `logwatch` and the like) are refused.
 - **The device.** `info()` says what the app runs on and shows now: the display's size in pixels, density, rotation, shape and theme, the API level,
   the app's package and the activity on top.
 - **The device's shell.** `shell("am", "start", "-W", "-n", "com.example/.DetailActivity", "--es", "id", "7")` runs a command as `adb shell` does, with no

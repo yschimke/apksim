@@ -1,5 +1,6 @@
 package dev.apksim.wear;
 
+import dev.apksim.Answers;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -118,7 +119,7 @@ public final class Weather {
     try {
       after = change(before, a);
     } catch (IllegalArgumentException e) {
-      return "error: " + (e instanceof NumberFormatException || e.getMessage() == null ? USAGE : e.getMessage());
+      return Answers.failed("error: " + (e instanceof NumberFormatException || e.getMessage() == null ? USAGE : e.getMessage()));
     }
     state = after;
     WeatherService s;

@@ -139,7 +139,7 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   the activity renamed), kept by the rules Expo's modules have. Built by its `build.sh` (kotlinc and its own libraries, R8,
   aapt2; unsigned), the APK committed. `scripts/kotlin-reflect-check.sh` (translator-and-caches.md "Kotlin's metadata").
 - `testapks/gaps-fixture`: an app that declares what apksim ignores (other processes, an isolated service, a shared user
-  id) and does one thing apksim lacks per `gapsfixture://NAME` link or `--feature gapsfixture.NAME`: `web-url`, `web-data`,
+  id) and does one thing apksim lacks per `gapsfixture://NAME` link or `--feature gapsfixture.NAME`: `web-url`, `web-file`,
   `web-post`..., `sms`, `recorder`, `missing`, `crash` (a native crash after missing functions), `syscall` (its own `svc #1`, which the loader does not rewrite),
   `abort` (a missing function, then `abort()`), `gles-crash` and `gles-abort` (a library that draws with OpenGL ES and ignores that EGL failed; `scripts/gles-check.py --launch`), `gles-lookup` (one that asks `dlsym` for EGL and aborts without), `no-library` (an UnsatisfiedLinkError), `throw`, `processes`. `gaps-fixture-quiet.apk` is the same code with nothing declared. Built by its `build.sh`, the APKs
   committed. `scripts/known-gaps-check.py` (robolectric-overrides.md "Known gaps").
@@ -213,8 +213,8 @@ See docs/conformance.md "Visual and motion checks".
 ## Wear Compose
 
 `testapks/wearapp` builds separately so the phone test app has no Wear dependencies.
-`MainActivity` uses the shared library, `ModernActivity` uses `rememberAmbientModeManager`, `ButtonsActivity` the Wear
-Input library. That one asks the shared library's stand-in (`WearableSharedLib`, version 1; `WearableInputDevice`) for
+`MainActivity` uses the shared library, `ModernActivity` uses `rememberAmbientModeManager`; both keep the same list state
+through ambient. `ButtonsActivity` uses the Wear Input library, which asks the shared library's stand-in (`WearableSharedLib`, version 1; `WearableInputDevice`) for
 the buttons: the crown (STEM_PRIMARY, three o'clock) and one more (STEM_1, four o'clock), on every watch. At version 0
 it said nothing was known of them (count -1). A device without `FEATURE_WATCH` has none. No watch was measured,
 and the buttons cannot be configured. Version 1 also promises `RotaryEncoderHelper`, which the older

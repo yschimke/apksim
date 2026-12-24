@@ -299,7 +299,7 @@ rotation rate that stays; `shake` adds a decaying 8 Hz burst to the acceleromete
 the emulator's: light 0, proximity 1 (far, its range), pressure 1013.25, humidity 0, temperature 20 (the emulator
 reports -1e28). A sensor that needs a permission (heart rate: BODY_SENSORS; step sensors: ACTIVITY_RECOGNITION,
 which binds only apps targeting 29 and up) returns false from registerListener without it, as the sensor service
-refuses. `sensor NAME off` makes getDefaultSensor return null and stops that sensor's events. A value for a sensor the kind of device never has (a heart rate on a phone) answers `error: this device has no heart-rate sensor`, as does its `on` and `off`. Test runs: `reset()` at
+refuses. `sensor NAME off` makes getDefaultSensor return null and stops that sensor's events. A value for a sensor the kind of device never has (a heart rate on a phone) answers `error: this device has no heart-rate sensor`, as does its `on` and `off`, and is not kept (`--sensor` logs it); one for a sensor that is off is kept and says `(the sensor is off)`. Test runs: `reset()` at
 each setup, `executeShellCommand("apksim sensor ...")` as `thermal`; events follow the handler looper's clock, which in
 a default test run is simulated, so a test that does not move it sees each registration's first event only, and a continuous sensor there also delivers at most one event per period of real time (Robolectric's unpaused Choreographer moves the clock 15 ms a frame, so a main-looper listener updating a view per event made each frame bring the next event due inside one `idle()` and the first Espresso check hung: `SensorsTest.zz_...`); waiting on
 the main thread with a `CountDownLatch` (clock following real time) or `idleFor` delivers them, and
@@ -347,7 +347,8 @@ keys, skipping `FLAG_ALT_FOCUSABLE_IM` too. A plain confirmation alert takes key
 with the editor below it. A resize updates both the IME frame and the keyboard drawn by the Mac window. On `apksim://dialogs?ime=1`, open the editor and check its visible frame, then press Back
 to hide the keyboard and again to close the editor. The visible frame underneath should return to its previous height.
 `rotary N [COUNT [INTERVAL_MS]]` (the crown, `SOURCE_ROTARY_ENCODER`/`AXIS_SCROLL`; the wheel sends it on a watch device).
-Each repeat is a separate event at display centre, at least 20 ms apart by default.
+Each repeat is a separate event at display centre, at least 20 ms apart by default. The window's own input waits behind the
+turns, so a command whose turns take over two minutes is refused.
 On a watch, `ShadowSimInputManagerGlobal` lists the encoder with an `AXIS_SCROLL` range. `Host.dispatchWheel`
 sets both the event ID and Robolectric's separate device reference. `apksim://rotary` checks both directions
 and the framework scroll factors across device switches in `ci-smoke.sh`.
@@ -362,7 +363,8 @@ ambient mode through `com.google.android.wearable.compat.WearableActivityControl
 library, which androidx.wear.ambient finds; never entered unless asked). `burnin` and `lowbit` are what the display asks of an
 ambient screen (`EXTRA_BURN_IN_PROTECTION`, `EXTRA_LOWBIT_AMBIENT`, `ConfigurationDetails`; Wear Compose's
 `isBurnInProtectionRequired` and `isLowBitAmbientSupported`): told once, as a screen enters, so changing them needs `ambient
-off` first. apksim itself neither shifts the pixels nor drops colours. On watches, Wear Compose's
+off` first (an activity paused through that leaves ambient and enters again as it resumes). `wear-check.sh` drives both
+ways of asking on `testapks/wearapp`. apksim itself neither shifts the pixels nor drops colours. On watches, Wear Compose's
 `rememberAmbientModeManager()` obtains `AmbientManager` through `com.google.wear.Sdk` (`getWearManager`, `hasApiFeature`
 and `isApiVersionAtLeast` returning false, `VERSION_CODES.lookup` returning null, `VERSION.WEAR_SDK_INT`/`RELEASE` 0,
 `VERSION.isIncrementalRelease()` false). Its activity controller delegates to the shared library, including resume,
@@ -420,12 +422,16 @@ encoder); with a window `.mov` H.264, or `.avi` if the file name says so. Config
 Every answer is one line (`Control.oneLine`: line breaks become `; `), as every client reads one line per command.
 `checked COMMAND` answers `ok ANSWER` or `failed ANSWER`: the same answer after a word that says how it went, so a client
 need not know the wordings (the JVM client's `run`). It is a word in front of each command and not a mode of the
-connection, so `ctl.py` can send it, and an apksim without it says so (`unknown command: checked`). `Control.serve` takes
-it off, so the log, the flight recorder and the write lease see the plain command. `Answers.failed` decides: a new
-failure starts with `error: ` or `usage: ` and needs nothing there; the older wordings (`not found: `, `no window`,
-`no activity in `...) are matched by scripts, so they stay and are listed per command. An answer in the app's own words
-(`clipboard`) fails only if the command threw (`Pending.fail`). Input has succeeded once queued, and a status such as
-`none` or `already home` is no failure. `ControlCheck` has the list, `client-check.sh` tries some on a running app.
+connection, so `ctl.py` can send it, and an apksim without it says so (`unknown command: checked`), as does `adb shell apksim checked ...`. `Control.serve` takes
+it off, so the log, the flight recorder and the write lease see the plain command. Where a command finds that it
+failed, it returns `Answers.failed("no window")` instead of `"no window"`: the text is what it was, as scripts match it,
+and `checked` is told. The mark is on that string object and not on its text, so the app's own words (`clipboard`, a
+`sysfs` file) are never taken for a failure, nor is a command whose inner step failed (`rotate` stops a recording there
+may not be); a command that puts a marked answer into a longer one marks that. A command that throws has failed too, and
+one answered later calls `Pending.fail` (`settle`, `wait until`). Input has succeeded once queued, and a status such as
+`none` or `already home` is no failure. `scripts/check-control-failures.py` (CI quick check) reads the source for an
+`error: ` or `usage: ` answer that is not marked; a failure worded another way it cannot see, so word a new one like that.
+`client-check.sh` tries the older wordings (`not found: `, `no activity in `...) on a running app.
 `info` (`DeviceControls`) is the device and what is on it for a program, KEY=VALUE words: `width=822 height=1782 density=2.0 rotation=0 round=false
 night=false fontScale=1.0 locales=en-US api=37 package=PKG activity=CLASS|none behind=none|home|lock kind=phone name=phone`; new keys go before
 `name`, which comes last as it may have spaces (`ApksimInfo` in the client skips keys it does not know). The client's `shell()` is

@@ -54,26 +54,23 @@ final class ControlCheck {
     expect("log: the reply to an unknown key repeats a name, not a character", CommandLog.unknownKey("NO_SUCH_KEY").equals("unknown key: NO_SUCH_KEY")
         && CommandLog.unknownKey("!").startsWith("unknown key: ") && !CommandLog.unknownKey("!").contains("!")
         && !CommandLog.unknownKey("\u00df").contains("\u00df"));
+    expect("log: what a checked command types is hidden too", logged("checked type hunter2").equals("checked type (7 characters)"));
     expect("log: other commands are as sent", logged("tap 1 2").equals("tap 1 2") && logged("autofill off").equals("autofill off")
         && logged("system peers").equals("system peers") && logged("key").equals("key"));
   }
 
   private static void answers() {
-    for (String[] c : new String[][] {{"tap", "error: java.lang.X"}, {"shot", "usage: shot FILE"}, {"nope", "unknown command: nope"},
-        {"key X", "unknown key: X"}, {"tap-text A", "not found: A"}, {"open x://y", "no activity in p handles x://y"}, {"home", "no activity"},
-        {"window front", "no window"}, {"record start", "recording needs the Mac window"}, {"record stop", "not recording"},
-        {"pick a.png", "no picker is waiting"}, {"pick a.png", "nothing readable picked: cancelled"}, {"biometrics match", "no biometric prompt is showing"},
-        {"permission allow", "no permission request is waiting"}, {"notifications open 3", "no such notification"},
-        {"notifications action k 1", "its intent was cancelled"}, {"jobs run 3", "no pending job 3"}, {"jobs run 3", "job 3 failed: X"},
-        {"push a=b", "the app has no FCM receiver (x)"}, {"location gpx f", "cannot read f: x"}, {"system result 1 2 3", "no request 1"}}) {
-      expect("answers: `" + c[0] + "` failed with `" + c[1] + "`", Answers.failed(c[0].split(" "), c[1]));
-    }
-    for (String[] c : new String[][] {{"clipboard", "error: the app's text"}, {"gaps", "no unshadowed framework natives called"},
-        {"network unmatched", "no unmatched requests"}, {"a11y", "no issues in 3 nodes"}, {"frames", "no frames"}, {"home", "already home"},
-        {"resume", "not hidden"}, {"pick cancel", "cancelled"}, {"notifications", "1: no such notification - text"}, {"nodes", ""},
-        {"notifications open 1", "opened: error: x"}, {"record stop", "saved f.avi (1.0 s)"}, {"events", "unknown"}}) {
-      expect("answers: `" + c[0] + "` did not with `" + c[1] + "`", !Answers.failed(c[0].split(" "), c[1]));
-    }
+    String no = Answers.failed("no window");
+    expect("answers: a marked answer failed, with its text as it was", Answers.isFailed(no) && no.equals("no window"));
+    expect("answers: the same text from an app has not failed", !Answers.isFailed("no window") && !Answers.isFailed(null));
+    String inner = Answers.failed("not recording");
+    expect("answers: a command that answers something else than one it ran has not failed", !Answers.isFailed("rotated: " + inner));
+    expect("answers: a later failure takes the mark", Answers.isFailed(Answers.failed("no activity")) && !Answers.isFailed(inner));
+    WriteLease lease = new WriteLease();
+    WriteLease.Client reader = new WriteLease.Client();
+    lease.admit(new WriteLease.Client(), new String[] {"claim"}, 0);
+    expect("answers: a write lease's refusal has failed", Answers.isFailed(lease.admit(reader, new String[] {"tap"}, 1)));
+    expect("answers: its state has not", !Answers.isFailed(lease.admit(reader, new String[] {"claim", "status"}, 1)));
   }
 
   public static void main(String[] args) throws Exception {

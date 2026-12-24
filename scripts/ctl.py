@@ -194,7 +194,7 @@ def main(argv):
         f.flush()
         reply = f.readline().strip()
         print(reply if len(cmds) == 1 else f"{shown_command(cmd)} -> {reply}")
-        if reply.startswith("error:") and ("write lease" in reply or cmd.startswith("claim")):
+        if reply.removeprefix("failed ").startswith("error:") and ("write lease" in reply or words[:1] == ["claim"]):
             return 1
     return 0
 

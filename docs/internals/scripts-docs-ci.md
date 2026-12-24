@@ -11,7 +11,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `scripts/canvas-check.py APK` (Mac, `mac-native`, start with no other canvas open) starts three instances together.
   It first runs `canvas-preview-check.m` with offscreen windows on a private service. Checks portrait and landscape
   frames, skipping unchanged pictures, refusing direct requests by default, opt-in and disabled previews, malformed messages, service file recovery, Show, Hide,
-  switching, Hide All and teardown. The APK runs check one menu, launch labels, offscreen `wshot`, a parked camera permission sheet and its indicator through
+  switching, Hide All, Close, session names and models from made-up Claude Code and Codex files, and teardown. With
+  `--menu` it hosts the real menu for one APK launch from a made-up agent session, whose row it reads and closes. The APK runs check one menu, launch labels, offscreen `wshot`, a parked camera permission sheet and its indicator through
   host death and re-election, dismissal, a parked process restart and standalone and headless opt-outs.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with
   `fetch-testapp.sh` when there is no JDK 24 or Android SDK; retries Gradle `deps` on HTTP 429 after
@@ -144,6 +145,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `input-order-check.py PORT [--limits]` (Back, keys and text before and after an `open` reach the screen they were sent to, Back on the root activity and in the three-button bar too, reads answered meanwhile; ci-smoke's app leg; `--limits`: the 5 s and 20 s waits instead, the first on `apksim://edittext?window=never`, which takes its window away before its first layout, on the `--sysfs` instance of the leg's shorter lane; the log line for text no window takes is in `crossapp-check.py`),
   `agent-controls-check.py PORT` (two clients, lease takeover, cursor toggle, IME transfer to and from an editor and retention under a confirmation alert, independent event reads in ci-smoke's app leg),
   `control-echo-check.py` (CI quick check, no instance: `drive.py` and `ctl.py` against a fake control socket with a made-up string; the instance must get each command whole, and the clients print its length, not the text; control-commands.md),
+  `check-control-failures.py` (CI quick check, reads the source: an `error: ` or `usage: ` answer of a control command that is not marked with `Answers.failed`; `--self-test` alone needs no source; control-commands.md),
   `external-binders-check.sh [APK] [APKSIM_ROOT]` (runs `selftest external-binders` and `dev.apksim.ExternalBindersIsolationTest` in one JVM under `SimRunner`: lazy allocation, synthetic package merge, multi-service & rebind tokens, and instrumentation teardown isolation; in `ci-smoke.sh` app leg),
   `fused-location-pilot-check.sh [APK] [TEST_APK]` (manual source-checkout check for `--experimental-gms-location` #1011; not in `ci-smoke.sh` since the Docker image does not stage `work/experimental/`: out-of-JAR check, disabled baseline, fine/coarse-only/date-line/revoked/cleared/fresh-launch fixes, and the fixture's tests under `--instrument`),
   `permission-request-check.py PORT` (runtime permission requests of a framework Fragment and of an activity on `apksim://permissions`: noticed, asked in order, answered once, and across `recreate`, `process-death` and `restart`; ci-smoke's app leg),
@@ -963,7 +965,7 @@ minutes or so with the APKs cached (an estimate), and for its turn in the queue:
 
 `scripts/wear-check.sh APK OUT [IMAGE]` drives a round watch without plugins, checks the visible
 rows after rotary input and compares the PNG before ambient with the restored frame, then enters ambient with each display
-flag, both and neither. It also runs the modern activity when the runtime includes AmbientManager, and `scripts/health-services-check.sh` (health-services.md) and `scripts/wear-weather-check.sh` (wear-weather.md). It is `ci-smoke.sh`'s
+flag, both and neither, and with other flags behind the home screen. It also runs the modern activity when the runtime includes AmbientManager, and `scripts/health-services-check.sh` (health-services.md) and `scripts/wear-weather-check.sh` (wear-weather.md). It is `ci-smoke.sh`'s
 part `wear`, beside `minified` in `linux-minified` and in the `linux-arm64` `app` leg, which require the app with
 `SMOKE_WEAR=required`. The CI `minified` job builds it (kept in Actions' cache under a hash of `testapks/wearapp`) and
 uploads it as `wearapp`: in `build` and the `app` leg, every other leg would wait for it. It is a Gradle project of its

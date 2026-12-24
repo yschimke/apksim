@@ -139,11 +139,21 @@ public final class ApksimInstance implements AutoCloseable {
    */
   public String run(String line) throws IOException {
     String name = name(line);
-    String answer = ask("checked " + line, (int) Math.min(Integer.MAX_VALUE, commandTimeout.toMillis()));
+    int timeout = (int) Math.min(Integer.MAX_VALUE, commandTimeout.toMillis());
+    if (!checks) {
+      // Asked once, before the first command: an older apksim refuses the word, but logs the line it came with, which
+      // may type a password.
+      String answer = ask("checked ping", timeout);
+      if (!answer.equals("ok pong")) throw new IOException("this apksim cannot say whether a command failed, use a newer one: " + answer);
+      checks = true;
+    }
+    String answer = ask("checked " + line, timeout);
     if (answer.startsWith("ok ")) return answer.substring(3);
-    if (answer.startsWith("failed ")) throw new ApksimCommandException(name, answer.substring(7));
-    throw new IOException("this apksim cannot say whether a command failed, use a newer one: " + answer);
+    throw new ApksimCommandException(name, answer.startsWith("failed ") ? answer.substring(7) : answer);
   }
+
+  /** Whether the app's apksim is known to take {@code checked COMMAND}. */
+  private volatile boolean checks;
 
   /**
    * Sends one control command and returns its one-line answer as it is, an {@code error: ...} too

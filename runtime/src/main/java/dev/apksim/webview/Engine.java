@@ -37,7 +37,11 @@ interface Engine {
   void transparent(long id, boolean transparent);
 
   void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
-      long form, boolean anew);
+      long form, long item, boolean anew, String[] headers);
+
+  void post(long id, long form, byte[] url, byte[] body);
+
+  void clearHistory(long id);
 
   void stop(long id, long token, boolean say);
 

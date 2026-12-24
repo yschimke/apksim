@@ -116,7 +116,7 @@ final class SoftKeyboard {
     String op = a.length > 1 ? a[1] : "";
     switch (op) {
       case "soft" -> {
-        if (a.length > 2 && !a[2].matches("on|off")) return USAGE;
+        if (a.length > 2 && !a[2].matches("on|off")) return Answers.failed(USAGE);
         enabled = a.length > 2 ? a[2].equals("on") : !enabled;
         return "software keyboard " + (enabled ? "on" : "off (hardware keyboard connected)");
       }
@@ -132,7 +132,7 @@ final class SoftKeyboard {
         return "software keyboard " + (enabled ? "on" : "off") + ", " + (shown ? "showing (" + height + " px)" : "hidden");
       }
       default -> {
-        return USAGE;
+        return Answers.failed(USAGE);
       }
     }
   }

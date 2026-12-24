@@ -63,7 +63,7 @@ static int s_setpriority(int which, id_t who, int priority) {
   return 0;
 }
 static int s_api_level(void) { return 37; }
-static void s_set_abort_message(const char *m) { fprintf(stderr, "F/libc: %s\n", m); }
+static void s_set_abort_message(const char *m) { dprintf(bionic_log_fd(), "F/libc: %s\n", m); }
 static void s_noop(void) {}
 static int s_zero(void) { return 0; }
 
@@ -92,14 +92,14 @@ static int s_log_buf_print(int buf, int prio, const char *tag, const char *f, ..
   return r;
 }
 static void s_log_assert(const char *cond, const char *tag, const char *f, ...) {
-  fprintf(stderr, "F/%s: assertion failed: %s ", tag ? tag : "", cond ? cond : "");
+  dprintf(bionic_log_fd(), "F/%s: assertion failed: %s ", tag ? tag : "", cond ? cond : "");
   if (f) {
     va_list v;
     va_start(v, f);
-    vfprintf(stderr, f, v);
+    vdprintf(bionic_log_fd(), f, v);
     va_end(v);
   }
-  fputc('\n', stderr);
+  dprintf(bionic_log_fd(), "\n");
   abort();
 }
 
@@ -256,7 +256,7 @@ static size_t s_fwrite(const void *p, size_t a, size_t b, FILE *f) { return fwri
 // FORTIFY's fwrite (React Native's glog writes through it): bionic aborts when the write would read past the buffer.
 static size_t s_fwrite_chk(const void *p, size_t a, size_t b, FILE *f, size_t buf_size) {
   if (b && a > buf_size / b) {
-    fprintf(stderr, "[apksim] __fwrite_chk: %zu * %zu bytes read past a %zu-byte buffer\n", a, b, buf_size);
+    dprintf(bionic_log_fd(), "[apksim] __fwrite_chk: %zu * %zu bytes read past a %zu-byte buffer\n", a, b, buf_size);
     abort();
   }
   return s_fwrite(p, a, b, f);
@@ -265,7 +265,7 @@ static size_t s_fwrite_chk(const void *p, size_t a, size_t b, FILE *f, size_t bu
 // arguments in another order, so finding them by name would be wrong), assert, h_errno and libandroid's ATrace
 // (issue 829). Like bionic, a call that would go past the compiler's buffer size aborts.
 static void fortify_fatal(const char *fn, size_t n, size_t c) {
-  fprintf(stderr, "F/libc: FORTIFY: %s: prevented %zu-byte access past a %zu-byte buffer\n", fn, n, c);
+  dprintf(bionic_log_fd(), "F/libc: FORTIFY: %s: prevented %zu-byte access past a %zu-byte buffer\n", fn, n, c);
   abort();
 }
 static void *s_memchr_chk(const void *s, int ch, size_t n, size_t c) {
@@ -320,7 +320,7 @@ static int s_ppoll64_chk(struct pollfd *fds, nfds_t n, const struct timespec *t,
   return ppoll(fds, n, t, mask);
 }
 static void s_assert2(const char *file, int line, const char *fn, const char *msg) {
-  fprintf(stderr, "F/libc: %s:%d: %s: assertion \"%s\" failed\n", file, line, fn, msg);
+  dprintf(bionic_log_fd(), "F/libc: %s:%d: %s: assertion \"%s\" failed\n", file, line, fn, msg);
   abort();
 }
 static int *s_get_h_errno(void) { return __h_errno_location(); }
@@ -699,6 +699,115 @@ static int s_dl_iterate_phdr(int (*cb)(APhdrInfo *, size_t, void *), void *data)
   return 0;
 }
 
+#ifdef __x86_64__
+// ---------------------------------------------------------------- Go's runtime (x86_64; rawsyscalls.c has arm64's)
+// Go keeps each thread's goroutine in a word of the thread's own block, found once per process (runtime/cgo's
+// gcc_android.c, inittls). Where dlsym finds android_get_device_api_level, Android 10's mark, it takes bionic's
+// TLS_SLOT_APP, %fs:0x10. glibc keeps a pointer to the thread there: a Go library's first call from Java took that for its
+// goroutine and crashed. Told that the function is missing, Go does as it did before Android 10: it makes a pthread key and
+// looks for the key's value in the 384 words from %fs:0. glibc has its first 32 keys there, and later ones elsewhere.
+enum { GO_KEYS = 4 };
+static pthread_key_t go_keys[GO_KEYS];
+static _Atomic int go_keys_left;
+FILE *_Atomic bionic_log_output;
+static _Atomic int log_fd = STDERR_FILENO;
+int bionic_log_fd(void) { return atomic_load(&log_fd); }
+
+// Kept until a Go library asks, as other libraries' keys could take all the low ones by then.
+__attribute__((constructor)) static void keep_go_keys(void) {
+  for (int n = 0; n < GO_KEYS && !pthread_key_create(&go_keys[n], NULL); n++) go_keys_left = n + 1;
+}
+
+static void keep_log_output(void) {
+  int fd = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+  FILE *out = fd < 0 ? NULL : fdopen(fd, "w");
+  if (out) setvbuf(out, NULL, _IONBF, 0), atomic_store(&log_fd, fd);
+  atomic_store(&bionic_log_output, out);
+}
+
+int bionic_is_go_asking(const char *name, const void *caller) {
+  if (!name || strcmp(name, "android_get_device_api_level")) return 0;
+  Module *m = elf_module_for(caller);
+  if (!m || !elf_find(m, "x_cgo_inittls")) return 0;
+  // gomobile then puts a pipe over 1 and 2 with a system call of its own, which nothing here sees (bionic_keeps_output),
+  // and logs what it reads from it. So from here on the log goes to a copy of the stderr there is now.
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, keep_log_output);
+  // Go makes its key next, and pthread_key_create gives the lowest that is free.
+  int n = atomic_fetch_sub(&go_keys_left, 1);
+  if (n > 0) pthread_key_delete(go_keys[n - 1]);
+  return 1;
+}
+
+// ---------------------------------------------------------------- C++ exceptions (x86_64)
+// Android's libc has the C++ unwinder's _Unwind_Resume, and a library built without its own (React Native's Reanimated)
+// imports it: its functions call it once they have cleaned up after an exception that passes through them. The host's
+// (libgcc) will not do, as it would call the app's libc++_shared with frames of its own kind, and libc++_shared keeps its
+// unwinder to itself. But it has what throws an exception again, from where it is called: the frames above are the same, so
+// the exception goes on to the handler it was on its way to.
+typedef struct { void *thrown; void *rethrow; } Rethrow;  // returned in rax and rdx
+
+// _Unwind_Exception's first field is the exception's class: LLVM's C++, whose last byte tells an exception from a
+// reference to one (std::rethrow_exception's).
+#define CXX_EXCEPTION 0x434C4E47432B2B00ull  // "CLNGC++\0"
+
+// The library's own C++ runtime, as another one may be loaded for all to see.
+static void *runtime_function(Module *from, const char *name) {
+  void *p = elf_find_in_group(from, name);
+  return p ? p : elf_find_visible(from, name);
+}
+
+__attribute__((visibility("hidden"), used)) Rethrow bionic_rethrow(uint64_t *exception, void *caller) {
+  static __thread void *held;
+  static __thread void (*release)(void *);
+  Module *from = elf_module_for(caller);
+  void *(*begin)(void *) = runtime_function(from, "__cxa_begin_catch");
+  void (*end)(void) = runtime_function(from, "__cxa_end_catch");
+  void *(*current)(void) = runtime_function(from, "__cxa_current_primary_exception");
+  void (*drop)(void *) = runtime_function(from, "__cxa_decrement_exception_refcount");
+  void *rethrow = runtime_function(from, "__cxa_rethrow_primary_exception");
+  int foreign = (*exception & ~0xffull) != CXX_EXCEPTION;
+  if (foreign || !begin || !end || !current || !drop || !rethrow) {
+    dprintf(bionic_log_fd(), "[apksim] an exception passed through %s, which uses Android's own unwinder (_Unwind_Resume), and %s\n",
+            from ? from->name : "a library",
+            foreign ? "it is not one of libc++'s, the only kind apksim can go on with" : "no libc++_shared.so is loaded to go on with it");
+    abort();
+  }
+  // Caught here, which undoes the throw's count of uncaught exceptions, and kept past the catch.
+  begin(exception);
+  void *thrown = current();
+  end();
+  if (!thrown) abort();  // the class above is one libc++ keeps, so this is not reached
+  // The rethrow takes a reference of its own, so this one is over once it has. It does not return, so the next exception
+  // on this thread is what lets it go: before the new one is kept, as the old one's destructor can come through here too,
+  // and would let that go. What it leaves here itself goes the same way.
+  while (held) {
+    void *old = held;
+    held = NULL;
+    release(old);
+  }
+  held = thrown;
+  release = drop;
+  return (Rethrow){thrown, rethrow};
+}
+
+// Leaves no frame of its own, as an unwinder that knows only the app's libraries could not pass one.
+void bionic_unwind_resume(void *exception);
+__asm__(
+    ".text\n"
+    ".hidden bionic_unwind_resume\n"
+    ".globl bionic_unwind_resume\n"
+    ".type bionic_unwind_resume, @function\n"
+    "bionic_unwind_resume:\n"
+    "  movq (%rsp), %rsi\n"
+    "  subq $8, %rsp\n"
+    "  call bionic_rethrow\n"
+    "  addq $8, %rsp\n"
+    "  movq %rax, %rdi\n"
+    "  jmp *%rdx\n"
+    ".size bionic_unwind_resume, .-bionic_unwind_resume\n");
+#endif
+
 // ---------------------------------------------------------------- symbol table
 
 typedef struct { const char *name; void *fn; } Entry;
@@ -717,7 +826,7 @@ static const Entry table[] = {
     E("sem_clockwait", s_sem_clockwait), E("sem_getvalue", s_sem_getvalue), E("sem_open", s_sem_open), E("sem_close", s_sem_close),
     E("sem_unlink", s_sem_unlink),
 #ifdef __x86_64__
-    E("__tls_get_addr", elf_tls_get_addr),
+    E("__tls_get_addr", elf_tls_get_addr), E("_Unwind_Resume", bionic_unwind_resume),
 #else
     E("pthread_mutex_init", s_mutex_init), E("pthread_mutex_destroy", s_mutex_destroy), E("pthread_mutex_lock", s_mutex_lock),
     E("pthread_mutex_trylock", s_mutex_trylock), E("pthread_mutex_unlock", s_mutex_unlock),

@@ -1,5 +1,6 @@
 package dev.apksim.wear;
 
+import dev.apksim.Answers;
 import com.google.android.wearable.compat.WearableActivityController;
 import dev.apksim.Sensors;
 import java.util.List;
@@ -68,11 +69,11 @@ public final class WatchState {
 
   /** `watch [step-goal N | weather ...]`. */
   public static String command(String[] a) {
-    if (!Weather.present()) return "error: only a watch has this (--device watch)";
+    if (!Weather.present()) return Answers.failed("error: only a watch has this (--device watch)");
     if (a.length == 1) return describe();
     if (a[1].equals("weather")) return Weather.command(a);
     if (a.length != 3 || !a[1].equals("step-goal") || !a[2].matches("[1-9][0-9]{0,5}")) {
-      return "error: usage: watch [step-goal N | weather ...]";
+      return Answers.failed("error: usage: watch [step-goal N | weather ...]");
     }
     int before = stepGoal;
     stepGoal = Integer.parseInt(a[2]);
