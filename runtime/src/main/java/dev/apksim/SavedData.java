@@ -23,11 +23,12 @@ import org.json.JSONObject;
  * <p>The folder holds the slot (`data`), what the device keeps beside it (`device`: /sdcard, Settings, Health Connect,
  * see {@link SlotDevice}) and {@value #ABOUT}, with the app's version and the runtime permissions it had. The slot is
  * cloned as the flight recorder's checkpoints clone it ({@link FlightRecorder#cloneSlot}): each open database as of one
- * commit. The launch starts on a copy, in the slot it would have had, emptied first as {@code --fresh} does.
+ * commit. `data backup DIR` keeps of that only what Android's auto backup would take ({@link Backups}), and the launch is
+ * then a new phone that the app was restored on. The launch starts on a copy, in the slot it would have had, emptied first as {@code --fresh} does.
  */
 final class SavedData {
   static final String ABOUT = "apksim-data.json";
-  private static final String USAGE = "error: usage: data save DIR [replace] (%20 for a space in DIR)";
+  private static final String USAGE = "error: usage: data save DIR [replace] | data backup DIR [cloud|d2d] [replace] (%20 for a space in DIR)";
 
   private SavedData() {}
 
@@ -35,8 +36,12 @@ final class SavedData {
 
   /** `data save DIR [replace]`, on the main thread, so that the app writes nothing from it meanwhile. */
   static String command(Application app, String[] a) {
-    boolean replace = a.length == 4 && a[3].equals("replace");
-    if (a.length < 3 || !a[1].equals("save") || a.length > (replace ? 4 : 3)) return Answers.failed(USAGE);
+    List<String> options = new ArrayList<>(List.of(a).subList(Math.min(3, a.length), a.length));
+    boolean backup = a.length > 1 && a[1].equals("backup");
+    boolean replace = options.remove("replace");
+    boolean transfer = backup && options.remove("d2d");
+    if (backup && !transfer) options.remove("cloud");
+    if (a.length < 3 || !backup && !a[1].equals("save") || !options.isEmpty()) return Answers.failed(USAGE);
     Path to = Storage.absolute(AppData.plain(a[2])).normalize();
     Path slot = Host.dataDir();
     if (slot == null) return Answers.failed("error: data: the app has no data folder yet");
@@ -76,6 +81,16 @@ final class SavedData {
       Files.deleteIfExists(beside.resolve("data").resolve(".lock"));
       if (AppProcesses.anyOther()) notes.add("the app's other processes were running, and may have been writing");
       JSONObject about = about(app);
+      if (backup) {
+        int left;
+        try {
+          left = keepOnly(app, !transfer, slot, beside);
+        } catch (Backups.Disabled e) {
+          return Answers.failed("error: data: nothing is backed up: " + e.getMessage());
+        }
+        about.remove("permissions");  // a new phone asks again
+        about.put("backup", transfer ? "d2d" : "cloud").put("rules", Backups.rules(app)).put("notTaken", left);
+      }
       Files.writeString(beside.resolve(ABOUT), about.toString(2) + "\n");
       long[] size = size(beside);
       Path old = to.resolveSibling(to.getFileName() + ".old" + Storage.tmpTag());
@@ -95,6 +110,78 @@ final class SavedData {
       return Answers.failed("error: data: " + e);
     } finally {
       if (beside != null && Files.exists(beside)) Storage.deleteTree(beside);
+    }
+  }
+
+  /**
+   * Puts in DIR what a backup takes, in place of the copy of everything: the app's data, its device protected storage and
+   * its own external files. Answers how many of the app's files are not in it.
+   */
+  private static int keepOnly(Application app, boolean cloud, Path slot, Path dir) throws Backups.Disabled, IOException {
+    Path all = dir.resolve("all"), data = dir.resolve("data"), device = dir.resolve("device");
+    Path realSlot = slot.toRealPath(), beside = SlotDevice.dirFor(realSlot), sdcard = beside.resolve("sdcard"), locked = beside.resolve(DEVICE_PROTECTED);
+    Files.createDirectory(all);
+    Files.move(data, all.resolve("data"));
+    if (Files.isDirectory(device)) Files.move(device, all.resolve("device"));
+    Files.createDirectory(data);
+    Backups.run(app, cloud, f -> {
+      Path real = f.toRealPath();
+      String name;
+      if (real.startsWith(realSlot)) {
+        String in = realSlot.relativize(real).toString();
+        if (notTheApps(in)) return 0;
+        name = "data/" + in;
+      } else if (real.startsWith(locked)) {
+        name = "device/" + DEVICE_PROTECTED + "/" + locked.relativize(real);
+      } else {
+        Path shown = real.startsWith(sdcard) ? sdcard.relativize(real)
+            : f.startsWith(DevicePaths.ROOT) ? Path.of(DevicePaths.ROOT).relativize(f) : null;
+        if (shown == null) return 0;
+        name = "device/sdcard/" + shown;
+      }
+      if (name.endsWith("-shm")) return 0;  // made again from the -wal
+      Path to = dir.resolve(name), copy = all.resolve(name);
+      Files.createDirectories(to.getParent());
+      // A database comes from the copy, where it is whole, and its live file is not opened: closing it would drop the
+      // app's locks. Anything else is as it is now, since the agent may have just written it for this backup.
+      boolean database = database(copy);
+      Files.copy(database ? copy : real, to, StandardCopyOption.REPLACE_EXISTING);
+      // With the log that belongs to that copy: an agent that closed the database has checkpointed and deleted the live one.
+      for (String log : database ? List.of("-wal", "-journal") : List.<String>of()) {
+        Path of = copy.resolveSibling(copy.getFileName() + log);
+        if (Files.isRegularFile(of)) Files.copy(of, to.resolveSibling(of.getFileName().toString()), StandardCopyOption.REPLACE_EXISTING);
+      }
+      return Files.size(to);
+    });
+    int left = 0;
+    for (String part : List.of("data", "device/" + DEVICE_PROTECTED)) {
+      Path from = all.resolve(part);
+      if (!Files.isDirectory(from)) continue;
+      try (Stream<Path> files = Files.walk(from)) {
+        for (Path p : (Iterable<Path>) files::iterator) {
+          String name = from.relativize(p).toString();
+          if (Files.isRegularFile(p) && !(part.equals("data") && notTheApps(name)) && !Files.exists(dir.resolve(part).resolve(name))) left++;
+        }
+      }
+    }
+    Storage.deleteTree(all);
+    return left;
+  }
+
+  /** The device protected storage, in the slot's device folder (Host.usePersistentDataDir). */
+  static final String DEVICE_PROTECTED = "user_de";
+
+  /** What the slot's folder has that is no file of the app's: a device keeps its keys to itself, so a new phone has none. */
+  private static boolean notTheApps(String name) {
+    return name.equals(".lock") || name.startsWith(SimKeyStore.FILE);
+  }
+
+  private static boolean database(Path copy) throws IOException {
+    if (!Files.isRegularFile(copy)) return false;
+    String name = copy.getFileName().toString();
+    if (name.endsWith("-wal") || name.endsWith("-journal")) return true;
+    try (java.io.InputStream in = Files.newInputStream(copy)) {
+      return new String(in.readNBytes(15), java.nio.charset.StandardCharsets.US_ASCII).equals("SQLite format 3");
     }
   }
 
@@ -182,6 +269,29 @@ final class SavedData {
   static void copyInto(Path from, Path slot, Path device) throws IOException {
     copyChildren(from.resolve("data"), slot);
     if (Files.isDirectory(from.resolve("device"))) copyChildren(from.resolve("device"), device);
+  }
+
+  /** The backup that this launch, a new phone's first, starts from; null for any other launch. */
+  private static JSONObject backup() {
+    Path from = from();
+    try {
+      JSONObject about = from == null ? null : about(from);
+      return about != null && about.has("backup") ? about : null;
+    } catch (IOException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** A launch on what `data backup` wrote: the app's backup agent is told that its files are back, before the app starts. */
+  static void restored(Application app) {
+    JSONObject backup = backup();
+    if (backup != null) Backups.restored(app, !backup.optString("backup").equals("d2d"));
+  }
+
+  /** What makes a new phone's ANDROID_ID another than the old one's in the same slot (InstallState), or "". */
+  static String newPhone() {
+    JSONObject backup = backup();
+    return backup == null ? "" : ":" + backup.optString("savedAt");
   }
 
   private static void copyChildren(Path from, Path to) throws IOException {

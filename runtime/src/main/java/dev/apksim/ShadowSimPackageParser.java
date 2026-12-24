@@ -55,6 +55,14 @@ public class ShadowSimPackageParser {
     if (on) app.privateFlagsExt |= ApplicationInfo.PRIVATE_FLAG_EXT_ENABLE_ON_BACK_INVOKED_CALLBACK;
   }
 
+  /** android:dataExtractionRules, which this parser predates too: what a backup takes of an app that targets Android 12 (Backups). */
+  private static int extractionRules(XmlResourceParser application) {
+    for (int i = 0; i < application.getAttributeCount(); i++) {
+      if (application.getAttributeNameResource(i) == android.R.attr.dataExtractionRules) return application.getAttributeResourceValue(i, 0);
+    }
+    return 0;
+  }
+
   private static Boolean backCallback(Resources res, XmlResourceParser element) {
     for (int i = 0; i < element.getAttributeCount(); i++) {
       if (element.getAttributeNameResource(i) != android.R.attr.enableOnBackInvokedCallback) continue;
@@ -68,7 +76,10 @@ public class ShadowSimPackageParser {
   protected boolean parseBaseApplication(PackageParser.Package owner, Resources res, XmlResourceParser parser, int flags, String[] outError)
       throws XmlPullParserException, IOException {
     appBack = backCallback(res, parser);
-    return reflector(Parser.class, real).parseBaseApplication(owner, res, parser, flags, outError);
+    int extractionRules = extractionRules(parser);
+    boolean parsed = reflector(Parser.class, real).parseBaseApplication(owner, res, parser, flags, outError);
+    if (parsed) owner.applicationInfo.dataExtractionRulesRes = extractionRules;
+    return parsed;
   }
 
   /** An activity's own word comes before the application's. An alias has its target's (the parser copies privateFlags). */

@@ -309,7 +309,8 @@ files. Reading takes no lease; the log shows neither a statement nor a value. No
 so its Flows run again only when the app writes next; DataStore is read only, because the app keeps
 its own copy in memory; a proto DataStore is not listed; replays do not repeat these; another process of the app (`--processes declared`) is not asked.
 `data save DIR [replace]` (`SavedData`) writes the app's data folder, /sdcard, the Settings values and the granted runtime permissions into DIR (%20 for a space), which
-`--data-from DIR` starts a launch from (storage-and-device.md), and answers JSON: `path`, `package`, `versionCode`, `files`, `bytes`, `permissions`, `notes`.
+`--data-from DIR` starts a launch from (storage-and-device.md), and answers JSON: `path`, `package`, `versionCode`, `files`, `bytes`, `permissions`, `notes`. `data backup DIR [cloud|d2d] [replace]` (`Backups`) keeps only what Android's auto backup would take of
+it, for a launch that is the user's new phone; `rules` and `notTaken` (a count) are in the answer.
 `thermal [none|light|moderate|severe|critical|emergency|shutdown]` (`Thermal`, issue 149): PowerManager's thermal status,
 NONE at launch; `addThermalStatusListener(Executor, listener)` registers (Robolectric's shadow covered only the one-argument
 overload, and the real one threw "Thermal status listener failed to set"), is called at once with the status and again on

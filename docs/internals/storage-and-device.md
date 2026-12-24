@@ -19,6 +19,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   does not write in the home folder outside the state folder, so DIR has to be elsewhere, `/tmp` for one (or `--no-sandbox`). Not kept: the activity stack (`rec checkpoint`
   has it), notifications, alarms. AndroidKeyStore keys are in the data folder, so they are kept, in the clear. Other processes of the app (`--processes declared`) may write meanwhile; `notes` says so.
   `scripts/saved-data-check.py` checks it. Not run on a Mac.
+  `Backups`: `data backup DIR [cloud|d2d]` keeps of that copy only what Android's auto backup takes. The framework's `BackupAgent.onFullBackup`
+  decides, in the app's own agent where it has one: `dataExtractionRules` (which `ShadowSimPackageParser` reads, as the old parser Robolectric uses does
+  not) or `fullBackupContent`, never caches or `no_backup`, 25 MB to the cloud, the lock-screen flag from `isDeviceSecure`. Its native half
+  (`FullBackup.backupToTar`) is a shadow that copies the file there and then (a database from
+  the consistent copy, so its live file is never opened). The agent gets a plain `Application`, as in a device's restricted mode, unless `PROPERTY_USE_RESTRICTED_BACKUP_MODE` is
+  false, but runs on the main thread of the app's process: one that waits for the main thread hangs. The new phone has an ANDROID_ID of its own; `Build.getSerial()` stays the slot's. No permissions, Settings or /sdcard but the app's own external files.
+  A launch with `--data-from` on it calls the agent's `onRestoreFinished` before the app's providers and `Application.onCreate`. Not run: a key/value agent
+  (one without `fullBackupOnly`), `onRestoreFile`. AndroidKeyStore keys are never taken, so what the app encrypted with one cannot be read on the new phone, as on a device.
   `Context.createDeviceProtectedStorageContext()`'s folder is `<slot>.device/user_de`, and the credential protected one is the app's data folder (Host
   links both; Robolectric's were temp folders of the process, so what an app kept there was gone at the next launch).
   `SlotDevice`: what a device keeps outside the app's data, beside the slot in `<slot>.device/`, taken with the slot
