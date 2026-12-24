@@ -64,6 +64,15 @@ final class BackgroundWork {
     return current != null && current.app == app;
   }
 
+  /** The services this made that still run: jobs, and what {@link #bindable} keeps. Main thread. */
+  static synchronized List<Service> running(Application app) {
+    List<Service> l = new ArrayList<>();
+    if (!used(app)) return l;
+    for (ServiceController<? extends Service> s : current.bound.values()) l.add(s.get());
+    for (ServiceController<? extends Service> s : current.runningJobs.values()) l.add(s.get());
+    return l;
+  }
+
   /** Before the app runs: Robolectric then fires alarms itself when the clock reaches them. */
   static void enableAlarms() {
     ShadowAlarmManager.setAutoSchedule(true);
@@ -282,13 +291,18 @@ final class BackgroundWork {
     } else if (finished) {
       failures.remove(id);
       finished(js, id);
-    } else if (!j.isPeriodic()) {
+    } else {
       // As JobSchedulerService.getRescheduleJobForFailureLocked.
       int n = failures.merge(id, 1, Integer::sum);
       long wait = j.getInitialBackoffMillis();
       wait = j.getBackoffPolicy() == JobInfo.BACKOFF_POLICY_LINEAR ? wait * n : (long) Math.scalb((double) wait, n - 1);
-      lastRun.remove(id);
-      firstSeen.put(id, SystemClock.uptimeMillis() + Math.min(wait, JobInfo.MAX_BACKOFF_DELAY_MILLIS) - j.getMinLatencyMillis());
+      long again = SystemClock.uptimeMillis() + Math.min(wait, JobInfo.MAX_BACKOFF_DELAY_MILLIS);
+      if (j.isPeriodic()) {
+        lastRun.put(id, again - j.getIntervalMillis());
+      } else {
+        lastRun.remove(id);
+        firstSeen.put(id, again - j.getMinLatencyMillis());
+      }
     }
   }
 

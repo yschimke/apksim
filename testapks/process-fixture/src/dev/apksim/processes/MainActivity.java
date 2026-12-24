@@ -285,6 +285,14 @@ public class MainActivity extends Activity {
       Thread.sleep(5000);
       same("one that ends it before is still to be done", 1, () -> jobs.getAllPendingJobs().size());
       becomes("and is after its backoff", "[]", () -> jobs.getAllPendingJobs().toString());
+      var extras = new android.os.PersistableBundle();
+      extras.putString("text", "ends its process");
+      jobs.schedule(new android.app.job.JobInfo.Builder(6, new ComponentName(this, RemoteJob.class)).setExtras(extras)
+          .setPeriodic(24 * 3_600_000).setBackoffCriteria(10_000, android.app.job.JobInfo.BACKOFF_POLICY_LINEAR).build());
+      becomes("a daily job ends its process", true, () -> getFileStreamPath("ended").exists());
+      Thread.sleep(5000);
+      becomes("and runs again after its backoff, not a day later", false, () -> getFileStreamPath("ended").exists());
+      jobs.cancel(6);
     } catch (Throwable e) {
       total++;
       Log.i(TAG, "FAIL the checks ended", e);
