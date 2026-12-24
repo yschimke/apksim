@@ -29,6 +29,16 @@ Dismiss. An action with a RemoteInput leads to a screen with its label, a field 
 - The screens follow what the app posts and takes back (`WearHome.tick`, with `Notifications.tick`), not under a finger, and stay where they were scrolled to. An open one is drawn again only for itself. One a reply is being typed on stays as it is,
   until its notification is gone. The manager is not loaded for an app that posts none.
 
+## Ongoing activities
+A workout, timer or call that `androidx.wear.ongoing` puts into an ongoing notification: the newest is at the bottom of the face with
+its icon and status, and all are above the apps in the list with their titles too. A tap sends its touch intent. `notifications ongoing` lists them
+(also without `--launcher`), `notifications ongoing N` taps one.
+
+- `WearOngoing` reads the library's VersionedParcelable from its parcel, by field number, as a watch does. The app's copy of the library is not
+  called, since R8 renames its methods. The names of the two kinds of part are in the parcel, and the library keeps those.
+- What the activity does not say is the notification's: its title, text, small icon and contentIntent. So is all of it when the parcel cannot be read.
+- Timers count with SystemClock.elapsedRealtime, from `WearHome.tick`. A message posted for the next second would keep `settle` from ever answering.
+
 ## Why a window and not an activity
 It is a window over the stopped activities, of the application's WindowManager. An activity of apksim's in the app's stack would be in
 `dumpsys`, in ActivityLifecycleCallbacks and in ProcessLifecycleOwner, which would then say the app is in front while
@@ -51,13 +61,17 @@ the recorded `home`.
 - `scripts/wear-home-check.sh APK OUT [IMAGE]` (`ci-smoke.sh`'s part `wear`), with the fixture's `LifeActivity`, which shows the
   callbacks it got, and `OtherActivity`, of another affinity.
 - `WEAR_NOTIFICATIONS=1 scripts/wear-home-check.sh`, with the fixture's `NotifyActivity`: replies typed and chosen, the actions, Open, Clear all.
+- `WEAR_ONGOING=1 scripts/wear-home-check.sh`, with the fixture's `OngoingTestActivity`: a stopwatch that counts, a timer that stands, a status
+  the app changes, taps, and the end. The same with the fixture built with R8, by hand.
 - Home Assistant's released Wear APK, signed out: the list shows its two launcher activities, and a tap returns to where it was.
 - `apksim replay` of a recording with `--launcher`: the frames of the face and of the list are the same.
 - No watch was compared. The crown's button follows Pixel Watch guides; other makers let the user assign it.
 
 ## Not done
 - Ambient on the face: `ambient on` reaches the app's activities only.
-- Ongoing activities, a tile carousel, the app's own watch face.
+- A tile carousel, the app's own watch face.
+- Ongoing activities' animated icons, and a second one on the face. Those posted in one turn of the main thread have one time, so which is the newest is open.
+- CI has no Wear app built with R8 that has an ongoing activity.
 - A notification that comes while the app or the face is in front is not shown over it, whatever its importance.
 - Other apps' notifications, and those a phone sends to its watch.
 - Voice and emoji for a reply.

@@ -78,6 +78,7 @@ same names, with each phone's punch-hole camera reported to the app as its displ
     the app's launcher activities, which can be tapped, scrolled and read as any screen. `key STEM_PRIMARY` then goes to the
     system rather than the app. `launcher` says what is in front (`app`, `face`, `apps`, `notifications`) and `launcher face|apps|notifications` goes there.
     A swipe up on the face shows the app's notifications, which can be opened, answered and dismissed.
+    A workout, timer or call that is an ongoing activity (`androidx.wear.ongoing`) is on the face and above the apps, with its status.
 - **Shape:** On round watches, `shot watch.png` and first-frame `--shot watch.png` save a PNG with transparent
     corners, using the same circle as `serve`. Use `shot --raw watch.png` to keep the full rectangular frame
     for existing screenshot baselines (`snapshot.py --raw`, or `"raw": true` in its spec, does so for
