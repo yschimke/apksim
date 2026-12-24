@@ -1,5 +1,8 @@
 package dev.apksim.watchface
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -51,9 +54,13 @@ class CountComplication : ComplicationDataSourceService() {
   }
 }
 
+/** Counts, and says so in a notification, which a watch shows with a dot over its face. */
 class CountReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     CountComplication.count++
+    val manager = context.getSystemService(NotificationManager::class.java)
+    manager.createNotificationChannel(NotificationChannel("count", "Count", NotificationManager.IMPORTANCE_DEFAULT))
+    manager.notify(1, Notification.Builder(context, "count").setSmallIcon(R.drawable.mark).setContentTitle("Count ${CountComplication.count}").build())
     // Both sources, and at most one of them is on the watch face.
     for (source in listOf(CountComplication::class.java, ClockComplication::class.java)) {
       ComplicationDataSourceUpdateRequester.create(context, ComponentName(context, source)).requestUpdateAll()
