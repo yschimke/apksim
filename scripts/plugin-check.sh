@@ -30,6 +30,8 @@ else
     CID="$(docker create "$IMAGE")"
     docker cp -q "$CID:/opt/apksim/work/apksim.jar" "$CLASSPATH_ROOT/work/"
     docker cp -q "$CID:/opt/apksim/work/runtime/lib" "$CLASSPATH_ROOT/work/runtime/"
+    # The framework's classes are only in this one there.
+    docker cp -q "$CID:/opt/apksim/work/runtime/android-all-flat.jar" "$CLASSPATH_ROOT/work/runtime/"
     docker rm "$CID" >/dev/null
   fi
   source "$ROOT/scripts/jdk.sh"
@@ -224,7 +226,7 @@ id=demo
 class=testplugin.DemoPlugin
 nativePackages=androidx.graphics.path
 EOF
-CP="$CLASSPATH_ROOT/work/apksim.jar:$(ls "$CLASSPATH_ROOT"/work/runtime/lib/*.jar | tr '\n' ':')"
+CP="$CLASSPATH_ROOT/work/apksim.jar:$(ls "$CLASSPATH_ROOT"/work/runtime/lib/*.jar "$CLASSPATH_ROOT"/work/runtime/android-all-flat.jar 2>/dev/null | tr '\n' ':')"
 "$JDK/bin/javac" --release 22 -cp "$CP" -d "$TMP/classes" "$TMP/src/testplugin/DemoPlugin.java"
 "$JDK/bin/jar" cf "$TMP/demo.jar" -C "$TMP/classes" .
 fi
@@ -242,12 +244,19 @@ if [[ -n "$IMAGE" ]]; then
   exit
 fi
 
+# holds ZIP NAME [TEXT]: whether an entry whose name starts with NAME (and has TEXT in it) is there. The image has no unzip.
+holds() {
+  python3 -c 'import sys, zipfile
+z, name, text = zipfile.ZipFile(sys.argv[1]), sys.argv[2], (sys.argv + [""])[3].encode()
+sys.exit(not any(n.startswith(name) and (not text or text in z.read(n)) for n in z.namelist()))' "$@"
+}
+
 echo "==> 1. Check no plugin jars in core classpath (work/lib, work/runtime/lib)"
 for dir in "$ROOT/work/lib" "$ROOT/work/runtime/lib"; do
   [[ -d "$dir" ]] || continue
   for jar in "$dir"/*.jar; do
     [[ -f "$jar" ]] || continue
-    if unzip -Z1 "$jar" META-INF/apksim-plugin.properties >/dev/null 2>&1; then
+    if holds "$jar" META-INF/apksim-plugin.properties; then
       echo "FAIL: plugin jar found in core classpath: $jar" >&2
       exit 1
     fi
@@ -324,7 +333,7 @@ launch() {
   done
   echo "FAIL: no answer" >&2; cat "$log" >&2; exit 1
 }
-if unzip -p "$APK" 'classes*.dex' | grep -a 'Landroidx/graphics/path/ConicConverter;' >/dev/null; then  # not -q: it would end unzip early
+if holds "$APK" classes 'Landroidx/graphics/path/ConicConverter;'; then
   # The classes of that cache were translated without the plugin, so a launch with it must not take them.
   if [[ -f "$ROOT/work/app.aot" ]]; then JAVA_HOME="$JDK" "$ROOT/apksim" --build-apk-aot "$APK"; fi
   launch natives.log
