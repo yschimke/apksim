@@ -64,6 +64,7 @@ command or issue number, `grep -rn NAME docs/internals docs`.
 - `robolectric-overrides.md`: apksim's copies of Robolectric classes, direct call sites, the gap tripwire (`Gaps`).
 - `rendering.md`: `HwRenderer`, AGSL on Metal, `GpuBitmaps`, "GLES". `hwui-gpu-spike.md`: the HWUI-on-GPU go/no-go.
 - `media.md`: "Video", audio, "Camera", "Per-instance costs", `Autofill`.
+- `app-widgets.md`: home screen widgets: the widget service, the `widget` command and its home screen.
 - `webview.md`: WebView pages on the Mac's WKWebView (`webview/`, `webview.m`), and on a Chromium on Linux: how they stay off the network, what is not done.
 - `network.md`: "Network": the tap, record, replay, conditions, connectivity.
 - `storage-and-device.md`: data slots, /sdcard, Settings, `DevicePaths`, `SysFiles`.
@@ -72,6 +73,7 @@ command or issue number, `grep -rn NAME docs/internals docs`.
 - `health-services.md`: Wear OS Health Services. `wear-tiles.md`: the `tile` command, the tile host APK. `wear-weather.md`: a watch's weather.
   `wear-home.md`: `--launcher`, the watch face and list of apps behind an app. `wear-complications.md`: the `complication` command. `wear-watch-faces.md`: `watchface`.
 - `fold-and-skins.md`: folding devices, skins. `external-binders.md`: `ExternalBinders`.
+- `app-processes.md`: an app's other processes (`android:process`, `--processes declared`).
 - `external-service-trace-note.md`: the Google Play services pilots (`WearablePilot`, `FusedLocationPilot`).
 - `wearable.md`: the Wearable Data Layer that `--experimental-gms-wearable` answers.
 - `native.md`: the ELF loader and the bionic shim.

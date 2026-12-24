@@ -18,6 +18,7 @@
 #   6. The same clients under --instrument.
 #   7. Data between a phone instance and a watch under --instrument, in two watch runs (PairedTest).
 #   8. Two connections with one node id: the second is turned away and its lines are dropped.
+#   9. The receiver of a file leaves before all of it is sent: sendFile fails.
 # Sections 1, 2 and 6 also cover a client called from Application.onCreate.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -337,5 +338,14 @@ echo "=== 8. A second node with an id that is taken changes nothing of the first
 python3 "$ROOT/scripts/wearable-duplicate-node.py" "$SOCK_P"
 grep -q 'ignoring duplicate node id: watch-1' "$TMP/paired-phone.log"
 stop_all
+
+echo "=== 9. A file fails when its receiver leaves before it is sent ==="
+python3 "$ROOT/scripts/wearable-leaving-node.py" "$TMP/leaving.sock" &
+LEAVING=$!
+"$ROOT/apksim" --instrument "$TEST_APK" -e class dev.apksim.wearablefixture.PairedTest#peerLeavesBeforeTheFileIsSent -e peer phone-1 \
+  --experimental-gms-wearable --jvm "-Dapksim.experimental.wearablePeer=connect:$TMP/leaving.sock" "$APK" >"$TMP/leaving.log" 2>&1 || true
+grep -qE "^OK \(1 test\)" "$TMP/leaving.log" || { kill "$LEAVING" 2>/dev/null || true; cat "$TMP/leaving.log"; exit 1; }
+wait "$LEAVING"
+echo "OK: sendFile fails"
 
 echo "wearable-pilot-check: ALL PASSED"

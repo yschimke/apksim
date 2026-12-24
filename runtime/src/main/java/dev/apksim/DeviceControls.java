@@ -150,6 +150,14 @@ final class DeviceControls {
     return hiddenBy != null;
   }
 
+  /** A system screen that a command opens on the app's stack: a tile, a watch face, the home screen with widgets. */
+  private void startSystemScreen(Intent intent) {
+    if (hiddenBy != null) show();
+    ActivityController<? extends Activity> top = stack.peek();
+    if (top != null) top.get().startActivity(intent);
+    else app.startActivity(intent);
+  }
+
   /** Whether leaving the app goes to the watch's own screens (--launcher). */
   static boolean launcher() {
     return Boolean.getBoolean("apksim.wearHome") && Device.current().watch();
@@ -795,12 +803,12 @@ final class DeviceControls {
       }
       case "tile" -> {
         // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
-        return WearTiles.command(app, this::startScreen, a);
+        return WearTiles.command(app, this::startSystemScreen, a);
       }
       case "watchface" -> {
         // watchface [status | list | show COMPONENT | set SLOT [SOURCE [TYPE]] | style [SETTING=OPTION] | remove]: a watch face of the
         // app's, on a screen of its own (WearWatchFaces).
-        return WearWatchFaces.command(app, this::startScreen, a);
+        return WearWatchFaces.command(app, this::startSystemScreen, a);
       }
       case "complication" -> {
         // complication [status | list | show COMPONENT [TYPE] | refresh | tap | remove]: a Wear OS complication of the app's, asked for its
@@ -808,6 +816,11 @@ final class DeviceControls {
         return WearComplications.command(app, () -> {
           if (hiddenBy != null) show();
         }, a);
+      }
+      case "widget" -> {
+        // widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize|move|update|configure|remove ID|pin accept|reject]:
+        // the app's home screen widgets, on a home screen that draws them (WidgetScreen).
+        return WidgetScreen.command(app, this::startSystemScreen, a);
       }
       case "sensor" -> {
         // sensor [list|accel X Y Z|gyro X Y Z|tilt P R|shake|light LUX|proximity near|far|steps N|heart-rate BPM|worn yes|no|NAME off|on]: Sensors.
@@ -1154,14 +1167,6 @@ final class DeviceControls {
     if (!"home".equals(hiddenBy)) return;
     if (SystemLink.linked()) System.err.println("[apksim] bringing the app's own task to the front: not done under apksim os");
     else show();
-  }
-
-  /** Starts a screen of apksim's own (a tile, a watch face) over the app's. */
-  private void startScreen(Intent intent) {
-    if (hiddenBy != null) show();
-    ActivityController<? extends Activity> top = stack.peek();
-    if (top != null) top.get().startActivity(intent);
-    else app.startActivity(intent);
   }
 
   /** Brings the app back from the home or lock screen. */

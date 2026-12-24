@@ -173,7 +173,8 @@ final class BackgroundWork {
   private String runJobs(int force) {
     JobScheduler js = app.getSystemService(JobScheduler.class);
     long now = SystemClock.uptimeMillis();
-    String result = force >= 0 ? Answers.failed("no pending job " + force) : null;
+    String result = force >= 0 ? "no pending job " + force : null;
+    boolean failed = force >= 0;
     runningJobs.entrySet().removeIf(e -> {
       if (!shadowOf((JobService) e.getValue().get()).getIsJobFinished()) return false;
       finished(js, e.getKey(), e.getValue());
@@ -187,9 +188,11 @@ final class BackgroundWork {
       boolean waits = j.isRequireCharging() || j.isRequireDeviceIdle();
       if (j.getId() != force && (!due || waits)) continue;
       String ran = run(js, j);
-      if (force < 0 || j.getId() == force) result = ran;  // not another job's that was due as well
+      if (force >= 0 && j.getId() != force) continue;  // another job's, that was due as well
+      result = ran;
+      failed = Answers.isFailed(ran);
     }
-    return result;
+    return failed ? Answers.failed(result) : result;  // marked last: Answers keeps only the latest, which may be another job's
   }
 
   private String run(JobScheduler js, JobInfo j) {

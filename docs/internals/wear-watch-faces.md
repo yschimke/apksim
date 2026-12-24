@@ -70,4 +70,7 @@ python3 scripts/drive.py 7400 'watchface show FACE.apk' 'wait 5000' watchface 's
 - Ambient, taps and styles for faces without the control service: the older library's own messages are not sent.
 - A face drawn with OpenGL (`GlesRenderer`) was not tried.
 - `settle` does not end on a face that draws each second: use `wait`.
+- Google's Complications sample (no clock, so it draws only for new data) shows a changed text one update late: `watchface` and the runtime's log have the new one, the
+  picture the old. The runtime records the new text at once, in a RenderNode layer inside another, and HWUI's picture of the outer layer has the old inner one; without
+  either layer it is right. A test with the same calls (matrices, clips, sibling layers, colour filters) draws right, so the cause is not known. A face with a clock hides it.
 - `watchface` in a test run (`--instrument`).
