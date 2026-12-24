@@ -502,7 +502,7 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
 `WebViewPageTest` (27 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
-`WebViewNetworkTest` (53, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
+`WebViewNetworkTest` (54, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with

@@ -880,6 +880,22 @@ class WebViewNetworkTest {
   }
 
   /** Not the empty page a browser may begin with. */
+
+  @Test fun aPageLoadedAgainAndAgainIsFoundGoingBack() {
+    val web = web()
+    val one = page("1", "one")
+    val two = page("2", "two")
+    load(web, one)
+    repeat(3) { goes(one) { web.loadUrl(one) } }
+    load(web, two)
+    goes(one) { web.goBack() }
+    assertEquals("[one] two", list(web))
+    assertEquals("the page's own list too", "2", evaluate(web, "history.length"))
+    goes(two) { web.goForward() }
+    assertEquals("one [two]", list(web))
+    assertEquals(emptyList<String>(), wrong)
+  }
+
   @Test fun aFirstPageHasNothingBehindIt() {
     val web = web()
     val one = page("1", "one")

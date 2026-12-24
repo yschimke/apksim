@@ -2,10 +2,14 @@ package dev.apksim;
 
 import android.Manifest;
 import android.app.Application;
+import android.app.PendingIntent;
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 
@@ -16,7 +20,7 @@ import android.os.SystemClock;
  *
  * <p>Backed by {@link ExternalBinders} and {@link LocationSim}. Serves unmodified
  * {@code com.google.android.gms:play-services-location} clients ({@link LocationService}): the last and the current
- * location, updates and the settings check, with fine vs. coarse-only permission enforcement matching Android's
+ * location, updates, geofences, the detected activity and the settings check, with fine vs. coarse-only permission enforcement matching Android's
  * {@code LocationFudger} (~2 km coarsening when only {@code ACCESS_COARSE_LOCATION} is granted).
  */
 public final class FusedLocationPilot {
@@ -31,7 +35,9 @@ public final class FusedLocationPilot {
 
   private static volatile Location lastLocation;
   /** What the app asked to be told of; one for the process, as a client in a static outlives a test. */
-  private static final LocationUpdates UPDATES = new LocationUpdates();
+  static final LocationUpdates UPDATES = new LocationUpdates();
+  static final Geofences GEOFENCES = new Geofences();
+  static final DetectedActivities ACTIVITIES = new DetectedActivities();
 
   private FusedLocationPilot() {}
 
@@ -41,7 +47,7 @@ public final class FusedLocationPilot {
     ExternalBinders.registerLasting(
         COMPONENT,
         i -> i != null && (ACTION_START.equals(i.getAction()) || COMPONENT.equals(i.getComponent())),
-        i -> new LocationService(app, UPDATES));
+        i -> new LocationService(app));
 
     LocationSim.setObserver(loc -> {
       Location fix = null;
@@ -51,6 +57,8 @@ public final class FusedLocationPilot {
       }
       lastLocation = fix;
       UPDATES.moved(app, fix);
+      GEOFENCES.moved(app, fix);
+      ACTIVITIES.moved(app, fix);
     });
     // In a running instance Host sends the fixes; the requests of a test need them too.
     if (TestActivities.testRun() && lastLocation != null) LocationSim.testRun(app);
@@ -59,6 +67,8 @@ public final class FusedLocationPilot {
   public static void reset() {
     lastLocation = null;
     UPDATES.clear();
+    GEOFENCES.clear();
+    ACTIVITIES.clear();
     LocationSim.setObserver(null);
   }
 
@@ -77,6 +87,23 @@ public final class FusedLocationPilot {
       return l;
     } catch (NumberFormatException ignored) {
       return null;
+    }
+  }
+
+  static void onMain(Runnable r) {
+    new Handler(Looper.getMainLooper()).post(r);
+  }
+
+  /** Sends one of the app's PendingIntents with {@code fill} added. False when it is no use to send it again. */
+  static boolean send(Application app, PendingIntent intent, Intent fill) {
+    try {
+      intent.send(app, 0, fill);
+      return true;
+    } catch (PendingIntent.CanceledException cancelled) {
+      return false;
+    } catch (RuntimeException e) {
+      System.err.println("[apksim] Play services stand-in: an app's PendingIntent could not be sent: " + e);
+      return false;
     }
   }
 

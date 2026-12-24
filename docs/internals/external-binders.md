@@ -40,7 +40,7 @@ installed reflectively from `ShadowSimInstrumentation.callApplicationOnCreate` b
 in both live launches and `--instrument` runs.
 
 - **Scope:** the last and the current location, updates (to a listener, a callback or a PendingIntent), availability,
-  flush and the location settings check, backed by `LocationSim`. With only `ACCESS_COARSE_LOCATION`,
+  flush, geofences, the detected activity and the location settings check, backed by `LocationSim`. With only `ACCESS_COARSE_LOCATION`,
   coordinates are coarsened to a ~2000 m grid (accuracy `>= 2000 m`, latitude clamped to
   `[-90, 90]`, longitude wrapped to `[-180, 180]`, fine-only fields stripped).
 - **Updates (`LocationUpdates`):** the simulated device has one fix a second, so an app gets at most that. The request's
@@ -53,8 +53,17 @@ in both live launches and `--instrument` runs.
   settings intent as its resolution. Play services shows a dialog of its own there, which is not drawn, and there is no location
   settings screen in apksim. While it is off (`settings put secure location_mode 0`) there is no last location either; the
   next simulated fix switches it on again, so switch it off after `location none`.
+- **Geofences (`Geofences`):** judged at each fix, so a crossing is told within a second, where a device takes up to minutes.
+  Entering, leaving, dwelling, the initial trigger, expiry and the limits (100 geofences, 5 PendingIntents) are answered; those crossed at
+  one fix come in one event per PendingIntent and transition. Status 1004 without the exact location, or without the location in the
+  background for an app that targets Android 10. They end with the process, where a device keeps them until it is restarted.
+  Switching the location off leaves them in place, where Play services removes them and sends an error event.
+- **The detected activity (`DetectedActivities`)** is told from the speed of the simulated location: still at a fixed place or
+  with none, walking, running (both on foot too), on a bicycle, in a vehicle. `location walk|run|bike|drive` or a GPX track changes it, always
+  with confidence 100. Results come with the fixes, so with no location only the first one does. An app that asks for transitions
+  is first told that the present activity began (a guess: not compared with a device).
 - **Calls (`LocationService`):** the client picks its calls by the features the service lists in the broker's answer. The
-  four listed make 21.x use the calls with a status callback; 18.0.0 uses the older ones (`LocationRequestUpdateData`,
+  ones listed make 21.x use the calls with a status callback; 18.0.0 uses the older ones (`LocationRequestUpdateData`,
   call 59). A call that is not answered is named in the log ("Play services stand-in: no answer to call N").
 - **Shared by the pilots (`experimental/gms-common/`):** `GmsBinder` (the broker's handshake, status answers),
   `GmsPackages` (Play services and the Play Store with Google's certificate) and `SafeParcels`. `scripts/build.sh` compiles
@@ -64,10 +73,10 @@ in both live launches and `--instrument` runs.
   pilot on, `--location` starts this at each test's setup. While there is a location a message is always due within 100 ms, so
   Robolectric's `runToEndOfTasks` does not return. Such a test waits with a latch: `Thread.sleep` on the main
   thread does not move a test run's clock, so no interval would pass.
-- **Not done:** mock mode, geofences, activity recognition, batched fixes (`setMaxUpdateDelayMillis` is read as none) and
+- **Not done:** mock mode, sleep segments, batched fixes (`setMaxUpdateDelayMillis` is read as none) and
   the priority, which changes nothing here.
 - **Verification:** `scripts/fused-location-pilot-check.sh` is a manual source-checkout check
   (not wired into `ci-smoke.sh`, since the Docker image does not stage `work/experimental/`). It
   verifies out-of-JAR packaging, disabled zero-classload baseline, fine/coarse-only/date-line/
   revoked/cleared/fresh-launch cases, and the fixture's tests under `--instrument` (`FusedLocationInstrumentTest`,
-  `LocationUpdatesTest`). `-PlocationClient=21.4.0` builds the fixture with another release of the client.
+  `LocationUpdatesTest`, `GeofencesTest`, `ActivityRecognitionTest`). `-PlocationClient=21.4.0` builds the fixture with another release of the client.
