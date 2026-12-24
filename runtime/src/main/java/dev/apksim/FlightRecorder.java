@@ -963,16 +963,19 @@ final class FlightRecorder {
    */
   static void cloneSlot(Path data, Path to, Path toDevice, List<String> notes) throws IOException {
     SlotDevice.flush();  // Settings values changed in the last 250 ms (or by a checkpoint's lifecycle) are on disk
-    List<Path> live = openDatabases(data);
-    Map<Path, android.database.sqlite.SQLiteDatabase> held = holdDatabases(data, live, notes);
+    Path device = SlotDevice.dirFor(data);
+    List<Path> live = openDatabases(data), liveDevice = openDatabases(device);  // the device protected storage's
+    Map<Path, android.database.sqlite.SQLiteDatabase> held = holdDatabases(live, notes);
+    Map<Path, android.database.sqlite.SQLiteDatabase> heldDevice = liveDevice.isEmpty() ? Map.of() : holdDatabases(liveDevice, notes);
     try {
       cloneTree(data, to, live, notes);
-      Path device = SlotDevice.dirFor(data);
-      if (Files.isDirectory(device)) cloneTree(device, toDevice, List.of(), notes);
+      if (Files.isDirectory(device)) cloneTree(device, toDevice, liveDevice, notes);
     } finally {
       release(held.values());
+      release(heldDevice.values());
     }
     dropLockFiles(data, to, held.keySet());
+    dropLockFiles(device, toDevice, heldDevice.keySet());
   }
 
   /**
@@ -1035,7 +1038,7 @@ final class FlightRecorder {
   }
 
   /**
-   * The databases under the data folder the app has open through the framework's SQLite
+   * The databases under this folder of the slot the app has open through the framework's SQLite
    * (SQLiteDatabase.getActiveDatabases): the ones whose files hold its locks. Found without opening a file: closing any
    * descriptor of a file drops every POSIX lock the process holds on it, SQLite's included. Empty for an app with its
    * own SQLite library (Natives.ownSqlite), whose databases the framework does not see.
@@ -1074,7 +1077,7 @@ final class FlightRecorder {
    * replays the WAL clone's committed frames. Databases of an app with its own SQLite library are cloned as files, as
    * are those that do not open.
    */
-  private static Map<Path, android.database.sqlite.SQLiteDatabase> holdDatabases(Path data, List<Path> live, List<String> notes) {
+  private static Map<Path, android.database.sqlite.SQLiteDatabase> holdDatabases(List<Path> live, List<String> notes) {
     Map<Path, android.database.sqlite.SQLiteDatabase> held = new LinkedHashMap<>();
     if (dev.apksim.Natives.ownSqlite) {
       notes.add("databases cloned as files (the app has its own SQLite library)");

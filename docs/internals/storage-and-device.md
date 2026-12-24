@@ -19,6 +19,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   does not write in the home folder outside the state folder, so DIR has to be elsewhere, `/tmp` for one (or `--no-sandbox`). Not kept: the activity stack (`rec checkpoint`
   has it), notifications, alarms. AndroidKeyStore keys are in the data folder, so they are kept, in the clear. Other processes of the app (`--processes declared`) may write meanwhile; `notes` says so.
   `scripts/saved-data-check.py` checks it. Not run on a Mac.
+  `Context.createDeviceProtectedStorageContext()`'s folder is `<slot>.device/user_de`, and the credential protected one is the app's data folder (Host
+  links both; Robolectric's were temp folders of the process, so what an app kept there was gone at the next launch).
   `SlotDevice`: what a device keeps outside the app's data, beside the slot in `<slot>.device/`, taken with the slot
   before Application.onCreate (warm or cold): `sdcard/` is external storage (`/sdcard`, its public folders such as
   Download inside it, mounted; Robolectric's was two temp folders per process, "removed"; the File overloads too:
