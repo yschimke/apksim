@@ -504,12 +504,16 @@ final class AppProcesses {
     return null;
   }
 
-  /** As many as fit, after their count. */
+  /** Those that fit, after their count. */
   private static void writeAll(List<ProcessNotifications.Change> l, Parcel reply) {
     int at = reply.dataPosition(), n = 0;
     reply.writeInt(0);
     for (ProcessNotifications.Change c : l) {
-      if (reply.dataSize() > MAX_NOTIFICATION / 2) break;
+      Parcel one = Parcel.obtain();
+      c.write(one);
+      boolean fits = reply.dataSize() + one.dataSize() <= MAX_NOTIFICATION;
+      one.recycle();
+      if (!fits) continue;
       c.write(reply);
       n++;
     }

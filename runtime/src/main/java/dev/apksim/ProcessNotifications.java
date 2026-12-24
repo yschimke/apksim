@@ -60,6 +60,7 @@ final class ProcessNotifications {
   static void changed(int op, String tag, int id, android.os.Parcelable value) {
     if (APPLYING.get() != null) return;
     if (op == CANCEL) FOREGROUND.remove(new Key(tag, id));
+    if (op == CANCEL_ALL) FOREGROUND.clear();
     if (op == POST) reduce((Notification) value);
     AppProcesses.tellNotifications(new Change(op, tag, id, value));
   }
