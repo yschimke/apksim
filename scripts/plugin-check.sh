@@ -124,6 +124,19 @@ public final class DemoPlugin implements ApksimPlugin {
         return true;
       }
     });
+    // apksim's own `size` comes first, whatever thread this one asks for.
+    ctx.addCommand("size", new CommandHandler() {
+      @Override
+      public String handle(String[] args) {
+        return "the plugin's size";
+      }
+
+      @Override
+      public boolean background(String[] args) {
+        return true;
+      }
+    });
+    ctx.addCommand("ui broken", args -> "error: a part that fails");
     ctx.addCommand("ui demo", args -> "a part of ui, " + args.length + " words");
   }
 
@@ -182,17 +195,18 @@ echo "demo command output: $OUT"
 # A screen of the plugin's own: shown over the app's, used, and gone with Back.
 SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 'settle 5000 300' activity 'tap-text Demo screen' \
   'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
-# A command with a thread of its own, one that fails there, a part of `ui`, and `ui` itself beside it.
-PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" demoslow 'checked demoslow now' 'ui demo x' 'ui rev' 2>&1 || true)"
+# A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
+PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
 
 [[ "$(grep -c "testplugin.DemoPlugin.DemoScreen" <<<"$SCREEN")" == 2 ]] || { echo "FAIL: the plugin's screen did not open, close and open again: $SCREEN" >&2; exit 1; }
 grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plugin's screen: $SCREEN" >&2; exit 1; }
 grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
-for WANT in 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' '{"rev":'; do
+for WANT in 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
   grep -qF "$WANT" <<<"$PARTS" || { echo "FAIL: no '$WANT' in: $PARTS" >&2; exit 1; }
 done
+if grep -q "the plugin's size" <<<"$PARTS"; then echo "FAIL: a plugin's command hid apksim's: $PARTS" >&2; exit 1; fi
 grep -q "greeting=hi_plugin" <<<"$OUT" || { echo "FAIL: missing option value in $OUT" >&2; exit 1; }
 grep -q "installed=true" <<<"$OUT" || { echo "FAIL: onInstall not called: $OUT" >&2; exit 1; }
 grep -q "appCreated=true" <<<"$OUT" || { echo "FAIL: onAppCreated not called: $OUT" >&2; exit 1; }

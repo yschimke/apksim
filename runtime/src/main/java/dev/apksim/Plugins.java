@@ -369,44 +369,52 @@ public final class Plugins {
       Collections.sort(cmds);
       return "plugins=" + String.join(",", ids) + " commands=" + String.join(",", cmds);
     }
-    CommandHandler handler = COMMANDS.get(args[0]);
-    return handler == null ? null : answer(handler.handle(args));
+    return run(COMMANDS.get(args[0]), args);
   }
 
   /** The same for a command registered by two words, before apksim's own of the first word sees it. */
   static String runPart(String[] args) throws Exception {
-    CommandHandler handler = part(args);
-    return handler == null ? null : answer(handler.handle(args));
+    return run(part(args), args);
   }
 
   private static CommandHandler part(String[] args) {
     return ACTIVE && args.length > 1 ? COMMANDS.get(args[0] + " " + args[1]) : null;
   }
 
-  /** A plugin does not know Answers. */
-  private static String answer(String r) {
+  private static CommandHandler handler(String[] args) {
+    CommandHandler part = part(args);
+    return part != null ? part : COMMANDS.get(args[0]);
+  }
+
+  /**
+   * The answer for a command that wants a thread of its own ({@link CommandHandler#background}): whoever has a
+   * {@link Control.Pending} for it gives it one ({@link #answerLater}); for a caller that waits on the main thread
+   * (Host.runOnMain) it is the answer.
+   */
+  static final String LATER = "error: this command waits, so it is not for the app's main thread";
+
+  private static String run(CommandHandler handler, String[] args) throws Exception {
+    if (handler == null) return null;
+    try {
+      if (handler.background(args)) return Answers.failed(LATER);
+    } catch (RuntimeException e) {
+      System.err.println("[apksim] plugin command " + args[0] + ": background: " + e);
+    }
+    String r = handler.handle(args);
     return r != null && fails(r) ? Answers.failed(r) : r;
   }
 
+  /** A plugin does not know Answers. */
   private static boolean fails(String r) {
     return r.startsWith("error: ") || r.startsWith("usage: ");
   }
 
-  /** Answers a plugin's command that asks for a thread of its own ({@link CommandHandler#background}); false for any other. */
-  static boolean background(Control.Pending p) {
-    CommandHandler handler = part(p.args);
-    if (handler == null) handler = COMMANDS.get(p.args[0]);
-    if (handler == null) return false;
-    CommandHandler h = handler;
-    try {
-      if (!h.background(p.args)) return false;
-    } catch (RuntimeException e) {
-      System.err.println("[apksim] plugin command " + p.args[0] + ": background: " + e);
-      return false;
-    }
+  /** Runs a command that {@link #runPart} or {@link #runCommand} answered {@link #LATER}, on a thread of its own. */
+  static void answerLater(Control.Pending p) {
+    CommandHandler handler = handler(p.args);
     Thread t = new Thread(() -> {
       try {
-        String r = h.handle(p.args);
+        String r = handler.handle(p.args);
         if (r == null) p.finish("ok");
         else if (fails(r)) p.fail(r);
         else p.finish(r);
@@ -416,14 +424,12 @@ public final class Plugins {
     }, "apksim-plugin-" + p.args[0]);
     t.setDaemon(true);
     t.start();
-    return true;
   }
 
   /** Whether the command is a plugin's and changes what the app shows ({@link CommandHandler#changesApp}). */
   static boolean changesApp(String[] args) {
     if (!ACTIVE || args.length == 0) return false;
-    CommandHandler handler = part(args);
-    if (handler == null) handler = COMMANDS.get(args[0]);
+    CommandHandler handler = handler(args);
     try {
       return handler != null && handler.changesApp(args);
     } catch (RuntimeException e) {

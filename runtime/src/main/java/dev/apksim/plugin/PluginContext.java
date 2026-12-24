@@ -58,13 +58,15 @@ public interface PluginContext {
   /**
    * Registers a text control command dispatched over the {@code --control} channel. A name of two words, such as
    * {@code "ui theme"}, answers that part of one of apksim's own commands; for one word apksim's own come first.
+   * What apksim answers off the main thread stays its own: {@code ui rev}, {@code ui tree}, {@code ui at}, {@code db},
+   * {@code content}, {@code settle} and {@code wait}.
    */
   void addCommand(String name, CommandHandler handler);
 
   /**
    * Shows an activity of the plugin's own over the app's, as a system screen is shown: on the app's stack, so taps, Back and
    * screenshots go to it. {@code screen} is public, with a public constructor. It draws its own background and handles
-   * changes of configuration itself. Call it from a command or from {@code onCycle}: before the app runs, and in a test
+   * changes of configuration itself. Call it on the main thread, from a command or from {@code onCycle}: before the app runs, and in a test
    * run, it throws. A checkpoint and {@code kill-restore} leave the screen out.
    */
   default void showScreen(Class<? extends Activity> screen) {

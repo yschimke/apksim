@@ -390,7 +390,6 @@ public class Host {
             ContentCommand.answer(app, cmd);  // likewise
             continue;
           }
-          if (Plugins.ACTIVE && Plugins.background(cmd)) continue;  // likewise
           if (cmd.args[0].equals("settle")) {
             // Answered later, from the loop, once the UI is quiet (or it gives up).
             Settle next;
@@ -667,7 +666,8 @@ public class Host {
     } finally {
       if (hostOwned) Watchdog.release();
     }
-    if (Answers.isFailed(reply)) cmd.fail(reply);
+    if (Plugins.LATER.equals(reply)) Plugins.answerLater(cmd);
+    else if (Answers.isFailed(reply)) cmd.fail(reply);
     else cmd.finish(reply);
   }
 
