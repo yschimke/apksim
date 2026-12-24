@@ -1015,6 +1015,9 @@ phone. It is in part `wear` too, for the fixture.
 `scripts/wear-watch-face-check.sh APK FORMATFACE.apk OUT [IMAGE]` shows its watch face and one without code (wear-watch-faces.md) after the tiles, with the same tile host;
 `wear-watch-face-pixels.py` reads its screenshots. `WEAR_HOME=1` picks it on the watch itself (wear-home.md) instead.
 
+`scripts/app-data-check.py [APK]` (by hand, test app, 15 s) writes a database, preferences and a DataStore before the launch and puts
+`db`, `prefs` and `datastore` through reads, refusals and changes, WorkManager's open database included, and looks for their text in the log.
+
 `scripts/build-tile-host.sh` builds the tile host APK (wear-tiles.md) and `scripts/wear-tile-check.sh APK OUT [IMAGE]` drives the
 fixture's tiles with it, after the complications; `wear-tile-pixels.py` reads its screenshot. The `minified` job builds the
 APK with the fixture and puts it in the same cache entry and `wearapp` artifact, as the image does not ship it, and

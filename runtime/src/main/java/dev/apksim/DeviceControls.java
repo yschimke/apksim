@@ -907,6 +907,15 @@ final class DeviceControls {
         if (!Device.current().watch()) return Answers.failed("error: whs: the device is not a watch");
         return dev.apksim.wear.HealthServices.command(a);
       }
+      case "prefs", "datastore" -> {
+        // prefs [get NAME|set NAME KEY TYPE VALUE|remove NAME KEY|clear NAME], datastore [NAME]: what the app keeps
+        // (AppData; `db` is answered from Host's loop)
+        try {
+          return a[0].equals("prefs") ? AppData.prefs(app, a) : AppData.datastore(app, a);
+        } catch (org.json.JSONException | java.io.IOException e) {
+          return Answers.failed("error: " + e.getMessage());
+        }
+      }
       case "battery" -> {
         // battery [LEVEL] [ac|usb|wireless|unplugged] [saver on|off] (Battery).
         return Battery.command(app, a);

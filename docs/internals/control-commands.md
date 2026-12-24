@@ -293,6 +293,19 @@ the broadcasts a device sends with it: POWER_CONNECTED/DISCONNECTED and CHARGING
 at 20% again (AOSP's levels), POWER_SAVE_MODE_CHANGED. A charger turns battery saver off, and it does not go on while on one, as on a device.
 Full and unplugged at launch and at each test's setup; `restart` keeps it. Not done: the drawn status bar's icon stays full, jobs with a charging or
 battery-not-low constraint do not wait for it (`jobs run ID`), battery saver changes nothing else, `dumpsys battery`.
+`db`, `prefs`, `datastore` (`AppData`): what the running app keeps, as JSON on one line. `db` lists the app's databases (the files in
+`databases/` and what it has open anywhere, in memory too) with version, tables, columns, `open` and `room`; `db NAME SQL` answers
+`columns`, `rows` (`limit=N`, 200) and `live`. NAME is the listed name, or a file's name where only one has it. `args=` (Base64 of a JSON
+array) binds `?`, `sql=` (Base64) keeps line breaks. Without `write` only what changes nothing for certain runs: SELECT, VALUES, EXPLAIN of a query (of a PRAGMA it would set it), a WITH without a word that writes, and the PRAGMAs that only tell.
+A database the app has open is asked through the app's own `SQLiteDatabase` (rows in its WAL, databases in memory), on a thread of its own,
+because a transaction of the app's may hold it and wait for the main thread; another is opened for the one statement,
+with SQLite's defaults: foreign keys are not enforced. Each command is a transaction of its own, so BEGIN and the like are refused. An app with an SQLite of its own (Room's bundled driver, SQLCipher) is not
+asked: its file is read beside it, and `write` is refused while a `-wal` or `-shm` file is there, because two SQLites in one process do not see each other's locks.
+`prefs`, `prefs get NAME`, `prefs set NAME KEY boolean|int|long|float|string|set VALUE`, `prefs remove NAME KEY`, `prefs clear NAME` go through the app's own
+SharedPreferences, so its listeners hear of it; every %XX in a name, a key or a value is decoded (%20 a space, %25 a percent sign), and a set is a JSON array. `datastore [NAME]` reads Preferences DataStore
+files. Reading takes no lease; the log shows neither a statement nor a value. Not done: nothing tells Room of a `db ... write`,
+so its Flows run again only when the app writes next; DataStore is read only, because the app keeps
+its own copy in memory; a proto DataStore is not listed; replays do not repeat these; another process of the app (`--processes declared`) is not asked.
 `thermal [none|light|moderate|severe|critical|emergency|shutdown]` (`Thermal`, issue 149): PowerManager's thermal status,
 NONE at launch; `addThermalStatusListener(Executor, listener)` registers (Robolectric's shadow covered only the one-argument
 overload, and the real one threw "Thermal status listener failed to set"), is called at once with the status and again on
