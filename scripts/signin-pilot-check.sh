@@ -4,7 +4,7 @@
 #   0. The pilot is outside work/apksim.jar.
 #   1. Without the flag: signing in fails, there is no `google` command, and no pilot class is loaded.
 #   2. With it: GoogleSignIn with the second of two accounts, which silentSignIn still has after a relaunch, chosen
-#      after a rotation; a cancelled One Tap; Credential Manager; accounts added and chosen by the
+#      after a rotation; a cancelled One Tap; Credential Manager; a passkey, also after a relaunch; accounts added and chosen by the
 #      `google` command; and no account at all.
 #   3. SignInTest under --instrument.
 set -euo pipefail
@@ -90,6 +90,17 @@ drive 'tap-text Credential button' >/dev/null
 shows 'Choose an account'
 drive 'tap-text Ada Lovelace' >/dev/null
 shows 'credential ada.lovelace@example.com Ada Lovelace aud=fixture.apps.googleusercontent.com nonce=n3'
+drive 'tap-text Create passkey' >/dev/null
+shows 'Create a passkey for'
+drive 'tap-text CREATE' >/dev/null
+shows 'registered {'
+stop
+start --experimental-gms-signin "${ACCOUNTS[@]}"
+shows 'Use passkey'
+drive 'tap-text Use passkey' >/dev/null
+shows 'Passkey'
+drive 'tap-text Passkey' >/dev/null
+shows 'signed {'
 stop
 start --fresh --experimental-gms-signin
 shows 'Legacy'

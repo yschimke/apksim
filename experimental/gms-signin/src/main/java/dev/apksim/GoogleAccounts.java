@@ -29,10 +29,14 @@ final class GoogleAccounts {
   private static final String SIGNED_OUT = "signedOut";
   private static final String PASSWORD = "password:";
 
-  /** Of one the app is offered: a Google account, or a saved password's user name. */
-  record Account(String email, String password) {
+  /** Of one the app is offered: a Google account, or the user name of a saved password or a passkey. */
+  record Account(String email, String password, Passkeys.Key passkey) {
+    Account(String email, String password) {
+      this(email, password, null);
+    }
+
     boolean google() {
-      return password == null;
+      return password == null && passkey == null;
     }
 
     /** "ada.lovelace@..." is Ada Lovelace. */
@@ -83,7 +87,7 @@ final class GoogleAccounts {
     return out;
   }
 
-  private static SharedPreferences store(Application app) {
+  static SharedPreferences store(Application app) {
     return app.getSharedPreferences(STORE, 0);
   }
 
