@@ -75,6 +75,10 @@ final class WidgetScreen {
   private static final String USAGE = "usage: widget [status | info | list | show | add PROVIDER [WxH] [X,Y] | resize ID WxH | move ID X,Y"
       + " | update [ID] | configure ID | remove ID | pin accept|reject]";
 
+  private static String usage() {
+    return Answers.failed(USAGE);
+  }
+
   static String command(Application app, Consumer<Intent> start, String[] a) {
     String sub = a.length > 1 ? a[1] : "status";
     try {
@@ -86,21 +90,21 @@ final class WidgetScreen {
           show(app, start);
           yield "ok";
         }
-        case "add" -> a.length < 3 ? USAGE : add(app, start, a);
-        case "resize" -> a.length != 4 ? USAGE : resize(app, widget(a[2]), pair(a[3], "x"));
-        case "move" -> a.length != 4 ? USAGE : move(app, widget(a[2]), pair(a[3], ","));
+        case "add" -> a.length < 3 ? usage() : add(app, start, a);
+        case "resize" -> a.length != 4 ? usage() : resize(app, widget(a[2]), pair(a[3], "x"));
+        case "move" -> a.length != 4 ? usage() : move(app, widget(a[2]), pair(a[3], ","));
         case "update" -> update(a.length > 2 ? List.of(widget(a[2])) : List.copyOf(PLACED.values()));
-        case "configure" -> a.length != 3 ? USAGE : configure(app, start, widget(a[2]));
+        case "configure" -> a.length != 3 ? usage() : configure(app, start, widget(a[2]));
         case "remove" -> {
-          if (a.length != 3) yield USAGE;
+          if (a.length != 3) yield usage();
           remove(widget(a[2]));
           yield "ok";
         }
-        case "pin" -> a.length != 3 || !List.of("accept", "reject").contains(a[2]) ? USAGE : answerPin(app, start, a[2].equals("accept"));
-        default -> USAGE;
+        case "pin" -> a.length != 3 || !List.of("accept", "reject").contains(a[2]) ? usage() : answerPin(app, start, a[2].equals("accept"));
+        default -> usage();
       };
     } catch (IllegalArgumentException | IllegalStateException e) {
-      return "error: " + e.getMessage();
+      return Answers.failed("error: " + e.getMessage());
     }
   }
 
@@ -340,7 +344,7 @@ final class WidgetScreen {
     for (int i = 3; i < a.length; i++) {
       if (a[i].contains("x") && size == null) size = pair(a[i], "x");
       else if (at == null) at = pair(a[i], ",");
-      else return USAGE;
+      else return usage();
     }
     return "ok " + add(app, start, p, size, at).id;
   }
@@ -386,7 +390,7 @@ final class WidgetScreen {
   }
 
   private static String update(Collection<Placed> widgets) {
-    if (widgets.isEmpty()) return "error: no widget is placed (widget add PROVIDER)";
+    if (widgets.isEmpty()) return Answers.failed("error: no widget is placed (widget add PROVIDER)");
     Map<ComponentName, List<Integer>> ids = new LinkedHashMap<>();
     for (Placed p : widgets) ids.computeIfAbsent(p.info.provider, k -> new ArrayList<>()).add(p.id);
     ids.forEach((provider, its) -> AppWidgets.SERVICE.askForUpdate(provider, its.stream().mapToInt(i -> i).toArray()));
@@ -395,9 +399,9 @@ final class WidgetScreen {
 
   /** The widget's settings again, which a launcher offers for one that is reconfigurable. */
   private static String configure(Application app, Consumer<Intent> start, Placed p) {
-    if (p.info.configure == null) return "error: " + p.info.provider.getShortClassName() + " has no configure activity";
+    if (p.info.configure == null) return Answers.failed("error: " + p.info.provider.getShortClassName() + " has no configure activity");
     if (p.shown && (p.info.widgetFeatures & AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE) == 0) {
-      return "error: " + p.info.provider.getShortClassName() + " is not reconfigurable";
+      return Answers.failed("error: " + p.info.provider.getShortClassName() + " is not reconfigurable");
     }
     toConfigure = p;
     show(app, start);
@@ -459,7 +463,7 @@ final class WidgetScreen {
 
   private static String answerPin(Application app, Consumer<Intent> start, boolean yes) {
     PinRequest asked = pin;
-    if (asked == null) return "error: the app asked to pin no widget";
+    if (asked == null) return Answers.failed("error: the app asked to pin no widget");
     Placed placed = yes ? add(app, start, find(app, asked.provider.getClassName()), null, null) : null;  // no room: the request stays
     pin = null;
     if (current != null) current.closeDialog();
