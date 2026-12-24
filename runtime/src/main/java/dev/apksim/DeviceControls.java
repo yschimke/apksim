@@ -982,8 +982,17 @@ final class DeviceControls {
         return processDeath();
       }
       case "debug" -> {
+        if (a.length == 3 && a[1].equals("rtl") && a[2].matches("on|off|toggle")) {
+          // debug rtl on|off: Developer options' "Force RTL layout direction", in any language. TextUtils reads the
+          // property whenever a configuration's direction is worked out from its locale.
+          boolean on = a[2].equals("toggle") ? !android.os.SystemProperties.getBoolean(FORCE_RTL, false) : a[2].equals("on");
+          org.robolectric.shadows.ShadowSystemProperties.override(FORCE_RTL, String.valueOf(on));
+          Locale locale = app.getResources().getConfiguration().getLocales().get(0);
+          overlayQualifiers(android.text.TextUtils.getLayoutDirectionFromLocale(locale) == android.view.View.LAYOUT_DIRECTION_RTL ? "+ldrtl" : "+ldltr");
+          return configurationChanged(before);
+        }
         // debug layout on|off: Developer options' "Show layout bounds" (views and Compose).
-        if (a.length < 3 || !a[1].equals("layout") || !a[2].matches("on|off|toggle")) return Answers.failed("usage: debug layout on|off|toggle");
+        if (a.length < 3 || !a[1].equals("layout") || !a[2].matches("on|off|toggle")) return Answers.failed("usage: debug layout|rtl on|off|toggle");
         boolean on = a[2].equals("toggle") ? !layoutBounds : a[2].equals("on");
         layoutBounds = on;
         SimWindow.setMenuState(TAG_LAYOUT_BOUNDS, on);
@@ -1751,6 +1760,8 @@ final class DeviceControls {
   }
 
   /** "fr-FR" or "fr": sets the resource qualifier and the JVM default the app's formatting uses. */
+  private static final String FORCE_RTL = "debug.force_rtl";
+
   private static void applyLocale(String tag) {
     Locale locale = Locale.forLanguageTag(tag);
     String q = locale.getLanguage() + (locale.getCountry().isEmpty() ? "" : "-r" + locale.getCountry());

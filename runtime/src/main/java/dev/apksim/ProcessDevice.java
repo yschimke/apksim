@@ -86,6 +86,8 @@ final class ProcessDevice {
       // Another process's working directory can be a standby's.
       case "camera" -> a[1].equals("image") ? new String[] {"camera", "image", Storage.absolute(rest(a, 2)).toString()} : a;
       case "location" -> a[1].equals("gpx") ? new String[] {"location", "gpx", Storage.absolute(a[2]).toString()} : a;
+      case "debug" -> a[1].equals("rtl") && a.length == 3
+          ? new String[] {"debug", "rtl", android.os.SystemProperties.getBoolean("debug.force_rtl", false) ? "on" : "off"} : null;
       case "locale", "timezone", "thermal" -> a;
       default -> null;
     };

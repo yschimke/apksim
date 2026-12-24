@@ -46,9 +46,14 @@ reaches "a memory warning" "memory low" " trimmed=10 " "$DEVICE"
 reaches "the time zone" "timezone Asia/Tokyo" " zone=Asia/Tokyo " "$DEVICE"
 reaches "the animation scale" "animscale 0" " anim=0.0 " "$DEVICE"
 reaches "the clock" "clock 2031-01-02T03:04:05Z" " year=2031" "$DEVICE"
+reaches "a frozen clock" "clock 2033-01-02T03:04:05Z frozen" " year=2033" "$DEVICE"
 reaches "the battery" "battery 12 unplugged" " battery=12 " "$DEVICE"
 reaches "going offline" "network offline" " network=off " "$DEVICE"
 reaches "settings put" "tabshell full $(printf 'settings put global process_check 5' | base64)" " setting=5 " "$DEVICE"
+python3 "$HERE/drive.py" "$PORT" "debug rtl on" > /dev/null
+sleep 1
+if grep -q "remote\] .*control .*debug rtl on$" "$LOG"; then echo "PASS right to left reaches the other process"
+else FAILED=1; echo "FAIL rtl: $(grep "debug rtl" "$LOG" | tail -3)"; fi
 python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" "sensor tilt +10 20" \
   "biometrics auto" "biometrics unenroll" "biometrics enroll" > /dev/null
 sleep 1
