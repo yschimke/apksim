@@ -214,6 +214,7 @@ public class MainActivity extends Activity {
       same("the dead binder", false, binder::isBinderAlive);
       IRemote after = IRemote.Stub.asInterface((IBinder) link.next());
       same("BIND_AUTO_CREATE starts the process again", false, () -> after.ask("pid").equals(remotePid));
+      same("on the same clock", true, () -> Math.abs(Long.parseLong(after.ask("time")) - System.currentTimeMillis()) < 1000);
       same("with its statics new", "none", () -> after.ask("started"));
       same("the provider answers from the new one", after.ask("pid"), () -> App.ask(this, "remote", "pid"));
       try {

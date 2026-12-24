@@ -60,6 +60,7 @@ public class RemoteService extends Service {
           case "caller": return Binder.getCallingPid() + " " + Binder.getCallingUid();
           case "main thread": return String.valueOf(Looper.myLooper() == Looper.getMainLooper());
           case "started": return started;
+          case "time": return String.valueOf(System.currentTimeMillis());
           case "heard": return heard;
           case "registered": return registered;
           case "extra": return i.getStringExtra("text");

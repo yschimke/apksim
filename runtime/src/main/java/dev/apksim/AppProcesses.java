@@ -112,6 +112,7 @@ final class AppProcesses {
       // In the starting process's scratch folder, which goes with it.
     }
     if (p.containsKey("splits")) System.setProperty("apksim.splits", p.getProperty("splits"));
+    System.setProperty("apksim.clockOffset", p.getProperty("clock"));
     String permissions = p.getProperty("permissions");
     told = new Told(p.getProperty("name"), Path.of(p.getProperty("data")), p.getProperty("slot"),
         Integer.parseInt(p.getProperty("uid")), p.getProperty("endpoint"), Integer.parseInt(p.getProperty("handle")),
@@ -291,7 +292,7 @@ final class AppProcesses {
    * process has set it up ({@code health.N}, {@code sdcard.N}). A new option of the first kind goes here.
    */
   private static final Set<String> SHARED = Set.of("device", "fold", "deviceKind", "deviceProfile", "skinShape", "skin",
-      "skinsDir", "skinsShared", "appearance", "locale", "timezone", "fontScale", "permissions", "clock", "serial", "features",
+      "skinsDir", "skinsShared", "appearance", "locale", "timezone", "fontScale", "permissions", "serial", "features",
       "skipLibraries", "bluetooth", "wifi", "cellular", "wifiSignal", "animScale", "nativeFallthrough", "logcat", "classCache",
       "baselineProfile", "compatTable", "providerFailures", "networkProfile", "networkHost", "networkTrust", "debugInfo",
       "crashes", "network", "networkMatch", "networkUnmatched", "networkIgnoreQuery", "networkIgnoreHeader", "networkLoose",
@@ -310,6 +311,7 @@ final class AppProcesses {
     p.setProperty("uid", String.valueOf(android.os.Process.myUid()));
     p.setProperty("endpoint", RemoteBinders.endpoint());
     p.setProperty("handle", String.valueOf(RemoteBinders.export(node())));
+    p.setProperty("clock", String.valueOf(SimClock.offset()));  // as it runs now, not --clock's instant again
     p.setProperty("permissions", String.join(",", granted(app)));
     if (System.getProperty("apksim.splits") != null) p.setProperty("splits", System.getProperty("apksim.splits"));
     // Not on the command line, which any user of the machine can read: the endpoint's key is in it.
