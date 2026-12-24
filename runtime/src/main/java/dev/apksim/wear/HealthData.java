@@ -12,7 +12,7 @@ final class HealthData {
   private static final int DOUBLE = 1, LONG = 2, DOUBLE_ARRAY = 3;
 
   // Availability.DataTypeAvailability
-  static final int AVAILABLE = 1, ACQUIRING = 2;
+  static final int AVAILABLE = 1, ACQUIRING = 2, UNAVAILABLE_DEVICE_OFF_BODY = 4;
   // Availability.LocationAvailability
   private static final int LOCATION_ACQUIRING = 3, LOCATION_ACQUIRED = 5;
 

@@ -567,7 +567,8 @@ final class ExerciseService extends HealthServices.Service {
       return config.gps ? new Proto.Writer().message(3, HealthData.locationAvailability(fix != null)).toBytes() : new byte[0];
     }
     if (!config.wants(HealthData.HEART_RATE)) return new byte[0];
-    int now = Float.isNaN(Sensors.heartRate()) ? HealthData.ACQUIRING : HealthData.AVAILABLE;
+    int now = !Float.isNaN(Sensors.heartRate()) ? HealthData.AVAILABLE
+        : Sensors.worn() ? HealthData.ACQUIRING : HealthData.UNAVAILABLE_DEVICE_OFF_BODY;
     return new Proto.Writer().message(3, HealthData.availability(HealthData.HEART_RATE, now)).toBytes();
   }
 

@@ -8,13 +8,17 @@ import java.util.Map;
 
 /**
  * MeasureClient's service: rapid readings while an app shows them. A watch measures the heart rate; it is ACQUIRING
- * while there is no reading, and each reading is a data point, the current one at registration and then each change.
+ * while there is no reading, and UNAVAILABLE_DEVICE_OFF_BODY while nobody wears it. Each reading is a data point, the
+ * current one at registration and then each change.
  */
 final class MeasureService extends HealthServices.Service {
   private static final int GET_API_VERSION = 1, REGISTER = 2, UNREGISTER = 3, GET_CAPABILITIES = 4;
 
-  /** Each callback with the reading it last heard, NaN for none yet; guarded by this. */
-  private final Map<IBinder, Float> callbacks = new LinkedHashMap<>();
+  /** What a callback last heard; the reading is NaN when there was none. */
+  private record Told(int availability, float bpm) {}
+
+  /** Each callback with what it last heard, null for nothing yet; guarded by this. */
+  private final Map<IBinder, Told> callbacks = new LinkedHashMap<>();
   private final Outbox outbox = new Outbox();
 
   MeasureService() {
@@ -76,10 +80,12 @@ final class MeasureService extends HealthServices.Service {
     synchronized (this) {
       float bpm = Sensors.heartRate();
       boolean none = Float.isNaN(bpm);
+      int availability = !none ? HealthData.AVAILABLE
+          : Sensors.worn() ? HealthData.ACQUIRING : HealthData.UNAVAILABLE_DEVICE_OFF_BODY;
       callbacks.replaceAll((callback, told) -> {
-        if (told == null || none != told.isNaN()) availability(callback, none ? HealthData.ACQUIRING : HealthData.AVAILABLE);
-        if (!none && (told == null || told != bpm)) reading(callback, bpm);
-        return bpm;
+        if (told == null || told.availability != availability) availability(callback, availability);
+        if (!none && (told == null || told.bpm != bpm)) reading(callback, bpm);
+        return new Told(availability, bpm);
       });
     }
     outbox.send();

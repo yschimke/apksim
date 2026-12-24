@@ -138,10 +138,17 @@ drive 'sensor heart-rate off'
 shows 'availability HeartRate ACQUIRING'
 drive 'sensor heart-rate 80'
 shows 'reading 2: 80.0'
+shows 'worn 1.0'
+drive 'sensor worn no'
+shows 'worn 0.0' 'availability HeartRate UNAVAILABLE_DEVICE_OFF_BODY' 'sensor 0.0 accuracy -1'
+drive 'sensor heart-rate 85'  # nobody to measure: heard once the watch is worn again
+never 85.0
+drive 'sensor worn yes'
+shows 'worn 1.0' 'availability HeartRate AVAILABLE' 'reading 3: 85.0' 'sensor 85.0 accuracy 3'
 drive 'tap-text Stop'
 shows 'registered no'
 drive 'sensor heart-rate 90'
-never 'reading 3'
+never 'reading 4'
 stop
 
 # ExerciseClient: a walk
