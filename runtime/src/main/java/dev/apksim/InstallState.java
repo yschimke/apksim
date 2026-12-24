@@ -40,6 +40,7 @@ final class InstallState {
       AppProcesses.grantPermissions(app);
       AppProcesses.slotTaken();
     }
+    if (!TestActivities.testRun()) SavedData.restored(app);  // the device is all there, the app not yet started
     installProviders(app);
     if (AppProcesses.on) AppProcesses.ready();
   }
@@ -517,7 +518,7 @@ final class InstallState {
     String slot = Storage.heldSlot();
     try {
       byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(
-          ("apksim-android-id:" + (slot == null ? "default" : slot)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+          ("apksim-android-id:" + (slot == null ? "default" : slot) + SavedData.newPhone()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
       return java.util.HexFormat.of().formatHex(h, 0, 8);
     } catch (java.security.NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);

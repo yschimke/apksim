@@ -1022,7 +1022,8 @@ phone. It is in part `wear` too, for the fixture.
 `db`, `prefs` and `datastore` through reads, refusals and changes, WorkManager's open database included, and looks for their text in the log.
 
 `scripts/saved-data-check.py [APK]` (by hand, test app, 20 s) saves an app's preferences, a row in WorkManager's open database, a file on /sdcard, a Settings
-value and a permission with `data save`, starts another launch from them with `--data-from`, force-stops it, has it restart itself, and tries what is refused and a copy that fails.
+value and a permission with `data save`, starts another launch from them with `--data-from`, force-stops it, has it restart itself, and tries what is refused and a copy that fails; then `data backup`
+by the test app's rules and agent (`TestBackupAgent`), and a new phone started from it.
 
 `scripts/build-tile-host.sh` builds the tile host APK (wear-tiles.md) and `scripts/wear-tile-check.sh APK OUT [IMAGE]` drives the
 fixture's tiles with it, after the complications; `wear-tile-pixels.py` reads its screenshot. The `minified` job builds the

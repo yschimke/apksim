@@ -1806,7 +1806,7 @@ public class Host {
     // data folder; the device protected one (createDeviceProtectedStorageContext) is another, which a device keeps too.
     android.content.pm.ApplicationInfo info = app.getApplicationInfo();
     link(info.credentialProtectedDataDir, data);
-    link(info.deviceProtectedDataDir, SlotDevice.dirFor(data).resolve("user_de"));
+    link(info.deviceProtectedDataDir, SlotDevice.dirFor(data).resolve(SavedData.DEVICE_PROTECTED));
   }
 
   private static void link(String folder, Path to) throws java.io.IOException {

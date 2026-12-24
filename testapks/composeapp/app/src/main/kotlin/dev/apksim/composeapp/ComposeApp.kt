@@ -43,6 +43,7 @@ open class ComposeApp : Application() {
   @SuppressLint("HardwareIds", "MissingPermission")
   override fun onCreate() {
     super.onCreate()
+    started = true
     networkAtStart = GreetingClient.connectivity(getSystemService(ConnectivityManager::class.java))
     androidIdAtCreate = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
     // Another app of the device is installed before this one's first line, as on a device (apksim's --peer).
@@ -181,6 +182,9 @@ open class ComposeApp : Application() {
   }
 
   companion object {
+    /** Whether onCreate has begun: a restore's backup agent runs before it (TestBackupAgent). */
+    @Volatile var started = false
+      private set
     const val FRAME_MONITOR = "dev.apksim.testapp.frame_monitor"
     const val LAUNCH_OVERLAY = "dev.apksim.testapp.launch_overlay"
     const val CRASH_IN_ATTACH = "dev.apksim.testapp.crash_in_attach"

@@ -32,6 +32,7 @@ feature.software.picture_in_picture	all	false	(b) not simulated: the system feat
 feature.software.print	all	false	(b) not simulated: the system feature is not listed (webview, device_admin, print, picture_in_picture)
 feature.software.webview	all	false	(b) not simulated: the system feature is not listed (webview, device_admin, print, picture_in_picture)
 obj.activityInfo.attributionTags	activity	null	(b) a manifest detail the parser fills differently from a device (class name default, heap tagging, profileable, attribution tags)
+obj.applicationInfo.backupAgentName	test	non-empty	(b) the test app has had a backup agent since the table was made; a device shows it too
 obj.applicationInfo.className	app,activity	non-empty	(b) a manifest detail the parser fills differently from a device (class name default, heap tagging, profileable, attribution tags)
 obj.applicationInfo.getNativeHeapZeroInitialized	all	<0	(b) a manifest detail the parser fills differently from a device (class name default, heap tagging, profileable, attribution tags)
 obj.applicationInfo.isProfileable	all	false	(b) a manifest detail the parser fills differently from a device (class name default, heap tagging, profileable, attribution tags)

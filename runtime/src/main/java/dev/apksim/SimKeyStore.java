@@ -49,6 +49,9 @@ import javax.crypto.spec.SecretKeySpec;
  * authentication, purposes) is enforced.
  */
 final class SimKeyStore {
+  /** In the app's data folder. */
+  static final String FILE = "apksim-keystore.properties";
+
   private static final Map<String, Key> KEYS = new TreeMap<>();
   /** A trusted certificate, or a private key's chain with its own first: a lone {@link KeyCertificate} for a generated pair. */
   private static final Map<String, Certificate[]> CERTS = new TreeMap<>();
@@ -76,7 +79,7 @@ final class SimKeyStore {
       if (shared && !now.equals(loaded) && !now.equals("none")) reload();
       return;
     }
-    file = org.robolectric.RuntimeEnvironment.getApplication().getDataDir().toPath().resolve("apksim-keystore.properties");
+    file = org.robolectric.RuntimeEnvironment.getApplication().getDataDir().toPath().resolve(FILE);
     if (shared) loaded = stamp();
     load();
   }
