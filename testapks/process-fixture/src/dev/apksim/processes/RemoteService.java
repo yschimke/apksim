@@ -91,6 +91,11 @@ public class RemoteService extends Service {
           case "main thread": return String.valueOf(Looper.myLooper() == Looper.getMainLooper());
           case "started": return started;
           case "time": return String.valueOf(System.currentTimeMillis());
+          case "race":
+            for (int n = 0; n < 200; n++) {
+              App.change(RemoteService.this, n);
+            }
+            return "done";
           case "notifications at start": return App.notificationsAtStart;
           case "notifications": return notifications(RemoteService.this);
           case "heard": return heard;

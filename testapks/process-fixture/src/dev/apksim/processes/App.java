@@ -33,6 +33,14 @@ public class App extends Application {
     if (getProcessName().equals(getPackageName())) remoteAtStart = ask(this, "remote", "process");
   }
 
+  /** Posts or cancels notification 20: which of the two is last depends on the processes' order. */
+  static void change(Context c, int n) {
+    android.app.NotificationManager m = c.getSystemService(android.app.NotificationManager.class);
+    if (n % 3 == 0) m.cancel(20);
+    else m.notify(20, new android.app.Notification.Builder(c, "remote").setSmallIcon(android.R.drawable.ic_media_play)
+        .setContentTitle(getProcessName() + " " + n).build());
+  }
+
   static String ask(Context c, String provider, String what) {
     Bundle b = c.getContentResolver().call(Uri.parse("content://dev.apksim.processes." + provider), "ask", what, null);
     return b == null ? null : b.getString("answer");

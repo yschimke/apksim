@@ -37,6 +37,7 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
   @Implementation
   @Override
   protected void notify(String tag, int id, Notification notification) {
+    if (AppProcesses.on) ProcessNotifications.changing(ProcessNotifications.POST, tag, id);
     super.notify(tag, id, notification);
     if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.POST, tag, id, notification);
   }
@@ -44,6 +45,7 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
   @Implementation
   @Override
   protected void cancel(String tag, int id) {
+    if (AppProcesses.on) ProcessNotifications.changing(ProcessNotifications.CANCEL, tag, id);
     super.cancel(tag, id);
     if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.CANCEL, tag, id, null);
   }
@@ -51,6 +53,7 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
   @Implementation
   @Override
   protected void cancelAll() {
+    if (AppProcesses.on) ProcessNotifications.changing(ProcessNotifications.CANCEL_ALL, null, 0);
     super.cancelAll();
     if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.CANCEL_ALL, null, 0, null);
   }
