@@ -45,12 +45,12 @@ final class GmsPackages {
 
   /** Makes both packages known, one of them with {@code service}, which answers {@code action}. */
   static void install(Application app, ComponentName service, String action) {
-    PackageInfo gms = known(GMS, "26.48.32 (260800-1038320082)", 264_832_038L);
+    PackageInfo gms = known(app, GMS, "26.48.32 (260800-1038320082)", 264_832_038L);
     ServiceInfo info = new ServiceInfo();
     info.packageName = service.getPackageName();
     info.name = service.getClassName();
     boolean play = PLAY_STORE.equals(service.getPackageName());
-    PackageInfo store = known(PLAY_STORE, "55.0.19-34", 85_501_940L);
+    PackageInfo store = known(app, PLAY_STORE, "55.0.19-34", 85_501_940L);
     info.applicationInfo = (play ? store : gms).applicationInfo;
     info.exported = true;
     info.enabled = true;
@@ -63,7 +63,7 @@ final class GmsPackages {
 
   /** Makes known, for a client that looks first, that Play services has an activity for {@code action}. */
   static void installActivity(Application app, String name, String action) {
-    PackageInfo gms = known(GMS, "", 0);  // installed already, with a version
+    PackageInfo gms = known(app, GMS, "", 0);  // installed already, with a version
     ActivityInfo info = new ActivityInfo();
     info.packageName = GMS;
     info.name = name;
@@ -87,7 +87,12 @@ final class GmsPackages {
     gms.requestedPermissionsFlags[n] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
   }
 
-  private static PackageInfo known(String name, String version, long versionCode) {
+  /** The data folder of {@code name}, which is not there: a client may read its settings, and crashes without a path. */
+  static String dataDir(Application by, String name) {
+    return new java.io.File(by.getDataDir().getParentFile(), name).getPath();
+  }
+
+  private static PackageInfo known(Application by, String name, String version, long versionCode) {
     PackageInfo p = new PackageInfo();
     p.packageName = name;
     p.versionName = version;
@@ -97,6 +102,7 @@ final class GmsPackages {
     app.packageName = name;
     app.name = name;
     app.enabled = true;
+    app.dataDir = dataDir(by, name);
     app.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;
     p.applicationInfo = app;
     return p;
