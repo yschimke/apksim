@@ -135,21 +135,6 @@ public final class SignInPilot {
         idToken ? GoogleAccounts.idToken(account, client, null) : null, code ? GoogleAccounts.authorizationCode() : null);
   }
 
-  /** An object of a Parcelable class in the app, whose name its library keeps, for an extra the app reads as one. */
-  private static Parcelable clientObject(Application app, String name, Consumer<Parcel> writer) {
-    Parcel p = Parcel.obtain();
-    try {
-      writer.accept(p);
-      p.setDataPosition(0);
-      Object creator = app.getClassLoader().loadClass(name).getField("CREATOR").get(null);
-      return (Parcelable) ((Parcelable.Creator<?>) creator).createFromParcel(p);
-    } catch (ReflectiveOperationException e) {
-      throw new IllegalStateException("the app has no " + name, e);
-    } finally {
-      p.recycle();
-    }
-  }
-
   /** The bytes of an object, as the client reads it from an extra. */
   static byte[] bytes(Consumer<Parcel> writer) {
     Parcel p = Parcel.obtain();
