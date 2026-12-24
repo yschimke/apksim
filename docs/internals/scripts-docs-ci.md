@@ -6,6 +6,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 ## Layout notes
 - `scripts/check-activity-results.py` (by hand, built runtime and Android SDK 36) builds a small APK and checks
   nested result delivery, window focus and finish-time snapshots in a headless instance. See test-app.md, “Test APKs”.
+- `scripts/critical-thunk-check.sh` (Linux, in the quick checks) calls the code that stands before a `@CriticalNative` method's function, for this architecture and, under qemu, arm64 (native.md).
 - `scripts/aaudio-output-check.sh` (Mac, default output device) checks PCM16 and float callback output, mono and stereo
   channel masks, mute, pause, flush and restart. `scripts/aaudio-launch-check.sh` (Mac, built runtime, Android SDK 35,
   build-tools 36 and NDK r27) builds a small JNI APK and checks the SDK property, `dlopen` and `dlsym` on cold and
