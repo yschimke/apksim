@@ -330,9 +330,6 @@ final class Inspect {
         if (a.length < 3) return Answers.failed("error: usage: ui node ID (an id from ui tree: v12, c345)");
         return node(a[2], roots, width, height, activity);
       }
-      case "theme" -> {
-        return InspectTheme.snapshot(roots, org.robolectric.RuntimeEnvironment.getApplication()).toString();
-      }
       case "names" -> {
         if (a.length < 3 || !(a[2].equals("on") || a[2].equals("off"))) return Answers.failed("error: usage: ui names on|off");
         return names(a[2].equals("on"), app, false);
@@ -369,7 +366,7 @@ final class Inspect {
         return "{\"attributes\":\"" + a[2] + "\",\"note\":\"views inflated from now on record their XML attributes: `recreate` for the current screen\"}";
       }
       default -> {
-        return Answers.failed("error: usage: ui [rev | tree [all] [since=REV] [FILE] | find SELECTOR [limit=N] | node ID | at X Y | theme | names on|off | recompositions on|off|reset | attributes on|off | stats [reset]]");
+        return Answers.failed("error: usage: ui [rev | tree [all] [since=REV] [FILE] | find SELECTOR [limit=N] | node ID | at X Y | names on|off | recompositions on|off|reset | attributes on|off | stats [reset]]");
       }
     }
   }

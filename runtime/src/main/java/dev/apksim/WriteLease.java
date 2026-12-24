@@ -55,7 +55,7 @@ final class WriteLease {
       case "ping", "nodes", "shot", "wshot", "activity", "stack", "windows", "viewtree", "ui-tree",
           "stats", "config", "info", "display", "insets", "slop", "shaders", "services", "alarms" -> true;
       case "ui" -> switch (sub) {
-        case "", "rev", "stats", "tree", "at", "node", "find", "theme" -> true;
+        case "", "rev", "stats", "tree", "at", "node", "find" -> true;
         default -> false;
       };
       case "events", "what-happened" -> !sub.equals("on") && !sub.equals("off");
@@ -69,7 +69,7 @@ final class WriteLease {
       case "content" -> sub.equals("query");
       case "launcher" -> a.length == 1 || sub.equals("status") || sub.equals("list");
       case "device", "cutout", "window", "keyboard", "permission", "jobs", "rec", "skin", "audio",
-          "video", "maxfps", "touchmode", "gaps", "battery", "strictmode", "leaks" -> a.length == 1;
+          "video", "maxfps", "touchmode", "gaps", "battery" -> a.length == 1;
       default -> false;
     };
   }
