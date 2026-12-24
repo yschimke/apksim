@@ -158,7 +158,7 @@ class WebViewNetworkTest {
     load(web, "file:///android_asset/web/next.html")
     evaluate(web, "var said = '-'; fetch('$WEB/ok').then(r => r.text()).then(t => said = 'read', () => said = 'refused'); 0")
     waitFor("the answer") { evaluate(web, "said") != "-" }
-    assertEquals("read", evaluate(web, "said"))
+    assertEquals("the server allows it to nobody, which a device heeds", if (onAMac) "read" else "refused", evaluate(web, "said"))
     assertTrue("$heard", heard.contains("resource $WEB/ok"))
     load(web, "$WEB/ok")
     onMain { web.goBack() }
@@ -1459,10 +1459,16 @@ class WebViewNetworkTest {
     }
   }
 
-  /** WebKit goes to this machine's own addresses by itself: the log says once that the app is not asked. On a device it is. */
+  /** WebKit goes to this machine's own addresses by itself: the log says once that the app is not asked. On a device it is, and by Chromium on Linux. */
   @Test fun aServerOfThisMachineIsNotAskedAbout() {
     val web = web(Asking { WebResourceResponse("text/plain", "utf-8", "mine".byteInputStream()) })
     val url = "http://127.0.0.1:$port/headers"
+    if (!onAMac) {
+      load(web, url)
+      assertEquals("mine", text(web))
+      assertEquals(listOf("GET $url"), asked.toList())
+      return
+    }
     for (at in listOf(url, "$url?2")) {
       assertEquals(listOf("resource $at") + arrives(at, "headers"), load(web, at))
       assertTrue("a server is not told which view asks: ${text(web)}", !text(web).contains("apksim-view"))

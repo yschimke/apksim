@@ -48,6 +48,9 @@ import org.junit.Test
 import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
+/** Whether WebKit shows the pages, not Chromium: os.name says Linux to an app on either. */
+internal val onAMac = runCatching { Class.forName("dev.apksim.HostOs", false, WebView::class.java.classLoader).getField("MAC").getBoolean(null) }.getOrDefault(false)
+
 /**
  * Pages from memory in a WebView (issue 903): loads and their callbacks, the page's script, evaluateJavascript, a
  * @JavascriptInterface, the view's bounds and pixels, and loads that fail. Only with `-e webview true`
@@ -146,9 +149,6 @@ class WebViewPageTest {
     val waitsFor = host.getField("drawingElsewhere")
     waitFor("nothing to be drawn after $after") { waitsFor.get(null) == null }
   }
-
-  /** Whether WebKit shows the pages, not Chromium: os.name says Linux to an app on either. */
-  private val onAMac = runCatching { Class.forName("dev.apksim.HostOs", false, WebView::class.java.classLoader).getField("MAC").getBoolean(null) }.getOrDefault(false)
 
   // ---------------------------------------------------------------- loads
 
