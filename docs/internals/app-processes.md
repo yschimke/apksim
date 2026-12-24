@@ -71,7 +71,7 @@ startup cache. The pages it shares with the first are counted in both.
 - A notification detached from its foreground service (`STOP_FOREGROUND_DETACH`) still goes when the service's process ends. One
   over 8 MB as a Parcel stays in its process, with a line in the log.
 - Changes to the device that do not go through the default process's commands: another display (`device`, `size`, `rotate`,
-  `fold`), `ble`, `health`, network rules, `screenreader`, `memory`, a setting or radio the app itself
+  `fold`), `ble`, `health`, network rules, `screenreader`, a setting or radio the app itself
   changes (`Settings.System.putInt`, `BluetoothAdapter.disable()`).
 - The launch's theme, locale and font scale come after `Application.onCreate`, also in the default process.
 - Ordered broadcasts (they arrive as plain ones).

@@ -16,6 +16,7 @@ public class App extends Application {
   static volatile int created;
   /** The font scale the Application and the service here were last told. */
   static volatile String toldApp = "none", toldService = "none";
+  static volatile int trimmed;
   static volatile String remoteAtStart = "not asked";
 
   @Override
@@ -57,7 +58,7 @@ public class App extends Application {
         + " setting=" + android.provider.Settings.Global.getString(cr, "process_check")
         + " network=" + (network != null && network.isConnected() ? "on" : "off")
         + " battery=" + c.getSystemService(android.os.BatteryManager.class).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        + " year=" + java.time.Year.now() + " told=" + toldApp + "," + toldService + " ";
+        + " year=" + java.time.Year.now() + " told=" + toldApp + "," + toldService + " trimmed=" + trimmed + " ";
   }
 
   /** Counts what it hears of content://dev.apksim.processes.changes/TEXT and keeps the last. */

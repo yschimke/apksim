@@ -70,6 +70,7 @@ final class ProcessDevice {
         return new String[] {"animscale", String.valueOf(ValueAnimator.getDurationScale())};
       }
     }
+    if (a[0].equals("memory")) return a;
     if (a.length < 2) return null;
     return switch (a[0]) {
       case "fontscale" -> new String[] {"fontscale", String.valueOf(config.fontScale)};
@@ -107,6 +108,7 @@ final class ProcessDevice {
   /** The kind of change C is: only the last of a kind holds. Null for one that is over once it is done. */
   private static String kind(String[] c) {
     return switch (c[0]) {
+      case "memory" -> null;
       case "network" -> c[1].equals("reconnect") ? null : c[1].equals("wifi") && c.length > 3 ? "network signal"
           : c[1].matches("wifi|cellular") ? "network " + c[1] : "network";
       case "sensor" -> c[1].equals("shake") ? null
