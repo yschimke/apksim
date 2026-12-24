@@ -201,7 +201,7 @@ final class WearTiles {
       // The data after the tile's name holds the id of one of several of that tile, and only one is shown here.
       ComponentName tile = data.readTypedObject(ComponentName.CREATOR);
       new Handler(Looper.getMainLooper()).post(() -> {
-        if (current != null && current.tile.equals(tile)) current.host("update");
+        if (current != null && current.tile.equals(tile)) current.update();
       });
       return true;
     }
@@ -269,6 +269,8 @@ final class WearTiles {
     private final Consumer<View> screen;
     private final Runnable taken;
     private View view;
+    /** stderr has it that the tile host cannot update this tile. */
+    private boolean saidOld;
     /** Why the tile host could not be used, or null. What goes wrong with a tile is the tile host's own to say. */
     private String error;
 
@@ -349,6 +351,21 @@ final class WearTiles {
       int inset = context.getResources().getDisplayMetrics().widthPixels / 7;
       message.setPadding(inset, inset, inset, inset);
       screen.accept(message);
+    }
+
+    /** The app asked for it, not the user: a tile host from before there were updates keeps the tile it has. */
+    private void update() {
+      if (view == null) return;
+      try {
+        view.getClass().getMethod("update");
+      } catch (NoSuchMethodException e) {
+        if (saidOld) return;  // an app may ask often
+        saidOld = true;
+        System.err.println("[apksim] tile " + tile.flattenToShortString()
+            + ": the app asked for an update, which this tile host cannot do: build it again with scripts/build-tile-host.sh and restart");
+        return;
+      }
+      host("update");
     }
 
     private String status() {

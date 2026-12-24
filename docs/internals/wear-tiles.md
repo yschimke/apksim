@@ -37,7 +37,7 @@ for one of the system's files, so an app that targets API 34 does not stop it fo
 - The timeline's entry for the current time, drawn again when the next one is due, and a new request after the tile's
   freshness interval.
 - `TileService.getUpdater(context).requestUpdate(...)`: the library binds `androidx.wear.tiles.action.BIND_UPDATE_REQUESTER` of
-  the system UI's package, which `WearTiles` answers through `ExternalBinders` from the first `tile show` on, by the wire
+  the system UI's package, which `WearTiles` answers through `ExternalBinders` from the first tile on the screen on, by the wire
   format (the interface has two calls and the tile host has no part in it). The tile shown is asked for again, also when an
   activity is above it. A request already out is answered first and updates come a second apart (`TileView.update`), as an
   app may ask for one while it answers. How far apart a watch keeps them was not measured. For any other tile there is
@@ -53,6 +53,8 @@ for one of the system's files, so an app that targets API 34 does not stop it fo
 
 - **A tile host that does not work is not the app's crash.** One cut short, or built for another apksim, puts the reason in
   the same places, the app's run goes on, and the next `tile show` loads the file again.
+  One from before updates (`TileView` has no `update`) keeps the tile it shows when the app asks for one, and stderr says
+  to build it again and restart (this instance keeps the one it loaded). Tried by hand only, with a tile host whose `update` was renamed.
 - `tile show` waits behind the input answered before it, as `open` does (`Host.startsActivity`).
 
 `TileActivity` is registered with the PackageManager when a tile is first shown, and with
@@ -61,7 +63,8 @@ every rounded button was square.
 
 ## Checked
 - `scripts/wear-tile-check.sh` on the fixture's `CounterTile`, `ClockTile`, `BrokenTile`, `DeepTile` and `EagerTile` (`testapks/wearapp`,
-  built with an older tiles library than the host on purpose): events, both actions, the state, a text bound to it and one to the time, an image of the app's, round corners, a timeline's second entry, the failures.
+  built with an older tiles library than the host on purpose): events, both actions, the state, a text bound to it and one to the time, an image of the app's, round corners, a timeline's second entry, the failures,
+  an app's requests for updates, also once `kill-restore` brought the tile back in a new JVM.
   In `ci-smoke.sh`'s part `wear` (the `linux-minified` job and the arm64 `app` leg).
 - By hand, unmodified: Home Assistant's release APK for Wear OS (2026.12.3, R8), all five tiles, signed out: each draws, its
   button opens the app and Back returns.
@@ -77,7 +80,8 @@ every rounded button was square.
   `tile` says `no tile`. With `--no-activity` nothing runs below it.
 - After `kill-restore`, or a replay that starts with a tile on the screen, the tile comes back, asked for anew, but its
   activity has the app's theme and the standard launch mode, as a new JVM has not registered it, and the state a click gave the
-  tile is lost. The next `tile show` registers it.
+  tile is lost. The new JVM knows nothing of the tiles added, so the app gets the add event again, with an id from 1 on. The next
+  `tile show` registers the activity. With `--launcher` a tile is no activity and does not come back: the app is there without it.
 - Not tried: animations in a tile.
 - The tile's screen is an activity of the app's process here: its `ActivityLifecycleCallbacks` see it, and
   `ProcessLifecycleOwner` calls the app visible, which on a watch they do not. A state the tile was given by a click is lost
