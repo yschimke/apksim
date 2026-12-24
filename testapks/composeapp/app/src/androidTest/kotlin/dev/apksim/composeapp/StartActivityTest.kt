@@ -2,6 +2,7 @@ package dev.apksim.composeapp
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.PendingIntent
 import android.content.Intent
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -197,5 +198,23 @@ class StartActivityTest {
       it.startActivity(second(it).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
     assertNotEquals(before, after)
+  }
+
+  /** What the one who sends a PendingIntent fills in reaches the activity, as a tap on a widget's list row does. */
+  @Test
+  fun anIntentSendersFillInIntentReachesTheActivity() {
+    assumeTrue(InstrumentationRegistry.getArguments().getString("startActivities") == "true")
+    for (from in listOf("the activity", "the application")) {
+      SecondActivity.createdWith = null
+      ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        scenario.onActivity {
+          val sender = PendingIntent.getActivity(it, 7, Intent(it, SecondActivity::class.java), PendingIntent.FLAG_MUTABLE).intentSender
+          val context = if (from == "the activity") it else it.applicationContext
+          context.startIntentSender(sender, Intent().putExtra("from", from), 0, 0, 0)
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        assertEquals(from, SecondActivity.createdWith)
+      }
+    }
   }
 }

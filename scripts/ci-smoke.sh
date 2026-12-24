@@ -162,6 +162,8 @@ app_first_checks() {
   # too (testapks/library-fixture; a hidden Joiner throws NoSuchMethodError before the first frame).
   cp "$ROOT/testapks/library-fixture/library-fixture.apk" "$OUT/"
   APKSIM="docker run --rm --platform $PLATFORM -v $OUT:/work $IMAGE" "$ROOT/scripts/library-fixture-check.sh" --launch-only
+  # Home screen widgets, placed, used, configured and pinned (docs/internals/app-widgets.md).
+  "$ROOT/scripts/widget-check.sh" "$APK" "$OUT/widgets" "$IMAGE"
   # The JVM client (client/) starts the image's launcher and drives it, on the image's JRE.
   "$ROOT/scripts/client-check.sh" --image "$IMAGE"
   # Lazy external binder registration, PackageManager service discovery, multi-service & rebind tokens, and SimRunner teardown isolation (#1051).
@@ -1192,6 +1194,10 @@ device_net_cache_crossapp() {
   # instance of its own, with crossapp-check.py as their system process: package visibility, a result across apps, a
   # refused activity, a pending result across a task switch that must arrive once; the peer's AIDL service bound and
   # called (a callback, 10,000 timed calls), unbound, and its death.
+  # An app's own processes (android:process, docs/internals/app-processes.md).
+  cp "$ROOT/testapks/process-fixture/process-fixture.apk" "$OUT/process-fixture.apk"
+  docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint bash -e APKSIM=apksim "$IMAGE" \
+    /checks/app-processes-check.sh process-fixture.apk
   PEER_APK="$(dirname "$APK")/../../../../../peer/build/outputs/apk/debug/peer-debug.apk"
   if [[ -f "$PEER_APK" ]]; then
     cp "$PEER_APK" "$OUT/peer.apk"
