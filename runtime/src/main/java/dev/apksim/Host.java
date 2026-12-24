@@ -1802,6 +1802,18 @@ public class Host {
     Path link = RuntimeEnvironment.getTempDirectory().getBasePath().resolve(pkg + "-dataDir");
     Storage.deleteTree(link);
     Files.createSymbolicLink(link, data);
+    // Two more folders that Robolectric makes for the process alone. A credential protected context's is the app's own
+    // data folder; the device protected one (createDeviceProtectedStorageContext) is another, which a device keeps too.
+    android.content.pm.ApplicationInfo info = app.getApplicationInfo();
+    link(info.credentialProtectedDataDir, data);
+    link(info.deviceProtectedDataDir, SlotDevice.dirFor(data).resolve("user_de"));
+  }
+
+  private static void link(String folder, Path to) throws java.io.IOException {
+    if (folder == null) return;
+    Files.createDirectories(to);
+    Storage.deleteTree(Path.of(folder));
+    Files.createSymbolicLink(Path.of(folder), to);
   }
 
   private static void exit(int code, String reason) {
