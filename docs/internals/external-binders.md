@@ -39,11 +39,35 @@ installed reflectively from `ShadowSimInstrumentation.callApplicationOnCreate` b
 `InstallState.beforeApplicationOnCreate` so startup providers and `Application.onCreate` see GMS
 in both live launches and `--instrument` runs.
 
-- **Scope & limits:** implements `FusedLocationProviderClient.getLastLocation()` backed by
-  `LocationSim` (no `requestLocationUpdates` or geofences). With only `ACCESS_COARSE_LOCATION`,
+- **Scope:** the last and the current location, updates (to a listener, a callback or a PendingIntent), availability,
+  flush and the location settings check, backed by `LocationSim`. With only `ACCESS_COARSE_LOCATION`,
   coordinates are coarsened to a ~2000 m grid (accuracy `>= 2000 m`, latitude clamped to
   `[-90, 90]`, longitude wrapped to `[-180, 180]`, fine-only fields stripped).
+- **Updates (`LocationUpdates`):** the simulated device has one fix a second, so an app gets at most that. The request's
+  interval, smallest distance, number of updates, duration, oldest first fix and granularity decide which fixes it is
+  given. Its smallest interval does not: it is for fixes that another app's request makes come sooner. A callback that throws
+  (the app shut its executor down) ends its request with a line in the log. Asking again with the same listener, callback or PendingIntent replaces the first request: a client then comes with a new
+  binder and names the old one. The app's requests are changed and answered on the main thread, where fixes arrive. A
+  permission taken away stops the fixes without an error, as the app would be restarted on a device.
+- **The settings check** says yes while the device's location is on, else `RESOLUTION_REQUIRED` (6) with the location
+  settings intent as its resolution. Play services shows a dialog of its own there, which is not drawn, and there is no location
+  settings screen in apksim. While it is off (`settings put secure location_mode 0`) there is no last location either; the
+  next simulated fix switches it on again, so switch it off after `location none`.
+- **Calls (`LocationService`):** the client picks its calls by the features the service lists in the broker's answer. The
+  four listed make 21.x use the calls with a status callback; 18.0.0 uses the older ones (`LocationRequestUpdateData`,
+  call 59). A call that is not answered is named in the log ("Play services stand-in: no answer to call N").
+- **Shared by the pilots (`experimental/gms-common/`):** `GmsBinder` (the broker's handshake, status answers),
+  `GmsPackages` (Play services and the Play Store with Google's certificate) and `SafeParcels`. `scripts/build.sh` compiles
+  them into each `gms-*` jar, so two pilots in one instance come with the same classes. `WearablePilot` uses only the last.
+- **Moving the device in a test:** `executeShellCommand("apksim location LAT LNG")` (`LocationSim.testRunCommand`), with or
+  without the pilot. The device stays there, a fix a second, until the next test's setup. With the
+  pilot on, `--location` starts this at each test's setup. While there is a location a message is always due within 100 ms, so
+  Robolectric's `runToEndOfTasks` does not return. Such a test waits with a latch: `Thread.sleep` on the main
+  thread does not move a test run's clock, so no interval would pass.
+- **Not done:** mock mode, geofences, activity recognition, batched fixes (`setMaxUpdateDelayMillis` is read as none) and
+  the priority, which changes nothing here.
 - **Verification:** `scripts/fused-location-pilot-check.sh` is a manual source-checkout check
   (not wired into `ci-smoke.sh`, since the Docker image does not stage `work/experimental/`). It
   verifies out-of-JAR packaging, disabled zero-classload baseline, fine/coarse-only/date-line/
-  revoked/cleared/fresh-launch cases, and an `--instrument` journey (`FusedLocationInstrumentTest`).
+  revoked/cleared/fresh-launch cases, and the fixture's tests under `--instrument` (`FusedLocationInstrumentTest`,
+  `LocationUpdatesTest`). `-PlocationClient=21.4.0` builds the fixture with another release of the client.
