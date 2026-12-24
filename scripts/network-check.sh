@@ -161,4 +161,13 @@ drive 'network online' 'wait 1000' >/dev/null
 expect "online after an offline launch" "$(fetch Fetch okhttp:)" '^okhttp: 200 Hello, apksim! \[recorded\]'
 expect "connectivity back" "$(text connectivity:)" '^connectivity: (wifi|cellular|vpn|other)'
 stop
+
+echo "== launched with Wi-Fi and mobile data off"
+start radios.log "" -- --network-inspect --wifi off
+expect "Application.onCreate saw" "$(text 'at app start:')" '^at app start: none$'
+fetch Fetch okhttp: >/dev/null
+expect "the lookup in the inspector" "$(drive 'network exchanges 0')" '"method":"DNS","url":"api.apksim.test","status":0'
+drive 'network wifi on' 'wait 1000' >/dev/null
+expect "connectivity back" "$(text connectivity:)" '^connectivity: wifi'
+stop
 echo "network check passed"
