@@ -51,6 +51,7 @@ option	value	cli	serve	beam	mcp	note
 --experimental-gms-location	flag	yes	no: opt-in local pilot (#1011)	no: opt-in local pilot (#1011)	no: opt-in local pilot (#1011)	
 --experimental-gms-messaging	flag	yes	no: opt-in local pilot	no: opt-in local pilot	no: opt-in local pilot	
 --experimental-gms-signin	flag	yes	no: opt-in local pilot	no: opt-in local pilot	no: opt-in local pilot	
+--experimental-play-store	flag	yes	no: opt-in local pilot	no: opt-in local pilot	no: opt-in local pilot	
 --max-fps	value	yes	yes	yes	yes	
 --mock-maker	value	yes	no: test runs only	no: test runs only	no: test runs only	
 --move-shared-data	flag	yes	yes	yes	no: undecided	

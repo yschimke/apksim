@@ -35,6 +35,9 @@ synthetic package/service visibility on `PackageManager`:
   say which activity started it, so `ShadowSimActivity.startIntentSenderForResult` notes it. A start from a platform
   `Fragment` (deprecated; AndroidX's start from their activity) is not answered in a test run. Nothing registered: one null check.
 
+- **Commands (`ExternalBinders.registerCommand`):** a control command of an integration, in a running instance and a test run
+  (`adb shell apksim`). Asked only for a name nobody else has, so without the integration it stays "unknown command".
+
 ## Opt-in Fused Location pilot (`--experimental-gms-location`, #1011)
 
 Built from `experimental/gms-location/` into `work/experimental/gms-location.jar` by
@@ -136,3 +139,27 @@ answer is made up here; nothing goes to Google.
   apps that use Google's servers with the token.
 - **Verification:** `scripts/signin-pilot-check.sh`, by hand as the ones above. `-PauthClient=20.7.0` builds the fixture with another
   release of the client (22.0.0 no longer has `GoogleSignIn`).
+
+## Opt-in Play Store pilot (`--experimental-play-store`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-play-store/` into `work/experimental/gms-play-store.jar`. Nothing
+is paid and nothing goes to Google.
+
+- **Scope:** Play Billing: `IInAppBillingService` of `com.android.vending`, for product details (and the older SKU details), the
+  purchase flow with accounts and replaced subscriptions, purchases, consuming, acknowledging and the billing country (US).
+- **Versions:** it answers calls up to version 20 of the interface, what billing 8 needs to query products. A newer client asks for
+  its newest first, hears it is not there and does without: alternative billing, billing programs and external offers are absent.
+- **Products:** `--jvm -Dapksim.play.products=FILE`, a JSON array such as
+  `[{"id":"pro","type":"subs","title":"Pro","price":"$4.99","currency":"USD","period":"P1M","trial":"P7D"}]`, where only the
+  id is needed. With none described, whatever the app asks for is sold, under its id, for $1.99 or $4.99 a month. Once one is, the others are not found.
+- **The purchase screen** is a dialog over the app (`Sheet`, shared with the account chooser): buy, pay later (a pending purchase) or cancel.
+  A test run buys at once. The billing library opens an activity of its own first, so a test run needs `--start-activities`.
+- **`billing`** (a control command, there only with the flag) says what is sold and bought. `billing product {JSON}` adds one to sell;
+  `billing grant ID [inapp|subs]` (by default the type the app looked it up with), `billing complete ID` (a pending one is paid) and `billing revoke ID` are what happens away from the
+  app, and the app's listener hears the first two; `billing purchase ask|buy|pending|cancel|decline` is how the screen ends from now on;
+  `billing available on|off`.
+- **Purchases** are kept in the app's data (`apksim.play` preferences), so they are there after a relaunch and gone with `--fresh`. Their
+  signature is made up: an app that checks it with its own key refuses the purchase, and so does a server that asks Google.
+- **Not done:** renewals and expiry of subscriptions, quantities above one, in-app messages, price changes, `serializedDocid`.
+- **Verification:** `scripts/play-store-pilot-check.sh`, by hand as the ones above. `-PbillingClient=7.1.1` builds the fixture with another
+  release of the client.
