@@ -81,6 +81,14 @@ expect 'and more, in the same field' ok 'type l'
 shown Oslo
 expect 'enter' ok 'key ENTER'
 shown 'Searched for osl'
+expect 'back to the towns' ok 'key DEL'
+shown Osaka
+expect 'another search screen' tapped 'tap-text Osaka'
+shown 'Nothing found'
+expect 'its own empty field' ok 'tap-text Towns' 'type li'
+shown Lisbon
+expect 'back to the first' ok 'car back'
+shown Osaka
 expect 'the menu' ok 'car back'
 
 expect 'tabs' tapped 'tap-text Tabs'
@@ -113,6 +121,16 @@ expect 'leaving the car' ok 'car finish'
 expect 'nothing is left' 'no car screen' 'settle 5000 300' car
 expect 'again' ok 'car show'
 shown 'Templates, lists of 6'
+# A new process brings the car's screen back, with its service.
+id="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+drive "kill-restore $id" >>"$out/control.log" 2>&1 || true
+for _ in $(seq 1 240); do
+  if APKSIM_DRIVE_TRIES=1 python3 "$root/scripts/drive.py" "$port" 'kill-restore status' 2>/dev/null | grep -q "$id"; then break; fi
+  sleep 0.25
+done
+expect 'the restored process' "$id" 'kill-restore status'
+shown 'Templates, lists of 6'
+expect 'its status' 'FixtureCarService ListTemplate "Templates, lists of 6"' car
 # A screen that throws ends the app, as on a device; the host has said which call it was.
 drive 'tap-text Broken' >>"$out/control.log" 2>&1 || true
 for _ in $(seq 1 60); do

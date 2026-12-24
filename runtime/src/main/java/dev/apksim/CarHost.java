@@ -61,6 +61,8 @@ final class CarHost {
   private IBinder carApp, appManager, navigationManager;
   private boolean asking, askAgain, stopped;
   int templates;
+  /** How many screens the app has on its stack, the one whose template came last included. */
+  int screens;
 
   /** The map's callback, when the app draws one, and what it was told. */
   private IBinder map;
@@ -182,8 +184,10 @@ final class CarHost {
     call(appManager, "getTemplate", GET_TEMPLATE, wrapper -> {
       asking = false;
       templates++;
-      if (wrapper instanceof CarWire.Node w && w.node("mTemplate") != null) screen.template(w.node("mTemplate"));
-      else screen.failed("the app sent no template");
+      if (wrapper instanceof CarWire.Node w && w.node("mTemplate") != null) {
+        screens = w.nodes("mTemplateInfoForScreenStack").size();
+        screen.template(w.node("mTemplate"));
+      } else screen.failed("the app sent no template");
       if (askAgain) {
         askAgain = false;
         ask();

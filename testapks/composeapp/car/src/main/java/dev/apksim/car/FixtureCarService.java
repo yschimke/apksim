@@ -254,7 +254,10 @@ public final class FixtureCarService extends CarAppService {
     public Template onGetTemplate() {
       ItemList.Builder list = new ItemList.Builder().setNoItemsMessage("Nothing found");
       for (String town : new String[] {"Lisbon", "Oslo", "Osaka"}) {
-        if (!text.isEmpty() && town.toLowerCase(java.util.Locale.ROOT).startsWith(text)) list.addItem(new Row.Builder().setTitle(town).build());
+        if (!text.isEmpty() && town.toLowerCase(java.util.Locale.ROOT).startsWith(text)) {
+          // Another search screen of the same kind, for its field to be told from this one's.
+          list.addItem(new Row.Builder().setTitle(town).setOnClickListener(() -> getScreenManager().push(new SearchScreen(getCarContext()))).build());
+        }
       }
       if (submitted) list.addItem(new Row.Builder().setTitle("Searched for " + text).build());
       return new SearchTemplate.Builder(new SearchTemplate.SearchCallback() {
@@ -271,7 +274,7 @@ public final class FixtureCarService extends CarAppService {
           submitted = true;
           invalidate();
         }
-      }).setHeaderAction(Action.BACK).setSearchHint("Towns").setShowKeyboardByDefault(true).setItemList(list.build()).build();
+      }).setHeaderAction(Action.BACK).setSearchHint("Towns").setInitialSearchText(text).setShowKeyboardByDefault(true).setItemList(list.build()).build();
     }
   }
 

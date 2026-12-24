@@ -27,6 +27,9 @@ PlaceListMap, PlaceListNavigation, RoutePreviewNavigation, MapWithContent, Map a
 actions, toggles, spans (distance, duration, colour, icon, click), alerts and toasts.
 - **The map** is the app's own (`AppManager.setSurfaceCallback`): it draws on a `SurfaceView` behind the template. It is
   told the size, the area the template leaves uncovered, taps, and drags once the app's pan button is pressed.
+- **The search field** stays while its own screen sends templates, with what was typed and the cursor, also when the app sends the
+  text back as the template's first one. Another search screen, deeper in the app's stack or less deep, gets a field of its own.
+- The service's name is in the screen's Intent, so a checkpoint, a replay and `kill-restore` bring the screen back; the car app starts anew.
 - A template it does not know is a line of text that names it.
 
 `car` says the service, template, title, alert and number of templates; `car info` is one line of JSON for programs.
@@ -34,8 +37,8 @@ An app without a launcher activity needs `--no-activity`; `--device auto` is a c
 
 ## What was checked
 `scripts/car-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`, on `testapks/composeapp/car`: lists, a map beside a
-list, navigation, search, tabs with a pane, sign-in, sections, alerts, the map's pixels, `startCarApp` and a screen that
-throws. The other templates were looked at once with an app's samples or not at all: Grid, LongMessage and the older map
+list, navigation, search and a second search screen over it, tabs with a pane, sign-in, sections, alerts, the map's pixels,
+`startCarApp`, `kill-restore` and a screen that throws. The other templates were looked at once with an app's samples or not at all: Grid, LongMessage and the older map
 templates have no check. The debug and the `minified` build both pass. The look is this host's own, not compared with
 Android Auto's.
 

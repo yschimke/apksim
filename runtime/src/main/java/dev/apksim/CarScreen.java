@@ -48,6 +48,7 @@ import android.widget.TextView;
 import dev.apksim.CarWire.Node;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -69,8 +70,8 @@ final class CarScreen {
   private static final int APP_ICON = 65538, BACK = 65539, PAN = 65540, COMPOSE = 65541;
 
   private static HostActivity current;
-  /** The service whose screen is started. */
-  private static ComponentName wanted;
+  /** In the screen's Intent, the service it shows: a checkpoint keeps it (FlightRecorder). */
+  private static final String SERVICE = "dev.apksim.car";
 
   private CarScreen() {}
 
@@ -143,7 +144,12 @@ final class CarScreen {
     if (found == null) throw new IllegalArgumentException("no car app " + asked + "; the app has " + list(app).substring(5));
     if (current != null && current.isResumed() && current.error == null && current.service.equals(found)) return "ok";
     if (current != null) current.finish();
-    wanted = found;
+    start.accept(new Intent().setComponent(register(app)).putExtra(SERVICE, found).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    return "ok";
+  }
+
+  /** Tells the package manager of the screen, as an activity of the app's; also in a process that restores it. */
+  private static ComponentName register(Application app) {
     ActivityInfo info = new ActivityInfo();
     info.applicationInfo = app.getApplicationInfo();
     info.packageName = app.getPackageName();
@@ -153,8 +159,7 @@ final class CarScreen {
     info.privateFlags = ActivityInfo.PRIVATE_FLAG_DISABLE_ON_BACK_INVOKED_CALLBACK;  // Back is onBackPressed's, whatever the app has
     info.configChanges = -1;  // the session is told of a change, as a car's host tells it; the screen stays
     Shadows.shadowOf(app.getPackageManager()).addOrUpdateActivity(info);
-    start.accept(new Intent().setClassName(info.packageName, info.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-    return "ok";
+    return new ComponentName(info.packageName, info.name);
   }
 
   /** The car's screen. Made by Host's stack from {@link #show}. */
@@ -169,6 +174,8 @@ final class CarScreen {
     private ScrollView scroll;
     private String kind, title, error;
     private Node template, alert;
+    /** The app's screens when the template came ({@link CarHost#screens}). */
+    private int screens;
     private View alertView, toast;
     private EditText search;
     private LinearLayout results;
@@ -179,7 +186,8 @@ final class CarScreen {
     @Override
     protected void onCreate(Bundle state) {
       super.onCreate(state);
-      service = wanted;
+      service = getIntent().getParcelableExtra(SERVICE, ComponentName.class);
+      register(getApplication());
       root = new FrameLayout(this);
       root.setBackgroundColor(BACKGROUND);
       stage = new FrameLayout(this);
@@ -245,6 +253,8 @@ final class CarScreen {
     public void template(Node t) {
       boolean same = t.kind().equals(kind);
       Node last = template;
+      int lastScreens = screens;
+      screens = host.screens;
       int at = scroll == null ? 0 : scroll.getScrollY();
       String before = title;
       error = null;
@@ -252,7 +262,7 @@ final class CarScreen {
       kind = t.kind();
       title = plain(titleOf(t));
       showMap(kind.equals("NavigationTemplate") || kind.startsWith("Map") || kind.endsWith("NavigationTemplate"));
-      if (same && kind.equals("SearchTemplate") && search != null && sameSearch(last, t)) {  // the field stays, with the user's text and focus
+      if (same && kind.equals("SearchTemplate") && search != null && sameSearch(lastScreens, last, screens, t)) {  // the field stays, with the user's text and focus
         ViewGroup page = (ViewGroup) scroll.getParent();
         page.removeViewAt(0);
         page.addView(header(t), 0);
@@ -266,10 +276,12 @@ final class CarScreen {
       }
     }
 
-    /** Whether two search templates are one screen's, updated: another screen's has a hint or first text of its own. */
-    private static boolean sameSearch(Node a, Node b) {
-      return a != null && java.util.Objects.equals(a.string("mSearchHint"), b.string("mSearchHint"))
-          && java.util.Objects.equals(a.string("mInitialSearchText"), b.string("mInitialSearchText"));
+    /**
+     * Whether a search template updates the one on the screen, whose field then stays. Another screen's is deeper in the app's
+     * stack, or less deep, or asks for something else. Its first text does not tell them apart: an app may send back what was typed.
+     */
+    private static boolean sameSearch(int screens, Node last, int now, Node t) {
+      return screens == now && Objects.equals(last.string("mSearchHint"), t.string("mSearchHint"));
     }
 
     @Override
