@@ -1446,7 +1446,7 @@ public class Host {
 
   private static boolean startsActivity(String[] a) {
     return a[0].equals("open") || a.length > 1 && (a[0].equals("system") && a[1].equals("deliver")
-        || a[0].equals("tile") && a[1].equals("show")
+        || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
         || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action")));
   }
 
@@ -4047,10 +4047,6 @@ public class Host {
         // Draws a frame now even if nothing changed (a frame stream that just started needs the current screen).
         for (View r : rootViews()) r.invalidate();
         controls.streamHidden();  // nothing draws in the background
-      }
-      case "complication", "watchface" -> {
-        dev.apksim.wear.WearServices.device(controls::run);
-        return dev.apksim.wear.WearServices.command(app, a);
       }
       default -> {
         String r = controls.run(a);

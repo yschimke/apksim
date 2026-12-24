@@ -4,18 +4,16 @@ import dev.apksim.Answers;
 import android.app.Application;
 import android.os.Handler;
 import android.os.Looper;
-import dev.apksim.wear.watchface.WatchFaceHost;
 import java.util.function.Function;
 
 /**
  * Watch-gated entry point for Wear OS platform services and headless hosts.
  *
  * <p>Loaded strictly on demand when running on a watch device or when a Wear control command /
- * launch flag ({@code --tile}, {@code --watchface}, {@code --dwf-runtime}) is
- * used, ensuring zero classloading or memory overhead on ordinary phone launches and standby JVMs.
+ * launch flag ({@code --tile}, {@code --watchface}) is used, ensuring zero classloading or memory overhead on ordinary phone launches and standby JVMs.
  */
 public final class WearServices {
-  /** The device commands (DeviceControls.run), which show a tile as {@code tile show} does; set by Host. */
+  /** The device commands (DeviceControls.run), which show a tile as {@code tile show} does, and a watch face; set by Host. */
   private static Function<String[], String> device;
 
   private WearServices() {}
@@ -24,14 +22,9 @@ public final class WearServices {
     device = run;
   }
 
-  /** {@code tile show COMPONENT}: its answer. */
-  public static String showTile(String component) {
-    return device == null ? Answers.failed("error: no window") : device.apply(new String[] {"tile", "show", component});
-  }
-
-  /** Configures the DWF runtime if requested. */
-  public static synchronized void install(Application app) {
-    WatchFaceHost.configureDwfRuntime(app);
+  /** {@code tile show COMPONENT} or {@code watchface show COMPONENT}: its answer. */
+  private static String show(String what, String component) {
+    return device == null ? Answers.failed("error: no window") : device.apply(new String[] {what, "show", component});
   }
 
   /** Ambient mode for the older shared library's activities and for the Wear SDK's AmbientManager: whether anything heard it. */
@@ -46,30 +39,18 @@ public final class WearServices {
     String tile = System.getProperty("apksim.tile");
     if (tile != null && !tile.isEmpty()) {
       // Once the first activity is up, so that the tile opens above it.
-      new Handler(Looper.getMainLooper()).post(() -> System.err.println("[apksim] --tile: " + showTile(tile)));
+      new Handler(Looper.getMainLooper()).post(() -> System.err.println("[apksim] --tile: " + show("tile", tile)));
     }
     String wf = System.getProperty("apksim.watchface");
     if (wf != null && !wf.isEmpty()) {
-      String out = WatchFaceHost.showWatchFace(app, wf);
-      System.err.println("[apksim] --watchface: " + out);
+      new Handler(Looper.getMainLooper()).post(() -> System.err.println("[apksim] --watchface: " + show("watchface", wf)));
     }
-  }
-
-  /** Dispatches Wear OS control commands; returns {@code null} if {@code a[0]} is not a Wear command. */
-  public static String command(Application app, String[] a) {
-    if (a == null || a.length == 0) return null;
-    return switch (a[0]) {
-      case "complication" -> WatchFaceHost.complicationCommand(app, a);
-      case "watchface" -> WatchFaceHost.watchfaceCommand(app, a);
-      default -> null;
-    };
   }
 
   /** Resets all Wear OS runtime state between {@code --instrument} tests. */
   public static void reset() {
     com.google.wear.services.ambient.AmbientManager.reset();
     device = null;
-    WatchFaceHost.reset();
     com.google.wear.services.remoteinteractions.RemoteInteractionsManager.reset();
     com.google.wear.services.watchfaces.watchfacepush.WatchFacePushManager.reset();
   }

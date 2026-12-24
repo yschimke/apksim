@@ -3,7 +3,7 @@
 # 1. Phone isolation: zero dev.apksim.wear.* or com.google.wear.* classes loaded on ordinary phone launches.
 # 2. Watch platform parity: wear-sdk, unified ambient (burnin/lowbit), rotary scroll factor + InputDevice,
 #    stem keys, shot, watch Settings, declared properties,
-#    Tiles, Complications, Watch Face / DWF.
+#    Tiles (complications and watch faces: wear-complication-check.sh, wear-watch-face-check.sh).
 # 3. Paired phone<->watch GMS Wearable Data Layer (--plugin gms-wearable).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -69,22 +69,12 @@ grep -q "now rain .* temp 14C" <<<"$WATCH_OUT" || { echo "FAIL: watch weather: $
 TILE_OUT="$(drive 'tile list')"
 grep -q "DemoTileService" <<<"$TILE_OUT" || { echo "FAIL: tile list: $TILE_OUT" >&2; exit 1; }
 
-COMP_OUT="$(drive 'complication list' 'complication request .DemoComplicationService 1 3')"
-grep -q "DemoComplicationService" <<<"$COMP_OUT" || { echo "FAIL: complication: $COMP_OUT" >&2; exit 1; }
-grep -q "binder=true" <<<"$COMP_OUT" || { echo "FAIL: complication binder: $COMP_OUT" >&2; exit 1; }
-
-WF_OUT="$(drive 'watchface list' 'watchface show .DemoWatchFaceService' 'watchface tap 100 100' 'watchface dwf')"
-grep -q "DemoWatchFaceService" <<<"$WF_OUT" || { echo "FAIL: watchface: $WF_OUT" >&2; exit 1; }
-grep -q "engine=true" <<<"$WF_OUT" || { echo "FAIL: watchface engine: $WF_OUT" >&2; exit 1; }
-grep -q "formatVersion=2" <<<"$WF_OUT" || { echo "FAIL: dwf property: $WF_OUT" >&2; exit 1; }
-
-
 drive quit >/dev/null 2>&1 || true
 wait "${PIDS[-1]}" || true
 
 STATUS_LINE="$(grep "WearApp.*STATUS " "$TMP/watch.log" | tail -1 || true)"
 echo "final wearapp status: $STATUS_LINE"
-for expected in "sdk=37" "dwf=2" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=256" "stem=1" "ambient=true/true/true"; do
+for expected in "sdk=37" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=256" "stem=1" "ambient=true/true/true"; do
   grep -q "$expected" <<<"$STATUS_LINE" || { echo "FAIL: missing '$expected' in: $STATUS_LINE" >&2; exit 1; }
 done
 
