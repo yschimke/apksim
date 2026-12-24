@@ -57,6 +57,7 @@ CHECKS = [
     ("instrument runners check", ["scripts/check-instrument-runners.sh"]),
     ("Launch selection check", ["scripts/launch-priority-check.sh"]),
     ("serve pacing check", ["scripts/check-pacer.sh"]),
+    ("@CriticalNative calls on Linux", ["scripts/critical-thunk-check.sh"]),
     ("AChoreographer on displays of other rates", ["scripts/choreographer-check.sh"]),
     ("GitHub issue claims", ["node", "--test", "scripts/issue-claims-check.mjs"]),
     ("Browser frame playout under simulated jitter", ["node", "scripts/playout-check.cjs"]),

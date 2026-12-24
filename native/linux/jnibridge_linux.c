@@ -7,9 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../criticalnative.h"
 #include "../elfloader.h"
 #include "../jniclasses.h"
 #include "../jninames.h"
+#include "criticalthunk.h"
 
 static JavaVM *vm;
 static char search[1024];
@@ -77,12 +79,32 @@ static jobject JNICALL s_call_nonvirtual_object_method(JNIEnv *env, jobject o, j
   return r;
 }
 
+// RegisterNatives from ELF code (JNI_OnLoad) and from nativeBind: a @CriticalNative method's function gets a thunk.
+static jint(JNICALL *register_natives)(JNIEnv *, jclass, const JNINativeMethod *, jint);
+static jint JNICALL s_register_natives(JNIEnv *env, jclass c, const JNINativeMethod *methods, jint n) {
+  char *critical = critical_list(env, c, methods, n);
+  JNINativeMethod *copy = critical ? malloc(sizeof *copy * (size_t)n) : NULL;
+  if (!copy) return free(critical), register_natives(env, c, methods, n);
+  for (jint i = 0; i < n; i++) {
+    copy[i] = methods[i];
+    if (!copy[i].fnPtr || !critical_has(critical, copy[i].name, copy[i].signature)) continue;
+    void *thunk = critical_thunk(copy[i].signature, copy[i].fnPtr);
+    if (thunk) copy[i].fnPtr = thunk;
+  }
+  jint r = register_natives(env, c, copy, n);
+  free(copy), free(critical);
+  return r;
+}
+
 static void install_class_lookup(JNIEnv *env, jclass cls) {
   jvmtiEnv *jvmti;
   jniNativeInterface *table;
   if ((*vm)->GetEnv(vm, (void **)&jvmti, JVMTI_VERSION_1_2) != JNI_OK) return;
   if (jni_names_init(env) && (*jvmti)->GetJNIFunctionTable(jvmti, &table) == JVMTI_ERROR_NONE) {
-    jni_classes_install(env, cls, table);
+    if (jni_classes_install(env, cls, table)) {
+      register_natives = table->RegisterNatives;
+      table->RegisterNatives = s_register_natives;
+    }
     call_object_method_a = table->CallObjectMethodA;
     table->CallObjectMethodA = s_call_object_method_a;
     call_object_method_v = table->CallObjectMethodV;
