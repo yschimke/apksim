@@ -45,7 +45,7 @@ public final class SimClock {
     return Instant.ofEpochMilli(currentTimeMillis()) + (frozenAt != RUNS ? " (frozen)" : offsetMs == 0 ? " (real)" : " (set)");
   }
 
-  private static final String FROZEN = ",frozen";
+  static final String FROZEN = ",frozen";
 
   static void set(String value) {
     if (value.equals("real")) {
