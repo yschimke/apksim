@@ -143,23 +143,29 @@ also keeps its own `--control` port (`state` lists it), so scripts/drive.py work
 ### Without a window
 
 ```bash
-apksim os --headless [--control PORT|auto] APP.apk OTHER.apk ... [-- OPTIONS]   # Mac and Linux
+apksim os --headless [--control PORT|auto] [--control-token-file FILE] [--open] APP.apk OTHER.apk ... [-- OPTIONS]   # Mac and Linux
 ```
 
 The same device with nothing drawn, for tests, agents and CI: a small JVM (`dev.apksim.serve.HeadlessShell`) in place of
 the Mac's shell, with the same protocol to the apps, so everything under "Across apps" works on Linux too. It prints
 `[apksim] control port N`. On that port, one line in and one out:
 
-- `state`, `open NAME|N`, `home`, `back`, `close NAME|N` and `quit` are the shell's own, as in the window. No app runs until it
-  is opened or another app needs it. `back` answers once what was under the app's last activity is there: home, or the app that opened it.
+- `state`, `open NAME|N`, `home`, `back`, `close NAME|N` and `quit` are the shell's own, as in the window, and `start NAME|N`, which starts
+  an app behind the one in front. No app runs until it is opened, started or needed by another; `--open` opens the first at once. `back` answers once what was under the app's last activity is there: home, or the app that opened it.
 - `app NAME|N COMMAND` asks one app; any other line goes to the app in front (`tap 100 200`, `nodes`, `shot FILE.png`), and
   waits for it while it starts. `open URI` is therefore the shell's: an app's own is `app NAME open URI`.
 - `checked COMMAND` says `ok` or `failed` before the answer, as an app's own port does.
 - `watch` keeps the connection and gets the state at each change (an empty line every 5 s without one).
-- Streams (`stream`, `framewatch`, `logwatch`) are asked of an app's own port, which `state` lists.
+- `stream [QUALITY] [bars]` and `framewatch FILE` are the frames of the app in front, on one connection whichever app that is; while
+  none is, the last frame stays. `logwatch` is every app's log as one. Video and the other feeds are asked of an app's own port, which
+  `state` lists.
+- With `--control-token-file` this port and the apps' own take only connections that first send `auth TOKEN`.
 
-What follows `--` is given to every app at its launch: `-- --device pixel-8 --data-slots ci`. Each app's output is in
-`STATE/cache/shell/headless-PID/NAME.log`. Notifications stay in the app that posted them, and there are no recents, home screen
+A program on the JVM starts and drives such a device with the client: [`beside`](jvm-client.md#several-apps-on-one-device).
+
+What follows `--` is given to every app at each launch: `-- --device tablet --data-slots ci`. `--fresh` wipes an app's data at its
+first start only. Each app's output is printed after its
+name and a colon, and is in `STATE/cache/shell/headless-PID/NAME.log`, kept for the last ten devices. Notifications stay in the app that posted them, and there are no recents, home screen
 or quick settings. An app with no launcher activity is started as any other, which fails, as under the window.
 `scripts/os-headless-check.py` checks it, in CI too (`ci-smoke.sh`).
 
