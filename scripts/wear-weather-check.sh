@@ -104,6 +104,7 @@ says watch 'watch worn, heart-rate 72, steps 1200 of 8000, ambient'
 drive 'ambient off' 'sensor worn no'
 says watch 'watch not worn, heart-rate none, steps 1200 of 8000, interactive'
 refused 'watch step-goal 0'
+says 'checked watch step-goal 9000' 'ok watch not worn'
 drive 'device phone'
 refused watch
 refused 'watch weather'

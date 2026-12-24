@@ -41,6 +41,7 @@ public final class HealthServices {
   private static final Today today = new Today();
   private static Location fix;
   private static float heartRate, steps;  // as last heard
+  private static boolean worn;
 
   private HealthServices() {}
 
@@ -53,6 +54,7 @@ public final class HealthServices {
     register("hs.exerciseclient.BIND", "ExerciseService", HealthServices::exercise);
     register("hs.passiveclient.BIND", "PassiveMonitoringService", HealthServices::passive);
     heartRate = Sensors.heartRate();
+    worn = Sensors.worn();
     steps = Sensors.steps();
     Sensors.onBody(HealthServices::bodyChanged);
     LocationSim.onFix(HealthServices::located);
@@ -85,27 +87,31 @@ public final class HealthServices {
     return passive;
   }
 
-  /** `sensor heart-rate`, `sensor steps` or `sensor reset`. */
+  /** `sensor heart-rate`, `sensor worn`, `sensor steps` or `sensor reset`. */
   private static void bodyChanged() {
     MeasureService m;
     ExerciseService e;
     PassiveService p;
     float bpm = Sensors.heartRate(), before, walked;
+    boolean wornChanged;
     synchronized (HealthServices.class) {
       m = measure;
       e = exercise;
       p = passive;
       before = heartRate;
       heartRate = bpm;
+      wornChanged = worn != Sensors.worn();
+      worn = Sensors.worn();
       walked = Sensors.steps() - steps;
       steps = Sensors.steps();
       if (!present) return;
     }
-    if (Float.compare(bpm, before) != 0) {
+    boolean another = Float.compare(bpm, before) != 0;
+    if (another || wornChanged) {  // off the wrist, no reading has another reason
       if (m != null) m.heartRateChanged();
-      if (e != null) e.heartRateChanged(Float.isNaN(bpm) != Float.isNaN(before));
-      if (p != null) p.heartRateChanged();
+      if (e != null) e.heartRateChanged(wornChanged || Float.isNaN(bpm) != Float.isNaN(before));
     }
+    if (another && p != null) p.heartRateChanged();
     if (walked > 0) add(HealthData.STEPS, walked);
   }
 
