@@ -33,9 +33,9 @@ public final class KnownGaps {
    */
   private static final Map<String, String> USES = Map.of(
       "webview", "WebView pages do not load: the view stays blank and WebViewClient hears nothing",
-      "webview-network", "WebView has no files (on Linux file:///android_asset/ and android_res load) or shouldInterceptRequest yet: a file is an onReceivedError, and shouldInterceptRequest is not called",
+      "webview-network", "WebView does not call shouldInterceptRequest for localhost, this Mac's own addresses and sites WebKit only opens with their own certificate yet: those are asked themselves",
       "webview-input", "WebView pages have no date, time, colour or file picker, no pinch zoom and no text selection by touch yet",
-      "webview-dialogs", "WebView pages have no alert, confirm or prompt yet: each is answered as dismissed",
+      "webview-dialogs", "WebView pages have no alert, confirm or prompt on a Mac yet: each is answered as dismissed",
       "telephony-sms", "SMS are not sent: there is no radio, and no sent or delivered intent follows",
       "microphone", "MediaRecorder records silence: there is no microphone");
 

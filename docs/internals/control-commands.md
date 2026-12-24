@@ -87,7 +87,7 @@ an OnBackAnimationCallback on top of the window's dispatcher, else an androidx O
 callback through its dispatchOnBack* methods (by reflection: an R8 app's renamed ones get a plain Back); commit is the
 Back; the shell's predictive back, docs/multi-app.md), `location LAT LNG|walk|run|bike|drive|gpx FILE|none`,
 `network [online|offline|3g|lossy|latency MS|bandwidth KBPS|latency MS bandwidth KBPS|unmatched [clear]|failures [clear]|save|reconnect]` (see "Network";
-`failures`: the app's failed requests since launch, counted with or without a `--network` option, `NetFailures`),
+`exchanges [AFTER_ID]`, `detail ID` and `rule ...`: the inspector's, answered off Host's loop, `Inspector`; `failures`: the app's failed requests since launch, counted with or without a `--network` option, `NetFailures`),
 `network wifi [on|off|toggle|signal DBM|signal level N]` and `network cellular [on|off|toggle]` (`Radios`: Wi-Fi and
 mobile data as a phone's two switches, and Wi-Fi's signal; `--wifi on|off`, `--cellular on|off`, `--wifi-signal
 DBM|level:N` at launch; Wi-Fi off with mobile data on makes a metered TYPE_MOBILE/TRANSPORT_CELLULAR network the default,
@@ -482,7 +482,7 @@ exploration, and the command is held at the head of the queue (`Host.heldQuery`)
 provider has a first child, or 3 s, once for each class until one of its views has a tree (`apksim://own-nodes?bars=none`: an empty chart was waited for again after each
 `recreate`). The 3 s are the class's, not the view's: an empty chart made and laid out again every 200 ms held the query, and all commands behind it, for good (`bars=churn`), as would one beside a full chart of its class if that ended the wait (`bars=mixed`).
 `wait until` is not held: it asks at each check, as the screen it waits for may come after it (`bars=late`), its timeout runs meanwhile, and nothing counts as absent before the first tree. `wait-tree` does both. A view that throws as it is asked is not waited for: the query meets the exception itself and answers `error:` (`bars=broken`; thrown from the wait, it ended the app). `ui tree` and `at`, answered on the control thread, wait in `Inspect.serve`, and `uiautomator dump` in
-`AdbShell`. *The side effect*: accessibility stays on to the end of the process, the app builds its tree with every frame and may behave as with a
+`AdbShell`. A WebView's page is asked by the same commands, each time, and without accessibility (webview.md "What a page shows"). *The side effect*: accessibility stays on to the end of the process, the app builds its tree with every frame and may behave as with a
 service connected; stderr and `screenreader status` say so. Observers (recorder, bundles, `settle`) never enable it, nor a test run,
 whose UiAutomation does. An accessibility event moves `ui rev`, whoever enabled accessibility, as such a tree changes without a frame, and with it ends what `ui-tree fast` kept (`bars=renamed`). Robolectric's
 list of every event sent, which nothing empties, is kept in test runs only. `flutter-check.py` `semantics`; `ui-inspect-check.py`

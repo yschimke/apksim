@@ -226,8 +226,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   whether each APK trusts user CAs; docs/beam.md "The inspector on a device"; runs may overlap: none ends
   another's watchdog, which `check-proxy-watchdogs.sh`, a quick check too, looks at with two runs and a stand-in for a third's, issue 1177), `check-page-proxy.sh` (CI quick check, about 15 s, any
   host: `PageProxyCheck` drives `net/PageProxy`, the proxy WebView pages use, with the JDK's HTTP client and plain
-  sockets against servers on this machine, in four processes: nothing on, recording and rules, replaying that recording
-  with the servers gone, `--no-network`; network.md "The page proxy"), `tabfiles-check.py` (a tab's file pushes and their
+  sockets against servers on this machine, in six processes: nothing on, recording and rules, replaying that recording
+  with the servers gone, `--no-network`, requests read for an app that may answer them, the same with no server allowed; network.md "The page proxy"), `tabfiles-check.py` (a tab's file pushes and their
   refusals, and a recording saved and downloaded, against a running `apksim serve --allow-rec`), `kept-check.py` (kept
   sessions on a running `apksim serve --keep-max N`),
   `crawl.py` (explores an APK's screens breadth-first over the control channel: graph, replayable paths, a capture per
@@ -370,7 +370,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   ignored manifest declarations, first WebView page, SMS and recording, and native crashes say so, word for word as
   `apksim compat` does, and an app that meets none says nothing; a startup that ends on one suggests `--engine droidsim`; robolectric-overrides.md "Known gaps"),
   `webview-check.py` (on a Mac, or on Linux with a Chromium; not in CI: a page from memory and from an address in a WebView (`webview-fixture.py`: the servers, on this machine), its callbacks, script, bridge and pixels,
-  cold and warm, its memory, where a page goes and what the app is asked, loads that hang or replace each other,
+  cold and warm, its memory, where a page goes and what the app is asked and answers itself, loads that hang or replace each other,
   touches, scrolling, keys and typing in it by control commands, with the Mac's clipboard and
   secure keyboard entry left alone, that it reaches no listener without the INTERNET permission and only the proxy with `--no-network`, and that an app without a WebView loads nothing of it; webview.md),
   `droidsim-engine.py` (`--engine droidsim`, run by the launcher and shipped with it; launch.md "Other engines") /
@@ -717,7 +717,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   for it (it works out its own answer): the runtime, the test app with its target-28 build, and the Linux
   image with the GHCR BuildKit cache `ghcr.io/aglose/apksim-candidate:buildcache-amd64`. `quick-checks`
   (`scripts/run-quick-checks.py -j 4`) runs after it: add an image-free check to `CHECKS` there, not as a step in
-  `ci.yml`. `instrument-check.py` and `capacity-check.py` have a runner to themselves (`instrument-checks`, after
+  `ci.yml`. Of a failed check it prints the last 4,000 characters, after the failing lines (`FAIL`, `WRONG`, a
+  traceback) from the part before them, each with the three lines above it and the indented ones below (`--self-test`, a quick check itself). `instrument-check.py` and `capacity-check.py` have a runner to themselves (`instrument-checks`, after
   `changes`): they check which processes run at once, which other checks beside them change. `minified`, beside `build`,
   makes the test app's R8 build and the Wear app, and `linux-minified` runs the checks that read them, then `share`. Then the `linux` legs, `app`,
   `timing`, `serve`, `replay`, `crawl`, `sweep`, `suites`, `options` and `tools`: what each runs is in

@@ -5,6 +5,7 @@ import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -22,6 +23,8 @@ import org.robolectric.shadows.ShadowAccessibilityManager;
  * `tap-text`, `ui`..., and `wait until` as it waits) turns accessibility on, as `uiautomator` does on a device by connecting, waits for the
  * view's first tree and then answers. On without a service or touch exploration, so the app does not take it for a screen
  * reader's user. It stays on until the process ends.
+ *
+ * <p>A WebView's page is asked what it shows by the same queries, each time and without accessibility (webview/PageTree).
  *
  * <p>Nothing else turns it on: not a launch, nor what only watches (the flight recorder, a failure bundle, `settle`), which
  * would change what it watches. An app without such a view (the framework's, Compose's) is never told. Any class that
@@ -54,6 +57,7 @@ final class LateTrees {
   static boolean reads(String[] a) {
     return switch (a[0]) {
       case "nodes", "tap-text", "ui-tree", "wait-tree", "a11y" -> true;  // `wait until` asks as it waits: its screen may be still to come
+      case "screenreader" -> ScreenReader.on() && a.length > 1 && a[1].matches("next|previous|prev|first|last|focus|activate|traversal");
       case "ui" -> a.length > 1 && a[1].matches("tree|at|find|node");
       case "autofill" -> a.length > 1 && a[1].equals("fill");
       default -> false;
@@ -69,7 +73,44 @@ final class LateTrees {
     if (TestActivities.testRun()) return false;  // a test has UiAutomation
     boolean waiting = false;
     for (View root : roots) waiting |= waking(root);
-    return waiting;
+    return pagesWaking(roots) || waiting;
+  }
+
+  private static volatile boolean pages;
+  private static boolean pageComing;
+
+  /** Whether a WebView was on the screen at the last look: what its page shows changes without a revision (Inspect). Any thread. */
+  static boolean pages() {
+    return pages;
+  }
+
+  /** Whether a page still owed its nodes at the last look. */
+  static boolean pageComing() {
+    return pageComing;
+  }
+
+  /**
+   * The same for the pages of the WebViews alone, which never turns accessibility on. Each is asked anew for each query; once all have
+   * answered, their nodes are what they show, and the tree has a new revision if anything in them is new.
+   */
+  static boolean pagesWaking(List<View> roots) {
+    if (TestActivities.testRun()) return false;
+    List<View> shown = new ArrayList<>(1);
+    for (View root : roots) pages(root, shown);
+    pages = !shown.isEmpty();
+    pageComing = false;
+    for (View v : shown) pageComing |= dev.apksim.webview.Mac.treeComing(v);
+    if (pageComing) return true;
+    for (View v : shown) if (dev.apksim.webview.Mac.treeTaken(v)) Inspect.bump();
+    return false;
+  }
+
+  private static void pages(View v, List<View> to) {
+    if (v.getVisibility() != View.VISIBLE) return;
+    if (v instanceof android.webkit.WebView && v.getWidth() > 0 && v.getHeight() > 0) to.add(v);
+    if (v instanceof ViewGroup g) {
+      for (int i = 0; i < g.getChildCount(); i++) pages(g.getChildAt(i), to);
+    }
   }
 
   private static boolean waking(View v) {

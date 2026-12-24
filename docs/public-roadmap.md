@@ -32,7 +32,7 @@ project forward. The linked issues track current work and discussion.
 
 | Area | Milestone | A first test |
 |---|---|---|
-| WebView | An embedded page renders, accepts input, runs JavaScript and shares cookies with the app. | Pages from text and from web addresses work on a Mac, and on Linux with a Chromium, take touches and typing, share cookies with the app, go back and forward, and hand downloads to the app. Next are files ([#916](https://github.com/aglose/apksim/issues/916)). |
+| WebView | An embedded page renders, accepts input, runs JavaScript and shares cookies with the app. | Pages from text and from web addresses work on a Mac, and on Linux with a Chromium, take touches and typing, share cookies with the app, go back and forward, load from the app's assets and files, hand downloads to the app, and let the app answer their requests. Next are the app's own `localhost` servers over https, bad certificates and sign-in prompts ([#916](https://github.com/aglose/apksim/issues/916)). |
 | Flutter | A [LocalSend](https://apksim.dev/compatibility/#localsend) user can open Send and see its offline choices. | Release builds start on a Mac with ANGLE and in the Linux image and take typed text, and the [Send tab](../scripts/journeys/localsend/send.json) can be read and tapped by its labels ([what is missing](internals/native.md)). Next, scroll and compare its frames with a device. |
 | Native graphics | Show [Java and native GLES frames](#visible-gles-and-native-egl) in the app and in headless captures. | [Post a known pattern to a SurfaceView](https://github.com/aglose/apksim/issues/899) and check the pixels. |
 | Android framework | Apps can trust file operations, permissions and text entry. | [Compare notification permissions on API 32 and 33 (#1016)](https://github.com/aglose/apksim/issues/1016) on Android and apksim. |
@@ -54,27 +54,28 @@ a graphics context and present frames. On an Apple Silicon Mac with ANGLE and in
 | Keep frames visible under load | Compare a recorded animation with the live view and browser preview. Measure missed frames at 60 and 120 Hz on a Mac, input latency and memory after repeated surface recreation. Keep startup and UI test costs stable for apps that never use GLES. |
 
 **First app target.** On a Mac, a Flutter release build takes text and scrolls, and
-[LocalSend's offline Send task](../scripts/journeys/localsend/send.json) passes. Next, shorten the start
-(3 to 6 seconds to the first frame) and keep animations at the display's rate.
+[LocalSend's offline Send task](../scripts/journeys/localsend/send.json) passes. The first frame takes about a second on a
+cold start, and lists and animations keep close to 120 Hz. Next, compare both with a device.
 
 **What this opens up.** Check a rendered map in Organic Maps, video playback in mpv and a
 game scene after resume in Godot Dice or Luanti. Add pixel checks where the existing task
 only visits settings or finds a view. Track codec, audio and engine failures separately.
-Vulkan, 32-bit ARM execution and Flutter debug builds are separate projects.
+Vulkan and 32-bit ARM execution are separate projects.
 See the [graphics implementation plan](internals/rendering.md#visible-gles-and-native-egl-plan).
 
 ### Flutter and WebView checks
 
 - **Flutter release builds.** They draw with Impeller on GLES and find Android's fonts on a Mac.
   Check that frames follow the host clock through resize and rotation, and check thread stacks,
-  signal handling and crash reports. Evaluate debug builds and Dart JIT separately.
+  signal handling and crash reports. Debug builds run with `flutter run` and hot reload on a Mac, checked with one
+  Flutter version so far.
 - **Flutter regression test.** [flutter-check.py](../scripts/flutter-check.py) runs a small app with a
-  scrolling list, text fields and an animation, by hand on a Mac. Run it in CI, and set
-  a memory budget for the fixture. Measure scrolling at 120 Hz.
+  scrolling list, text fields and an animation, on a Mac by hand and in the Linux image in CI. Next, set
+  a memory budget for the fixture.
 - **WebView pages.** On a Mac, and on Linux with a Chromium installed, pages given as text or as a web address load, run JavaScript, appear in headless screenshots,
   and take touches, scrolling and typing
   ([what works](https://apksim.dev/latest/limitations/#webview-pages)). They share
-  their cookies with `CookieManager`. The app can go back and forward, post, and take downloads. Next: files and dialogs, and a page's text in `nodes`. Target under
+  their cookies with `CookieManager`. The app can go back and forward, post, take downloads, load pages from its assets and files, and answer requests itself (`shouldInterceptRequest`). Next: dialogs, and a page's text in `nodes`. Target under
   40 MB of added in-process memory for one page and no startup cost for apps without a
   WebView.
 

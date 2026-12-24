@@ -8,11 +8,11 @@ WebView work; issue 916 has the wider design). Before, `android.webkit.WebView` 
 what it was given and loaded nothing. On Linux a Chromium that is on the machine does the same ("Linux" below), and without one Linux, like `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
 (`ShadowKnownGaps$ShadowAnnouncedWebView`), which says so once.
 
-**Pages have no dialogs yet, nor files on a Mac** (on Linux they have the app's own), and each of these says so when an app meets it.
+**Pages have no dialogs on a Mac yet, and `shouldInterceptRequest` is not called there for this Mac's own addresses and sites WebKit takes only the real certificate for.** Each of these says so when an app meets it.
 Message ports are missing without a word ("Not done" below).
 
 ## The parts
-- `SimRunner.addLazyShadows` replaces three shadows, named as strings: `WebViewShadows$ShadowSimWebSettings` (the user agent), `$ShadowSimWebView` (no methods of its
+- `SimRunner.addLazyShadows` replaces these shadows, named as strings: `WebViewShadows$ShadowSimJsResult` (empty, so that the framework's own code runs: Robolectric's told nobody of an answer), `WebViewShadows$ShadowSimWebSettings` (the user agent), `$ShadowSimWebView` (no methods of its
   own but the package query, so the framework's own `WebView` class runs) and `$ShadowSimWebViewFactory`, whose
   `getProvider` makes the providers. The rest of the factory (storage, statics) answers as before; `CookieManager` is `ShadowSimCookieManager` (Cookies, below).
 - `SimWebView`: the `WebViewProvider`, `ViewDelegate` and `ScrollDelegate` of one WebView, a `java.lang.reflect.Proxy` that
@@ -155,7 +155,7 @@ which connects as the app's own sockets do (network.md "The page proxy"). If a p
 `onReceivedError` (`closeNetwork`, `nativeOpen`, `featureLeftOn`, `namesAreKept`).
 
 **Until then** (an app that only shows its own texts stays here, and pays for nothing below):
-- A content rule list blocks every address but `data:`, `blob:` and `about:`, for documents, images, styles, `fetch`, workers
+- A content rule list blocks every address but `data:`, `blob:`, `about:`, and `file:` and `content:`, which the app answers ("Files"), for documents, images, styles, `fetch`, workers
   and WebSockets.
 - WebRTC, which sends UDP whatever the rules say, link and DNS prefetching, preconnects, WebTransport, media devices,
   speech, notifications, shared workers and `navigator.share` are switched off by name (`_features`), and each this WebKit
@@ -168,7 +168,7 @@ which connects as the app's own sockets do (network.md "The page proxy"). If a p
   `_canPrefetchDNSForTesting:` says no. No answer within 20 s refuses pages too, with a message of its own. WebKit's network
   process gives the answer, and if it ends first WebKit answers NO by itself (seen on 27.2, also for a store without a
   proxy). So a store without a proxy is asked right after, and only its YES makes the NO before it count.
-- Of a page's own navigations only those to `data:`, `blob:` and `about:` are ever allowed; one to a web address is cancelled
+- Of a page's own navigations only those to the same are ever allowed; one to a web address is cancelled
   in `decidePolicyForNavigationAction`: once allowed, WebKit opened a TCP connection before the rules stopped the load. The app's own loads are told from them by the `WKNavigation` each was given
   (`isAppLoad`), as an app may load twice in a row or while the page is leaving. One flag for "the next is the app's"
   refused the second load and let the page's own through.
@@ -180,8 +180,8 @@ which connects as the app's own sockets do (network.md "The page proxy"). If a p
 
 **What opens the web** (`SimWebView.openWeb`, once in a run): `loadUrl` of an http(s) address, a page that goes to one, and a text or script that
 names one, or something relative where the page has one for its base (`needsWeb`). A script that puts an address together out of parts finds its page
-closed: that request fails, which stderr says once, and what comes after it goes through. Never without the INTERNET permission in the
-manifest: each address is then the error a device gives, `net::ERR_INTERNET_DISCONNECTED`, and stderr says once why. `Mac.open` starts the proxy and
+closed: that request fails, which stderr says once, and what comes after it goes through. A client with a `shouldInterceptRequest` opens it in the same way. Without the INTERNET permission in the
+manifest only such a client does, and then with rules for names alone and a proxy that connects to no server (`noServer`); else each address is then the error a device gives, `net::ERR_INTERNET_DISCONNECTED`, and stderr says once why. `Mac.open` starts the proxy and
 makes its keys on a thread of its own (`apksim-webview-open`); what is asked of WebKit meanwhile waits (`whenReady`). `nativeOpen` then puts the
 proxy into the data store and reads it back (one, no going round it), asks again whether names are kept, compiles the new rules, and
 only then lets them take the place of the closed ones in every page.
@@ -302,10 +302,10 @@ there is no page. A tap and a key do give a page that right, and the clipboard i
 - What a page's own requests come to is told by `_WKResourceLoadDelegate`, which is private; without it only what is said of the page itself is heard:
   `onLoadResource` for each, `onReceivedError` and `onReceivedHttpError` not for the main frame. A socket's failure is the page's alone.
 - `history.pushState` and `replaceState`: `doUpdateVisitedHistory`, and `getUrl` follows. A move to a `#place`: `onPageFinished` too. For
-  pages from the web only; of a text's own moves nothing is heard. All of it is read from `_committedURL`: WKWebView's `URL` is that of a link on its way.
+  pages from the web and from files only; of a text's own moves nothing is heard. All of it is read from `_committedURL`: WKWebView's `URL` is that of a link on its way.
 - After a failed load the page before is gone to the app, though WebKit still has it (`gone`): an address in it with a `#place` is loaded, not moved to.
-- Any other address: started, `onReceivedError`, finished, and the known gap `webview-network` once for `file:` and `content:` (`ERROR_UNKNOWN`
-  with `net::ERR_ACCESS_DENIED`); `ERROR_UNSUPPORTED_SCHEME` for the rest. The page stays; if it was still loading
+- `file:` and `content:`: as a web address ("Files" below). A redirect to `content:` is `net::ERR_UNSAFE_REDIRECT`, after `shouldOverrideUrlLoading`; one to `file:` WebKit refuses itself, `net::ERR_FAILED` of the address asked for.
+- Any other address: started, `onReceivedError`, finished (`ERROR_UNSUPPORTED_SCHEME`). The page stays; if it was still loading
   its own `onPageFinished` is not heard after that, as a device has its error page in that place. None of the codes was compared with a device.
 - The user agent is an Android WebView's of the version the stand-in package has (`Mac.CHROMIUM`), with this device's Android version, model and build, "Mobile"
   on a phone, unless the app sets one. `WebSettings.getDefaultUserAgent` says the same.
@@ -342,8 +342,24 @@ What differs from webview.m, and why:
 - **Keys** come with the Mac's numbers and names, which `Keys` turns into Chromium's. Editing commands are `document.execCommand`, and paste is an event with the
   device's clipboard: the browser's own clipboard is not read.
 - **The network** is a paragraph of its own, below.
-- **The app's own files** (`file:///android_asset/`, `file:///android_res/`) load at their address, documents and parts. `fetch()` and modules from
-  there fail, as with Android's defaults (`setAllowFileAccessFromFileURLs(true)` changes nothing yet).
+- **The app's answers** (`shouldInterceptRequest`) need neither the proxy nor a mark: Fetch says what each page asks for. For a view whose client asks (`Engine.ask`) each http or https
+  request that Fetch holds is an `EV_INTERCEPT`, which `PageRequests.start` puts to the app on `PageFiles`' threads, with the same headers, `Range` and answers as on a Mac. What comes back
+  goes the way of a file's bytes (`taskAnswer`, `taskData`, `taskEnd`) and is `Fetch.fulfillRequest`'s; without an answer the request goes on as before. A document's is asked for before it is
+  fetched (`Scout.first`), so it comes after `shouldOverrideUrlLoading`, and an answer with a file's type or a status of 400 or more is what a server's would be (`instead`).
+  No address is left out: localhost, this machine's own and IPv6 ones are asked about too. An app without the `INTERNET` permission never gives the browser the proxy's password, so nothing gets out, and what it does not answer is `net::ERR_INTERNET_DISCONNECTED`.
+  Not as on a Mac: DevTools takes an answer whole, so a page sees nothing of it before its end (`anAnswerCanBeAStream` is left out). A document's answer is read no further once
+  its navigation is stopped, replaced, or its view destroyed (`Nav.task`); what a page's own `fetch` has aborted, and a document gone back to, are still read to their end.
+- **Dialogs.** `alert`, `confirm` and `prompt` are an `EV_DIALOG`: `WebChromeClient` is asked first, then the framework's own `JsDialogHelper` shows its dialog; without a
+  client, or an activity to show it in, it is cancelled. Until it is answered the page's scripts stand still, and so do `evaluateJavascript`, input and pictures, so `settle` does not
+  wait for the page meanwhile (`SimWebView.dialog`). A load of the app's cancels it. `beforeunload` is not asked about: the page is left.
+- **Files** are `PageFiles`' here too (`EV_TASK`): Fetch holds what a page asks of `file:`, so Chromium reads none itself. `Body` keeps the bytes in pieces that are used again and
+  are written to the pipe as they are encoded: a page that reads 192 MB leaves the process as large as it was (1.6 GB larger before). `--allow-file-access-from-files` is on for every page, and `PageScripts.NO_READING` takes `fetch` and `XMLHttpRequest` back as on a Mac. What it does not take back: a page from a file can read the document of a frame that is one, and a worker of it can fetch files.
+  DevTools' pipe has a limit of 100 MB for one message, so an answer of over 72 MB fails with a line on stderr (`MOST`), and what a video asks for to the end comes in parts of 8 MB (`PART`).
+  A frame with a page of the web's has none of these, in a page that is a file too (`webFrames`).
+  The encoding of a page that names none is UTF-8 for all (`--blink-settings`), whatever `setDefaultTextEncodingName` says.
+- **`content:`** is a scheme Chromium hands to the desktop: a page there is loaded as `file:///.apksim-content/...` (`CONTENT`), which its `location.href` shows and Java never does. Pictures, scripts and video at such an
+  address work as they are, for a page that is itself a file (`paused`); a frame does not.
+- **Video:** Chromium on Linux has no HEVC, so of the test app's clip it plays the sound alone.
 - Its sandbox is on, except as root or with `APKSIM_CHROMIUM_NO_SANDBOX=1`. Site isolation is off, as in Android's WebView: frames of other
   origins are in the page's one session.
 
@@ -361,7 +377,7 @@ had just started. A test's reset therefore ends the browser each time (`Mac.rese
 takes away Chromium's exception for this machine's own addresses, and `--host-resolver-rules` lets the browser look up no name. So the proxy sees what WebKit goes to by itself
 (`PageProxy.start`'s `everything`: such addresses are let through, and plain http comes as `GET http://...`, not as `CONNECT`). `webview-check.py` part `web` reads the browser's sockets
 from `/proc`: none leads anywhere but to the proxy. WebRTC, WebTransport and shared workers are taken from the page.
-- **Closed until `Mac.open`,** for what opens the web on a Mac: Fetch refuses every request that is not the app's text, `data:`, `blob:` or one of the app's own files, and
+- **Closed until `Mac.open`,** for what opens the web on a Mac: Fetch refuses every request that is not the app's text, `data:`, `blob:`, a file or the app's own answer, and
   the proxy's password is not given to what does not come through Fetch. `WebViewPageTest.noNetworkForAnyAddress` has the page that tries.
 - **The password** is asked for by the first request and given in `Fetch.authRequired`. A WebSocket's or a worker's request gets no such event, so a load of
   `PageProxy.HELLO` (answered 204 by the proxy itself) puts it into the browser's memory first (`hello`).
@@ -395,7 +411,7 @@ by `--test-third-party-cookie-phaseout`: without it a frame of another site had 
 - A page's own `history.back()` to one of the app's texts asks the server for the text's base address; a Mac passes over it.
 
 ### Checked on Linux
-The tests differ in three places: the two above, and a date field, which takes a day and a month as well as a year. `-Dapksim.webview.testPages=true` answers the
+The tests differ where the text above says so (`onAMac` in them, and the clip's sound alone), and for a date field, which takes a day and a month as well as a year. `-Dapksim.webview.testPages=true` answers the
 `apksim-test:` addresses here too (at `https://apksim-test.invalid/`), and `-Dapksim.webview.trace=true` prints what goes to the browser and comes back.
 
 Checked on Linux x86-64 in a container, as root, with version 159 of Chrome for Testing and of `chrome-headless-shell` (`webview-check.py`), and with Standard Notes, whose
@@ -443,6 +459,27 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 `WebViewNetworkTest` has a script set a cookie and call the app at once, 2,000 times: `getCookie` had it each time, or on a busy Mac all but one or two. In a trial outside apksim 1 in 200 came too late
 (WebKit's page process hands it on by itself), so that may happen.
 
+## What a page shows
+`PageTree`: the page's texts, links, buttons, fields and images as virtual nodes under the WebView, for the commands that read the
+accessibility tree (`nodes`, `tap-text`, `ui`, `wait until`, `autofill fill`, `uiautomator dump`).
+
+- **Read when asked, and only then.** `LateTrees.waking` asks each WebView on the screen (`Mac.treeComing`); the page's answer to one script
+  is the tree, and the command waits for it as it waits for Flutter's first one. Each command reads anew, and an answer that
+  differs from the last is a new revision of `ui tree` (`ui rev` alone does not ask). A page nobody asks about costs nothing, and nothing is added to it. What only watches
+  (`settle`, the flight recorder) does not ask; an autofill that is armed does, twice a second. The recorder never takes a password's focus from these nodes, which are as old as the last query.
+- **Without an answer** (a script of the page's runs on) a query goes on after 3 s with what it had, says so on stderr, and later ones do not
+  wait until the page has answered. While the page's own `alert` is open, or an error has the page's place, it is not asked.
+- **What is a node.** A paragraph of nothing but words is one text, with the line breaks it is shown with; text beside a link is one of its own. A
+  link, button, field or image is one node with its name (`aria-labelledby`, `aria-label`, its label, its text, `alt`, `title`), in `text`, as
+  Chromium gives it; a field's placeholder or label is its `hint`, an element's `id` the node's id. Boxes that say nothing are left
+  out, so the tree is flat. Frames of the same origin and open shadow roots are read too. At most 3000 nodes.
+- **Where.** The part that is seen: cut by the view, the window and what scrolls in the page. What is scrolled away is there, `offscreen`, and `tap-text` does not take it.
+- **Acting on one** (`ui`'s and `autofill`'s, `screenreader activate`): a click, focus, a field's text with its `input` and `change`
+  events, and scrolling it into view, by script, then the page is read again. That is no touch: a script's click opens no `select` or file field, and what
+  a page may only do on a touch is refused. `tap-text` is one.
+
+Checked by part `tree` on Linux; the script runs in WebKit as it is, but was not run on a Mac. Not compared with a device's nodes.
+
 ## Posts, headers and files
 - `postUrl` is a page's form that the app fills in: `nativePost` puts the request among `forms`, by a number no decision has, and the load is the
   one that sends a form again. So a reload asks `onFormResubmission`, going back is `ERR_CACHE_MISS`, and an error is a `POST`'s. One to the
@@ -461,13 +498,58 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
   listener is called once the page is back in its place, so `getUrl` is the page's. The size is the server's `Content-Length`, -1 without. A server's error to `<a download>` is not heard.
   With no listener a line on stderr says so, once for each address.
 
+## Files
+- **Who reads them.** WebKit gives `file:` and `content:` to a handler of ours, `PageTasks`, and does not read the Mac's disk for them (but for the video of an allowed file, below). It takes none for a
+  scheme it loads itself, and asks its own class which those are: that says no for `file:` (`filesAreTheApps`). Each request is an `EV_TASK`, answered by `PageFiles`
+  on threads of its own (`apksim-webview-io-N`), as a provider may take its time. At most 8 pieces of 64 KB of one file are on their way to WebKit.
+- `file:///android_asset/` and `file:///android_res/TYPE/NAME` are always there. Other files need `setAllowFileAccess`, off by default for an app that targets
+  Android 11 or later, and `content:` `setAllowContentAccess`, on by default. The app's own file calls read them, so `/sdcard` is the device's. Robolectric's settings
+  allow all of it, so `SimWebView` sets those defaults.
+- None there is `ERROR_UNKNOWN` with `net::ERR_FILE_NOT_FOUND`, not allowed `net::ERR_ACCESS_DENIED`. For a part of a page `onReceivedError` too, not for the main frame.
+- The type goes by the name, else by how the file begins. A page that does not say its encoding has the settings' (`setDefaultTextEncodingName`, UTF-8), one from the web too.
+- **Whose they are.** A page from a file, or a text with such a base, may show them; a page of the web's or a text without may not, and its link to one does nothing, without a word.
+  WebKit does so for `file:`. For `content:`, an address like any to it, `policy` and `PageTasks` do, by the frame that asks.
+- **What a page's scripts may read.** On a Mac WebKit lets a page from a file show only what is on the same disk volume, by `stat` in the page's own process, and `/android_asset` is on none: no picture,
+  script or link worked. Only universal access is looked at before that, so each view has it (`create`), and `PageScripts.NO_READING` takes from the page what a device does not give: `fetch` and
+  `XMLHttpRequest` of a file or content fail, unless the app calls `setAllowFileAccessFromFileURLs` or `setAllowUniversalAccessFromFileURLs`. A server's answer that a device would
+  keep from the script (no `Access-Control-Allow-Origin`) is read all the same, and a line on stderr says so.
+- Video and audio: a request with `Range` gets its part, which the Mac's media system wants, so `content:` plays. A `file:` address it opens itself: it asks
+  for the first piece, takes the answer for an error (4), and a page from assets has no video. Seen to work: a page that is itself an allowed file, whose
+  video WebKit reads from the disk without asking us (nothing is heard of it), and a `blob:` that a script made of the file.
+- The first page from a file opens the web, as its parts may be there.
+
+## Requests the app answers
+`shouldInterceptRequest` (`PageRequests`, `SimWebView.intercept`), either form of it. WebKit has no such question for http(s): a `WKURLSchemeHandler` is refused for them. The proxy reads the requests in its place
+(network.md "Read, once somebody asks"), from the first page of a client whose class has such a method of its own (`asks`) until the test's reset. An app without one is as before: a pipe, HTTP/2.
+- **Whose request it is:** all pages share the one proxy, so each view's rule list has one more rule, which puts the header `X-Apksim-View` with the view's random number on every request
+  (`modify-headers`, whose patterns `_setActiveContentRuleListActionPatterns:` allows; private). Workers, `srcdoc` frames and synchronous requests have it as well. The proxy takes it out again.
+  Two kinds have none: a WebSocket, which is not asked about, and the `OPTIONS` before a request to another site, which goes to the only view there is, or one that asks and is at that `Origin`.
+  The compile costs 7 to 14 ms, once a view that asks. A client that comes when its page is there already gets the mark into that page (`_updateWebpagePreferences:`, private). So that no page is without one, a view
+  that asks opens the web with its first load, whatever that is.
+- **Who else sees the mark:** a host whose TLS is relayed because it is on WebKit's https-only list, as nobody can take it out there: a random number of this run and the view's. Not localhost, this Mac's own addresses,
+  IPv6 addresses and names with an underscore, for which a rule leaves it off.
+- **What the app sees:** address (with the '#' of a page's own load), method, main frame, gesture, and the headers but for `Host`, `Cookie`, `Accept-Encoding`, `Accept-Language`, `Priority` and `Sec-Fetch-*`, which
+  Chromium adds after it has asked. A device also gives `sec-ch-ua` and its like, which WebKit has not. `Upgrade-Insecure-Requests` is put in for a page, as WebKit sends none for the app's loads. The body of a POST is not there, as on a device.
+- **On threads of its own** (`PageFiles.pool`), one a request, so a slow answer holds up no other and may wait for the main thread. An exception is thrown again on the main thread: the app's crash.
+- **What it answers:** status, reason, headers, type and a stream, which is read as the page takes it and closed when the page goes. No stream is a 404 to the page and
+  `onReceivedError(-1, "There was a network error.")`. Of a `Range` only the beginning counts: that much of the stream is skipped, and all the rest comes; the status stays the app's, 200. Not so for the Mac's media player (told by its `X-Playback-Session-Id`), which plays only a
+  206 with `Content-Range`: there the length has to be known, so a stream that does not say it is read first, up to 64 MB.
+- **Null:** the server's, and `onLoadResource` comes then. For what the app has answered it does not come, as in Chromium's source.
+- `file:` is asked about first, but not at all without `setAllowFileAccess(true)`; `file:///android_asset/`, `android_res` and `content:` only where there is nothing or it is denied.
+- While requests are read a page has HTTP/1.1 and six connections a host.
+
+`WebViewInterceptTest` was run on an API 36 emulator as well (WebView 133, 2026-12-23), and what it says there is what is written above. What differs: a device asks about `data:` too, wants a `/favicon.ico` for each site,
+gives a page the first of a stream only once it has some of it (1 byte was not enough, 4,096 were), cannot seek in a video that the app answers, and says no `onPageFinished` of a page whose answer had no stream.
+
 ## Not done
+- `<video>` and `<audio>` from `file:///android_asset/` and `android_res` ("Files").
+- A page from a file may do more than on a device: `import` a module from a file, start a `Worker` from one, reach into its frames, and send another site any request without asking it first.
 - A page cannot go to a `data:` address in its main frame: WebKit itself refuses it after the decision. The app hears
   `shouldOverrideUrlLoading` and `onPageFinished`, no error; what a device does was not compared.
 - Without a `WebViewClient` a page's own navigation starts no other app, as it would on a device.
 - `isReload` is false for a page that reloads itself (`location.reload()`).
-- `file:`, `content:`, on a Mac also `file:///android_asset/` and `file:///android_res/`, `shouldInterceptRequest`: known gap
-  `webview-network`, for the last at the first page that opens the web in a client that has such a method. `X-Requested-With` is not sent.
+- On a Mac, `shouldInterceptRequest` for localhost, this Mac's own addresses, IPv6 literals, https names with an underscore and HSTS-preloaded hosts: known gap `webview-network`, at the first such request of a client that has such a method. `X-Requested-With` is not sent.
+- `ServiceWorkerController`'s client is never asked: a service worker's requests are asked of the page's view.
 - Back and forward: an answer to a form is never shown from a cache, and a page's own `history.back()` to one does nothing. A page's `history.back()` goes by
   WebKit's list, so it passes over texts and failed pages; `history.length` counts none of them either. Entries a page made without a touch are not
   skipped, as Chromium may do. Moves within a text, and of a frame, are not entries. WebKit's list is in the order pages came: after a restored entry was gone back to,
@@ -481,7 +563,7 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 - On a Mac its own addresses are not seen by the proxy: they are not recorded, shaped or taken offline. An address with a port browsers do not go to
   (`http://127.0.0.1:1/`) shows about:blank and no error.
 - Known gap `webview-input`: pickers for date, time, colour and files, pinch zoom, and selecting text with a long press (no handles,
-  no copy and paste menu). `alert`, `confirm`, `prompt`: `webview-dialogs`, each answered as dismissed.
+  no copy and paste menu). On a Mac `alert`, `confirm` and `prompt`: `webview-dialogs`, each answered as dismissed.
 - Arguments of a `@JavascriptInterface` method are converted more kindly than Chromium is known to (`JsBridge.toJava`): `'2'`
   for an `int` is 2, where Chromium gives 0, and `undefined` for a `String` is null, where it gives `"undefined"`. That is
   from what is known of Chromium's code: compare with a device before changing it.
@@ -490,7 +572,8 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 - Touch and pointer events of a finger are not trusted ones; a page that asks `isTrusted` of them sees it. A second tap is a click of
   its own, not `dblclick`. `matchMedia('(pointer: coarse)')` and `hover` answer for a Mac's mouse.
 - A frame of another origin gets the click and the keys, not the touch events, and nothing scrolls in it by a drag.
-- The page is not in the accessibility tree: `nodes` and `tap-text` do not see its text.
+- What a page shows (`PageTree`): UiAutomator in a test run does not see it, nor does a frame of another origin or a closed shadow root say what is
+  in it. A `div` that only a listener makes clickable counts as clickable if its cursor is a hand; a device knows of the listener. No scroll actions on lists.
 - An input method's `setSelection` does nothing in a `contenteditable`.
 - No console messages, find, zoom, `WebMessagePort`. `androidx.webkit`'s feature queries answer as before.
 - The `android.software.webview` feature is still absent.
@@ -501,8 +584,8 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
-`WebViewPageTest` (27 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
-`WebViewNetworkTest` (54, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
+`WebViewPageTest` (28 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
+`WebViewInterceptTest` (16, the same), `WebViewDialogsTest` (4, with `-e webviewDialogs true`, on Linux alone), `WebViewNetworkTest` (60, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine), `nodes` on a page with some of everything (part `tree`) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with

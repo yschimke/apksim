@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A WebView's pages (dev.apksim.webview; docs/internals/webview.md), headless, with a Mac's WebKit or a Chromium on Linux:
 
-    scripts/webview-check.py [--only static,cost,tests,offline,closed,clock,broken,web,slow,screen,input] [--out DIR] [--port N]
+    scripts/webview-check.py [--only static,cost,tests,dialogs,offline,closed,clock,broken,web,slow,screen,input,tree] [--out DIR] [--port N]
 
 static   libwebview.dylib is built and imports nothing that changes the process's locale (native.md's rule)
 cost     a launch of the test app's home screen loads no class of dev.apksim.webview, so no library and no WebKit;
@@ -10,14 +10,16 @@ tests    WebViewPageTest: a page from memory with its callbacks in order, its sc
          @JavascriptInterface that answers, bounds, pixels, loads that fail, are stopped or replaced; a script has no
          touch's rights (the Mac's clipboard). WebViewInputTest: touches, scrolling, the wheel, keys, an input method, the
          clipboard. WebViewNavigationTest: where a page goes and what the app is asked and hears of it, many loads in a row.
+         WebViewFilesTest: pages from the app's assets, resources, files and providers.
+         WebViewInterceptTest: pages and their parts that the app answers itself (shouldInterceptRequest), of addresses no server has.
          WebViewProviderTest too: the WebView's package, which apps ask for
 offline  the same under --no-network
 closed   in an app without the INTERNET permission (the test app with another name for it) nothing a page tries reaches a TCP and a UDP
-         listener on this machine, and each address is an error, once
+         listener on this machine, and each address is an error, once; what the app answers itself loads
 clock    under --realtime-clock, a page that changes as its last picture but one is let go
 web      WebViewNetworkTest: pages of the servers in scripts/webview-fixture.py, which stand for *.apksim.test
          (--network-host, --network-trust): the callbacks of each way a load can end, the redirects, what is in a page, reload, the
-         user agent, cookies shared with CookieManager, which last for the app's next launch. What an app misses is said once; `settle` waits for a page that is seen, not for a server that never answers a
+         user agent, cookies shared with CookieManager, which last for the app's next launch. What shouldInterceptRequest leaves is the server's; where it is not called is said once; `settle` waits for a page that is seen, not for a server that never answers a
          hidden view; `network offline`; a page recorded and played back without its servers. With --no-network, of a page that
          tries what it can only the proxy hears (lsof of WebKit's network process), a server at this Mac's own address does not, however
          that is spelled, nor https at ::1 and localhost, nor the address its certificate names; without the option all do. A mapped or
@@ -26,13 +28,17 @@ slow     WebViewNavigationTest's cases with pages that take their time or never 
          stopped or replaced at once. `settle` waits for the page behind a tapped link, or behind one that goes on by itself, and not for one that hangs in a hidden
          view; no address is given to the Mac's Safe Browsing service; an app that throws from shouldOverrideUrlLoading crashes
          as such
-broken   a page that cannot be made (WebKit's rules have no folder to go to): an error, and every script gets an answer
+dialogs  on Linux: a page's alert, confirm and prompt, in Android's dialogs and in the app's WebChromeClient
+broken   a page that cannot be made (WebKit's rules have no folder to go to): an error, and every script gets an answer. And what an
+         app throws from shouldInterceptRequest is its main thread's exception
 screen   apksim://webview in a cold launch and in a warm one (with --no-network): the callbacks on screen, the page's colours in `shot`
          right after `settle`, the memory it adds to the process (budget 40 MB, against another screen of the app), that
          WebKit's processes end with the app; and a web address nobody serves, which is an error
 input    apksim://webview?input by control commands: tap, type, key, swipe and wheel, each in the page and in `shot` once `settle`
          answers; the keyboard comes and goes with the page's field; and the Mac's own
          clipboard, secure keyboard entry and front app are as they were
+tree     what a page shows, in `nodes`, `ui find`, `wait until`, `tap-text` and `autofill fill`: paragraphs, links, fields and their labels, lists
+         that scroll, frames, shadow roots, what is hidden; and that a page whose script runs on does not hold a query for good
 
 On an Apple Silicon Mac, or on Linux with a Chromium (ChromiumPath.java says where it is looked for). Elsewhere WebView is a
 stand-in (known-gaps-check.py), and this prints "skipped" and exits 0. On Linux there are no parts
@@ -50,17 +56,22 @@ OUTPUTS = ROOT / "testapks/composeapp/app/build/outputs/apk"
 APP, TEST = OUTPUTS / "debug/app-debug.apk", OUTPUTS / "androidTest/debug/app-debug-androidTest.apk"
 BLANK = ROOT / "testapks/gaps-fixture/gaps-fixture-quiet.apk"
 PAGE_TEST = "dev.apksim.composeapp.WebViewPageTest"
+FILES_TEST = "dev.apksim.composeapp.WebViewFilesTest"
 INPUT_TEST = "dev.apksim.composeapp.WebViewInputTest"
 NAVIGATION_TEST = "dev.apksim.composeapp.WebViewNavigationTest"
+INTERCEPT_TEST = "dev.apksim.composeapp.WebViewInterceptTest"
+DIALOGS_TEST = "dev.apksim.composeapp.WebViewDialogsTest"
 NETWORK_TEST = "dev.apksim.composeapp.WebViewNetworkTest"
 # The addresses the tests' pages name have nobody there, and no resolver is asked for them.
 UNREACHED = [a for h in ("example", "other", "bank", "no") for a in ("--network-host", f"{h}.invalid=127.0.0.1:1")]
 REFUSED = ("-e", "webviewUnreached", "net::ERR_CONNECTION_REFUSED")
 TEST_PAGES = ("--jvm", "-Dapksim.webview.testPages=true")
-PARTS = ["static", "cost", "tests", "offline", "closed", "clock", "broken", "web", "slow", "screen", "input"]
+PARTS = ["static", "cost", "tests", "dialogs", "offline", "closed", "clock", "broken", "web", "slow", "screen", "input", "tree"]
 MAC = sys.platform == "darwin"
 if not MAC:
     PARTS = [p for p in PARTS if p not in ("static", "offline")]
+else:
+    PARTS.remove("dialogs")
 failures = 0
 
 
@@ -113,7 +124,9 @@ def cost(out, port):
               and "Loaded library" in text and ("libwebview.dylib" in text) == want, f"exit {r.returncode}\n{r.stdout[-600:]}")
 
 
-def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},dev.apksim.composeapp.WebViewProviderTest", least=85, skips=10, extras=(), app=APP, env=None):
+def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},dev.apksim.composeapp.WebViewProviderTest", least=110, skips=12, extras=(), app=APP, env=None):
+    if not MAC and INTERCEPT_TEST in tests.split(","):
+        extras, least = (*extras, "-e", "notClass", INTERCEPT_TEST + "#anAnswerCanBeAStream"), least - 1  # Chromium's DevTools take an answer whole
     r = subprocess.run([str(ROOT / "apksim"), "--headless", *options, "--instrument", str(TEST), "-e", "class",
                         tests, "-e", "webview", "true", *extras, str(app)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=900,
@@ -121,7 +134,7 @@ def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST
     (out / f"{name}.log").write_text(r.stdout)
     ran = re.search(r"^OK \((\d+) tests?\)$", r.stdout, re.M)
     codes = re.findall(r"^INSTRUMENTATION_STATUS_CODE: (-?\d+)$", r.stdout, re.M)
-    skipped = codes.count("-4")  # aPageThatCannotBeMadeAnswersAll, but in `broken`; noNetworkForAnyAddress, but in `closed`; the slow ones
+    skipped = codes.count("-4")  # aPageThatCannotBeMadeAnswersAll, but in `broken`; noNetworkForAnyAddress and noNetworkWhereTheAppMayAnswer, but in `closed`; whatItThrowsIsTheAppsCrash; the slow ones
     check(f"{' '.join([name, *options])}: {codes.count('0')} passed", r.returncode == 0 and ran and skipped == skips
           and int(ran[1]) - skipped == codes.count("0") >= least,
           f"exit {r.returncode}\n" + ("\n".join(re.findall(r"^Error in .*\n.*", r.stdout, re.M)) or r.stdout[-800:]))
@@ -137,12 +150,16 @@ def tests(out, port):
     suite(out, "tests", *UNREACHED, extras=REFUSED)
 
 
+def dialogs(out, port):
+    suite(out, "dialogs", tests=DIALOGS_TEST, least=4, skips=0, extras=("-e", "webviewDialogs", "true"))
+
+
 def offline(out, port):
     suite(out, "offline", "--no-network")
 
 
-def closed(out, port):
-    """The permission by another name in the binary manifest: nothing here checks the signature."""
+def without_internet(out):
+    """The app with the permission by another name in the binary manifest: nothing here checks the signature."""
     app = out / "closed.apk"
     with zipfile.ZipFile(APP) as old, zipfile.ZipFile(app, "w") as new:
         for item in old.infolist():
@@ -152,8 +169,13 @@ def closed(out, port):
                 assert (name + "T").encode("utf-16-le") in data
                 data = data.replace((name + "T").encode("utf-16-le"), (name + "X").encode("utf-16-le"))
             new.writestr(item, data)
-    log = suite(out, "closed", tests=",".join([PAGE_TEST + "#noNetworkForAnyAddress", NAVIGATION_TEST + "#aFrameIsAskedForOnlyWhereItIsNoWebAddress",
-                NAVIGATION_TEST + "#aPageThatIsRefusedAnAddressWhileItLoadsSettles", *(f"{PAGE_TEST}#{case}" for case in ("aTextSharesItsCookiesWithTheApp", "aTextLeavesNoCookies", "aTextLeavesNoCookiesEither"))]), least=6, skips=0, app=app)
+    return app
+
+
+def closed(out, port):
+    app = without_internet(out)
+    log = suite(out, "closed", tests=",".join([PAGE_TEST + "#noNetworkForAnyAddress", PAGE_TEST + "#noNetworkWhereTheAppMayAnswer", NAVIGATION_TEST + "#aFrameIsAskedForOnlyWhereItIsNoWebAddress",
+                NAVIGATION_TEST + "#aPageThatIsRefusedAnAddressWhileItLoadsSettles", FILES_TEST, INTERCEPT_TEST, *(f"{PAGE_TEST}#{case}" for case in ("aTextSharesItsCookiesWithTheApp", "aTextLeavesNoCookies", "aTextLeavesNoCookiesEither"))]), least=31, skips=1, app=app)
     check("the log says once that it is the permission", log.count("webview: the app has no INTERNET permission") == 1)
 
 
@@ -164,6 +186,11 @@ def clock(out, port):
 def broken(out, port):
     suite(out, "broken", tests=PAGE_TEST + "#aPageThatCannotBeMadeAnswersAll", least=1, skips=0, extras=("-e", "webviewBroken", "true"),
           env=None if MAC else {"APKSIM_CHROMIUM": "/bin/false"})
+    r = subprocess.run([str(ROOT / "apksim"), "--headless", "--instrument", str(TEST), "-e", "class", INTERCEPT_TEST + "#whatItThrowsIsTheAppsCrash", "-e", "webview", "true",
+                        "-e", "webviewThrows", "true", str(APP)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=300)
+    (out / "throws.log").write_text(r.stdout)
+    check("what an app throws from shouldInterceptRequest is its main thread's exception, which ends the test", "FAILURES!!!" in r.stdout
+          and "stack=java.lang.IllegalStateException: thrown by shouldInterceptRequest" in r.stdout and "NSInternalInconsistencyException" not in r.stdout, f"exit {r.returncode}\n{r.stdout[-1500:]}")
 
 
 def slow(out, port):
@@ -295,13 +322,15 @@ def web(out, port):
         return settled, " ".join(lines[:2])
 
     with servers(out) as (ports, options, asked):
-        log = suite(out, "web", *options, tests=NETWORK_TEST, least=54, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
-        said = log.count(". WebView has no files")  # of the first test that meets it
-        check(f"and that shouldInterceptRequest is not called ({said})", said == 1)
+        log = suite(out, "web", *options, tests=NETWORK_TEST, least=60, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
+        said = log.count("known gaps: the app called WebViewClient.shouldInterceptRequest. WebView does not call")
+        check(f"and the log says {'once' if MAC else 'nothing'} of shouldInterceptRequest not being called for this machine's own servers ({said})", said == MAC)
+        if MAC:
+            check("and once that a page from a file has read what its server does not allow", log.count("which does not allow it (no Access-Control-Allow-Origin)") == 1)
         for case in ("aTextMayNameTheWeb", "aTextMayNameWhatIsBesideIt", "aScriptMayNameWhatIsBesideIt", "aTextMayHaveAFileToFetch"):  # each the first to need the web
             log = suite(out, f"web-{case}", *options, tests=f"{NETWORK_TEST}#{case}", least=1, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
-            said = log.count("known gaps: the app called WebViewClient.shouldInterceptRequest. WebView has no files")
-            check(f"and the log says of a client with shouldInterceptRequest that it is not called ({said})", said == (case == "aTextMayNameWhatIsBesideIt"))
+            said = log.count("known gaps: the app called WebViewClient.shouldInterceptRequest. WebView does not call")
+            check(f"and the log does not say that shouldInterceptRequest is not called ({said})", said == 0)
         for launch in ("first", "second"):  # of one app with its data: a sign-in on a page lasts, with a date or without
             with app(out / f"kept-{launch}.log", port, *options, *(["--fresh"] if launch == "first" else [])) as (say, proc):
                 if launch == "first":
@@ -590,7 +619,7 @@ def input(out, port):
         do("open apksim://webview?input")
         slow.clear()
         w, h, before = shot("input-before")
-        top, d = max(int(b) for b in re.findall(r"\[\d+,\d+,\d+,(\d+)\]", say("nodes"))), int(re.search(r"(\d+)\] *\"", say("nodes"))[1])
+        top, d = int(re.search(r"android\.webkit\.WebView\t[^\t]*\t[^\t]*\t\d+,(\d+)", say("nodes tree"))[1]), int(re.search(r"(\d+)\] *\"", say("nodes"))[1])
         x, button, field, secret, items = 170 * d, top + 40 * d, top + 100 * d, top + 160 * d, top + 250 * d  # WebViewActivity.INPUT
         check("tap: the page's button is clicked, with no keyboard", do(f"tap {x} {button}")[0] == 1 and say("keyboard").endswith("hidden"), say("keyboard"))
         do(f"tap {x} {field}")
@@ -676,6 +705,107 @@ def input(out, port):
     finally:
         if proc.poll() is None:
             proc.terminate()  # this script's own instance
+
+
+TREE_PAGE = """<!doctype html><html><head><title>tree</title><style>body { margin: 0; font: 16px sans-serif } * { box-sizing: border-box }</style></head><body>
+<h2 id=head>Sign  in <em>here</em></h2>
+<p>Read the <a href='#terms'>terms</a> first.</p>
+<p>One <b>bold</b><br>line</p>
+<p style='display:none'>gone 1</p><p style='visibility:hidden'>gone 2</p><p aria-hidden=true>gone 3</p><script>var gone4</script>
+<label for=mail>Email</label> <input id=mail placeholder='you@example.org'> <label>Secret <input id=word type=password></label>
+<label><input type=checkbox id=keep checked> Keep me</label>
+<select id=pick aria-label=Colour><option>Red<option selected>Green</select>
+<button id=go onclick="said.textContent = 'in as ' + mail.value + ' ' + word.value.length">Sign in</button> <button disabled>Not now</button>
+<div id=said>nobody</div>
+<div role=tab aria-selected=true>First tab</div><div style='cursor:pointer' id=card>A <span>card</span></div>
+<button aria-label=Close><svg width=20 height=20></svg></button><img alt='A logo' width=20 height=20>
+<div id=list style='height:60px;overflow:auto'><div style='height:60px'>row 1</div><div style='height:60px'>row 2</div></div>
+<iframe style='border:0;height:40px' srcdoc="<body style='margin:0'><button>In a frame</button>"></iframe>
+<div id=host>slotted</div><div><span style='display:contents'>No box</span></div>
+<button id=save onclick="said.textContent = 'saving'; setTimeout(() => { said.textContent = 'saved' }, 700)">Save</button>
+<div style='height:3000px'></div><p>Far below</p>
+<script>
+  host.attachShadow({mode: 'open'}).innerHTML = '<button>In a shadow</button><slot></slot>';
+  card.addEventListener('click', () => { said.textContent = 'card'; setTimeout(() => { said.textContent = 'card later' }, 600); });
+</script></body></html>"""
+
+
+def tree(out, port):
+    log = out / "tree.log"
+    page = urllib.parse.quote("data:text/html;charset=utf-8," + urllib.parse.quote(TREE_PAGE), safe="")
+    with app(log, port) as (say, proc):
+        say(f"open apksim://webview?url={page}")
+        say("settle 10000")
+
+        def lines():
+            return [n.strip() for n in say("nodes").split("; ")]
+
+        def line(what):
+            return next((n for n in lines() if what in n), "")
+
+        def bounds(what):
+            return tuple(map(int, re.match(r"\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]", line(what)).groups()))
+
+        shown = lines()
+        for want in ('text="Sign in here" id="head" role="TextView"', 'text="Read the" role="TextView"', 'clickable text="terms" role="link" actions="click"', 'text="first." role="TextView"',
+                     'text="One bold\\nline" role="TextView"', 'field clickable hint="you@example.org" id="mail" role="EditText"', 'password-field clickable hint="Secret" id="word"',
+                     'clickable text="Keep me" id="keep" role="CheckBox"', 'clickable text="Green" hint="Colour" id="pick" role="Spinner"', 'clickable text="Sign in" id="go" role="Button"',
+                     'text="Not now" role="Button"', 'clickable text="First tab" role="tab"', 'clickable text="A card" id="card" role="View"', 'clickable text="Close" role="Button"',
+                     'text="A logo" role="Image"', 'text="row 1"', 'offscreen text="row 2"', 'clickable text="In a frame" role="Button"', 'clickable text="In a shadow" role="Button"',
+                     'text="slotted"', 'text="No box"', 'offscreen text="Far below"'):
+            check(f"nodes: {want}", sum(want in n for n in shown) == 1, say("nodes"))
+        check("nodes: nothing that the page does not show", not "gone" in say("nodes"), say("nodes"))
+        check("nodes: a disabled button cannot be clicked", "clickable" not in line('"Not now"'), line('"Not now"'))
+        found = json.loads(say("ui find role=CheckBox"))
+        check("ui find: a node of the page", found["count"] == 1 and found["nodes"][0]["text"] == "Keep me", found)
+        say("tap-text A card")
+        got = say("wait until textContains=later timeout=5000")
+        check("tap-text on a card and wait until on what a timer writes", got.startswith("ok") and "card later" in line('id="said"'), (got, line('id="said"')))
+        for turn in ("first", "second"):  # the second time the page still says `saved` as it is tapped
+            say("tap-text Save")
+            time.sleep(0.2)  # the tap is in the page, which says `saving`
+            at = time.monotonic()
+            got = say("wait until text=saved timeout=5000")
+            check(f"wait until: the {turn} time it is the page's new text, not the one before the tap", got.startswith("ok") and (turn == "first" or time.monotonic() - at > 0.2), got)
+        rev = json.loads(say("ui tree"))["rev"]
+        check("ui tree since=: nothing new", '"unchanged":true' in say(f"ui tree since={rev}"), rev)
+        got = say("tap-text row 2")
+        check("tap-text leaves alone what is scrolled away", got.startswith("not found"), got)
+        say("screenreader on")
+        got = [say("screenreader next") for _ in range(18)]
+        check("screenreader: its stops are the page's nodes too", any("terms" in g for g in got) and any("Keep me" in g for g in got), got)
+        say("screenreader off")
+        say("autofill fill you%40example.org=me%40here&Secret=four&submit=Sign+in")
+        end = time.monotonic() + 15
+        while "in as" not in line('id="said"') and time.monotonic() < end:
+            time.sleep(0.2)
+        check("autofill fill: the fields are filled and the button pressed", 'text="in as me@here 4"' in line('id="said"') and 'text="me@here"' in line('id="mail"')
+              and "four" not in say("nodes"), say("nodes"))
+        say("autofill fill Late=x&submit=Go")
+        say("open apksim://webview?url=" + urllib.parse.quote("data:text/html,<p id=a>wait<script>setTimeout(() => { a.innerHTML = '<input placeholder=Late><button onclick=\"a.textContent = `went`\">Go</button>' }, 1500)</script>", safe=""))
+        got = say("wait until text=went timeout=9000")
+        check("autofill fill: a form that a script shows later is found", got.startswith("ok"), (got, say("nodes")))
+        say("back")
+        say("settle 5000")
+        x, _, right, _ = bounds('text="row 1"')
+        y = bounds('text="row 1"')[1]
+        say(f"wheel {(x + right) // 2} {y + 20} -2")
+        say("settle 5000")
+        check("a list that scrolled shows its second row", "offscreen" not in line('text="row 2"') and "offscreen" in line('text="row 1"'), (line("row 1"), line("row 2")))
+        before = bounds('text="Sign in here"')
+        say("swipe 400 1500 400 900 300")
+        say("settle 5000")
+        check("the page's nodes move as it scrolls", bounds('id="said"')[1] < 1000 and "offscreen" in line('text="Sign in here"'), (before, line("Sign in here")))
+        say("open apksim://webview?url=" + urllib.parse.quote("data:text/html,<p>busy<script>setTimeout(() => { for (;;); }, 300)</script>", safe=""))
+        time.sleep(1.5)
+        at = time.monotonic()
+        first = "evaluate:" in say("nodes")
+        waited = time.monotonic() - at
+        at = time.monotonic()
+        say("nodes")
+        check(f"a page whose script never ends holds the first query {waited:.1f} s, and not the next", first and waited < 5 and time.monotonic() - at < 1, log.read_text()[-600:])
+    text = log.read_text(errors="replace")
+    check("nothing went wrong in the app", "Exception" not in text, text[-1500:])
 
 
 def standby_ready():

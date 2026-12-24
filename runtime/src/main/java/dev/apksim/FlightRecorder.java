@@ -560,7 +560,7 @@ final class FlightRecorder {
       if (f != null) {
         if (f instanceof TextView tv) {
           pw = password(tv);
-        } else if (f.getAccessibilityNodeProvider() != null) {
+        } else if (!(f instanceof android.webkit.WebView) && f.getAccessibilityNodeProvider() != null) {  // a page's nodes are of the last query
           // Compose: the focused editable node of the semantics tree. Asked for directly first (one node), else the
           // whole tree is walked.
           android.view.accessibility.AccessibilityNodeInfo n =
