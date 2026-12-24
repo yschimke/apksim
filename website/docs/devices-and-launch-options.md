@@ -64,9 +64,17 @@ same names, with each phone's punch-hole camera reported to the app as its displ
 - **Health Services:** `MeasureClient` works, and measures the heart rate that `sensor heart-rate 72` sets
     (`off`: no reading). `ExerciseClient` tracks a workout with steps from `sensor steps +N`, distance from `location run` or
     `whs distance METRES`, and calories from `whs calories KCAL`; `whs` prints it.
+    `whs speed 2.5`, `whs cadence 160`, `whs elevation 47` and `whs vo2max 48` set what it reads. `whs auto-pause` and
+    `whs auto-resume` stop and continue it as the watch does, and `whs other-app running` is a workout in another app. `whs lacks heart-rate gps` is
+    a watch without those sensors (`nothing` gives them back). `whs heart-rate off-body` is a watch that is
+    not worn, and `whs gps no-gnss` one without a satellite fix (`auto` ends either).
     `PassiveMonitoringClient` tells a callback or a listener service the same values, floors (`whs floors N`), the day's
-    totals and daily goals; it has no sleep or exercise state and no health events.
+    totals and daily goals, and whether the wearer exercises, sleeps (`whs asleep`) or fell (`whs fall`).
 - **Tiles** (from a source checkout, after `scripts/build-tile-host.sh`): `tile list` names the app's tiles and `tile show COMPONENT` draws one as a watch does. Taps, screenshots and `nodes` work on it, and an activity it opens goes above it. `tile` says whether it is shown or why not, `tile refresh` asks for it again, `tile remove` takes it away as the user can. Start with `--no-activity` to run the tile alone.
+- **Watch face and apps:** with `--launcher`, `home`, Back on the last screen and the crown's button lead to a watch face and a list of
+    the app's launcher activities, which can be tapped, scrolled and read as any screen. `key STEM_PRIMARY` then goes to the
+    system rather than the app. `launcher` says what is in front (`app`, `face`, `apps`) and `launcher face|apps` goes there.
+    The face shows the time only: there are no notifications or tiles on it yet.
 - **Shape:** On round watches, `shot watch.png` and first-frame `--shot watch.png` save a PNG with transparent
     corners, using the same circle as `serve`. Use `shot --raw watch.png` to keep the full rectangular frame
     for existing screenshot baselines. The Mac window stays square.
@@ -148,6 +156,7 @@ Finder (opt-in). Details: [saved options](https://github.com/aglose/apksim/blob/
 |---|---|
 | `--activity PKG/.Act\|.Act\|CLASS` | Start this activity instead of the manifest's first launcher one, as `am start -n` would |
 | `--no-activity` | Start the app's process with no activity: what an app of services alone runs as |
+| `--launcher` | On a watch, leaving the app shows a watch face and the list of its apps (no effect on other devices) |
 | `--peer OTHER.apk` | Another app on this app's device, in its PackageManager from its first line (repeatable) |
 | `--engine apksim\|droidsim` | `droidsim` runs the app in the simulator of Google's Android CLI, which you install yourself, with the options and control commands it has an equivalent for ([Google's droidsim as the engine](droidsim-engine.md)) |
 | `--no-relaunch-on-exit` | An app that restarts its own process ends the instance instead of being launched again ([App restarts](restart.md)) |

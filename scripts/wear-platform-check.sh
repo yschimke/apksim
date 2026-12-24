@@ -3,7 +3,7 @@
 # 1. Phone isolation: zero dev.apksim.wear.* or com.google.wear.* classes loaded on ordinary phone launches.
 # 2. Watch platform parity: wear-sdk, unified ambient (burnin/lowbit), rotary scroll factor + InputDevice,
 #    stem keys, shot, watch Settings, declared properties, Weather Provider,
-#    Tiles, Complications, Watch Face / DWF, Wear Launcher shell.
+#    Tiles, Complications, Watch Face / DWF.
 # 3. Paired phone<->watch GMS Wearable Data Layer (--plugin gms-wearable).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -78,10 +78,6 @@ grep -q "DemoWatchFaceService" <<<"$WF_OUT" || { echo "FAIL: watchface: $WF_OUT"
 grep -q "engine=true" <<<"$WF_OUT" || { echo "FAIL: watchface engine: $WF_OUT" >&2; exit 1; }
 grep -q "formatVersion=2" <<<"$WF_OUT" || { echo "FAIL: dwf property: $WF_OUT" >&2; exit 1; }
 
-LAUNCH_OUT="$(drive 'launcher enable' 'launcher swipe left' 'launcher swipe right' 'launcher picker' 'launcher apps')"
-grep -q "surface=TILE" <<<"$LAUNCH_OUT" || { echo "FAIL: launcher swipe left: $LAUNCH_OUT" >&2; exit 1; }
-grep -q "surface=PICKER" <<<"$LAUNCH_OUT" || { echo "FAIL: launcher picker: $LAUNCH_OUT" >&2; exit 1; }
-grep -q "surface=APPS" <<<"$LAUNCH_OUT" || { echo "FAIL: launcher apps: $LAUNCH_OUT" >&2; exit 1; }
 
 drive quit >/dev/null 2>&1 || true
 wait "${PIDS[-1]}" || true

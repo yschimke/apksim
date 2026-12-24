@@ -353,8 +353,13 @@ Each repeat is a separate event at display centre, at least 20 ms apart by defau
 On a watch, `ShadowSimInputManagerGlobal` lists the encoder with an `AXIS_SCROLL` range. `Host.dispatchWheel`
 sets both the event ID and Robolectric's separate device reference. `apksim://rotary` checks both directions
 and the framework scroll factors across device switches in `ci-smoke.sh`.
-`whs [distance METRES|calories KCAL|floors N]` (a watch's Health Services, health-services.md: the exercise in progress, or an
-amount covered or burned now). `ambient [on [burnin] [lowbit]|off]` (Wear OS
+`whs [distance METRES|calories KCAL|floors N|heart-rate off-body|unavailable|auto|gps unavailable|no-gnss|acquiring|tethered|auto|asleep|awake|fall|
+auto-pause|auto-resume|end REASON|other-app NAME|off|
+speed M/S|off|cadence N|off|elevation METRES|off|vo2max N|off|
+lacks WORD...|nothing]`
+(a watch's Health Services, health-services.md: the exercise in progress, an amount covered or burned now, why a sensor has
+no reading, what the wearer does, or what
+the watch or another app does to the exercise, or what the watch lacks). `ambient [on [burnin] [lowbit]|off]` (Wear OS
 ambient mode through `com.google.android.wearable.compat.WearableActivityController`, apksim's stand-in for the watch's shared
 library, which androidx.wear.ambient finds; never entered unless asked). `burnin` and `lowbit` are what the display asks of an
 ambient screen (`EXTRA_BURN_IN_PROTECTION`, `EXTRA_LOWBIT_AMBIENT`, `ConfigurationDetails`; Wear Compose's
@@ -375,6 +380,8 @@ component as `--activity` does and answers at once; `tile` then says `loading`, 
 `widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`): the
 app's home screen widgets, on a home screen that draws them; see app-widgets.md. PROVIDER is as `--activity`'s component, `add` answers the widget's id,
 and `info` is JSON.
+`launcher [status|face|apps]` (`WearHome`, on a watch started with `--launcher`): the watch face or the list of apps, in front of the
+stopped app; `launcher` answers `app`, `face` or `apps`. See wear-home.md.
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
 so apksim gives SystemUi a behaviour of its own (a proxy: bottom, or the side of a phone turned sideways), and
