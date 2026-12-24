@@ -22,6 +22,13 @@ public interface ApksimPlugin {
   /** Called after {@code Application.onCreate()} and before the first {@code Activity}. */
   default void onAppCreated(PluginContext ctx) throws Exception {}
 
+  /**
+   * Called before each call of a framework method that the descriptor's {@code calls} names, whoever makes it, on the
+   * caller's thread: {@code args} are its arguments without the receiver. The call goes on as it was made, whatever this
+   * does, so it returns quickly. From before the application's {@code attachBaseContext}, so also before {@link #onInstall}.
+   */
+  default void onCall(String className, String method, Object[] args) {}
+
   /** Called periodically from the main loop for timers (e.g. token or subscription expiry). */
   default void onCycle(long wallNowMs, long elapsedNowMs) {}
 

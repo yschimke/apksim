@@ -67,6 +67,14 @@ public final class DemoPlugin implements ApksimPlugin {
   private String greeting = "default";
   private boolean installed;
   private boolean appCreated;
+  private final java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /** Told of what the descriptor's `calls` names. */
+  @Override
+  public void onCall(String className, String method, Object[] args) {
+    calls.add(method + java.util.Arrays.toString(args).replaceAll("@[0-9a-f]+", ""));
+    if (method.equals("getInstalledPackages")) throw new IllegalStateException("must not reach the caller");
+  }
 
   @Override
   public String id() {
@@ -108,6 +116,15 @@ public final class DemoPlugin implements ApksimPlugin {
       public boolean changesApp(String[] args) {
         return !args[1].equals("status");  // throws without an argument: the command must run all the same
       }
+    });
+    // An overload without arguments that matter, one that is static, and one the descriptor does not name.
+    ctx.addCommand("democalls", args -> {
+      calls.clear();
+      android.content.ContentResolver resolver = ctx.application().getContentResolver();
+      int packages = ctx.application().getPackageManager().getInstalledPackages(5).size();
+      String id = android.provider.Settings.Secure.getString(resolver, "android_id");
+      android.provider.Settings.Global.getString(resolver, "adb_enabled");
+      return "heard " + calls + (packages > 0 && id != null ? " and answered" : " and lost an answer");
     });
     // Answers only once the main thread has run something: on it, it would wait for ever.
     ctx.addCommand("demoslow", new CommandHandler() {
@@ -172,6 +189,7 @@ EOF
 cat > "$TMP/classes/META-INF/apksim-plugin.properties" <<'EOF'
 id=demo
 class=testplugin.DemoPlugin
+calls=android.app.ApplicationPackageManager.getInstalledPackages,android.provider.Settings$Secure.getString
 EOF
 CP="$ROOT/work/apksim.jar:$(ls "$ROOT"/work/runtime/lib/*.jar | tr '\n' ':')"
 "$JDK/bin/javac" --release 22 -cp "$CP" -d "$TMP/classes" "$TMP/src/testplugin/DemoPlugin.java"
@@ -195,15 +213,15 @@ echo "demo command output: $OUT"
 # A screen of the plugin's own: shown over the app's, used, and gone with Back.
 SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 'settle 5000 300' activity 'tap-text Demo screen' \
   'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
-# A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
-PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
+# The calls it hears of. A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
+PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" democalls demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
 
 [[ "$(grep -c "testplugin.DemoPlugin.DemoScreen" <<<"$SCREEN")" == 2 ]] || { echo "FAIL: the plugin's screen did not open, close and open again: $SCREEN" >&2; exit 1; }
 grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plugin's screen: $SCREEN" >&2; exit 1; }
 grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
-for WANT in 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
+for WANT in 'heard [getInstalledPackages[5], getString[' ', android_id]] and answered' 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
   grep -qF "$WANT" <<<"$PARTS" || { echo "FAIL: no '$WANT' in: $PARTS" >&2; exit 1; }
 done
 if grep -q "the plugin's size" <<<"$PARTS"; then echo "FAIL: a plugin's command hid apksim's: $PARTS" >&2; exit 1; fi

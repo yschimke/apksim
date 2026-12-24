@@ -21,6 +21,9 @@ import dev.apksim.plugin.PluginContext;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -69,7 +72,8 @@ public final class Plugins {
       ApksimPlugin instance,
       boolean frameworkShadows,
       List<String[]> shadows,
-      List<String> appPackagePrefixes) {}
+      List<String> appPackagePrefixes,
+      List<String> calls) {}
 
   private static volatile boolean loaded;
   private static final List<LoadedPlugin> LOADED = new ArrayList<>();
@@ -84,6 +88,8 @@ public final class Plugins {
   private static final List<ResolveInfo> EXTRA_ACTIVITIES = new CopyOnWriteArrayList<>();
   private static final List<ResolveInfo> EXTRA_SERVICES = new CopyOnWriteArrayList<>();
   private static final Map<String, PackageInfo> INSTALLED_PACKAGES = new ConcurrentHashMap<>();
+  /** By class and method, the plugins that hear of its calls. Filled once, by {@link #ensureLoaded}. */
+  private static final Map<String, List<ApksimPlugin>> CALLS = new ConcurrentHashMap<>();
   private static volatile boolean hasAppPackagePrefixes;
   private static volatile Application currentApp;
   private static volatile boolean shutdownCalled;
@@ -108,6 +114,9 @@ public final class Plugins {
     }
     list.sort(Comparator.comparingInt((LoadedPlugin p) -> p.instance.order()).thenComparing(LoadedPlugin::id));
     LOADED.addAll(list);
+    for (LoadedPlugin p : LOADED) {
+      for (String call : p.calls) CALLS.computeIfAbsent(call, k -> new CopyOnWriteArrayList<>()).add(p.instance);
+    }
     for (LoadedPlugin p : LOADED) {
       if (!p.appPackagePrefixes.isEmpty()) {
         hasAppPackagePrefixes = true;
@@ -142,6 +151,7 @@ public final class Plugins {
     boolean fwShadows = Boolean.parseBoolean(props.getProperty("frameworkShadows", "false").trim());
     List<String[]> shadows = parseShadows(props.getProperty("shadows", ""));
     List<String> appPrefixes = parseAppPackages(props.getProperty("appPackages", ""));
+    List<String> calls = java.util.Arrays.stream(props.getProperty("calls", "").split(",")).map(String::trim).filter(c -> !c.isEmpty()).toList();
 
     List<URL> urls = new ArrayList<>();
     try {
@@ -166,7 +176,7 @@ public final class Plugins {
       if (!(inst instanceof ApksimPlugin plugin)) {
         throw new IllegalStateException("Plugin class " + clsName + " does not implement ApksimPlugin");
       }
-      return new LoadedPlugin(id, jar, cl, plugin, fwShadows, shadows, appPrefixes);
+      return new LoadedPlugin(id, jar, cl, plugin, fwShadows, shadows, appPrefixes, calls);
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException("Failed to instantiate plugin " + id + " (" + clsName + ")", e);
     }
@@ -238,6 +248,45 @@ public final class Plugins {
       }
     }
     return null;
+  }
+
+  /**
+   * {@code mh}, what a call site of the framework runs (InvokeDynamicSupport), telling first the plugins that named the
+   * method; mh itself for any other.
+   */
+  public static MethodHandle watched(Class<?> owner, String name, MethodType type, boolean isStatic, MethodHandle mh) {
+    if (!loaded) ensureLoaded();
+    List<ApksimPlugin> heard = CALLS.get(owner.getName() + "." + name);
+    if (heard == null) return mh;
+    int from = isStatic ? 0 : 1;
+    MethodHandle call = MethodHandles.insertArguments(Calls.CALLED, 0, heard, owner.getName(), name)
+        .asCollector(Object[].class, type.parameterCount() - from);
+    if (!isStatic) call = MethodHandles.dropArguments(call, 0, type.parameterType(0));
+    return MethodHandles.foldArguments(mh.asType(type), call.asType(type.changeReturnType(void.class)));
+  }
+
+  private static final class Calls {
+    static final MethodHandle CALLED;
+
+    static {
+      try {
+        CALLED = MethodHandles.lookup().findStatic(Plugins.class, "called",
+            MethodType.methodType(void.class, List.class, String.class, String.class, Object[].class));
+      } catch (ReflectiveOperationException e) {
+        throw new AssertionError(e);
+      }
+    }
+  }
+
+  @SuppressWarnings("unused")
+  private static void called(List<ApksimPlugin> plugins, String className, String method, Object[] args) {
+    for (ApksimPlugin p : plugins) {
+      try {
+        p.onCall(className, method, args.clone());
+      } catch (RuntimeException | LinkageError e) {
+        System.err.println("[apksim] plugin " + p.id() + " onCall failed: " + className + "." + method + ": " + e);
+      }
+    }
   }
 
   /** Called before manifest {@code ContentProvider}s and {@code Application.onCreate()}. */

@@ -57,12 +57,18 @@ class=com.example.MyPlugin
 frameworkShadows=false
 shadows=android.foo.Bar=com.example.ShadowBar:0
 appPackages=com.example.sharedlib
+# Framework methods whose calls the plugin hears of:
+calls=android.telephony.TelephonyManager.getImei,android.provider.Settings$Secure.getString
 ```
 
 When `frameworkShadows=true`, the launcher opts that launch out of `android-all-flat.jar` and
 `-Dapksim.singleShadowMap=true` so `SimRunner.addLazyShadows` can register the plugin's shadows.
 When `appPackages=...` is set, `AppClasses.open` serves matching `.class` bytes from the plugin's
 `URLClassLoader` to APK DEX code.
+`calls` names framework methods, all overloads, whose every call is told to `ApksimPlugin.onCall` before it runs
+(`Plugins.watched`, in front of what `InvokeDynamicSupport` binds), the app's `attachBaseContext` included. In the descriptor
+rather than registered, because a launch binds each method's call site for good at its first call. It must be a method that
+Robolectric or apksim has a shadow of: `android-all-flat.jar` calls the others directly, and they are never heard of.
 
 ## Who uses it
 
