@@ -58,4 +58,3 @@ Nothing was compared with glasses or their emulator. Newer versions of both libr
 - The glasses' microphone, speakers and camera pictures: the list of audio devices is empty.
 - A window on the Mac, `serve` and recordings show the phone alone; a replay repeats the `glasses` commands, not checked.
 - A start whose activity only declares a `requiredDisplayCategory`, without options, goes to the phone.
-- The `glasses` plugin (`plugins/glasses`) only kept values that nothing read; the built-in command comes before its own.
