@@ -19,6 +19,7 @@ final class Sheet<T> implements Application.ActivityLifecycleCallbacks {
   private final Class<?> kind;
   private Activity over;  // null while it is made again
   private AlertDialog dialog;
+  private boolean answered;
 
   private Sheet(Class<?> kind, BiConsumer<AlertDialog.Builder, Consumer<T>> contents, Consumer<T> answer) {
     this.kind = kind;
@@ -42,6 +43,9 @@ final class Sheet<T> implements Application.ActivityLifecycleCallbacks {
     AlertDialog.Builder builder = new AlertDialog.Builder(on, android.R.style.Theme_Material_Light_Dialog_Alert);
     Application app = on.getApplication();
     Consumer<T> done = result -> {
+      if (answered) return;
+      answered = true;
+      if (dialog != null) dialog.dismiss();  // the answer may come from elsewhere
       app.unregisterActivityLifecycleCallbacks(this);
       answer.accept(result);
     };
@@ -65,7 +69,7 @@ final class Sheet<T> implements Application.ActivityLifecycleCallbacks {
     if (over != null || a.getClass() != kind) return;
     over = a;
     new Handler(Looper.getMainLooper()).post(() -> {  // its window is not up yet
-      if (over == a) show(a);
+      if (over == a && !answered) show(a);
     });
   }
 
