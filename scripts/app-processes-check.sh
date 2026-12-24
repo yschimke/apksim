@@ -47,6 +47,10 @@ reaches "the clock" "clock 2031-01-02T03:04:05Z" " year=2031" "$DEVICE"
 reaches "the battery" "battery 12 unplugged" " battery=12 " "$DEVICE"
 reaches "going offline" "network offline" " network=off " "$DEVICE"
 reaches "settings put" "tabshell full $(printf 'settings put global process_check 5' | base64)" " setting=5 " "$DEVICE"
+python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" > /dev/null
+sleep 1
+if grep -q "remote\] .*control .*sensor steps 12$" "$LOG"; then echo "PASS a step count that was added to reaches the other process"
+else FAILED=1; echo "FAIL steps: $(grep "sensor steps" "$LOG" | tail -3)"; fi
 REMOTE="$(sed -nE 's/^\[apksim\] process [^ ]*:remote started, pid ([0-9]+),.*/\1/p' "$LOG" | tail -1)"
 kill -9 "$REMOTE"  # the watcher's binding starts it again
 WANT="zone=Asia/Tokyo anim=0.0 setting=5 network=off"

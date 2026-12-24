@@ -77,7 +77,7 @@ final class ProcessDevice {
       case "battery" -> r.replaceAll("[:%,]", "").split(" ");  // the answer names all of it: "battery: 50%, ac, saver off"
       case "biometrics" -> a[1].equals("auto") ? a : a[1].matches("toggle|enroll|unenroll") ? new String[] {"biometrics", Biometrics.enrolled ? "enroll" : "unenroll"} : null;
       case "network" -> network(a);
-      case "sensor" -> a.length > 2 && a[2].startsWith("+") ? r.split(" ")  // steps +N answers "steps TOTAL"
+      case "sensor" -> a.length > 2 && a[2].startsWith("+") ? ("sensor " + r).split(" ")  // steps +N answers "steps TOTAL"
           : a.length > 2 || a[1].matches("shake|reset") ? a : null;
       case "sysfs" -> a.length > 2 ? a : null;
       // Another process's working directory can be a standby's.
@@ -110,6 +110,7 @@ final class ProcessDevice {
           : c[1].matches("wifi|cellular") ? "network " + c[1] : "network";
       case "sensor" -> c[1].equals("shake") ? null
           : "sensor " + c[1] + (c.length == 3 && c[2].matches("on|off") ? " there" : "");
+      case "biometrics" -> c[1].equals("auto") ? "biometrics auto" : "biometrics";  // auto also holds after an enroll
       case "sysfs" -> "sysfs " + (c[1].equals("clear") ? c[2] : c[1]);
       case "setting" -> "setting " + c[1] + " " + c[2];
       default -> c[0];
