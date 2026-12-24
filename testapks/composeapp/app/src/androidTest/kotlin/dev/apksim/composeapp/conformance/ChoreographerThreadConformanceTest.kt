@@ -71,6 +71,32 @@ class ChoreographerThreadConformanceTest {
     all.forEach { (looper, frames) -> frames.check(looper) }
   }
 
+  /**
+   * A frame that runs an interval late has the time of the latest vsync, and the frame it asks for is the one after
+   * that, also while the vsync is still on its way to others.
+   */
+  @Test
+  fun aThreadThatRunsLateHasNoVsyncTwice() = withThreads(1) { (looper) ->
+    val main = Frames(1000)
+    main.start(Looper.getMainLooper())
+    val late = Frames(60)
+    val handler = Handler(looper)
+    // Busy over the vsync the next frame is for, and for some time around the one after it.
+    val busy = object : Runnable {
+      override fun run() {
+        Thread.sleep(late.done.count % 20)
+        if (late.done.count > 0) handler.post(this)
+      }
+    }
+    handler.post(busy)
+    late.start(looper)
+    try {
+      late.check(looper)
+    } finally {
+      Handler(Looper.getMainLooper()).post { Choreographer.getInstance().removeFrameCallback(main) }
+    }
+  }
+
   /** A Choreographer whose thread is gone takes no vsync from the others. */
   @Test
   fun aThreadThatEndsWithAFrameAskedForLeavesTheOthersTheirs() {
