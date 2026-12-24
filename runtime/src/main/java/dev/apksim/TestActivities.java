@@ -1760,6 +1760,9 @@ public final class TestActivities {
         if (Boolean.getBoolean("apksim.experimental.gmsCast")) {
           SimRunner.installExperimentalPilot("dev.apksim.CastPilot", app);
         }
+        if (Boolean.getBoolean("apksim.experimental.gmsNearby")) {
+          SimRunner.installExperimentalPilot("dev.apksim.NearbyPilot", app);
+        }
         if (Boolean.getBoolean("apksim.experimental.gmsWearable")) {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }
