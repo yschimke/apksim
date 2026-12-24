@@ -47,13 +47,18 @@ abstract class GmsBinder extends Binder {
   /** A call of the service's own interface, its token read. False for one that is not answered. */
   abstract boolean call(int code, Parcel data, Parcel reply) throws RemoteException;
 
+  /** Whether a client connects to this one. Otherwise {@link #TX_GET_SERVICE} is a call like any other of the interface. */
+  boolean isService() {
+    return true;
+  }
+
   @Override
   protected final boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
     if (code == INTERFACE_TRANSACTION) {
       reply.writeString(descriptor);
       return true;
     }
-    if (code == TX_GET_SERVICE) {
+    if (code == TX_GET_SERVICE && isService()) {
       data.enforceInterface(BROKER);
       connected(data.readStrongBinder());
       if (reply != null) reply.writeNoException();

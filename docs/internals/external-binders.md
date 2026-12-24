@@ -222,7 +222,28 @@ made up and kept with the app's data, so `--fresh` gives new ones.
 - **`ProviderInstaller`** finds a `ProviderInstallerImpl` that has nothing to do.
 - **Verification:** `scripts/utilities-pilot-check.sh`, by hand as the ones above.
 
+## Opt-in Google Mobile Ads pilot
+
+`--experimental-gms-ads` (`experimental/gms-ads`, own jar) gives an app with an unmodified `play-services-ads` plain test ads. Nothing goes to
+the network. Without it the client in the app carries on by itself, with its own copy of Google's ads code, requests and WebView.
+
+- **How the client gets there:** it takes the newer of its own ads module and that of Play services. `AdsPilot` makes the provider of Play
+  services' modules known, `AdsModule` (`DynamiteLoaderImpl`) says that there is a very new `com.google.android.gms.ads.dynamite` and no other
+  module, and the client then loads `AdManagerCreatorImpl` and the like by name. The provider is not the system's, which makes the client ask the
+  loader and not look for files.
+- **Banners** (`AdBanner`) have the size the app asks for, say "Test ad" and the unit, and hear a click. An inline adaptive one is at most 250 dp high. **Interstitial, rewarded, rewarded
+  interstitial and app open ads** (`AdScreen`) are a dialog over the app, shown once each; the reward is 10 coins, as that of Google's test unit.
+- **The `ads` command:** `ads` says whether the app has initialized the client, and what was loaded. `ads load ok|no-fill|network|invalid|internal`
+  is how the next loads end. `ads show ask|watch|skip|click|fail` is how the next full-screen ads go: `ask` waits for a tap, the rest shows
+  nothing. It is `watch` in a test run. `ads click` clicks the banner shown last.
+- **Settings of Play services:** the client reads some in Play services' package, so `GmsPackages` gives that a data folder, which is not
+  there. Before, an app with ads crashed at `MobileAds.initialize` with any of the pilots here.
+- **Not done:** native ads (an `AdLoader` ends with "no fill"), the ad inspector (closed at once), preloading, paid events, mediation. A full-screen ad does not pause the app's
+  activity, as Google's `AdActivity` does.
+- **Verification:** `scripts/ads-pilot-check.sh`, by hand as the ones above. Clients 23.6.0, 24.9.0 and 25.6.0 pass its tests (`-Pads=VERSION` for the
+  fixture's build), and 22.6.0 does without the call of `isCollapsible`, which it lacks.
+
 ## All of them (`--experimental-play-services`)
 
-Stands for the seven flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
+Stands for the eight flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
 runs every fixture's tests with it, so that no pilot takes what is another's.
