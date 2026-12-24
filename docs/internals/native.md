@@ -115,6 +115,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   lack `AChoreographer_*`, `pthread_mutex_timedlock`, `sigsuspend`, `clone`, `execvpe` and `posix_spawnattr_setflags`, none of which was called. Not done: ART's list is by path
   as it was given, apksim's by file, so two spellings of one path run it once here and twice there; and what
   `JNI_OnLoad` returns is not read (ART throws UnsatisfiedLinkError for `JNI_ERR` or an unknown version).
+- **`longjmp` to another stack** (Linux): the app's `longjmp` is glibc's `_longjmp` by name (`unchecked_longjmp`,
+  `linux/bionic_linux.c`). Built with FORTIFY, as the image's gcc does by default, `<setjmp.h>` made it `__longjmp_chk`, which
+  ended the process ("longjmp causes uninitialized stack frame") when a coroutine library jumped to a stack at a lower address.
+  Bionic has no such check. `NativeLoaderTest.longjmpReachesAnotherStack`.
 - `dlsym(RTLD_NEXT, name)` (bionic's handle -1) finds the next definition after the calling library, never its own
   (issue 875): `s_dlsym` takes the caller from its return address and `elf_find_next` searches the libraries loaded
   after it (ahead of it in the newest-first `modules` list; the nearest wins), then its local group past it (its
