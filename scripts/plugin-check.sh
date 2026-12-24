@@ -137,6 +137,35 @@ public final class DemoPlugin implements ApksimPlugin {
         return !args[1].equals("status");  // throws without an argument: the command must run all the same
       }
     });
+    // Answers only once the main thread has run something: on it, it would wait for ever.
+    ctx.addCommand("demoslow", new CommandHandler() {
+      @Override
+      public String handle(String[] args) throws Exception {
+        if (args.length > 1) return "error: demoslow takes nothing";
+        java.util.concurrent.CountDownLatch ran = new java.util.concurrent.CountDownLatch(1);
+        ctx.postOnMain(ran::countDown);
+        return ran.await(10, java.util.concurrent.TimeUnit.SECONDS) ? "waited on " + Thread.currentThread().getName() : "error: the main thread stood still";
+      }
+
+      @Override
+      public boolean background(String[] args) {
+        return true;
+      }
+    });
+    // apksim's own `size` comes first, whatever thread this one asks for.
+    ctx.addCommand("size", new CommandHandler() {
+      @Override
+      public String handle(String[] args) {
+        return "the plugin's size";
+      }
+
+      @Override
+      public boolean background(String[] args) {
+        return true;
+      }
+    });
+    ctx.addCommand("ui broken", args -> "error: a part that fails");
+    ctx.addCommand("ui demo", args -> "a part of ui, " + args.length + " words");
   }
 
   /** Every window at half its size, at 100,200: a touch and `nodes` have to go through the same place. */
@@ -305,6 +334,8 @@ SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 's
 # The plugin places the windows: the button, which fills the screen, is pressed at its place on the panel and not beside it.
 SCENE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscene on' 'settle 5000 300' nodes 'tap 20 20' 'settle 5000 300' nodes \
   'tap 200 400' 'settle 5000 300' nodes 'demoscene off' 'settle 5000 300' nodes)"
+# A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
+PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
 
@@ -313,6 +344,10 @@ grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plug
 [[ "$(grep -o 'text="Demo [a-z]*"' <<<"$SCENE" | tr '\n' ' ')" == 'text="Demo screen" text="Demo screen" text="Demo tapped" text="Demo tapped" ' ]] \
   || { echo "FAIL: touches do not go through the scene's panel: $SCENE" >&2; exit 1; }
 grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
+for WANT in 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
+  grep -qF "$WANT" <<<"$PARTS" || { echo "FAIL: no '$WANT' in: $PARTS" >&2; exit 1; }
+done
+if grep -q "the plugin's size" <<<"$PARTS"; then echo "FAIL: a plugin's command hid apksim's: $PARTS" >&2; exit 1; fi
 grep -q "greeting=hi_plugin" <<<"$OUT" || { echo "FAIL: missing option value in $OUT" >&2; exit 1; }
 grep -q "installed=true" <<<"$OUT" || { echo "FAIL: onInstall not called: $OUT" >&2; exit 1; }
 grep -q "appCreated=true" <<<"$OUT" || { echo "FAIL: onAppCreated not called: $OUT" >&2; exit 1; }
