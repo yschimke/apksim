@@ -22,10 +22,11 @@ import org.robolectric.util.ReflectionHelpers;
  * may cancel it. Each process keeps Robolectric's own set; what the app changes in one goes to the default process,
  * which shows it ({@link Notifications}) and passes it on to the others. A process that starts is given what there is as it attaches.
  *
- * <p>Changes reach the others in the order they were made, one process's between another's in any order.
+ * <p>The default process's order counts. A process's own change stands in it until the default one has said that it has
+ * it (ACK): what arrives before that for the same notification is older.
  */
 final class ProcessNotifications {
-  static final int POST = 1, CANCEL = 2, CANCEL_ALL = 3, CHANNEL = 4, NO_CHANNEL = 5, GROUP = 6, NO_GROUP = 7;
+  static final int POST = 1, CANCEL = 2, CANCEL_ALL = 3, CHANNEL = 4, NO_CHANNEL = 5, GROUP = 6, NO_GROUP = 7, ACK = 8;
 
   /** One change. VALUE: the notification, channel or group; TAG also has a deleted channel's or group's id. */
   record Change(int op, String tag, int id, android.os.Parcelable value) {
@@ -54,14 +55,43 @@ final class ProcessNotifications {
   /** Set while another process's change is made here, which is not one of this process's to pass on. */
   private static final ThreadLocal<Boolean> APPLYING = new ThreadLocal<>();
 
+  /** In the other processes: how many changes to each notification the default process has not acknowledged. */
+  private static final Map<Key, Integer> PENDING = new ConcurrentHashMap<>();
+  /** The key of a cancelAll there. */
+  private static final Key ALL = new Key("(all)", Integer.MIN_VALUE);
+
   private ProcessNotifications() {}
+
+  private static boolean pending(Key key) {
+    return PENDING.containsKey(key) || PENDING.containsKey(ALL);
+  }
+
+  /** The app is about to make this change in this process: POST, CANCEL or CANCEL_ALL. */
+  static void changing(int op, String tag, int id) {
+    if (APPLYING.get() == null && AppProcesses.other()) PENDING.merge(op == CANCEL_ALL ? ALL : new Key(tag, id), 1, Integer::sum);
+  }
+
+  /** What tells the process that made C that it has its place in the order; null for one that needs none. */
+  static Change ack(Change c) {
+    return switch (c.op) {
+      case POST, CANCEL -> new Change(ACK, c.tag, c.id, null);
+      case CANCEL_ALL -> new Change(ACK, ALL.tag, ALL.id, null);
+      default -> null;
+    };
+  }
+
+  private static void acknowledged(Key key) {
+    PENDING.computeIfPresent(key, (k, n) -> n > 1 ? n - 1 : null);
+  }
 
   /** The app made this change in this process ({@link ShadowSimNotificationManager}). */
   static void changed(int op, String tag, int id, android.os.Parcelable value) {
     if (APPLYING.get() != null) return;
     if (op == CANCEL) FOREGROUND.remove(new Key(tag, id));
+    if (op == CANCEL_ALL) FOREGROUND.clear();
     if (op == POST) reduce((Notification) value);
-    AppProcesses.tellNotifications(new Change(op, tag, id, value));
+    Change c = new Change(op, tag, id, value), ack = ack(c);
+    if (!AppProcesses.tellNotifications(c) && ack != null) acknowledged(new Key(ack.tag, ack.id));
   }
 
   /** Makes a change of process FROM's here: on the main thread, which shows the notifications. */
@@ -72,7 +102,9 @@ final class ProcessNotifications {
     APPLYING.set(true);
     try {
       switch (c.op) {
+        case ACK -> acknowledged(key);
         case POST -> {
+          if (pending(key)) return;
           Notification n = (Notification) c.value;
           // An update by notify() is still the service's: the system keeps the flag, whoever posts it.
           if ((n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0) FOREGROUND.put(key, from);
@@ -80,11 +112,14 @@ final class ProcessNotifications {
           m.notify(c.tag, c.id, n);
         }
         case CANCEL -> {
+          if (pending(key)) return;
           m.cancel(c.tag, c.id);
           FOREGROUND.remove(key);
         }
         case CANCEL_ALL -> {
-          m.cancelAll();
+          for (StatusBarNotification n : m.getActiveNotifications()) {
+            if (!pending(new Key(n.getTag(), n.getId()))) m.cancel(n.getTag(), n.getId());
+          }
           FOREGROUND.clear();
         }
         case CHANNEL -> m.createNotificationChannel((NotificationChannel) c.value);

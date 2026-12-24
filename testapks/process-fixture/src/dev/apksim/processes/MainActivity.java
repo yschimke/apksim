@@ -191,6 +191,22 @@ public class MainActivity extends Activity {
       notifications.notify(10, new Notification.Builder(this, "remote").setSmallIcon(android.R.drawable.ic_media_play)
           .setContentTitle("Main").build());
       becomes("what this process cancels and posts, there", "[10 Main, 7 Playing on, 9 Kept]", () -> remote.ask("notifications"));
+      Thread there = new Thread(() -> {
+        try {
+          remote.ask("race");
+        } catch (android.os.RemoteException e) {
+          Log.i(TAG, "FAIL the race", e);
+        }
+      });
+      there.start();
+      for (int n = 1; n < 200; n++) App.change(this, n);
+      there.join();
+      becomes("processes that change one notification at once end with the same", true, () -> {
+        Thread.sleep(300);
+        return RemoteService.notifications(this).equals(remote.ask("notifications"));
+      });
+      notifications.cancel(20);
+      becomes("and one cancelled last is gone", "[10 Main, 7 Playing on, 9 Kept]", () -> remote.ask("notifications"));
       same("stopService", true, () -> stopService(new Intent(this, RemoteService.class)));
       startService(new Intent(this, RemoteService.class).putExtra("text", "short"));
       same("stopService right after startService", true, () -> stopService(new Intent(this, RemoteService.class)));

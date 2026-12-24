@@ -465,15 +465,19 @@ final class AppProcesses {
 
   // ---------------------------------------------------------------- notifications
 
-  /** A change to the app's notifications made in this process: to the default one, which passes it on, or to the others. */
-  static void tellNotifications(ProcessNotifications.Change c) {
+  /**
+   * A change to the app's notifications made in this process: to the default one, which passes it on, or to the others.
+   * False when it is too large to go.
+   */
+  static boolean tellNotifications(ProcessNotifications.Change c) {
     if (!other()) {
       passOn(c, self());
-      return;
+      return true;
     }
     Parcel data = notifications(c, self());
-    if (data == null) return;
+    if (data == null) return false;
     later(defaultName(), () -> call(hub(), NOTIFICATIONS, data).recycle());
+    return true;
   }
 
   private static void passOn(ProcessNotifications.Change c, String from) {
@@ -505,12 +509,16 @@ final class AppProcesses {
     return null;
   }
 
-  /** As many as fit, after their count. */
+  /** Those that fit, after their count. */
   private static void writeAll(List<ProcessNotifications.Change> l, Parcel reply) {
     int at = reply.dataPosition(), n = 0;
     reply.writeInt(0);
     for (ProcessNotifications.Change c : l) {
-      if (reply.dataSize() > MAX_NOTIFICATION / 2) break;
+      Parcel one = Parcel.obtain();
+      c.write(one);
+      boolean fits = reply.dataSize() + one.dataSize() <= MAX_NOTIFICATION;
+      one.recycle();
+      if (!fits) continue;
       c.write(reply);
       n++;
     }
@@ -1233,7 +1241,11 @@ final class AppProcesses {
           var change = ProcessNotifications.Change.read(data);
           ProcessNotifications.onMain(() -> {
             ProcessNotifications.apply(change, from);
-            if (!other()) passOn(change, from);
+            if (other()) return;
+            passOn(change, from);
+            var ack = ProcessNotifications.ack(change);
+            IBinder source = ack == null ? null : running(null).get(from);
+            if (source != null) tellNotifications(from, source, ack, self());
           });
           reply.writeNoException();
         }

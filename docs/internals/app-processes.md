@@ -37,7 +37,8 @@ Processes then call each other directly.
   action under `android.` stays in the process that sends it, as each instance sends its own. `ShadowSimPendingIntent`
   routes a broadcast PendingIntent (alarms, a notification's buttons), which Robolectric gives to this process alone.
 - Notifications and channels are the app's, whichever process makes them (`ProcessNotifications`): a change goes to the default
-  process, which shows them, and from there to the others; a process that starts is given those there are before `Application.onCreate`. The foreground
+  process, which shows them, and from there to the others; a process that starts is given those there are before `Application.onCreate`.
+  When two change the same one at once, the default process's order counts: a process keeps its own change until that is acknowledged. The foreground
   services' notifications of a process that ends go with it.
 - A PendingIntent in a Parcel takes its intents, kind, code and flags along, and the process that reads it makes it again
   (`ShadowSimPendingIntent`). Robolectric writes only its number in a list of the writing process's.
