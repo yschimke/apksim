@@ -248,13 +248,16 @@ public final class ExternalBindersIsolationTest {
       try {
         asking.startIntentSenderForResult(PendingIntent.getActivity(app, 0, new Intent(ACT_SCREEN).setPackage(PKG),
             PendingIntent.FLAG_IMMUTABLE).getIntentSender(), 5, null, 0, 0, 0);
+        // With a fill-in intent, which goes another way than Robolectric's own.
+        asking.startIntentSenderForResult(PendingIntent.getActivity(app, 1, new Intent(ACT_SCREEN).setPackage(PKG),
+            PendingIntent.FLAG_MUTABLE).getIntentSender(), 6, new Intent(), 0, 0, 0);
       } catch (IntentSender.SendIntentException e) {
         throw new AssertionError(e);
       }
       asking.startActivity(new Intent(ACT_SCREEN));
       ShadowLooper.idleMainLooper();
-      Assert.assertEquals(List.of("3 -1 answer", "5 -1 answer"), asking.results);
-      Assert.assertEquals(List.of(asking, asking, asking), from);
+      Assert.assertEquals(List.of("3 -1 answer", "5 -1 answer", "6 -1 answer"), asking.results);
+      Assert.assertEquals(List.of(asking, asking, asking, asking), from);
     }
 
     @Test
