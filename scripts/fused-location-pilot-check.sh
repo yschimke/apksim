@@ -13,7 +13,8 @@
 #   6. Re-grant permissions + `location none`: FUSED#7 OK null avail=0.
 #   7. Fresh enabled launch: FUSED#1 OK null avail=0 (no leaked fix across launches).
 #   8. Instrumentation journey (`--instrument --experimental-gms-location --location ...`):
-#      FusedLocationInstrumentTest passes under apksim --instrument.
+#      the last location (FusedLocationInstrumentTest), and updates, the current location, availability and the
+#      location settings (LocationUpdatesTest) pass under apksim --instrument.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/jdk.sh"
@@ -178,6 +179,6 @@ echo "=== 8. Instrumentation journey (--instrument --experimental-gms-location) 
   --permissions grant \
   "$APK" >"$TMP/instrument.log" 2>&1
 cat "$TMP/instrument.log"
-grep -q 'OK (1 test)' "$TMP/instrument.log"
+grep -Eq '^OK \([0-9]+ tests\)' "$TMP/instrument.log"
 
 echo "fused-location-pilot-check: ALL PASSED"

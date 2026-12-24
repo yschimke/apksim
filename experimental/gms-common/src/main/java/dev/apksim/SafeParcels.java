@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Play services' SafeParcelable format, written and read without its classes: an object is a header and numbered
@@ -97,7 +98,10 @@ final class SafeParcels {
     finishField(p, pos);
   }
 
-  /** The fields of one object read from a Parcel; the readers answer null (or the default) for a field left out. */
+  /**
+   * The fields of one object in a Parcel; the readers answer null (or the default) for a field left out. They leave the
+   * Parcel where it was, so that a call's further arguments can be read before, between or after them.
+   */
   static final class Fields {
     private final Parcel parcel;
     private final Map<Integer, Integer> positions = new HashMap<>();
@@ -107,45 +111,68 @@ final class SafeParcels {
       this.parcel = parcel;
     }
 
-    private boolean at(int field) {
+    private <T> T at(int field, T absent, Supplier<T> reader) {
       Integer pos = positions.get(field);
-      if (pos == null || sizes.get(field) == 0) return false;
+      if (pos == null || sizes.get(field) == 0) return absent;
+      int before = parcel.dataPosition();
       parcel.setDataPosition(pos);
-      return true;
+      try {
+        return reader.get();
+      } finally {
+        parcel.setDataPosition(before);
+      }
+    }
+
+    int integer(int field, int absent) {
+      return at(field, absent, parcel::readInt);
+    }
+
+    long longer(int field, long absent) {
+      return at(field, absent, parcel::readLong);
+    }
+
+    float floating(int field, float absent) {
+      return at(field, absent, parcel::readFloat);
     }
 
     String string(int field) {
-      return at(field) ? parcel.readString() : null;
+      return at(field, null, parcel::readString);
     }
 
     byte[] bytes(int field) {
-      return at(field) ? parcel.createByteArray() : null;
+      return at(field, null, parcel::createByteArray);
     }
 
     IBinder binder(int field) {
-      return at(field) ? parcel.readStrongBinder() : null;
+      return at(field, null, parcel::readStrongBinder);
     }
 
     android.os.Bundle bundle(int field, ClassLoader loader) {
-      return at(field) ? parcel.readBundle(loader) : null;
+      return at(field, null, () -> parcel.readBundle(loader));
     }
 
     <T> T parcelable(int field, Parcelable.Creator<T> creator) {
-      return at(field) ? creator.createFromParcel(parcel) : null;
+      return at(field, null, () -> creator.createFromParcel(parcel));
+    }
+
+    /** The fields of an object in a field of this one. */
+    Fields object(int field) {
+      return at(field, null, () -> read(parcel));
     }
 
     <T> List<T> list(int field, Parcelable.Creator<T> creator) {
-      List<T> out = new ArrayList<>();
-      if (!at(field)) return out;
-      int count = parcel.readInt();
-      for (int i = 0; i < count; i++) {
-        if (parcel.readInt() != 0) out.add(creator.createFromParcel(parcel));
-      }
-      return out;
+      return at(field, new ArrayList<>(), () -> {
+        List<T> out = new ArrayList<>();
+        int count = parcel.readInt();
+        for (int i = 0; i < count; i++) {
+          if (parcel.readInt() != 0) out.add(creator.createFromParcel(parcel));
+        }
+        return out;
+      });
     }
   }
 
-  /** Reads an AIDL argument: null for a null one. The Parcel is left after it once the fields have been read. */
+  /** Reads an AIDL argument: null for a null one. The Parcel is left after it. */
   static Fields readArgument(Parcel p) {
     return p.dataAvail() < 4 || p.readInt() == 0 ? null : read(p);
   }
