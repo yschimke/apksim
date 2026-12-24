@@ -64,8 +64,9 @@ public final class Plugins {
   /** True only when one or more plugins were explicitly activated via {@code --plugin}. */
   public static final boolean ACTIVE = hasPluginsProperty();
 
-  /** Whom the app's services see calling in {@link PluginContext#callAs}: an app's uid that is no app's here. */
-  private static final int OTHER_UID = 19_999;
+  /** Whom the app's services see calling in {@link PluginContext#callAs}: a uid for each package, down from the last an app can have. */
+  private static final Map<String, Integer> CALLER_UIDS = new ConcurrentHashMap<>();
+  private static final int LAST_UID = 19_999;
   private static final String DESCRIPTOR_PATH = "META-INF/apksim-plugin.properties";
 
   private static boolean hasPluginsProperty() {
@@ -460,6 +461,10 @@ public final class Plugins {
     }
   }
 
+  private static synchronized int callerUid(String packageName) {
+    return CALLER_UIDS.computeIfAbsent(packageName, p -> LAST_UID - CALLER_UIDS.size());
+  }
+
   private static Map<String, String> optionsFor(String id) {
     String prefix = "apksim.pluginOpt." + id + ".";
     Map<String, String> out = new LinkedHashMap<>();
@@ -601,10 +606,11 @@ public final class Plugins {
 
       @Override
       public void callAs(String packageName, Runnable action) {
-        shadowOf(app.getPackageManager()).setPackagesForUid(OTHER_UID, packageName);
+        int uid = callerUid(packageName);
+        shadowOf(app.getPackageManager()).setPackagesForUid(uid, packageName);
         ShadowBinder.CallingIdentity before = ShadowBinder.setCallingIdentityForCurrentThread(
-            ShadowBinder.CallingIdentity.newBuilder().setUid(OTHER_UID).setPid(Process.myPid())
-                .setUserHandle(UserHandle.getUserHandleForUid(OTHER_UID)).build());
+            ShadowBinder.CallingIdentity.newBuilder().setUid(uid).setPid(Process.myPid())
+                .setUserHandle(UserHandle.getUserHandleForUid(uid)).build());
         try {
           action.run();
         } finally {

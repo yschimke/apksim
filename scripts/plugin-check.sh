@@ -114,7 +114,10 @@ public final class DemoPlugin implements ApksimPlugin {
     ctx.addCommand("demohooks", args -> {
       int own = Binder.getCallingUid();
       int[] as = new int[1];
-      ctx.callAs("com.example.demo", () -> as[0] = Binder.getCallingUid());
+      ctx.callAs("com.example.demo", () -> {
+        as[0] = Binder.getCallingUid();
+        ctx.callAs("com.example.other", () -> {});  // whose uid is another
+      });
       boolean called = as[0] != own && Binder.getCallingUid() == own
           && List.of(ctx.application().getPackageManager().getPackagesForUid(as[0])).equals(List.of("com.example.demo"));
       Path file = Files.writeString(ctx.stateDir().resolve("shared.txt"), "shared text");
