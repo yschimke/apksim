@@ -70,7 +70,7 @@ final class AppData {
     }
   }
 
-  private static String oneLine(Throwable e) {
+  static String oneLine(Throwable e) {
     return String.valueOf(e.getMessage() == null ? e : e.getMessage()).replaceAll("\\s*\\R\\s*", " ");
   }
 
@@ -290,7 +290,7 @@ final class AppData {
     });
   }
 
-  private static JSONObject rows(Cursor c, int limit, JSONObject o) throws JSONException {
+  static JSONObject rows(Cursor c, int limit, JSONObject o) throws JSONException {
     JSONArray rows = new JSONArray();
     while (rows.length() < limit && c.moveToNext()) {
       JSONArray row = new JSONArray();

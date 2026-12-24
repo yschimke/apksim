@@ -491,6 +491,9 @@ final class AdbShell {
       case "settings" -> {
         return settings(args);
       }
+      case "content" -> {
+        return ContentCommand.shell(app(), args, out);
+      }
       case "cmd" -> {
         return cmd(args);
       }

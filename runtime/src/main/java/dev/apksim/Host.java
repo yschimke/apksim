@@ -386,6 +386,10 @@ public class Host {
             AppData.db(app, cmd);  // answered from a thread of its own
             continue;
           }
+          if (cmd.args[0].equals("content")) {
+            ContentCommand.answer(app, cmd);  // likewise
+            continue;
+          }
           if (cmd.args[0].equals("settle")) {
             // Answered later, from the loop, once the UI is quiet (or it gives up).
             Settle next;
