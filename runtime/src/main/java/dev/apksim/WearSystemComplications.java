@@ -18,6 +18,7 @@ import com.google.wear.services.complications.ComplicationData;
 import com.google.wear.services.complications.ComplicationText;
 import com.google.wear.services.complications.PlainComplicationText;
 import com.google.wear.services.complications.TimeFormatComplicationText;
+import dev.apksim.wear.WatchState;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.GregorianCalendar;
@@ -27,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The complications a watch has itself, which a watch face can ask for by number (androidx's SystemDataSources) and the user
- * choose: the battery, the time and the date in some forms, unread notifications. Each tells what the simulated watch says
+ * choose: the battery, the time and the date in some forms, unread notifications, the steps and the heart rate ({@link WatchState}). Each tells what the simulated watch says
  * elsewhere, in the types and the words of a Wear OS 6.1 emulator's own sources. Loaded when a slot of a watch face
  * ({@link WearWatchFaces}) is filled. docs/internals/wear-complications.md.
  */
@@ -39,10 +40,12 @@ final class WearSystemComplications {
     BATTERY(1, List.of("RANGED_VALUE", "SHORT_TEXT", "LONG_TEXT", "ICON")),
     DATE(2, SHORT),
     TIME(3, SHORT),
+    STEPS(4, SHORT),
     WORLD_CLOCK(5, SHORT),
     NOTIFICATIONS(7, List.of("SHORT_TEXT", "ICON")),
     DAY_OF_WEEK(13, SHORT),
-    DAY_AND_DATE(16, SHORT);
+    DAY_AND_DATE(16, SHORT),
+    HEART_RATE(17, List.of("SHORT_TEXT", "ICON"));
 
     final int number;
     final List<String> types;
@@ -64,6 +67,8 @@ final class WearSystemComplications {
   private static final String CLOCK = "M11.99,2C6.47,2 2,6.48 2,12s4.47,10 9.99,10C17.52,22 22,17.52 22,12S17.52,2 11.99,2zM12,20c-4.42,0 -8,-3.58 -8,-8s3.58,-8 8,-8 8,3.58 8,8 -3.58,8 -8,8zM12.5,7H11v6l5.25,3.15 0.75,-1.23 -4.5,-2.67z";
   private static final String GLOBE = "M12,2a10,10 0 1,0 0,20a10,10 0 1,0 0,-20zM12,4a8,8 0 1,1 0,16a8,8 0 1,1 0,-16zM3,11h18v2h-18zM11,3h2v18h-2z";
   private static final String BELL = "M12,22c1.1,0 2,-0.9 2,-2h-4c0,1.1 0.89,2 2,2zM18,16v-5c0,-3.07 -1.64,-5.64 -4.5,-6.32V4c0,-0.83 -0.67,-1.5 -1.5,-1.5s-1.5,0.67 -1.5,1.5v0.68C7.63,5.36 6,7.92 6,11v5l-2,2v1h16v-1l-2,-2z";
+
+  private static final String HEART = "M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z";
 
   private WearSystemComplications() {}
 
@@ -102,7 +107,7 @@ final class WearSystemComplications {
     return new Shown(app, s, WearComplications.fitting(word, s.types, asked, accepted), changed);
   }
 
-  /** The next look at the battery or the notifications. `settle` does not wait for it, by the name of this class (Host.dueMessage). */
+  /** The next look at what does not follow the clock. `settle` does not wait for it, by the name of this class (Host.dueMessage). */
   private record Look(Shown at) implements Runnable {
     @Override
     public void run() {
@@ -111,12 +116,12 @@ final class WearSystemComplications {
   }
 
   private static final class Shown extends WearComplications.Filled {
-    /** How often the battery is read and the notifications are counted: nothing in the runtime tells of a notification. */
+    /** How often the battery, the notifications and the wearer's values are read: nothing in the runtime tells of a notification or a walk. */
     private static final long LOOK_MS = 1000;
 
     private final Source source;
     private final Handler main = new Handler(Looper.getMainLooper());
-    /** The percentage or the number that was seen last. */
+    /** The number that was seen last. NaN is one, for a heart rate without a reading. */
     private float seen = -1;
 
     Shown(Application app, Source source, String type, Runnable changed) {
@@ -128,7 +133,7 @@ final class WearSystemComplications {
 
     private void start() {
       switch (source) {
-        case BATTERY, NOTIFICATIONS -> look();
+        case BATTERY, NOTIFICATIONS, STEPS, HEART_RATE -> look();
         // These follow the clock by themselves, in the watch face.
         case DATE -> time(dayOfMonth(), CALENDAR, "Date", best("MMM", "MM", "M"));
         case TIME -> time(clock(), CLOCK, null, monthAndDay());
@@ -159,12 +164,20 @@ final class WearSystemComplications {
 
     private void look() {
       main.postDelayed(new Look(this), LOOK_MS);
-      float now = source == Source.BATTERY ? percent()
-          : Notifications.allowed(app) ? app.getSystemService(NotificationManager.class).getActiveNotifications().length : 0;
-      if (now == seen || now < 0) return;
+      float now = switch (source) {
+        case BATTERY -> percent();
+        case STEPS -> WatchState.steps();
+        case HEART_RATE -> WatchState.heartRate();
+        default -> Notifications.allowed(app) ? app.getSystemService(NotificationManager.class).getActiveNotifications().length : 0;
+      };
+      if (Float.compare(now, seen) == 0 || now < 0) return;
       seen = now;
-      if (source == Source.BATTERY) battery(now);
-      else unread((int) now);
+      switch (source) {
+        case BATTERY -> battery(now);
+        case STEPS -> steps((int) now);
+        case HEART_RATE -> heartRate(now);
+        default -> unread((int) now);
+      }
     }
 
     /** From the broadcast the app has it from too; -1 if there is none. */
@@ -190,6 +203,22 @@ final class WearSystemComplications {
       ComplicationData.Builder b = new ComplicationData.Builder(number()).setIcon(icon(BELL));
       if (type.equals("SHORT_TEXT")) b.setShortText(plain(String.valueOf(unread)));
       show(b.setContentDescription(plain(unread == 1 ? "1 unread notification" : unread + " unread notifications")));
+    }
+
+    private void steps(int steps) {
+      show(new ComplicationData.Builder(number()).setShortText(plain(String.valueOf(steps))).setShortTitle(plain("Steps"))
+          .setContentDescription(plain("Step count " + steps + " Steps")));
+    }
+
+    /** The emulator's own makes one up. Without a reading, as off the wrist, this one says so. */
+    private void heartRate(float bpm) {
+      ComplicationData.Builder b = new ComplicationData.Builder(number());
+      if (type.equals("ICON")) {
+        show(b.setIcon(icon(HEART)).setContentDescription(plain("Heart rate")));
+        return;
+      }
+      String text = Float.isNaN(bpm) ? "--" : String.valueOf(Math.round(bpm));
+      show(b.setShortText(plain(text)).setShortTitle(plain("BPM")).setContentDescription(plain(text)));
     }
 
     private void time(String format, String icon, String described, String title) {

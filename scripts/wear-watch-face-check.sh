@@ -91,6 +91,12 @@ until_it 'its unread notifications' 'notifications SHORT_TEXT shown text="0"' wa
 expect 'a type it has not' 'battery has no SMALL_IMAGE; it has RANGED_VALUE' 'watchface set 102 battery SMALL_IMAGE'
 expect 'the battery' '-> ok' 'watchface set 102 battery'
 until_it 'its level' 'battery SHORT_TEXT shown text="100"' watchface
+expect 'the steps' '-> ok' 'watchface set 102 steps' 'sensor steps 1234'
+until_it 'their number' 'steps SHORT_TEXT shown text="1234" title="Steps"' watchface
+expect 'the heart rate' '-> ok' 'watchface set 102 heart-rate' 'sensor heart-rate off'
+until_it 'no reading' 'heart-rate SHORT_TEXT shown text="--"' watchface
+expect 'a reading' '-> ' 'sensor heart-rate 72'
+until_it 'its beats' 'heart-rate SHORT_TEXT shown text="72" title="BPM"' watchface
 for own in time date day-of-week day-and-date world-clock; do
   expect "the $own" '-> ok' "watchface set 102 $own"
   until_it "its text" "$own SHORT_TEXT shown text=" watchface

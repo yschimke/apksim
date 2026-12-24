@@ -41,12 +41,12 @@ that comes later is taken.
 
 ## The watch's own
 A watch has sources of its own, which a watch face asks for by number (`SystemDataSources`) and the user can choose. `WearSystemComplications` has those that need
-nothing but the device: `battery` (1), `date` (2), `time` (3), `world-clock` (5), `notifications` (7), `day-of-week` (13) and `day-and-date` (16). They are for the slots of a
+nothing but the device: `battery` (1), `date` (2), `time` (3), `steps` (4), `world-clock` (5), `notifications` (7), `day-of-week` (13), `day-and-date` (16) and `heart-rate` (17). They are for the slots of a
 watch face (`watchface set SLOT battery`), not for `complication`, which tests the app's.
 - Types, texts and titles are those of the sources in a Wear OS 6.1 emulator image (its system UI, read, not run), without their taps, which open the watch's own apps. The
   words in the descriptions are English in any language, and the icons are Material's.
-- Times and dates are texts that follow the clock by themselves. The pattern is the language's, the first that never takes more than seven characters. The battery and the
-  notifications are looked at once a second while a slot shows them.
+- Times and dates are texts that follow the clock by themselves. The pattern is the language's, the first that never takes more than seven characters. The battery, the
+  notifications, the steps (`sensor steps`) and the heart rate (`sensor heart-rate`, `--` without one) are looked at once a second while a slot shows them.
 - The texts are the `ComplicationText` of the tile host's APK, as a face may have come without one.
 
 ## Checked
@@ -61,7 +61,7 @@ watch face (`watchface set SLOT battery`), not for `complication`, which tests t
 - Drawing one without a watch face: `watchface` draws those of a face's own app (wear-watch-faces.md), `complication` none, one at a time.
 - Values and texts bound to a sensor or to the time by an expression (`DynamicFloat`, `DynamicString`): `value=dynamic`, and a text's fallback.
 - The rest of the Wear SDK's `ComplicationsManager`: only what androidx 1.3.0 calls is there, and `getTargetWatchFaceSafety` is always 0.
-- The watch's sources for steps (4), app shortcuts (6), the next event (9), sunrise and sunset (12), a contact (14) and the heart rate (17).
+- The watch's sources for app shortcuts (6), the next event (9), sunrise and sunset (12) and a contact (14).
 - Preview data, a source's configuration activity before it is first used, the requests every second some system apps are allowed
   (`onStartImmediateComplicationRequests`), and which watch faces a source calls safe.
 - How long a real watch waits for an answer was not measured.
