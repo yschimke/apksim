@@ -4,7 +4,6 @@ import dev.apksim.Answers;
 import android.app.Application;
 import android.os.Handler;
 import android.os.Looper;
-import dev.apksim.wear.launcher.WearLauncherHost;
 import dev.apksim.wear.watchface.WatchFaceHost;
 import java.util.function.Function;
 
@@ -12,7 +11,7 @@ import java.util.function.Function;
  * Watch-gated entry point for Wear OS platform services and headless hosts.
  *
  * <p>Loaded strictly on demand when running on a watch device or when a Wear control command /
- * launch flag ({@code --tile}, {@code --watchface}, {@code --dwf-runtime}, {@code --launcher}) is
+ * launch flag ({@code --tile}, {@code --watchface}, {@code --dwf-runtime}) is
  * used, ensuring zero classloading or memory overhead on ordinary phone launches and standby JVMs.
  */
 public final class WearServices {
@@ -41,7 +40,7 @@ public final class WearServices {
     WatchFaceHost.configureDwfRuntime(app);
   }
 
-  /** Starts opt-in headless Wear hosts requested at launch ({@code --tile}, {@code --watchface}, {@code --launcher}). */
+  /** Starts opt-in headless Wear hosts requested at launch ({@code --tile}, {@code --watchface}). */
   public static void startLaunchHosts(Application app) {
     String tile = System.getProperty("apksim.tile");
     if (tile != null && !tile.isEmpty()) {
@@ -53,7 +52,6 @@ public final class WearServices {
       String out = WatchFaceHost.showWatchFace(app, wf);
       System.err.println("[apksim] --watchface: " + out);
     }
-    WearLauncherHost.startIfRequested(app);
   }
 
   /** Dispatches Wear OS control commands; returns {@code null} if {@code a[0]} is not a Wear command. */
@@ -63,7 +61,6 @@ public final class WearServices {
       case "watch" -> WatchState.command(a);
       case "complication" -> WatchFaceHost.complicationCommand(app, a);
       case "watchface" -> WatchFaceHost.watchfaceCommand(app, a);
-      case "launcher" -> WearLauncherHost.command(app, a);
       default -> null;
     };
   }
@@ -74,7 +71,6 @@ public final class WearServices {
     WatchState.reset();
     device = null;
     WatchFaceHost.reset();
-    WearLauncherHost.reset();
     com.google.wear.services.remoteinteractions.RemoteInteractionsManager.reset();
     com.google.wear.services.watchfaces.watchfacepush.WatchFacePushManager.reset();
   }

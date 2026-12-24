@@ -223,5 +223,5 @@ com.google.android.support:wearable reads the crown through (below 1 it reports 
 (`DeviceControls.naturalRotation`): Robolectric calls it turned, and the library then moves the buttons a quarter turn.
 Both keep the same list state through ambient. See the fixture README for commands.
 `MeasureActivity`, `ExerciseActivity` and `PassiveActivity` show what Health Services' client is told (health-services.md).
-`CounterTile`, `ClockTile`, `BrokenTile` and `DeepTile` are its tiles (wear-tiles.md).
-`EagerTile` is one more, which asks for an update of itself in every request.
+`LifeActivity` shows the callbacks it got as letters, and `OtherActivity` has a task affinity of its own (wear-home.md).
+`CounterTile`, `ClockTile`, `BrokenTile`, `DeepTile` and `EagerTile` are its tiles (wear-tiles.md).
