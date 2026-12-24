@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""The debug tools an app needs nothing for: `strictmode` (StrictModeWatch.java), `leaks` (Leaks.java) and `ui theme`
-(InspectTheme.java), on the test app and its apksim://debugtools screen: scripts/debug-tools-check.py [APK]
+"""The debug tools an app needs nothing for: `strictmode` (StrictModeWatch.java), `leaks` (Leaks.java), `ui theme`
+(InspectTheme.java), and `persona` (Persona.java), on the test app and its
+apksim://debugtools screen: scripts/debug-tools-check.py [APK]
 
 A violation from before Application.onCreate and one of each kind the screen makes, none of apksim's own; a leaked
-activity and one that is not, closed and rotated, and the heap dump that has it; the theme's roles and fonts."""
+activity and one that is not, closed and rotated, and the heap dump that has it; the theme's roles and fonts; what the
+screen reads of a persona, with and without the permissions, and once there is none."""
 import json
+import os
 import pathlib
 import socket
 import subprocess
@@ -24,13 +27,21 @@ def check(what, right, got=""):
     print(("ok   " if right else "FAIL ") + what + ("" if right else f": {str(got)[:1500]}"), flush=True)
 
 
+PERSONA = {
+    "name": "Ada Example", "account": "ada@example.com", "phone": "+15550100", "imei": "490154203237518", "androidId": "c4a9f0e1b2d37a8e",
+    "clipboard": "copied", "contacts": [{"name": "Zoe Last", "phone": "+1 555-0104"},
+                                         {"name": "bob first", "phone": "+1 (555) 0102", "email": "bob@example.com"}]}
+
+
 def main():
     folder = pathlib.Path(tempfile.mkdtemp(prefix="debug-tools-"))
-    log, dump = folder / "log", folder / "heap.hprof"
+    log, dump, persona = folder / "log", folder / "heap.hprof", folder / "a persona.json"
+    persona.write_text(json.dumps(PERSONA))
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     app = subprocess.Popen([str(ROOT / "apksim"), "--headless", "--fresh", "--data-slots", "debugtools", "--strict-mode",
+                            "--persona", str(persona),
                             "--control", str(port), APK], stdout=open(log, "w"), stderr=subprocess.STDOUT)
     try:
         for _ in range(300):
@@ -141,8 +152,36 @@ def main():
               and tokens["typography"]["bodyLarge"]["fontSizeUnit"] == "Sp" and "medium" in tokens["shapes"], theme)
         fonts = got["fonts"]["fonts"]
         check("ui theme: the fonts in use", any("Home" in f["samples"] for f in fonts) and all(f["uses"] > 0 for f in fonts), fonts)
+
+        def personal():
+            """What the screen reads, by name, as it shows it."""
+            show("personal=1")
+            shown = next(line for line in send("nodes")[1].split(" ; ") if 'text="id=' in line).split('text="')[1].split('" role=')[0]
+            send("back")
+            return dict(line.split("=", 1) for line in shown.replace("\\n", "\n").split("\n"))
+
+        check("persona: as the file has it", said("persona") == PERSONA, said("persona"))
+        got = personal()
+        check("persona: what needs no permission", (got["id"], got["accounts"], got["clip"]) == (PERSONA["androidId"], PERSONA["account"], "copied"), got)
+        check("persona: the rest is guarded", all(got[k] == "SecurityException" for k in ("phone", "contacts", "phones", "filter", "caller", "me")), got)
+        for permission in ("READ_CONTACTS", "READ_PHONE_NUMBERS"):
+            send(f"permission grant android.permission.{permission}")
+        got = personal()
+        check("persona: number and contacts, in the app's order", (got["phone"], got["contacts"]) == ("+15550100", "bob first:1,Zoe Last:1"), got)
+        check("persona: a selection, a filter and a missing column, a caller, the profile",
+              (got["phones"], got["filter"], got["caller"], got["me"]) == ("Zoe Last:+1 555-0104", "bob@example.com:-", "bob first:2", "Ada Example"), got)
+        for command, why in (("persona load", "usage"), (f"persona load {folder}/none.json", "cannot read")):
+            right, answer = send(command)
+            check(f"refused: {command.replace(str(folder), 'DIR')}", not right and why in answer, answer)
+        check("persona clear", said("persona clear") == {})
+        got = personal()
+        check("persona clear: the device is nobody's again", got["id"] != PERSONA["androidId"] and len(got["id"]) == 16
+              and (got["accounts"], got["phone"], got["clip"], got["contacts"]) == ("", "null", "null", "null"), got)
+        check("persona load", said(f"persona load {persona}") == PERSONA and personal()["id"] == PERSONA["androidId"])
         send("quit")
         app.wait(20)
+        kept = [f.read_text() for f in (pathlib.Path(os.environ.get("APKSIM_HOME") or ROOT / "work") / "cache/data/dev.apksim.composeapp").glob("debugtools-0*/settings.properties")]
+        check("persona: the data slot keeps the install's own android_id", len(kept) == 1 and f"secure/android_id={got['id']}" in kept[0], kept)
     finally:
         if app.poll() is None:
             app.kill()

@@ -45,8 +45,8 @@ for k in ('location-manager', 'background-work', 'camera', 'mediacodec'):
 # Not used by the app or its libraries: a hit would send the owner after the wrong stand-in.
 for k in ('nfc', 'usb', 'firebase', 'play-location', 'play-services', 'native-audio'):
     want(code(k) + subs[k]['manifest'] == 0, '%s: expected unused, found %s (%s)' % (k, subs[k], subs[k]['example']))
-for k in ('telephony-sms', 'microphone'):   # library compat code only
-    want(subs[k]['app'] == 0, '%s: the app\'s own classes do not use it, found %d' % (k, subs[k]['app']))
+want(subs['microphone']['app'] == 0, 'microphone: the app\'s own classes do not use it, found %d' % subs['microphone']['app'])  # library compat code only
+want(subs['telephony-sms']['app'] >= 1, 'telephony-sms: the app\'s DebugToolsActivity reads the number, found %d' % subs['telephony-sms']['app'])
 want(a['package'] == 'dev.apksim.composeapp' and a['appPrefix'] == 'Ldev/apksim/composeapp/', 'package/prefix %r %r' % (a['package'], a['appPrefix']))
 want(str(a['minSdk']).isdigit() and str(a['targetSdk']).isdigit(), 'sdk levels %r %r' % (a['minSdk'], a['targetSdk']))
 for p in ('android.permission.CAMERA', 'android.permission.ACCESS_FINE_LOCATION', 'android.permission.INTERNET'):

@@ -265,6 +265,18 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Running instances only (seeded in `Host` after `SlotDevice.take`). The test app's `apksim://slot` shows
   `/sys/devices/apksim-test/state` ("sysfs: 1") with a Reread button.
 
+## A persona
+`--persona FILE` and `persona load FILE|clear` (`Persona`, `PersonaContacts`) say whose device it is, for an app whose screens show an account or contacts, and for finding out where such values go. Every key may be left out, and an unknown one is refused:
+```json
+{"name": "Ada Example", "account": "ada@example.com", "phone": "+15550100", "imei": "490154203237518", "subscriberId": "001010123456789",
+ "androidId": "c4a9f0e1b2d37a8e", "clipboard": "copied text", "contacts": [{"name": "Bob First", "phone": "+15550101", "email": "bob@example.com"}]}
+```
+- `account` is a `com.google` account in `AccountManager`, one the app may see, as after the account picker. `phone`, `imei` and `subscriberId` are `TelephonyManager`'s, behind their permissions as before.
+- `name` and `contacts` put a provider at `com.android.contacts`, which otherwise nothing answers: contacts, data, phones, emails, raw contacts, phone lookup and the profile, with their `filter` and `lookup` addresses, over an SQLite table in memory, so the app's own selections and orders run. A column the table lacks is null. It needs READ_CONTACTS, and refuses writes.
+- Nothing of it is kept. The data slot goes on keeping the install's own `android_id` (`SlotDevice`), and `clear` puts it back, with the clipboard unless something was copied since.
+- The app's other processes get it. A recording repeats `persona load`, from the same path; it does not keep the file, nor say that a launch had `--persona`.
+- Not done: contact groups, photos, aggregation, writing, the system's contact picker, a calendar or call log, and test runs.
+
 ## System state an app reads
 Values every device has and Robolectric leaves at zero, null or an exception, found by the device-difference probe (docs/conformance.md).
 Each is a lazy shadow (`SimRunner.BASE_SHADOWS`) that works the answer out in the call, so a launch pays nothing for one nobody asks; what a test sets

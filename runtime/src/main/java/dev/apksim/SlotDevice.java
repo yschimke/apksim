@@ -419,7 +419,7 @@ final class SlotDevice {
     keys.addAll(defaults.keySet());
     for (String k : keys) {
       if (NOT_KEPT.contains(k) || DeviceSettings.LIVE.contains(k)) continue;
-      String v = now.get(k);
+      String v = k.equals("secure/android_id") ? Persona.installId(now.get(k)) : now.get(k);
       if (Objects.equals(v, defaults.get(k))) continue;
       if (v != null) out.put(k, v);
       else out.put(DELETED + k, "");

@@ -315,7 +315,7 @@ final class AppProcesses {
       "networkReplayTiming", "networkReplayMark", "networkRedact", "audio", "mute", "virtualAudio", "aaudio", "video", "camera", "mic",
       "cameraSizes", "location", "sensors", "ble", "biometricsEnrolled", "biometricsAutoMatch", "moveSharedData",
       "firstInstallTime", "systemLimits", "experimental.gmsLocation", "wear.sdkInt",
-      "wear.dynamicColor", "gles", "gles.dir", "gles.sdk", "gles.installed");
+      "wear.dynamicColor", "gles", "gles.dir", "gles.sdk", "gles.installed", "persona");
   private static final List<String> SHARED_GROUPS = List.of("apksim.build.", "apksim.setting.", "apksim.ble.", "apksim.sysfs.");
 
   private static void start(Other o) throws IOException {

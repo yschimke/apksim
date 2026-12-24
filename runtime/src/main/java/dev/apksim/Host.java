@@ -4057,6 +4057,9 @@ public class Host {
       case "ping" -> {
         return "pong";
       }
+      case "persona" -> {
+        return Persona.command(app, a);
+      }
       case "strictmode" -> {
         return StrictModeWatch.command(a);
       }

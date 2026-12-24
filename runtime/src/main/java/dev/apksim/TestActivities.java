@@ -1770,6 +1770,8 @@ public final class TestActivities {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }
         if (Plugins.ACTIVE) Plugins.onInstall(app);
+        String persona = instance ? System.getProperty("apksim.persona") : null;
+        if (persona != null) Persona.atLaunch(app, persona);  // --persona: before the app's providers and onCreate
         if (instance && Boolean.getBoolean("apksim.strictMode")) StrictModeWatch.on();  // --strict-mode: the app's providers and onCreate too
         try {
           InstallState.beforeApplicationOnCreate(app);

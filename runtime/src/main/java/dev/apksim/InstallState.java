@@ -514,7 +514,7 @@ final class InstallState {
     }
   }
 
-  private static String slotAndroidId() {
+  static String slotAndroidId() {
     String slot = Storage.heldSlot();
     try {
       byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(
