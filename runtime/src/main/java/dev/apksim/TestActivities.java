@@ -1646,6 +1646,9 @@ public final class TestActivities {
         if (Boolean.getBoolean("apksim.experimental.gmsWallet")) {
           SimRunner.installExperimentalPilot("dev.apksim.WalletPilot", app);
         }
+        if (Boolean.getBoolean("apksim.experimental.gmsCast")) {
+          SimRunner.installExperimentalPilot("dev.apksim.CastPilot", app);
+        }
         if (Boolean.getBoolean("apksim.experimental.gmsWearable")) {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }
