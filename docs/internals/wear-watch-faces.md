@@ -59,11 +59,11 @@ python3 scripts/drive.py 7400 'watchface show FACE.apk' 'wait 5000' watchface 's
 - By hand: `kill-restore` brings the face back, with its default style and sources.
 - The Watch Face Format, in the same check: `FormatFace`, a stand-in for Google's runtime, draws `testapks/wearapp/formatface`, which has no code. By hand, with the runtime of
   the Wear OS 6.1 emulator image (334500020), Google's samples SimpleDigital, SimpleAnalog (15 frames a second, its hands and ring in ambient), Flavors (its three settings),
-  Weather (it says that there is no weather), PhotosMulti, and Complications, which without a complication shows nothing.
+  Weather (what `watch weather` sets, and a change to it while the face shows: wear-weather.md), PhotosMulti, and Complications, which without a complication shows nothing.
 
 ## Not done
 - Complications of other apps and of the system (battery, date, steps): their slots stay empty. For a face in the Watch Face Format that is all of them.
-- A photo of the user's for a face that takes one, the heart rate and the weather a face in the Watch Face Format can show, and installing one from an app (Watch Face Push).
+- A photo of the user's for a face that takes one, the heart rate a face in the Watch Face Format can show (not tried), and installing one from an app (Watch Face Push).
 - The Wear SDK's classes that only Google's runtime uses have no automatic check.
 - A value of a style that is no text is listed as its size, and cannot be chosen.
 - The editor and a face's configuration activity, headless instances (previews), and the accessibility labels a face gives.
