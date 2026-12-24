@@ -20,6 +20,7 @@ import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowContentResolver;
 
 /**
@@ -174,12 +175,17 @@ final class ContentCommand {
       print(out, "[ERROR] " + e.getMessage() + "\n\n" + SHELL_USAGE);
       return 1;
     }
+    // The provider sees who calls, as on a device.
+    ShadowBinder.CallingIdentity before = ShadowBinder.setCallingIdentityForCurrentThread(ShadowBinder.CallingIdentity.newBuilder()
+        .setUid(android.os.Process.SHELL_UID).setPid((int) ProcessHandle.current().pid()).setUserHandle(android.os.Process.myUserHandle()).build());
     try {
       command.run();
       return 0;
     } catch (RuntimeException | FileNotFoundException e) {
       print(out, "Error while accessing provider:" + authority(a) + "\n" + e + "\n");
       return 1;
+    } finally {
+      ShadowBinder.setCallingIdentityForCurrentThread(before);
     }
   }
 
