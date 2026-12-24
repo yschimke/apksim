@@ -2215,10 +2215,11 @@ public class Host {
       // The task's earlier activities finish (issue 892), and a no-history one (a splash, a sign-in screen) once an
       // opaque start covers it, as a device finishes it on stop: the loops below stop and destroy them.
       Activity top = stack.peek().get();
-      boolean covered = requester != null && !top.isFinishing() && !seeThrough(top) && noHistory(requester);
+      Activity below = onTop == null ? null : onTop.get();  // not the requester, which may be on the glasses
+      boolean covered = below != null && !top.isFinishing() && !seeThrough(top) && noHistory(below);
       Crashes.app(() -> {
         for (ActivityController<? extends Activity> old : cleared) if (!old.get().isFinishing()) old.get().finish();
-        if (covered && !requester.isFinishing()) requester.finish();
+        if (covered && !below.isFinishing()) below.finish();
         return null;
       });
       if (forResult) results.started(stack.peek(), asking, next);
