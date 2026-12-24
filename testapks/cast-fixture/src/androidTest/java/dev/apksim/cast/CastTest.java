@@ -252,6 +252,21 @@ public final class CastTest {
   }
 
   @Test
+  public void waitsBeforeTheNextItem() throws Exception {
+    start();
+    MediaQueueItem[] items = {
+      MainActivity.item("One", 60_000), new MediaQueueItem.Builder(MainActivity.movie("Two", 60_000)).setAutoplay(false).build()
+    };
+    on(() -> app.player().queueLoad(items, 0, MediaStatus.REPEAT_MODE_REPEAT_OFF, null));
+    untilState(MediaStatus.PLAYER_STATE_PLAYING);
+    on(() -> app.player().seek(new MediaSeekOptions.Builder().setPosition(59_500).build()));
+    until("the next, paused", () -> "Two".equals(title()) && status().getPlayerState() == MediaStatus.PLAYER_STATE_PAUSED);
+    on(() -> app.player().queueRemoveItem(app.player().getCurrentItem().getItemId(), null));
+    untilState(MediaStatus.PLAYER_STATE_IDLE);
+    assertTrue(cast(""), cast("").contains("media=idle finished"));
+  }
+
+  @Test
   public void stopsAndSaysWhy() throws Exception {
     start();
     loadQueue("One");
