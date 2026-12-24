@@ -50,6 +50,8 @@ fake camera): an app's ImageReader, or a SurfaceTexture, shown by a view (`Video
 - *lockCanvas* (`ShadowSimSurface`; `SurfaceHolder`'s and `TextureView`'s too): a reader or lone SurfaceTexture gets a copy of a Bitmap the
   Surface keeps, so what is outside a dirty rectangle stays; a view's has the pool below. `nativeLockCanvas` returns the Surface's own handle, as on a
   device (with another the framework logs a warning at every post), so the `nativeRelease` that ends `unlockCanvasAndPost` is told from the Surface's (`POSTED`).
+- *Parcels*: the Surface of a SurfaceTexture is written as its handle and read as a new Surface of the same texture, so one sent to a service in the app stays
+  valid (it was not, and a car app had nothing to draw its map on). An ImageReader's was right already.
 - *Checks*: `SurfaceProducerTest` (every producer into a reader and a SurfaceTexture), `SurfaceCanvasTest`, `CameraTest`, and `scripts/native-gl-check.py` for
   the holder's canvases, as a test run has Robolectric's holder.
 - *Not done*: a producer never waits for a free buffer (an encoder's Surface excepted: "Encoders", *Room*); `ImageWriter`; YUV `HardwareBuffer`s; a hardware Bitmap is an immutable ARGB_8888 one.
