@@ -190,7 +190,8 @@ as well (`executeShellCommand("apksim push '{...}'")`). `push token` prints the 
 data; it has one only with `--experimental-gms-messaging` (external-binders.md). Behind the home or lock screen
 `getRunningAppProcesses` and `getMyMemoryState` (`ShadowSimActivityManager`) no longer say the app is in front (a foreground service does not count), so the client then shows a notification
 message itself, as on a device; in front, and in a test run, the app's service is told of it.
-`billing` is there only with `--experimental-play-store` (external-binders.md "Opt-in Play Store pilot"), which adds it
+`map` is there only with `--experimental-gms-maps` (external-binders.md "Opt-in Google Maps pilot").
+`billing`, `update` and `review` are there only with `--experimental-play-store` (external-binders.md "Opt-in Play Store pilot"), which adds them
 through `ExternalBinders.registerCommand`.
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
