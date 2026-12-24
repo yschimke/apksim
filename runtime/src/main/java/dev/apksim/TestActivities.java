@@ -724,8 +724,11 @@ public final class TestActivities {
       Activity before = sending;
       sending = realActivity;
       try {
-        if (fillIn != null && sender instanceof org.robolectric.fakes.RoboIntentSender robo) sendFilledIn(robo, fillIn, requestCode, options);
-        else super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+        if (fillIn != null && sender instanceof org.robolectric.fakes.RoboIntentSender robo) {
+          sendFilledIn(robo, fillIn, requestCode, options);
+        } else {
+          super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+        }
       } finally {
         sending = before;
       }
