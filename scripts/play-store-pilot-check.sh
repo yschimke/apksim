@@ -5,7 +5,9 @@
 #   1. Without the flag: billing is unavailable, and no pilot class is loaded.
 #   2. With it: a cancelled purchase, one paid later, which is still there after a relaunch, one made away from the app,
 #      and products from a file.
-#   3. BillingTest under --instrument.
+#   3. With it: an update found, still known after a relaunch, turned down, downloaded and completed, one made at once,
+#      and the review card.
+#   4. BillingTest and UpdateAndReviewTest under --instrument.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/jdk.sh"
@@ -100,7 +102,46 @@ shows 'updated 0 [pro purchased renewing order]'
 stop
 echo "OK: the purchase screen, a purchase after a relaunch, one from outside, and products from a file"
 
+start --experimental-play-store --fresh
+shows 'connected 0'
+drive 'update available 5 staleness=3' >/dev/null
+stop
+start --experimental-play-store
+shows 'connected 0'
+drive 'tap-text Look for update' >/dev/null
+shows 'update 2 version=5 status=0 staleness=3'
+drive 'tap-text Update meanwhile' >/dev/null
+shows 'Nothing is installed.'
+drive 'tap-text NO THANKS' >/dev/null
+shows 'flow 0'
+drive 'tap-text Look for update' >/dev/null
+shows 'update 2 version=5'
+drive 'tap-text Update meanwhile' >/dev/null
+shows 'Nothing is installed.'
+drive rotate 'wait 500' >/dev/null
+shows 'Nothing is installed.'
+drive 'tap-text UPDATE' >/dev/null
+shows 'install 11'
+drive rotate 'wait 500' 'tap-text Restart' >/dev/null
+shows 'install 4'
+drive 'update available 6 immediate' 'tap-text Look for update' >/dev/null
+shows 'update 2 version=6 status=0 staleness=null priority=0 flexible=false immediate=true'
+drive 'tap-text Update now' >/dev/null
+shows 'before going on'
+drive 'tap-text UPDATE' >/dev/null
+shows 'flow -1'
+SAID="$(drive update)"
+grep -q 'available=none' <<<"$SAID" || fail "the update is still there: $SAID"
+drive 'tap-text Review' >/dev/null
+shows 'Rate this app'
+drive 'tap-text SUBMIT' >/dev/null
+shows 'reviewed'
+SAID="$(drive review)"
+grep -q 'launched=1 submitted=1' <<<"$SAID" || fail "the review is not counted: $SAID"
+stop
+echo "OK: an update kept, turned down, downloaded and made at once, and the review card"
+
 "$ROOT/apksim" --instrument "$TEST_APK" --experimental-play-store --start-activities "$APK" >"$TMP/tests" 2>&1 || true
-grep -E '^OK \([0-9]+ tests\)' "$TMP/tests" || { sed -n '/^There w/,$p' "$TMP/tests"; fail "BillingTest"; }
+grep -E '^OK \([0-9]+ tests\)' "$TMP/tests" || { sed -n '/^There w/,$p' "$TMP/tests"; fail "the fixture's tests"; }
 
 echo "play-store-pilot-check: ALL PASSED"

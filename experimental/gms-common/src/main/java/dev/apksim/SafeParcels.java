@@ -192,6 +192,11 @@ final class SafeParcels {
       return items(field, () -> read(parcel));
     }
 
+    /** A list of any values, each with its kind. */
+    List<?> objectList(int field, ClassLoader loader) {
+      return at(field, null, () -> parcel.readArrayList(loader));
+    }
+
     private <T> List<T> items(int field, Supplier<T> reader) {
       return at(field, new ArrayList<>(), () -> {
         List<T> out = new ArrayList<>();

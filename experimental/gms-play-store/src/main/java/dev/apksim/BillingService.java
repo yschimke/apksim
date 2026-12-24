@@ -125,7 +125,7 @@ final class BillingService extends GmsBinder {
     return out;
   }
 
-  private static Bundle bundle(Parcel data) {
+  static Bundle bundle(Parcel data) {
     return data.readInt() == 0 ? new Bundle() : Bundle.CREATOR.createFromParcel(data);
   }
 

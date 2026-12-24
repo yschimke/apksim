@@ -724,8 +724,11 @@ public final class TestActivities {
       Activity before = sending;
       sending = realActivity;
       try {
-        if (fillIn != null && sender instanceof org.robolectric.fakes.RoboIntentSender robo) sendFilledIn(robo, fillIn, requestCode, options);
-        else super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+        if (fillIn != null && sender instanceof org.robolectric.fakes.RoboIntentSender robo) {
+          sendFilledIn(robo, fillIn, requestCode, options);
+        } else {
+          super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+        }
       } finally {
         sending = before;
       }
@@ -1715,6 +1718,9 @@ public final class TestActivities {
         }
         if (Boolean.getBoolean("apksim.experimental.playStore")) {
           SimRunner.installExperimentalPilot("dev.apksim.PlayStorePilot", app);
+        }
+        if (Boolean.getBoolean("apksim.experimental.gmsMaps")) {
+          SimRunner.installExperimentalPilot("dev.apksim.MapsPilot", app);
         }
         if (Boolean.getBoolean("apksim.experimental.gmsWearable")) {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);

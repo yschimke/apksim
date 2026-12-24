@@ -141,7 +141,7 @@ answer is made up here; nothing goes to Google.
 Built and installed as the Fused Location one: `experimental/gms-play-store/` into `work/experimental/gms-play-store.jar`. Nothing
 is paid and nothing goes to Google.
 
-- **Scope:** Play Billing: `IInAppBillingService` of `com.android.vending`, for product details (and the older SKU details), the
+- **Scope:** in-app updates and reviews (below), and Play Billing: `IInAppBillingService` of `com.android.vending`, for product details (and the older SKU details), the
   purchase flow with accounts and replaced subscriptions, purchases, consuming, acknowledging and the billing country (US).
 - **Versions:** it answers calls up to version 20 of the interface, what billing 8 needs to query products. A newer client asks for
   its newest first, hears it is not there and does without: alternative billing, billing programs and external offers are absent.
@@ -156,6 +156,40 @@ is paid and nothing goes to Google.
   `billing available on|off`.
 - **Purchases** are kept in the app's data (`apksim.play` preferences), so they are there after a relaunch and gone with `--fresh`. Their
   signature is made up: an app that checks it with its own key refuses the purchase, and so does a server that asks Google.
-- **Not done:** renewals and expiry of subscriptions, quantities above one, in-app messages, price changes, `serializedDocid`.
+- **In-app updates** (`AppUpdates`, `IAppUpdateService`): there is none until `update available VERSION_CODE [flexible|immediate]
+  [priority=0..5] [staleness=DAYS] [size=BYTES]`, which is kept in the app's data for an app that looks only as it starts (`update none` takes it back). The
+  states follow Google's own `FakeAppUpdateManager`: an accepted flexible update is pending, half downloaded and downloaded within a
+  second, and `completeUpdate` says installing and installed; one under way is `DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS`. Nothing is
+  installed: the update is then gone and the app is not restarted. An immediate one is through as soon as it is accepted. `update flow
+  ask|accept|cancel|fail` is how the screen ends (a test run accepts), `update download hold` leaves the download to `update status
+  pending|downloading [BYTES]|downloaded|installed|failed|canceled`, and `update` says how it stands.
+- **In-app reviews** (`Reviews`, `IInAppReviewService`): a card over the app, over at once in a test run. The app never hears whether it was shown or sent, on a
+  device neither, so `review` counts what was requested, launched and submitted; `review flow quota` is the user who was asked lately: the client starts nothing.
+- **Not done:** renewals and expiry of subscriptions, quantities above one, in-app messages, price changes, `serializedDocid`;
+  installing an update, the reasons an update type is not allowed, asset packs.
 - **Verification:** `scripts/play-store-pilot-check.sh`, by hand as the ones above. `-PbillingClient=7.1.1` builds the fixture with another
   release of the client.
+
+## Opt-in Google Maps pilot (`--experimental-gms-maps`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-maps/` into `work/experimental/gms-maps.jar`. Nothing goes to
+Google, and no API key is looked at.
+
+- **How the client gets it:** it makes a context for Play services' package and loads `com.google.android.gms.maps.internal.CreatorImpl`
+  from its class loader, which here finds the pilot's class of that name. Everything else is a Binder it is handed (`MapsBinder`): the map
+  (`GoogleMapBinder`), what the app puts on it (`MapOverlay`), camera updates and icons (`MapsCreator`). Views, bitmaps and points cross in an
+  `IObjectWrapper`, which the client opens by reading the only field of the Binder, so `MapsBinder.Wrapped` must keep exactly one.
+- **The map** (`MapSurface`) is a plain View in Mercator at Google's scale: a grid of meridians and parallels with their degrees, in the map type's color,
+  or tiles from a server with `--jvm "-Dapksim.maps.tiles=https://HOST/{z}/{x}/{y}.png"`. Those are kept in the temporary folder or
+  `-Dapksim.maps.cache=DIR`, and `-Dapksim.maps.attribution=TEXT` is written over the map (OpenStreetMap's by itself).
+- **Scope:** `MapView`, the fragments and Compose's `GoogleMap`; markers (pins, bitmaps, views, dragging, info windows and their adapter), polylines,
+  polygons with holes, circles, ground and tile overlays, their clicks; the camera with its limits, padding, animations and listeners; projection;
+  snapshot; my location, from the system's providers or the app's `LocationSource` (`location` moves it), refused without the permission.
+  Dragging, pinching, a double tap and the buttons move it. The camera is kept over a rotation.
+- **Finding things:** a marker is an accessibility node with its title and snippet as its description, and the buttons are "Zoom in", "Zoom out" and
+  "My Location", so UiAutomator, `nodes` and `tap-text` reach them. `map` (a control command, there only with the flag) says where the
+  camera and the markers are; `map camera LAT,LNG [ZOOM]`, `map tap LAT,LNG`, `map marker TITLE` and `map window TITLE` act on the map shown last.
+- **Not done:** tilt and map styles are kept and not drawn; flinging and turning with two fingers; traffic, buildings, indoor levels,
+  places (`OnPoiClickListener`), data-driven styling, a picture as a line's end, gradients along a line. Street View throws.
+- **Verification:** `scripts/maps-pilot-check.sh`, by hand as the ones above. `-PmapsClient=18.0.0` builds the fixture with another release
+  of the client.
