@@ -34,7 +34,11 @@ startup time, or memory to ordinary launches or standby JVMs.
   - `addContentProvider(authority, provider)` — registers external providers in `ShadowContentResolver`
   - `addActivityResultHandler(handler)` — external `startActivityForResult` flows in `ActivityResults`
   - `addPackage(info, activities, services)` — synthetic package/component visibility
-  - `addCommand(name, handler)` — control channel commands dispatched from `Host.runCommand`
+  - `addCommand(name, handler)` — control channel commands dispatched from `Host.runCommand`. A handler
+    whose `changesApp(args)` is true runs after the input sent before it, and the flight recorder keeps the command
+  - `showScreen(activityClass)` — an activity of the plugin's own over the app's, on the app's stack as a tile's or the
+    widget home screen's is. The class comes from the plugin's loader (`Plugins.screen`, asked by `Host.start`), and it is
+    given every configuration change itself. For a test run there is no such stack: it throws.
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`
   - `deviceRole()`, `scenePeerSocket()`, `application()`, `stateDir()`, `options()`, `currentTimeMillis()`
 
@@ -53,6 +57,12 @@ When `frameworkShadows=true`, the launcher opts that launch out of `android-all-
 `-Dapksim.singleShadowMap=true` so `SimRunner.addLazyShadows` can register the plugin's shadows.
 When `appPackages=...` is set, `AppClasses.open` serves matching `.class` bytes from the plugin's
 `URLClassLoader` to APK DEX code.
+
+## Who uses it
+
+android-simulator (`simulator/apksim-plugins/` there) builds plugins against this package and hands them to apksim with
+`--plugin`. Its car host was in the runtime here until it moved: the `car` command, its fixture and its check are there now.
+A hook goes in here when such a plugin needs it.
 
 ## Verification
 

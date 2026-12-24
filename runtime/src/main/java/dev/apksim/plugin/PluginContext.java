@@ -1,5 +1,6 @@
 package dev.apksim.plugin;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.ContentProvider;
@@ -56,6 +57,15 @@ public interface PluginContext {
 
   /** Registers a text control command dispatched over the {@code --control} channel. */
   void addCommand(String name, CommandHandler handler);
+
+  /**
+   * Shows an activity of the plugin's own over the app's, as a system screen is shown: on the app's stack, so taps, Back and
+   * screenshots go to it. {@code screen} is public, with a public constructor. It draws its own background and handles
+   * changes of configuration itself.
+   */
+  default void showScreen(Class<? extends Activity> screen) {
+    throw new UnsupportedOperationException("showScreen");
+  }
 
   /** Registers a system feature flag on {@code PackageManager} (e.g. automotive, XR, NFC HCE, Thread). */
   default void addSystemFeature(String feature, int version) {}
