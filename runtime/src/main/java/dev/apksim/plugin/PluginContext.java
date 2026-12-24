@@ -61,7 +61,8 @@ public interface PluginContext {
   /**
    * Shows an activity of the plugin's own over the app's, as a system screen is shown: on the app's stack, so taps, Back and
    * screenshots go to it. {@code screen} is public, with a public constructor. It draws its own background and handles
-   * changes of configuration itself.
+   * changes of configuration itself. Call it from a command or from {@code onCycle}: before the app runs, and in a test
+   * run, it throws. A checkpoint and {@code kill-restore} leave the screen out.
    */
   default void showScreen(Class<? extends Activity> screen) {
     throw new UnsupportedOperationException("showScreen");

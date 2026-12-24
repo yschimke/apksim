@@ -379,7 +379,12 @@ public final class Plugins {
   static boolean changesApp(String[] args) {
     if (!ACTIVE || args.length == 0) return false;
     CommandHandler handler = COMMANDS.get(args[0]);
-    return handler != null && handler.changesApp(args);
+    try {
+      return handler != null && handler.changesApp(args);
+    } catch (RuntimeException e) {
+      System.err.println("[apksim] plugin command " + args[0] + ": changesApp: " + e);
+      return false;
+    }
   }
 
   /** The class of an activity to start: a plugin's own screen, or null for the app's. */

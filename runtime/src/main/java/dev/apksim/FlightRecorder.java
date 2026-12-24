@@ -1177,6 +1177,8 @@ final class FlightRecorder {
       List<byte[]> intents, List<byte[]> states, List<String> notes) {
     for (ActivityController<? extends Activity> c : bottomFirst) {
       Activity act = c.get();
+      // A plugin's own screen is not the app's to restore, and a new process does not know its class (PluginContext.showScreen).
+      if (Plugins.ACTIVE && Plugins.screen(act.getClass().getName()) != null) continue;
       names.add(act.getClass().getName());
       intents.add(marshall(p -> act.getIntent().writeToParcel(p, 0), act.getClass().getName() + "'s intent", notes));
       Bundle b = new Bundle();
@@ -1203,6 +1205,7 @@ final class FlightRecorder {
     List<byte[]> intents = new ArrayList<>(), states = new ArrayList<>();
     Crashes.app(() -> saveActivities(bottomFirst, names, intents, states, notes));
     if (!notes.isEmpty()) throw new IOException(String.join("; ", notes));
+    if (names.isEmpty() && !bottomFirst.isEmpty()) throw new IOException("only a plugin's screen is open");
     try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(file))) {
       writeActivities(out, names, intents, states);
     }

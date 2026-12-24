@@ -39,6 +39,7 @@ startup time, or memory to ordinary launches or standby JVMs.
   - `showScreen(activityClass)` — an activity of the plugin's own over the app's, on the app's stack as a tile's or the
     widget home screen's is. The class comes from the plugin's loader (`Plugins.screen`, asked by `Host.start`), and it is
     given every configuration change itself. For a test run there is no such stack: it throws.
+    A checkpoint and `kill-restore` leave it out, so a replay opens it again only from the recorded command, with `--plugin`
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`
   - `deviceRole()`, `scenePeerSocket()`, `application()`, `stateDir()`, `options()`, `currentTimeMillis()`
 
