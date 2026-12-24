@@ -1,6 +1,8 @@
 package dev.apksim.playstore;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.IntentSender;
 import android.os.Bundle;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -17,10 +19,19 @@ import com.android.billingclient.api.ProductDetails;
 import com.android.billingclient.api.Purchase;
 import com.android.billingclient.api.QueryProductDetailsParams;
 import com.android.billingclient.api.QueryPurchasesParams;
+import com.google.android.gms.tasks.Task;
+import com.google.android.play.core.appupdate.AppUpdateInfo;
+import com.google.android.play.core.appupdate.AppUpdateManager;
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory;
+import com.google.android.play.core.appupdate.AppUpdateOptions;
+import com.google.android.play.core.install.InstallStateUpdatedListener;
+import com.google.android.play.core.install.model.AppUpdateType;
+import com.google.android.play.core.review.ReviewManager;
+import com.google.android.play.core.review.ReviewManagerFactory;
 import java.util.ArrayList;
 import java.util.List;
 
-/** A shop with a coin (used up), and a subscription, and in one line what billing last said. */
+/** A shop with a coin (used up), and a subscription, updates and a review, and in one line what the store last said. */
 public class MainActivity extends Activity {
   static final String COIN = "coin";
   static final String PRO = "pro";
@@ -30,6 +41,14 @@ public class MainActivity extends Activity {
   private TextView text;
   private BillingClient client;
   private Purchase last;
+  private AppUpdateManager updates;
+  private AppUpdateInfo update;
+  /** What the update's listener heard. */
+  final List<String> installs = new ArrayList<>();
+  private final InstallStateUpdatedListener installing = s -> {
+    installs.add(s.installStatus() + " " + s.bytesDownloaded() + "/" + s.totalBytesToDownload());
+    show("install " + s.installStatus());
+  };
 
   @Override
   protected void onCreate(Bundle state) {
@@ -44,7 +63,14 @@ public class MainActivity extends Activity {
     button(column, "Use up", this::consume);
     button(column, "Owned", this::owned);
     button(column, "Connect", this::connect);
+    button(column, "Look for update", this::lookForUpdate);
+    button(column, "Update now", () -> update(AppUpdateType.IMMEDIATE));
+    button(column, "Update meanwhile", () -> update(AppUpdateType.FLEXIBLE));
+    button(column, "Restart", this::completeUpdate);
+    button(column, "Review", this::review);
     setContentView(column);
+    updates = AppUpdateManagerFactory.create(this);
+    updates.registerListener(installing);
     client = BillingClient.newBuilder(this).setListener(this::updated)
         .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build()).build();
     connect();
@@ -53,6 +79,7 @@ public class MainActivity extends Activity {
   @Override
   protected void onDestroy() {
     client.endConnection();
+    updates.unregisterListener(installing);
     super.onDestroy();
   }
 
@@ -200,5 +227,54 @@ public class MainActivity extends Activity {
     result = null;
     client.getBillingConfigAsync(GetBillingConfigParams.newBuilder().build(),
         (r, config) -> show("country " + (config == null ? r.getResponseCode() : config.getCountryCode())));
+  }
+
+  private <T> void tell(Task<T> task, String what, Then<T> next) {
+    result = null;
+    task.addOnSuccessListener(next::then).addOnFailureListener(e -> show(what + " " + e.getMessage()));
+  }
+
+  interface Then<T> {
+    void then(T result);
+  }
+
+  void lookForUpdate() {
+    tell(updates.getAppUpdateInfo(), "no info", i -> {
+      update = i;
+      show("update " + i.updateAvailability() + " version=" + i.availableVersionCode() + " status=" + i.installStatus()
+          + " staleness=" + i.clientVersionStalenessDays() + " priority=" + i.updatePriority()
+          + " flexible=" + i.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE) + " immediate=" + i.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE));
+    });
+  }
+
+  /** With the update found last, whose result comes to onActivityResult. */
+  void updateForResult(int type) {
+    result = null;
+    try {
+      if (!updates.startUpdateFlowForResult(update, this, AppUpdateOptions.defaultOptions(type), 7)) show("not started");
+    } catch (IntentSender.SendIntentException e) {
+      show("not started: " + e);
+    }
+  }
+
+  /** The same through the client's own activity. */
+  void update(int type) {
+    tell(updates.startUpdateFlow(update, this, AppUpdateOptions.defaultOptions(type)), "not updated", code -> show("flow " + code));
+  }
+
+  @Override
+  protected void onActivityResult(int request, int code, Intent data) {
+    super.onActivityResult(request, code, data);
+    if (request == 7) show("result " + code);
+  }
+
+  void completeUpdate() {
+    tell(updates.completeUpdate(), "not completed", nothing -> show("completing"));
+  }
+
+  void review() {
+    ReviewManager reviews = ReviewManagerFactory.create(this);
+    tell(reviews.requestReviewFlow(), "no review", info ->
+        tell(reviews.launchReviewFlow(this, info), "no review", nothing -> show("reviewed")));
   }
 }
