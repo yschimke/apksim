@@ -169,3 +169,27 @@ is paid and nothing goes to Google.
   installing an update, the reasons an update type is not allowed, asset packs.
 - **Verification:** `scripts/play-store-pilot-check.sh`, by hand as the ones above. `-PbillingClient=7.1.1` builds the fixture with another
   release of the client.
+
+## Opt-in Google Maps pilot (`--experimental-gms-maps`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-maps/` into `work/experimental/gms-maps.jar`. Nothing goes to
+Google, and no API key is looked at.
+
+- **How the client gets it:** it makes a context for Play services' package and loads `com.google.android.gms.maps.internal.CreatorImpl`
+  from its class loader, which here finds the pilot's class of that name. Everything else is a Binder it is handed (`MapsBinder`): the map
+  (`GoogleMapBinder`), what the app puts on it (`MapOverlay`), camera updates and icons (`MapsCreator`). Views, bitmaps and points cross in an
+  `IObjectWrapper`, which the client opens by reading the only field of the Binder, so `MapsBinder.Wrapped` must keep exactly one.
+- **The map** (`MapSurface`) is a plain View in Mercator at Google's scale: a grid of meridians and parallels with their degrees, in the map type's color,
+  or tiles from a server with `--jvm "-Dapksim.maps.tiles=https://HOST/{z}/{x}/{y}.png"`. Those are kept in the temporary folder or
+  `-Dapksim.maps.cache=DIR`, and `-Dapksim.maps.attribution=TEXT` is written over the map (OpenStreetMap's by itself).
+- **Scope:** `MapView`, the fragments and Compose's `GoogleMap`; markers (pins, bitmaps, views, dragging, info windows and their adapter), polylines,
+  polygons with holes, circles, ground and tile overlays, their clicks; the camera with its limits, padding, animations and listeners; projection;
+  snapshot; my location, from the system's providers or the app's `LocationSource` (`location` moves it), refused without the permission.
+  Dragging, pinching, a double tap and the buttons move it. The camera is kept over a rotation.
+- **Finding things:** a marker is an accessibility node with its title and snippet as its description, and the buttons are "Zoom in", "Zoom out" and
+  "My Location", so UiAutomator, `nodes` and `tap-text` reach them. `map` (a control command, there only with the flag) says where the
+  camera and the markers are; `map camera LAT,LNG [ZOOM]`, `map tap LAT,LNG`, `map marker TITLE` and `map window TITLE` act on the map shown last.
+- **Not done:** tilt and map styles are kept and not drawn; flinging and turning with two fingers; traffic, buildings, indoor levels,
+  places (`OnPoiClickListener`), data-driven styling, a picture as a line's end, gradients along a line. Street View throws.
+- **Verification:** `scripts/maps-pilot-check.sh`, by hand as the ones above. `-PmapsClient=18.0.0` builds the fixture with another release
+  of the client.
