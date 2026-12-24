@@ -33,6 +33,8 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
     new Device("auto", "auto", 1920, 1080, 1f),
     // A headset's Home Space panel for an app that asks for no size, as the Android XR emulator's gives it (2048x1280 px).
     new Device("xr", "xr", 1024, 640, 2f),
+    // The screen of AI glasses, for an app of Jetpack Compose Glimmer alone (450x394 px); --glasses connects them to a phone.
+    new Device("glasses", "glasses", Glasses.WIDTH, Glasses.HEIGHT, 1f),
     // Samsung's phones at the resolution they ship with (FHD+: the S25+ and Ultra panels are 1440x3120, scaled to
     // 1080x2340 unless the user picks WQHD+, which keeps the same dp), as Samsung sets them; not read from devices.
     new Device("galaxy-s25", "phone", 384, 832, 450 / 160f, 1080, 2340),
@@ -143,7 +145,8 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
 
   /** Phones, foldables and tablets have a status bar and gesture navigation; desktop and TV have neither. */
   boolean systemBars() {
-    return !kind.equals("desktop") && !kind.equals("tv") && !kind.equals("watch") && !kind.equals("auto") && !kind.equals("xr");
+    return !kind.equals("desktop") && !kind.equals("tv") && !kind.equals("watch") && !kind.equals("auto") && !kind.equals("xr")
+        && !kind.equals("glasses");
   }
 
   /** A Wear OS watch: round screen, UI_MODE_TYPE_WATCH, no system bars of its own. */
@@ -159,6 +162,11 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
   /** Whether the device in use is a headset, asked without loading anything of one. */
   static boolean headset() {
     return peek().xr();
+  }
+
+  /** AI glasses' own screen, dark and with a D-pad and a touchpad to focus on it, no touch ({@link Glasses}). */
+  boolean glasses() {
+    return kind.equals("glasses");
   }
 
   /** Android Automotive: a landscape head unit, UI_MODE_TYPE_CAR, no phone system bars. */
@@ -216,8 +224,8 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
     if (auto()) out.add("car");
     if (night != null) out.add(night);
     out.add(density == 2f ? "xhdpi" : Math.round(density * 160) + "dpi");
-    out.add(tv() ? "notouch" : "finger");
-    out.add(tv() ? "dpad" : "nonav");
+    out.add(tv() || glasses() ? "notouch" : "finger");
+    out.add(tv() || glasses() ? "dpad" : "nonav");
     return String.join("-", out);
   }
 

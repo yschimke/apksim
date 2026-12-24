@@ -74,4 +74,3 @@ metre and the room are this device's own.
   empty), depth between panels that cut through each other (the nearer centre is drawn last).
 - The mouse wheel, `uiautomator dump`, the inspector and the screen reader take a panel's own coordinates, not the
   screen's; UiAutomator in a test run has not been tried.
-- Projected apps on AI glasses.

@@ -1,6 +1,6 @@
 package org.robolectric.android.controller;
 
-// apksim's copy of Robolectric 4.18.1's ActivityController, ahead of it on the class path. Four changes:
+// apksim's copy of Robolectric 4.18.1's ActivityController, ahead of it on the class path. Five changes:
 // 1. In configurationChange: no System.gc() after the old activity is destroyed. It is a full stop-the-world collection
 //    inside every rotation, appearance, locale or font-scale change that recreates an activity (any in the stack, shown
 //    or not): ~60 ms on the test app's heap, 180-250 ms with 500 MB live, with every thread stopped, where a device
@@ -17,6 +17,7 @@ package org.robolectric.android.controller;
 //    stopped, then the controller destroyed it again: an NPE in FragmentManager ("this.mHost" is null) from
 //    ActivityScenario.close.
 // 4. pause, stop and destroy do nothing to an activity that is destroyed already: a device destroys an activity once.
+// 5. An activity that was started on another display is made again there (stayOn): it moved to the default display.
 
 import static android.os.Build.VERSION_CODES.N_MR1;
 import static android.os.Build.VERSION_CODES.O_MR1;
@@ -160,6 +161,16 @@ public class ActivityController<T extends Activity>
     activityReflector = reflector(org.robolectric.shadows.ActivityReflector.class, component);
   }
 
+  /** apksim, change 5: what names the activity's display when it is made again, and what its context needs there. */
+  @Nullable private Bundle displayOptions;
+  @Nullable private java.util.function.Consumer<Activity> onDisplay;
+
+  /** apksim: each instance after this one starts with {@code options}, and {@code attached} is told of it before onCreate. */
+  public void stayOn(Bundle options, java.util.function.Consumer<Activity> attached) {
+    displayOptions = options;
+    onDisplay = attached;
+  }
+
   private ActivityController<T> attach(@Nullable Bundle activityOptions) {
     return attach(
         activityOptions, /* lastNonConfigurationInstances= */ null, /* overrideConfig= */ null);
@@ -183,8 +194,9 @@ public class ActivityController<T extends Activity>
         componentName, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, 0);
     ShadowActivity shadowActivity = Shadow.extract(component);
     shadowActivity.callAttach(
-        getIntent(), activityOptions, lastNonConfigurationInstances, overrideConfig);
+        getIntent(), activityOptions != null ? activityOptions : displayOptions, lastNonConfigurationInstances, overrideConfig);
     shadowActivity.attachController(this);
+    if (onDisplay != null) onDisplay.accept(component);
     attached = true;
     return this;
   }

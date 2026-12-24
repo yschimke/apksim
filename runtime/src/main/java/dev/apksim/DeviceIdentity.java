@@ -67,6 +67,7 @@ final class DeviceIdentity {
       Bluetooth.beforeApplicationOnCreate(app);
       Cameras.install(app);
       Microphone.install();
+      if (Device.peek().glasses() || Boolean.getBoolean("apksim.glasses")) Glasses.beforeApplicationOnCreate(app);
     } catch (RuntimeException e) {
       System.err.println("[apksim] device identity: " + e);
     }

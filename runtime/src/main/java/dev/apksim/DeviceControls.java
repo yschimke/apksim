@@ -127,6 +127,7 @@ final class DeviceControls {
   /** Launch options (--appearance, --locale, --font-scale), applied before the first activity starts. */
   static void applyLaunchOptions() {
     String appearance = System.getProperty("apksim.appearance");
+    if (appearance == null && Device.current().glasses()) appearance = "dark";
     if (appearance != null) overlayQualifiers(nightQualifier(appearance));
     String locale = System.getProperty("apksim.locale");
     if (locale != null) applyLocale(locale);
@@ -1536,7 +1537,7 @@ final class DeviceControls {
     }
     // A folding device has a hinge-angle sensor: to or from one is another set of sensors and features too.
     if (!now.kind().equals(was.kind()) || Fold.spec(now) != Fold.spec(was)) SystemFeatures.deviceChanged(app, now);  // a TV has no touchscreen, has leanback...
-    if (now.tv() != was.tv()) TouchMode.deviceChanged(now);
+    if (TouchMode.focusOnly(now) != TouchMode.focusOnly(was)) TouchMode.deviceChanged(now);
     DeviceIdentity.deviceChanged(was, now);
     applySystemUi(now);
     android.util.DisplayMetrics m = app.getResources().getDisplayMetrics();
@@ -1622,6 +1623,7 @@ final class DeviceControls {
   }
 
   private String rebuildFromSavedState() {
+    if (Glasses.on()) Glasses.empty(null);
     results.cancelForOthers();  // the activities other apps are waiting on are replaced: their requests are cancelled
     java.util.List<ActivityController<? extends Activity>> old = new java.util.ArrayList<>(stack);
     java.util.Collections.reverse(old);  // bottom first

@@ -66,6 +66,7 @@ command or issue number, `grep -rn NAME docs/internals docs`.
 - `media.md`: "Video", audio, "Camera", "Per-instance costs", `Autofill`.
 - `webview.md`: WebView pages on the Mac's WKWebView (`webview/`, `webview.m`): how they stay off the network, what is not done.
 - `xr.md`: headsets (`--device xr`): Android XR's system library, panels in Full Space, the room, the `xr` command.
+- `glasses.md`: AI glasses: `--glasses` (Jetpack Projected, a second display and stack), `--device glasses`, the `glasses` command.
 - `network.md`: "Network": the tap, record, replay, conditions, connectivity.
 - `storage-and-device.md`: data slots, /sdcard, Settings, `DevicePaths`, `SysFiles`.
 - `adb.md`: "adb device". `serve-and-beam.md`: "apksim serve", `apksim beam`, "MCP server".
