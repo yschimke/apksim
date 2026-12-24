@@ -185,6 +185,13 @@ public final class InspectorRuleCheck {
     check(Inspector.rule("network rule add GET /x patch 0 - -".split(" ")).startsWith("error"), "a patch rule needs a patch");
     String set = Inspector.rule(("network rule set 1 GET /s patch 5 - " + p64 + " -").split(" "));
     check(set.startsWith("[") && set.contains("\"patch\":true"), "a set with a patch rule: " + set);
+    // Fail rules: how a request ends in place of an answer; nothing else is in one.
+    Inspector.rule("network rule clear".split(" "));
+    String fails = Inspector.rule("network rule set 2 GET /a fail 5 timeout - - * /b fail 0 reset - -".split(" "));
+    check(fails.contains("\"fail\":\"timeout\"") && fails.contains("\"fail\":\"reset\"") && Inspector.hasAnswerRules(), "fail rules in a set, which let no request through: " + fails);
+    for (String bad : new String[] {"0 dns - -", "0 - - -", "0 reset aGk= -", "0 eof - WC1BOiAx", "-1 eof - -", "x eof - -"}) {
+      check(Inspector.rule(("network rule add GET /x fail " + bad).split(" ")).startsWith("error"), "refused as a failure: " + bad);
+    }
     Inspector.rule("network rule clear".split(" "));
   }
 

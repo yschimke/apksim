@@ -193,7 +193,11 @@ survive). Anything else is relayed as it came: a non-2xx or non-JSON answer, a b
 over 8 MB (held in memory to be patched); the exchange's row says why in `patchSkipped`, and has `"patched":true` when it was patched. The detail and a
 recording hold what the app got. A chunked answer is relayed with a `Content-Length` once read whole (a skipped one too, unless over the limit,
 which goes on chunk for chunk). It works where the server's answer is real: not replaying (the row says the answer came from the recording), and the
-rule needs no allow-list since it reaches only the app's own server. Nothing in them names a file (`Session.check` is unchanged: `inspect` and `rec` are their own
+rule needs no allow-list since it reaches only the app's own server. A fail rule, `network rule add METHOD PATTERN fail LATENCY_MS HOW - [-]` (the
+instance's own command and `set`, not the tab's), ends the request in place of an answer: HOW is `reset` (the connection is reset), `eof` (closed with
+nothing said) or `timeout` (never answered, until the app gives up). The request is read whole first and its row has status 0 and the reason in
+`error`; an HTTP/2 stream is reset alone, for `reset` and `eof` alike, and the connection's others go on. The server need not be there. A failed name
+lookup or TLS handshake comes before any request, so no rule makes one. Nothing in them names a file (`Session.check` is unchanged: `inspect` and `rec` are their own
 messages). Without `--inspect-network` the tab's `inspect` is refused (`r refused: inspect`), as it is in a session that did not ask when the server runs
 with `--inspect-network optional` (issue 371: `/ws?...&inspect=1` asks; the beam agent's `inspect-network optional` and a start's `"inspect": true` do the
 same there, and `/beam/hello` says `"inspect": "off|optional|on"` for an agent that has it). The `i` message's `"inspectAllowed"` says whether a session could have it. Where the inspector is on for every session (`--inspect-network`, the agent's `inspect-network on`) a session

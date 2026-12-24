@@ -104,6 +104,8 @@ public final class Inspector {
     /** A patch rule (issue 373): the real server's JSON answer is merged with this (RFC 7386, from `body`) on its way to the app. */
     final boolean patching;
     final Object patch;
+    /** How a fail rule ends the request in place of an answer: a key of {@link #FAILURES}, or null. */
+    final String fail;
     final int status, latencyMs;
     final byte[] body;
     /** Response headers the answer carries beside its content type (name, value), in the order given. */
@@ -130,6 +132,11 @@ public final class Inspector {
     }
 
     Rule(int id, String method, String pattern, int status, int latencyMs, String type, byte[] body, List<String[]> headers, String forward, boolean patching, Object patch, boolean rebase) {
+      this(id, method, pattern, status, latencyMs, type, body, headers, forward, patching, patch, rebase, null);
+    }
+
+    Rule(int id, String method, String pattern, int status, int latencyMs, String type, byte[] body, List<String[]> headers, String forward, boolean patching, Object patch, boolean rebase, String fail) {
+      this.fail = fail;
       this.rebase = rebase;
       this.patching = patching;
       this.patch = patch;
@@ -187,16 +194,22 @@ public final class Inspector {
       return true;
     }
 
-    /** Whether the rule answers requests itself (a status, or another server's answer): nothing reaches the app's server. */
+    /** Whether the rule deals with requests itself (a status, another server's answer, a failure): nothing reaches the app's server. */
     boolean answers() {
-      return status > 0 || forward != null;
+      return status > 0 || forward != null || fail != null;
     }
 
     String json() {
       return "{\"id\":" + id + ",\"method\":" + q(method) + ",\"pattern\":" + q(pattern) + ",\"status\":" + status + ",\"latencyMs\":" + latencyMs
-          + ",\"type\":" + q(type) + ",\"bytes\":" + body.length + (forward == null ? "" : ",\"forward\":" + q(forward) + (rebase ? ",\"rebase\":true" : "")) + (patching ? ",\"patch\":true" : "") + (headers.isEmpty() ? "" : ",\"headers\":" + headers(headers)) + ",\"hits\":" + hits.get() + "}";
+          + ",\"type\":" + q(type) + ",\"bytes\":" + body.length + (forward == null ? "" : ",\"forward\":" + q(forward) + (rebase ? ",\"rebase\":true" : "")) + (patching ? ",\"patch\":true" : "") + (fail == null ? "" : ",\"fail\":" + q(fail)) + (headers.isEmpty() ? "" : ",\"headers\":" + headers(headers)) + ",\"hits\":" + hits.get() + "}";
     }
   }
+
+  /** What a fail rule can do to a request, and what its row says became of it. */
+  static final Map<String, String> FAILURES = Map.of(
+      "reset", "a rule reset the connection",
+      "eof", "a rule closed the connection without an answer",
+      "timeout", "a rule left the request without an answer until the app gave up");
 
   /** Whether a rule answers requests itself (a status or a forward): a connection to a server that is not there may then go on. */
   static boolean hasAnswerRules() {
@@ -453,6 +466,7 @@ public final class Inspector {
   private static Rule parseRule(String[] a, int at, boolean headers) {
     if (a[at + 2].equals("forward")) return parseForward(a, at, headers);
     if (a[at + 2].equals("patch")) return parsePatch(a, at, headers);
+    if (a[at + 2].equals("fail")) return parseFail(a, at, headers);
     int status, latency;
     try {
       status = Integer.parseInt(a[at + 2]);
@@ -491,7 +505,8 @@ public final class Inspector {
    * in that order, at once (new ids, hits from 0), and answers the new list; nothing changes when one of them is refused.
    * A STATUS of `forward` makes a forward rule: BODY64 is then the target URL (base64), TYPE and HEADERS64 `-`. Which targets
    * a tab may name is the server's to decide (serve --inspect-forward-allow): this command is the owner's. A STATUS of `patch`
-   * (issue 373) makes a patch rule: BODY64 is the JSON merge patch, TYPE and HEADERS64 `-`.
+   * (issue 373) makes a patch rule: BODY64 is the JSON merge patch, TYPE and HEADERS64 `-`. A STATUS of `fail` makes a rule that
+   * fails the request: TYPE is `reset`, `eof` or `timeout`, BODY64 and HEADERS64 `-`.
    */
   static String rule(String[] a) {
     if (!on) return Answers.failed("error: the network inspector is off");
@@ -522,7 +537,7 @@ public final class Inspector {
         return "ok";
       }
       case "add" -> {
-        if (a.length != 9 && a.length != 10) return Answers.failed("error: network rule add METHOD PATTERN STATUS|forward|patch LATENCY_MS TYPE BODY64|URL64 [HEADERS64]");
+        if (a.length != 9 && a.length != 10) return Answers.failed("error: network rule add METHOD PATTERN STATUS|forward|patch|fail LATENCY_MS TYPE BODY64|URL64 [HEADERS64]");
         try {
           Rule r;
           synchronized (rulesLock) {
@@ -595,6 +610,23 @@ public final class Inspector {
     if (why != null) throw new IllegalArgumentException(why);
     if (rebase && url.indexOf('?') >= 0) throw new IllegalArgumentException("a rebase target has no query: the app's query is the request's");
     return new Rule(ruleIds.incrementAndGet(), a[at].toUpperCase(Locale.ROOT), a[at + 1], 0, latency, "-", new byte[0], List.of(), url, false, null, rebase);
+  }
+
+  /** A fail rule from the same words: STATUS `fail`, TYPE how it fails ({@link #FAILURES}), BODY64 and HEADERS64 `-`. */
+  private static Rule parseFail(String[] a, int at, boolean headers) {
+    int latency;
+    try {
+      latency = Integer.parseInt(a[at + 3]);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("a latency is a number");
+    }
+    if (latency < 0 || latency > 60_000) throw new IllegalArgumentException("latency is 0-60000 ms");
+    if (a[at + 1].length() > 300 || a[at + 1].isEmpty()) throw new IllegalArgumentException("the pattern is 1-300 characters");
+    if (!(a[at].equals("*") || a[at].matches("[A-Za-z]{3,10}"))) throw new IllegalArgumentException("the method is * or a name such as GET");
+    String how = a[at + 4];
+    if (!FAILURES.containsKey(how)) throw new IllegalArgumentException("a request fails by reset, eof or timeout");
+    if (!a[at + 5].equals("-") || headers && !a[at + 6].equals("-")) throw new IllegalArgumentException("a fail rule has no body or headers (-)");
+    return new Rule(ruleIds.incrementAndGet(), a[at].toUpperCase(Locale.ROOT), a[at + 1], 0, latency, "-", new byte[0], List.of(), null, false, null, false, how);
   }
 
   /**
