@@ -79,6 +79,7 @@ final class SimWebView {
   final Handler handler = new Handler(Looper.getMainLooper());
   private final PageInput input;
   private final PageField field;
+  private final PageTree tree;
 
   private volatile WebViewClient client;  // shouldInterceptRequest is on other threads
   private WebChromeClient chrome;
@@ -160,6 +161,7 @@ final class SimWebView {
     settings.setAllowUniversalAccessFromFileURLs(target < 16);
     RoboWebSettings.setDefaultUserAgentOverride(WebViewShadows.userAgent(webView.getContext()));
     input = new PageInput(this, webView, view, density);
+    tree = new PageTree(this, webView, density);
     field = new PageField(this, webView);
   }
 
@@ -271,6 +273,7 @@ final class SimWebView {
     handler.removeCallbacks(lost);
     input.reset();
     field.reset();
+    tree.reset();
   }
 
   public void destroy() {
@@ -1361,6 +1364,24 @@ final class SimWebView {
 
   boolean there() {
     return page != null;
+  }
+
+  /** Whether the page on show can be asked something: not while a dialog of its own is open, nor where an error has its place. */
+  boolean answers() {
+    return page != null && dialog == 0 && gone == null;
+  }
+
+  long documents() {
+    return documents;
+  }
+
+  PageTree tree() {
+    return tree;
+  }
+
+  /** The page's own nodes, once a query has asked for them; before that the WebView is a view like any other. */
+  public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
+    return gone == null && tree.has() ? tree : null;
   }
 
   boolean of(View v) {

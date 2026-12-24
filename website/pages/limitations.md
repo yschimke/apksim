@@ -138,7 +138,7 @@ What does not work yet:
 - **Certificates and passwords.** `onReceivedSslError` and `onReceivedHttpAuthRequest` are not called: a bad certificate is an `onReceivedError`.
 - **Pickers.** Date, time and colour fields take typed text instead of opening a picker, and a file field opens nothing.
 - **Pinch to zoom, and selecting text** with a long press. A double tap is two clicks.
-- **The page in `nodes`.** Text in a page cannot be found with `tap-text` or by UiAutomator: tap by coordinates.
+- **The page in UiAutomator.** `nodes`, `tap-text`, `ui`, `wait until` and `adb shell uiautomator dump` see what a page shows, also in open shadow roots and in frames of the same origin. UiAutomator in a test run does not, and nothing sees into frames of other origins: tap by coordinates there.
 - **Very long pages.** A `WebView` as high as its page, in a `ScrollView` for example, is drawn for its first 16,384 pixels at most.
 - **Drawing a page that is in no window** (to make an image of it) works a moment after `onPageFinished`, not within it.
 - **`alert`, `confirm` and `prompt` on a Mac** are dismissed at once. They work on Linux.

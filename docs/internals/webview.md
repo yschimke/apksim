@@ -458,6 +458,27 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 `WebViewNetworkTest` has a script set a cookie and call the app at once, 2,000 times: `getCookie` had it each time, or on a busy Mac all but one or two. In a trial outside apksim 1 in 200 came too late
 (WebKit's page process hands it on by itself), so that may happen.
 
+## What a page shows
+`PageTree`: the page's texts, links, buttons, fields and images as virtual nodes under the WebView, for the commands that read the
+accessibility tree (`nodes`, `tap-text`, `ui`, `wait until`, `autofill fill`, `uiautomator dump`).
+
+- **Read when asked, and only then.** `LateTrees.waking` asks each WebView on the screen (`Mac.treeComing`); the page's answer to one script
+  is the tree, and the command waits for it as it waits for Flutter's first one. Each command reads anew, and an answer that
+  differs from the last is a new revision of `ui tree` (`ui rev` alone does not ask). A page nobody asks about costs nothing, and nothing is added to it. What only watches
+  (`settle`, the flight recorder) does not ask; an autofill that is armed does, twice a second. The recorder never takes a password's focus from these nodes, which are as old as the last query.
+- **Without an answer** (a script of the page's runs on) a query goes on after 3 s with what it had, says so on stderr, and later ones do not
+  wait until the page has answered. While the page's own `alert` is open, or an error has the page's place, it is not asked.
+- **What is a node.** A paragraph of nothing but words is one text, with the line breaks it is shown with; text beside a link is one of its own. A
+  link, button, field or image is one node with its name (`aria-labelledby`, `aria-label`, its label, its text, `alt`, `title`), in `text`, as
+  Chromium gives it; a field's placeholder or label is its `hint`, an element's `id` the node's id. Boxes that say nothing are left
+  out, so the tree is flat. Frames of the same origin and open shadow roots are read too. At most 3000 nodes.
+- **Where.** The part that is seen: cut by the view, the window and what scrolls in the page. What is scrolled away is there, `offscreen`, and `tap-text` does not take it.
+- **Acting on one** (`ui`'s and `autofill`'s, `screenreader activate`): a click, focus, a field's text with its `input` and `change`
+  events, and scrolling it into view, by script, then the page is read again. That is no touch: a script's click opens no `select` or file field, and what
+  a page may only do on a touch is refused. `tap-text` is one.
+
+Checked by part `tree` on Linux; the script runs in WebKit as it is, but was not run on a Mac. Not compared with a device's nodes.
+
 ## Posts, headers and files
 - `postUrl` is a page's form that the app fills in: `nativePost` puts the request among `forms`, by a number no decision has, and the load is the
   one that sends a form again. So a reload asks `onFormResubmission`, going back is `ERR_CACHE_MISS`, and an error is a `POST`'s. One to the
@@ -550,7 +571,8 @@ gives a page the first of a stream only once it has some of it (1 byte was not e
 - Touch and pointer events of a finger are not trusted ones; a page that asks `isTrusted` of them sees it. A second tap is a click of
   its own, not `dblclick`. `matchMedia('(pointer: coarse)')` and `hover` answer for a Mac's mouse.
 - A frame of another origin gets the click and the keys, not the touch events, and nothing scrolls in it by a drag.
-- The page is not in the accessibility tree: `nodes` and `tap-text` do not see its text.
+- What a page shows (`PageTree`): UiAutomator in a test run does not see it, nor does a frame of another origin or a closed shadow root say what is
+  in it. A `div` that only a listener makes clickable counts as clickable if its cursor is a hand; a device knows of the listener. No scroll actions on lists.
 - An input method's `setSelection` does nothing in a `contenteditable`.
 - No console messages, find, zoom, `WebMessagePort`. `androidx.webkit`'s feature queries answer as before.
 - The `android.software.webview` feature is still absent.
@@ -562,7 +584,7 @@ gives a page the first of a stream only once it has some of it (1 byte was not e
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
 `WebViewPageTest` (28 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
-`WebViewInterceptTest` (16, the same), `WebViewDialogsTest` (4, with `-e webviewDialogs true`, on Linux alone), `WebViewNetworkTest` (60, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
+`WebViewInterceptTest` (16, the same), `WebViewDialogsTest` (4, with `-e webviewDialogs true`, on Linux alone), `WebViewNetworkTest` (60, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine), `nodes` on a page with some of everything (part `tree`) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with

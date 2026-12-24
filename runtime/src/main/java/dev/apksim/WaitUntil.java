@@ -60,6 +60,10 @@ final class WaitUntil {
     checkedFrame = frames;
     checkedAt = now;
     boolean waking = !hidden && LateTrees.waking(roots);
+    if (waking && LateTrees.pageComing() && !timedOut) {
+      checkedFrame = -1;  // looked at again at once: until a page has answered its nodes are those of the query before
+      return false;
+    }
     List<View> shown = AccessibleWindows.reported(roots);
     List<Nodes.Node> found = selector.find(shown);
     if (found.isEmpty() == absent && !(absent && waking)) {
@@ -67,7 +71,7 @@ final class WaitUntil {
       return true;
     }
     if (!timedOut) return false;
-    pending.fail("error: timed out after " + ms + " ms: " + (waking && found.isEmpty() ? "a view's first tree is still to come" : absent ? "still there: " + selector.json(found) : closest(shown)));
+    pending.fail("error: timed out after " + ms + " ms: " + (waking && found.isEmpty() && !LateTrees.pageComing() ? "a view's first tree is still to come" : absent ? "still there: " + selector.json(found) : closest(shown)));
     return true;
   }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A WebView's pages (dev.apksim.webview; docs/internals/webview.md), headless, with a Mac's WebKit or a Chromium on Linux:
 
-    scripts/webview-check.py [--only static,cost,tests,dialogs,offline,closed,clock,broken,web,slow,screen,input] [--out DIR] [--port N]
+    scripts/webview-check.py [--only static,cost,tests,dialogs,offline,closed,clock,broken,web,slow,screen,input,tree] [--out DIR] [--port N]
 
 static   libwebview.dylib is built and imports nothing that changes the process's locale (native.md's rule)
 cost     a launch of the test app's home screen loads no class of dev.apksim.webview, so no library and no WebKit;
@@ -37,6 +37,8 @@ screen   apksim://webview in a cold launch and in a warm one (with --no-network)
 input    apksim://webview?input by control commands: tap, type, key, swipe and wheel, each in the page and in `shot` once `settle`
          answers; the keyboard comes and goes with the page's field; and the Mac's own
          clipboard, secure keyboard entry and front app are as they were
+tree     what a page shows, in `nodes`, `ui find`, `wait until`, `tap-text` and `autofill fill`: paragraphs, links, fields and their labels, lists
+         that scroll, frames, shadow roots, what is hidden; and that a page whose script runs on does not hold a query for good
 
 On an Apple Silicon Mac, or on Linux with a Chromium (ChromiumPath.java says where it is looked for). Elsewhere WebView is a
 stand-in (known-gaps-check.py), and this prints "skipped" and exits 0. On Linux there are no parts
@@ -64,7 +66,7 @@ NETWORK_TEST = "dev.apksim.composeapp.WebViewNetworkTest"
 UNREACHED = [a for h in ("example", "other", "bank", "no") for a in ("--network-host", f"{h}.invalid=127.0.0.1:1")]
 REFUSED = ("-e", "webviewUnreached", "net::ERR_CONNECTION_REFUSED")
 TEST_PAGES = ("--jvm", "-Dapksim.webview.testPages=true")
-PARTS = ["static", "cost", "tests", "dialogs", "offline", "closed", "clock", "broken", "web", "slow", "screen", "input"]
+PARTS = ["static", "cost", "tests", "dialogs", "offline", "closed", "clock", "broken", "web", "slow", "screen", "input", "tree"]
 MAC = sys.platform == "darwin"
 if not MAC:
     PARTS = [p for p in PARTS if p not in ("static", "offline")]
@@ -617,7 +619,7 @@ def input(out, port):
         do("open apksim://webview?input")
         slow.clear()
         w, h, before = shot("input-before")
-        top, d = max(int(b) for b in re.findall(r"\[\d+,\d+,\d+,(\d+)\]", say("nodes"))), int(re.search(r"(\d+)\] *\"", say("nodes"))[1])
+        top, d = int(re.search(r"android\.webkit\.WebView\t[^\t]*\t[^\t]*\t\d+,(\d+)", say("nodes tree"))[1]), int(re.search(r"(\d+)\] *\"", say("nodes"))[1])
         x, button, field, secret, items = 170 * d, top + 40 * d, top + 100 * d, top + 160 * d, top + 250 * d  # WebViewActivity.INPUT
         check("tap: the page's button is clicked, with no keyboard", do(f"tap {x} {button}")[0] == 1 and say("keyboard").endswith("hidden"), say("keyboard"))
         do(f"tap {x} {field}")
@@ -703,6 +705,107 @@ def input(out, port):
     finally:
         if proc.poll() is None:
             proc.terminate()  # this script's own instance
+
+
+TREE_PAGE = """<!doctype html><html><head><title>tree</title><style>body { margin: 0; font: 16px sans-serif } * { box-sizing: border-box }</style></head><body>
+<h2 id=head>Sign  in <em>here</em></h2>
+<p>Read the <a href='#terms'>terms</a> first.</p>
+<p>One <b>bold</b><br>line</p>
+<p style='display:none'>gone 1</p><p style='visibility:hidden'>gone 2</p><p aria-hidden=true>gone 3</p><script>var gone4</script>
+<label for=mail>Email</label> <input id=mail placeholder='you@example.org'> <label>Secret <input id=word type=password></label>
+<label><input type=checkbox id=keep checked> Keep me</label>
+<select id=pick aria-label=Colour><option>Red<option selected>Green</select>
+<button id=go onclick="said.textContent = 'in as ' + mail.value + ' ' + word.value.length">Sign in</button> <button disabled>Not now</button>
+<div id=said>nobody</div>
+<div role=tab aria-selected=true>First tab</div><div style='cursor:pointer' id=card>A <span>card</span></div>
+<button aria-label=Close><svg width=20 height=20></svg></button><img alt='A logo' width=20 height=20>
+<div id=list style='height:60px;overflow:auto'><div style='height:60px'>row 1</div><div style='height:60px'>row 2</div></div>
+<iframe style='border:0;height:40px' srcdoc="<body style='margin:0'><button>In a frame</button>"></iframe>
+<div id=host>slotted</div><div><span style='display:contents'>No box</span></div>
+<button id=save onclick="said.textContent = 'saving'; setTimeout(() => { said.textContent = 'saved' }, 700)">Save</button>
+<div style='height:3000px'></div><p>Far below</p>
+<script>
+  host.attachShadow({mode: 'open'}).innerHTML = '<button>In a shadow</button><slot></slot>';
+  card.addEventListener('click', () => { said.textContent = 'card'; setTimeout(() => { said.textContent = 'card later' }, 600); });
+</script></body></html>"""
+
+
+def tree(out, port):
+    log = out / "tree.log"
+    page = urllib.parse.quote("data:text/html;charset=utf-8," + urllib.parse.quote(TREE_PAGE), safe="")
+    with app(log, port) as (say, proc):
+        say(f"open apksim://webview?url={page}")
+        say("settle 10000")
+
+        def lines():
+            return [n.strip() for n in say("nodes").split("; ")]
+
+        def line(what):
+            return next((n for n in lines() if what in n), "")
+
+        def bounds(what):
+            return tuple(map(int, re.match(r"\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]", line(what)).groups()))
+
+        shown = lines()
+        for want in ('text="Sign in here" id="head" role="TextView"', 'text="Read the" role="TextView"', 'clickable text="terms" role="link" actions="click"', 'text="first." role="TextView"',
+                     'text="One bold\\nline" role="TextView"', 'field clickable hint="you@example.org" id="mail" role="EditText"', 'password-field clickable hint="Secret" id="word"',
+                     'clickable text="Keep me" id="keep" role="CheckBox"', 'clickable text="Green" hint="Colour" id="pick" role="Spinner"', 'clickable text="Sign in" id="go" role="Button"',
+                     'text="Not now" role="Button"', 'clickable text="First tab" role="tab"', 'clickable text="A card" id="card" role="View"', 'clickable text="Close" role="Button"',
+                     'text="A logo" role="Image"', 'text="row 1"', 'offscreen text="row 2"', 'clickable text="In a frame" role="Button"', 'clickable text="In a shadow" role="Button"',
+                     'text="slotted"', 'text="No box"', 'offscreen text="Far below"'):
+            check(f"nodes: {want}", sum(want in n for n in shown) == 1, say("nodes"))
+        check("nodes: nothing that the page does not show", not "gone" in say("nodes"), say("nodes"))
+        check("nodes: a disabled button cannot be clicked", "clickable" not in line('"Not now"'), line('"Not now"'))
+        found = json.loads(say("ui find role=CheckBox"))
+        check("ui find: a node of the page", found["count"] == 1 and found["nodes"][0]["text"] == "Keep me", found)
+        say("tap-text A card")
+        got = say("wait until textContains=later timeout=5000")
+        check("tap-text on a card and wait until on what a timer writes", got.startswith("ok") and "card later" in line('id="said"'), (got, line('id="said"')))
+        for turn in ("first", "second"):  # the second time the page still says `saved` as it is tapped
+            say("tap-text Save")
+            time.sleep(0.2)  # the tap is in the page, which says `saving`
+            at = time.monotonic()
+            got = say("wait until text=saved timeout=5000")
+            check(f"wait until: the {turn} time it is the page's new text, not the one before the tap", got.startswith("ok") and (turn == "first" or time.monotonic() - at > 0.2), got)
+        rev = json.loads(say("ui tree"))["rev"]
+        check("ui tree since=: nothing new", '"unchanged":true' in say(f"ui tree since={rev}"), rev)
+        got = say("tap-text row 2")
+        check("tap-text leaves alone what is scrolled away", got.startswith("not found"), got)
+        say("screenreader on")
+        got = [say("screenreader next") for _ in range(18)]
+        check("screenreader: its stops are the page's nodes too", any("terms" in g for g in got) and any("Keep me" in g for g in got), got)
+        say("screenreader off")
+        say("autofill fill you%40example.org=me%40here&Secret=four&submit=Sign+in")
+        end = time.monotonic() + 15
+        while "in as" not in line('id="said"') and time.monotonic() < end:
+            time.sleep(0.2)
+        check("autofill fill: the fields are filled and the button pressed", 'text="in as me@here 4"' in line('id="said"') and 'text="me@here"' in line('id="mail"')
+              and "four" not in say("nodes"), say("nodes"))
+        say("autofill fill Late=x&submit=Go")
+        say("open apksim://webview?url=" + urllib.parse.quote("data:text/html,<p id=a>wait<script>setTimeout(() => { a.innerHTML = '<input placeholder=Late><button onclick=\"a.textContent = `went`\">Go</button>' }, 1500)</script>", safe=""))
+        got = say("wait until text=went timeout=9000")
+        check("autofill fill: a form that a script shows later is found", got.startswith("ok"), (got, say("nodes")))
+        say("back")
+        say("settle 5000")
+        x, _, right, _ = bounds('text="row 1"')
+        y = bounds('text="row 1"')[1]
+        say(f"wheel {(x + right) // 2} {y + 20} -2")
+        say("settle 5000")
+        check("a list that scrolled shows its second row", "offscreen" not in line('text="row 2"') and "offscreen" in line('text="row 1"'), (line("row 1"), line("row 2")))
+        before = bounds('text="Sign in here"')
+        say("swipe 400 1500 400 900 300")
+        say("settle 5000")
+        check("the page's nodes move as it scrolls", bounds('id="said"')[1] < 1000 and "offscreen" in line('text="Sign in here"'), (before, line("Sign in here")))
+        say("open apksim://webview?url=" + urllib.parse.quote("data:text/html,<p>busy<script>setTimeout(() => { for (;;); }, 300)</script>", safe=""))
+        time.sleep(1.5)
+        at = time.monotonic()
+        first = "evaluate:" in say("nodes")
+        waited = time.monotonic() - at
+        at = time.monotonic()
+        say("nodes")
+        check(f"a page whose script never ends holds the first query {waited:.1f} s, and not the next", first and waited < 5 and time.monotonic() - at < 1, log.read_text()[-600:])
+    text = log.read_text(errors="replace")
+    check("nothing went wrong in the app", "Exception" not in text, text[-1500:])
 
 
 def standby_ready():

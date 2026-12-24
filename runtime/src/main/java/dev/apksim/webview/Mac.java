@@ -264,6 +264,18 @@ public final class Mac {
     return owes > 0 && owes < nanos;
   }
 
+  /** Whether a query that reads the screen has to wait: a WebView's page has been asked what it shows (PageTree). Main thread. */
+  public static boolean treeComing(View webView) {
+    SimWebView v = of(webView);
+    return v != null && v.tree().coming();
+  }
+
+  /** The query that waited has the page's nodes now. Whether they differ from those of the query before. */
+  public static boolean treeTaken(View webView) {
+    SimWebView v = of(webView);
+    return v != null && v.tree().taken();
+  }
+
   /** Whether what is typed into a WebView goes to a password field; `unknown` when its page has not answered all input yet, or cannot tell. */
   public static boolean passwordFocused(View webView, boolean unknown) {
     SimWebView v = of(webView);
