@@ -2,7 +2,9 @@ package dev.apksim;
 
 import android.app.Application;
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
@@ -57,6 +59,22 @@ final class GmsPackages {
     resolved.filter = new IntentFilter(action);
     ExternalBinders.registerPackage(app, gms, List.of(), play ? List.of() : List.of(resolved));
     ExternalBinders.registerPackage(app, store, List.of(), play ? List.of(resolved) : List.of());
+  }
+
+  /** Makes known, for a client that looks first, that Play services has an activity for {@code action}. */
+  static void installActivity(Application app, String name, String action) {
+    PackageInfo gms = known(GMS, "", 0);  // installed already, with a version
+    ActivityInfo info = new ActivityInfo();
+    info.packageName = GMS;
+    info.name = name;
+    info.applicationInfo = gms.applicationInfo;
+    info.exported = true;
+    info.enabled = true;
+    ResolveInfo resolved = new ResolveInfo();
+    resolved.activityInfo = info;
+    resolved.filter = new IntentFilter(action);
+    resolved.filter.addCategory(Intent.CATEGORY_DEFAULT);
+    ExternalBinders.registerPackage(app, gms, List.of(resolved), List.of());
   }
 
   /** Says that Play services, once installed here, holds {@code permission}. */

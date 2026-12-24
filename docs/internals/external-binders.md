@@ -193,3 +193,32 @@ Google, and no API key is looked at.
   places (`OnPoiClickListener`), data-driven styling, a picture as a line's end, gradients along a line. Street View throws.
 - **Verification:** `scripts/maps-pilot-check.sh`, by hand as the ones above. `-PmapsClient=18.0.0` builds the fixture with another release
   of the client.
+
+## Opt-in pilot of the smaller services (`--experimental-gms-utilities`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-utilities/` into `work/experimental/gms-utilities.jar`. All values are
+made up and kept with the app's data, so `--fresh` gives new ones.
+
+- **Advertising id and app set id (`DeviceIds`):** the first is zeros, with ads limited, after `adid delete`, and for an app that targets 33 or
+  later and does not declare `com.google.android.gms.permission.AD_ID`. The app set id's scope is the developer's when the app was installed
+  by the Play Store (`setInstallerPackageName`), else the app's.
+- **SMS Retriever and User Consent (`SmsCodes`):** each waits five minutes for one message, which `sms SENDER TEXT` brings. The retriever's must
+  have the app's hash, for which `{hash}` in the text stands and which `sms` prints; the other needs a code of 4 to 10 letters and digits, from the
+  sender the app named, and asks the user in a dialog. `sms` says why nobody got a message. The broadcast comes from Play services' package, which holds the
+  permission an app's receiver asks of the sender. An app with the SMS permission gets no `SMS_RECEIVED`. `SmsCodeRetriever`, for autofill services and browsers,
+  answers `API_NOT_AVAILABLE`.
+- **Code scanner (`CodeScanner`):** a dialog in which the code's text is typed. `scan code TEXT` answers it, or the next one, without a dialog. Links, Wi-Fi,
+  mail, phone, SMS and places are read into the client's objects; contacts, events and driving licences stay text. ML Kit's own detectors need its model from Play services
+  and are not there.
+- **`ModuleInstall`:** the scanner's module is installed; any other is an unknown one.
+- **Block Store (`BlockStore`):** 16 values of 4000 bytes. `blockstore put KEY TEXT` is what came from the user's old device. Restore credentials are not
+  answered.
+- **Install referrer (`InstallReferrer`):** an organic install, or `--jvm "-Dapksim.play.referrer=utm_source=..."` for an app that asks at its first launch,
+  or `referrer TEXT`.
+- **`ProviderInstaller`** finds a `ProviderInstallerImpl` that has nothing to do.
+- **Verification:** `scripts/utilities-pilot-check.sh`, by hand as the ones above.
+
+## All of them (`--experimental-play-services`)
+
+Stands for the seven flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
+runs every fixture's tests with it, so that no pilot takes what is another's.

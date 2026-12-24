@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
+import android.os.Parcelable;
 import android.os.RemoteException;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -46,9 +47,11 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowApplication;
 import org.robolectric.shadows.ShadowPendingIntent;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * An app's other processes ({@code android:process}), with {@code --processes declared} (docs/internals/app-processes.md;
@@ -112,6 +115,7 @@ final class AppProcesses {
       // In the starting process's scratch folder, which goes with it.
     }
     if (p.containsKey("splits")) System.setProperty("apksim.splits", p.getProperty("splits"));
+    System.setProperty("apksim.clockOffset", p.getProperty("clock"));
     String permissions = p.getProperty("permissions");
     told = new Told(p.getProperty("name"), Path.of(p.getProperty("data")), p.getProperty("slot"),
         Integer.parseInt(p.getProperty("uid")), p.getProperty("endpoint"), Integer.parseInt(p.getProperty("handle")),
@@ -180,7 +184,9 @@ final class AppProcesses {
     data.writeString(t.name);
     data.writeInt(android.os.Process.myPid());
     data.writeStrongBinder(node());
-    call(hub(), ATTACH, data).recycle();
+    Parcel reply = call(hub(), ATTACH, data);
+    for (int n = reply.readInt(); n > 0; n--) ProcessNotifications.apply(ProcessNotifications.Change.read(reply), defaultName());
+    reply.recycle();
   }
 
   private static IBinder hub;
@@ -291,7 +297,7 @@ final class AppProcesses {
    * process has set it up ({@code health.N}, {@code sdcard.N}). A new option of the first kind goes here.
    */
   private static final Set<String> SHARED = Set.of("device", "fold", "deviceKind", "deviceProfile", "skinShape", "skin",
-      "skinsDir", "skinsShared", "appearance", "locale", "timezone", "fontScale", "permissions", "clock", "serial", "features",
+      "skinsDir", "skinsShared", "appearance", "locale", "timezone", "fontScale", "permissions", "serial", "features",
       "skipLibraries", "bluetooth", "wifi", "cellular", "wifiSignal", "animScale", "nativeFallthrough", "logcat", "classCache",
       "baselineProfile", "compatTable", "providerFailures", "networkProfile", "networkHost", "networkTrust", "debugInfo",
       "crashes", "network", "networkMatch", "networkUnmatched", "networkIgnoreQuery", "networkIgnoreHeader", "networkLoose",
@@ -311,6 +317,7 @@ final class AppProcesses {
     p.setProperty("uid", String.valueOf(android.os.Process.myUid()));
     p.setProperty("endpoint", RemoteBinders.endpoint());
     p.setProperty("handle", String.valueOf(RemoteBinders.export(node())));
+    p.setProperty("clock", String.valueOf(SimClock.offset()));  // as it runs now, not --clock's instant again
     p.setProperty("permissions", String.join(",", granted(app)));
     if (System.getProperty("apksim.splits") != null) p.setProperty("splits", System.getProperty("apksim.splits"));
     // Not on the command line, which any user of the machine can read: the endpoint's key is in it.
@@ -373,6 +380,7 @@ final class AppProcesses {
     if (o.jvm != null) o.jvm.destroyForcibly();
     if (o.pid == 0) return;
     System.err.println("[apksim] process " + o.name + " ended, pid " + o.pid);
+    ProcessNotifications.ended(o.name);
     tellRunning();
   }
 
@@ -453,6 +461,71 @@ final class AppProcesses {
       data.writeStringList(granted(app()));  // as they are when this goes out
       call(node, PERMISSIONS, data).recycle();
     });
+  }
+
+  // ---------------------------------------------------------------- notifications
+
+  /**
+   * A change to the app's notifications made in this process: to the default one, which passes it on, or to the others.
+   * False when it is too large to go.
+   */
+  static boolean tellNotifications(ProcessNotifications.Change c) {
+    if (!other()) {
+      passOn(c, self());
+      return true;
+    }
+    Parcel data = notifications(c, self());
+    if (data == null) return false;
+    later(defaultName(), () -> call(hub(), NOTIFICATIONS, data).recycle());
+    return true;
+  }
+
+  private static void passOn(ProcessNotifications.Change c, String from) {
+    Map<String, IBinder> others;
+    synchronized (NOTIFYING) {
+      others = running(from);
+    }
+    for (var e : others.entrySet()) tellNotifications(e.getKey(), e.getValue(), c, from);
+  }
+
+  private static final Object NOTIFYING = new Object();
+  /** A Parcel's size past which a notification stays in its process: a frame over RemoteBinders.MAX_FRAME ends the connection. */
+  private static final int MAX_NOTIFICATION = 8 << 20;
+
+  private static void tellNotifications(String process, IBinder node, ProcessNotifications.Change c, String from) {
+    Parcel data = notifications(c, from);
+    if (data == null) return;
+    later(process, () -> call(node, NOTIFICATIONS, data).recycle());
+  }
+
+  /** Written at once: the app may change the notification it posted. Null when it is too large. */
+  private static Parcel notifications(ProcessNotifications.Change c, String from) {
+    Parcel data = request();
+    data.writeString(from);
+    c.write(data);
+    if (data.dataSize() <= MAX_NOTIFICATION) return data;
+    System.err.println("[apksim] notification " + c.id() + " is too large for the app's other processes: " + data.dataSize() + " bytes");
+    data.recycle();
+    return null;
+  }
+
+  /** Those that fit, after their count. */
+  private static void writeAll(List<ProcessNotifications.Change> l, Parcel reply) {
+    int at = reply.dataPosition(), n = 0;
+    reply.writeInt(0);
+    for (ProcessNotifications.Change c : l) {
+      Parcel one = Parcel.obtain();
+      c.write(one);
+      boolean fits = reply.dataSize() + one.dataSize() <= MAX_NOTIFICATION;
+      one.recycle();
+      if (!fits) continue;
+      c.write(reply);
+      n++;
+    }
+    int end = reply.dataPosition();
+    reply.setDataPosition(at);
+    reply.writeInt(n);
+    reply.setDataPosition(end);
   }
 
   // ---------------------------------------------------------------- calls to another process
@@ -949,7 +1022,11 @@ final class AppProcesses {
     }
   }
 
-  /** A broadcast PendingIntent (an alarm's, a notification's button), which Robolectric hands to this process's receivers. */
+  /**
+   * A broadcast PendingIntent (an alarm's, a notification's button), which Robolectric hands to this process's receivers.
+   * And any PendingIntent in a Parcel: Robolectric writes its number in a list of this process's, which is no
+   * PendingIntent, or a wrong one, in another. What it was made of goes with it, and the other process makes it again.
+   */
   @Implements(PendingIntent.class)
   public static class ShadowSimPendingIntent extends ShadowPendingIntent {
     @Implementation
@@ -963,6 +1040,73 @@ final class AppProcesses {
       }
       super.send(context, code, fill, onFinished, handler, permission, options);
       if (out != null) broadcast(out, permission, false);
+    }
+
+    @Implementation
+    protected static void __staticInitializer__() {
+      ShadowPendingIntent.__staticInitializer__();
+      // Whether ON is set yet or not: a warm launch may load the class before it knows.
+      ReflectionHelpers.setStaticField(PendingIntent.class, "CREATOR", new Parcelable.Creator<PendingIntent>() {
+        @Override
+        public PendingIntent createFromParcel(Parcel in) {
+          return readPendingIntentOrNullFromParcel(in);
+        }
+
+        @Override
+        public PendingIntent[] newArray(int size) {
+          return new PendingIntent[size];
+        }
+      });
+    }
+
+    @Implementation
+    @Override
+    protected void writeToParcel(Parcel out, int flags) {
+      super.writeToParcel(out, flags);
+      if (on) describe(this, out);
+    }
+
+    @Implementation
+    public static void writePendingIntentOrNullToParcel(PendingIntent sender, Parcel out) {
+      ShadowPendingIntent.writePendingIntentOrNullToParcel(sender, out);
+      if (on && sender != null) describe(Shadow.extract(sender), out);
+    }
+
+    private static void describe(ShadowPendingIntent s, Parcel out) {
+      out.writeInt(android.os.Process.myPid());
+      out.writeInt(s.isActivityIntent() ? 0 : s.isBroadcastIntent() ? 1 : s.isForegroundServiceIntent() ? 2 : 3);
+      out.writeInt(s.getRequestCode());
+      out.writeInt(s.getFlags());
+      out.writeTypedArray(s.getSavedIntents(), 0);
+    }
+
+    @Implementation
+    public static PendingIntent readPendingIntentOrNullFromParcel(Parcel in) {
+      if (!on) return ShadowPendingIntent.readPendingIntentOrNullFromParcel(in);
+      int start = in.dataPosition();
+      if (in.readInt() < 0) return null;
+      boolean mine = in.readInt() == android.os.Process.myPid();
+      int kind = in.readInt(), code = in.readInt(), flags = in.readInt();
+      Intent[] intents = in.createTypedArray(Intent.CREATOR);
+      if (mine) {
+        int end = in.dataPosition();
+        in.setDataPosition(start);
+        PendingIntent p = ShadowPendingIntent.readPendingIntentOrNullFromParcel(in);
+        in.setDataPosition(end);
+        return p;
+      }
+      Application app = app();
+      for (Intent i : intents) i.setExtrasClassLoader(app.getClassLoader());
+      // The one with this code and intent is the same one on a device, whichever process has it. It takes the extras
+      // this Parcel has, so a copy sent back after its creator changed them brings the old ones.
+      flags = flags & (PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_ONE_SHOT)
+          | PendingIntent.FLAG_UPDATE_CURRENT;
+      return switch (kind) {
+        case 0 -> PendingIntent.getActivities(app, code, intents, flags);
+        case 1 -> PendingIntent.getBroadcast(app, code, intents[0], flags);
+        case 2 -> PendingIntent.getForegroundService(app, code, intents[0], flags);
+        default -> PendingIntent.getService(app, code, intents[0], flags);
+      };
     }
   }
 
@@ -1026,7 +1170,8 @@ final class AppProcesses {
   // ---------------------------------------------------------------- the binder each process hands out
 
   private static final String DESCRIPTOR = "dev.apksim.IAppProcess";
-  private static final int BIND = 1, UNBIND = 2, START = 3, STOP = 4, PROVIDER = 5, BROADCAST = 6, RUNNING = 7, PERMISSIONS = 8;
+  private static final int BIND = 1, UNBIND = 2, START = 3, STOP = 4, PROVIDER = 5, BROADCAST = 6, RUNNING = 7, PERMISSIONS = 8,
+      NOTIFICATIONS = 9;
   /** The default process's alone. */
   private static final int ATTACH = 20, PROCESS = 21, ROUTE = 22, ACTIVITY = 23, KILL = 24;
   /** To a {@link Bound}. */
@@ -1091,9 +1236,23 @@ final class AppProcesses {
           permissions(app, data.createStringArrayList());
           reply.writeNoException();
         }
-        case ATTACH -> {
-          attach(data.readString(), data.readInt(), data.readStrongBinder());
+        case NOTIFICATIONS -> {
+          String from = data.readString();
+          var change = ProcessNotifications.Change.read(data);
+          ProcessNotifications.onMain(() -> {
+            ProcessNotifications.apply(change, from);
+            if (other()) return;
+            passOn(change, from);
+            var ack = ProcessNotifications.ack(change);
+            IBinder source = ack == null ? null : running(null).get(from);
+            if (source != null) tellNotifications(from, source, ack, self());
+          });
           reply.writeNoException();
+        }
+        case ATTACH -> {
+          var notifications = attach(data.readString(), data.readInt(), data.readStrongBinder());
+          reply.writeNoException();
+          writeAll(notifications, reply);
         }
         case PROCESS -> {
           IBinder b = started(data.readString(), data.readInt() != 0);
@@ -1123,7 +1282,7 @@ final class AppProcesses {
     }
   }
 
-  private static void attach(String name, int pid, IBinder theirs) throws RemoteException {
+  private static List<ProcessNotifications.Change> attach(String name, int pid, IBinder theirs) throws RemoteException {
     Other o;
     synchronized (OTHERS) {
       o = OTHERS.get(name);
@@ -1131,8 +1290,13 @@ final class AppProcesses {
     if (o == null) throw new IllegalStateException("no process " + name + " was started");
     o.pid = pid;
     theirs.linkToDeath(() -> gone(o), 0);
-    o.node.complete(theirs);
+    List<ProcessNotifications.Change> notifications;
+    synchronized (NOTIFYING) {  // a change from here on is sent to it, one before is in these
+      notifications = ProcessNotifications.all();
+      o.node.complete(theirs);
+    }
     tellPermissions(name, theirs);  // it began with those of when it was started, and one may have changed since
     tellRunning();
+    return notifications;
   }
 }
