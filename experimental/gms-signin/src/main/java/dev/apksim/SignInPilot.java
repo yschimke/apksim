@@ -48,6 +48,7 @@ public final class SignInPilot {
     service(app, "identity.service.authorization.", "AuthorizationService", SignInServices.Authorization::new);
     service(app, "identity.service.credentialsaving.", "CredentialSavingService", SignInServices.Saving::new);
     CredentialService.install(app);
+    ExternalBinders.registerCommand("google", args -> AccountChooser.command(app, args));
     ExternalBinders.registerActivities((from, intent, answer) -> start(app, from, intent, answer));
   }
 
@@ -59,6 +60,8 @@ public final class SignInPilot {
     synchronized (WAITING) {
       WAITING.clear();
     }
+    GoogleAccounts.reset();
+    AccountChooser.reset();
   }
 
   private static void service(Application app, String service, String name, Supplier<Binder> binder) {

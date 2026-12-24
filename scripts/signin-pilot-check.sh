@@ -2,9 +2,10 @@
 # The opt-in Google sign-in pilot, against the unmodified clients of testapks/signin-fixture (a manual check, like
 # fused-location-pilot-check.sh):
 #   0. The pilot is outside work/apksim.jar.
-#   1. Without the flag: signing in fails, and no pilot class is loaded.
+#   1. Without the flag: signing in fails, there is no `google` command, and no pilot class is loaded.
 #   2. With it: GoogleSignIn with the second of two accounts, which silentSignIn still has after a relaunch, chosen
-#      after a rotation; a cancelled One Tap; Credential Manager; and no account at all.
+#      after a rotation; a cancelled One Tap; Credential Manager; accounts added and chosen by the
+#      `google` command; and no account at all.
 #   3. SignInTest under --instrument.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -62,6 +63,8 @@ start --fresh --jvm "-Xlog:class+load"
 shows 'Legacy'
 drive 'tap-text One Tap' >/dev/null
 shows 'failed '
+SAID="$(drive google 2>&1 || true)"
+grep -q 'unknown command' <<<"$SAID" || fail "the google command is there without the flag: $SAID"
 stop
 grep -q 'dev\.apksim\.SignInPilot' "$TMP/log" && fail "the pilot was loaded without its flag"
 echo "OK: nothing without the flag"
@@ -88,6 +91,17 @@ shows 'Choose an account'
 drive 'tap-text Ada Lovelace' >/dev/null
 shows 'credential ada.lovelace@example.com Ada Lovelace aud=fixture.apps.googleusercontent.com nonce=n3'
 stop
+start --fresh --experimental-gms-signin
+shows 'Legacy'
+drive 'google accounts ada.lovelace@example.com grace@example.com' 'google choose grace@example.com' 'tap-text Legacy' >/dev/null
+shows 'legacy grace@example.com'
+drive google | grep -qF 'accounts=[ada.lovelace@example.com, grace@example.com] choose=grace@example.com signed-in=grace@example.com' \
+  || fail "google: $(drive google)"
+drive 'google choose cancel' 'tap-text One Tap' >/dev/null
+shows 'failed 16'
+drive 'google choose nobody' | grep -q usage || fail "google choose takes any word"
+stop
+echo "OK: the google command"
 start --experimental-gms-signin --jvm -Dapksim.google.accounts=none
 shows 'Legacy'
 drive 'tap-text Credential button' >/dev/null

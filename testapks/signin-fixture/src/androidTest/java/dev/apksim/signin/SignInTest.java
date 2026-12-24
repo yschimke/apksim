@@ -6,12 +6,16 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.os.ParcelFileDescriptor;
 import androidx.credentials.GetPasswordOption;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.google.android.gms.auth.api.signin.GoogleSignIn;
 import com.google.android.gms.common.GoogleApiAvailability;
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.Before;
@@ -28,8 +32,18 @@ public class SignInTest {
   @Before
   public void launch() {
     Instrumentation in = InstrumentationRegistry.getInstrumentation();
+    assertEquals("accounts=[" + EMAIL + ", grace@example.com] choose=first signed-in=none", google(""));  // whatever a test before it did
     activity = (MainActivity) in.startActivitySync(
         new Intent(in.getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+  }
+
+  private static String google(String arguments) {
+    try (var in = new ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().getUiAutomation()
+        .executeShellCommand("apksim google " + arguments))) {
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
   }
 
   private String after(Runnable action) throws InterruptedException {
@@ -66,6 +80,20 @@ public class SignInTest {
     String tapped = "one tap " + EMAIL + " Ada Lovelace " + TOKEN.formatted("n1");
     assertEquals(tapped, after(() -> activity.oneTap(false)));
     assertEquals(tapped, after(() -> activity.oneTap(true)));
+  }
+
+  @Test
+  public void theCommandChoosesTheAccount() throws Exception {
+    google("choose grace@example.com");
+    assertTrue(after(() -> activity.oneTap(false)).startsWith("one tap grace@example.com "));
+    assertTrue(google("").endsWith("signed-in=grace@example.com"));
+    google("accounts " + EMAIL);
+    assertTrue(google("").endsWith("signed-in=none"));
+    assertEquals("failed 16", after(() -> activity.oneTap(false)));  // Grace is not offered
+    google("choose cancel");
+    assertEquals("failed 16", after(() -> activity.oneTap(false)));
+    google("choose first");
+    assertTrue(after(() -> activity.oneTap(false)).startsWith("one tap " + EMAIL));
   }
 
   @Test
