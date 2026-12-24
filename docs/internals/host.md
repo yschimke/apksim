@@ -264,7 +264,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   dismissing it after a failed pixel copy used to crash text selection. Checked by `apksim://exit?kind=magnifier`.
 - `ShadowSimWindowlessWindowManager`: a view in a `SurfaceControlViewHost` is added as a window with no input channel, as
   Robolectric's session has none to give; adding it used to end the app ("Adding window failed"). The view is laid out
-  and drawn, but nothing composites its surface package into another surface.
+  and drawn, but nothing composites its surface package into another surface, save a headset's panels (xr.md).
   Checked by `SurfaceControlViewHostTest`.
 - `ShadowFastRipple`: forces the SOLID ripple with software animation. The patterned ripple's per-pixel shader
   cost ~15 ms a frame, and its render-thread animation never finished, because there is no native looper.

@@ -162,6 +162,13 @@ app_first_checks() {
   # too (testapks/library-fixture; a hidden Joiner throws NoSuchMethodError before the first frame).
   cp "$ROOT/testapks/library-fixture/library-fixture.apk" "$OUT/"
   APKSIM="docker run --rm --platform $PLATFORM -v $OUT:/work $IMAGE" "$ROOT/scripts/library-fixture-check.sh" --launch-only
+  # An Android XR app's panels and room on --device xr (docs/internals/xr.md), from R8's build of it.
+  XR_APK="$(dirname "$APK")/../../../../../xr/build/outputs/apk/minified/xr-minified.apk"
+  if [[ -f "$XR_APK" ]]; then
+    "$ROOT/scripts/xr-check.sh" "$XR_APK" "$OUT/xr" "$IMAGE"
+  elif [[ "${SMOKE_WEBRTC:-}" == required ]]; then  # the legs whose artifact must have the fixtures
+    echo "no $XR_APK: linux-build builds it (:xr:assembleMinified) and the testapp artifact carries it" >&2; exit 1
+  fi
   # The JVM client (client/) starts the image's launcher and drives it, on the image's JRE.
   "$ROOT/scripts/client-check.sh" --image "$IMAGE"
   # Lazy external binder registration, PackageManager service discovery, multi-service & rebind tokens, and SimRunner teardown isolation (#1051).

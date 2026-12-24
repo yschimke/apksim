@@ -1002,6 +1002,11 @@ Nor was the leg run on x86_64 with two containers side by side.
 cannot reach Flutter, or a download that failed, blocks nothing. A pull request that reaches Flutter then waits for the two after `linux-smoke`, three
 minutes or so with the APKs cached (an estimate), and for its turn in the queue: take `concurrency` off `linux-flutter`, and `linux-smoke` out of `flutter-apk`'s `needs:` and `if:`, to have them beside the other legs.
 
+## Headset checks
+
+`scripts/xr-check.sh APK OUT [IMAGE]` goes through the headset fixture (`testapks/composeapp/xr`) with the `xr` command
+(xr.md), in `ci-smoke.sh`'s part `app` on its `minified` build, and against a checkout without IMAGE.
+
 ## Wear activity checks
 
 `scripts/wear-check.sh APK OUT [IMAGE]` drives a round watch without plugins, checks the visible

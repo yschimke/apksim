@@ -307,7 +307,8 @@ final class HwRenderer {
     // An opaque first window covers everything, so clearing first would only waste a full-screen fill. The first one
     // drawn: hidden and unsized windows below it (an app's empty overlay, a stopped activity's) draw nothing.
     View first = roots.stream().filter(HwRenderer::drawn).findFirst().orElse(null);
-    boolean covered = first != null && first.isOpaque() && first.getWidth() >= width && first.getHeight() >= height;
+    boolean room = Device.headset() && dev.apksim.xr.XrScene.drawRoom(c, width, height);  // Full Space: panels in a room
+    boolean covered = room || first != null && first.isOpaque() && first.getWidth() >= width && first.getHeight() >= height;
     if (!covered) c.drawColor(0xff000000);
     // One dim layer, as the window manager's Dimmer keeps: beneath the top-most drawn window with FLAG_DIM_BEHIND, at
     // its dimAmount. Dims of lower windows do not stack on it (issue 507).
@@ -318,11 +319,15 @@ final class HwRenderer {
     }
     for (View root : roots) {
       if (!drawn(root)) continue;
+      dev.apksim.xr.XrScene.Placement panel = room ? dev.apksim.xr.XrScene.placement(root) : null;
+      if (room && panel == null) continue;  // of a panel that is out of sight
       int save = c.save();
-      if (root == dimmer) {
+      if (room) dev.apksim.xr.XrScene.onto(c, panel);
+      if (root == dimmer && !room) {
         c.drawColor((int) (((WindowManager.LayoutParams) root.getLayoutParams()).dimAmount * 255) << 24);
       }
       int[] at = placer.position(root);
+      if (room) dev.apksim.xr.XrScene.clip(c, panel, root);
       c.translate(at[0], at[1]);
       c.drawRenderNode(recording(root));
       c.restoreToCount(save);
