@@ -71,6 +71,7 @@ command or issue number, `grep -rn NAME docs/internals docs`.
 - `recording.md`: the flight recorder, `apksim replay`, journeys, `--coverage`, `--record-profile`.
 - `health-services.md`: Wear OS Health Services. `wear-tiles.md`: the `tile` command, the tile host APK.
 - `fold-and-skins.md`: folding devices, skins. `external-binders.md`: `ExternalBinders`.
+- `app-processes.md`: an app's other processes (`android:process`, `--processes declared`).
 - `external-service-trace-note.md`: the Google Play services pilots (`WearablePilot`, `FusedLocationPilot`).
 - `wearable.md`: the Wearable Data Layer that `--experimental-gms-wearable` answers.
 - `native.md`: the ELF loader and the bionic shim.
