@@ -13,7 +13,7 @@ also keep a crash to one app and a macOS sandbox per app.
 ## Using it
 
 ```bash
-apksim os APP.apk OTHER.apk ...      # Mac only
+apksim os APP.apk OTHER.apk ...      # Mac only; without a window anywhere, below
 ```
 
 One window opens on a home screen that looks and works like a Pixel's: the date at the top left with the weather under
@@ -139,6 +139,29 @@ too (apps are spawned with every signal at its default: they inherited the shell
 an app caught mid-start outlived the shell); a shell that crashes or is killed with SIGKILL leaves them running. Each app
 also keeps its own `--control` port (`state` lists it), so scripts/drive.py works on it as on any instance.
 `scripts/multiapp-check.sh` (Mac, by hand) checks the whole flow.
+
+### Without a window
+
+```bash
+apksim os --headless [--control PORT|auto] APP.apk OTHER.apk ... [-- OPTIONS]   # Mac and Linux
+```
+
+The same device with nothing drawn, for tests, agents and CI: a small JVM (`dev.apksim.serve.HeadlessShell`) in place of
+the Mac's shell, with the same protocol to the apps, so everything under "Across apps" works on Linux too. It prints
+`[apksim] control port N`. On that port, one line in and one out:
+
+- `state`, `open NAME|N`, `home`, `back`, `close NAME|N` and `quit` are the shell's own, as in the window. No app runs until it
+  is opened or another app needs it. `back` answers once what was under the app's last activity is there: home, or the app that opened it.
+- `app NAME|N COMMAND` asks one app; any other line goes to the app in front (`tap 100 200`, `nodes`, `shot FILE.png`), and
+  waits for it while it starts. `open URI` is therefore the shell's: an app's own is `app NAME open URI`.
+- `checked COMMAND` says `ok` or `failed` before the answer, as an app's own port does.
+- `watch` keeps the connection and gets the state at each change (an empty line every 5 s without one).
+- Streams (`stream`, `framewatch`, `logwatch`) are asked of an app's own port, which `state` lists.
+
+What follows `--` is given to every app at its launch: `-- --device pixel-8 --data-slots ci`. Each app's output is in
+`STATE/cache/shell/headless-PID/NAME.log`. Notifications stay in the app that posted them, and there are no recents, home screen
+or quick settings. An app with no launcher activity is started as any other, which fails, as under the window.
+`scripts/os-headless-check.py` checks it, in CI too (`ci-smoke.sh`).
 
 ### Across apps
 

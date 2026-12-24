@@ -1276,6 +1276,9 @@ device_net_cache_crossapp() {
     cp "$PEER_APK" "$OUT/peer.apk"
     docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
       /checks/crossapp-check.py apksim app.apk peer.apk
+    # The same two on one device, with apksim's own system process (`apksim os --headless`).
+    docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
+      /checks/os-headless-check.py apksim app.apk peer.apk
   elif [[ -n "${CI:-}" ]]; then
     echo "ci-smoke: no peer fixture at $PEER_APK: CI builds it (:peer:assembleDebug)" >&2
     exit 1
