@@ -230,6 +230,10 @@ public final class ExternalBindersIsolationTest {
       }, neverTold()));
       REFUSE.set(true);
 
+      ExternalBinders.registerCommand("hello", a -> "hello " + a[1]);
+      Assert.assertEquals("hello you", ExternalBinders.command(new String[] {"hello", "you"}));
+      Assert.assertNull(ExternalBinders.command(new String[] {"other"}));
+
       // An activity of another app: answered to the one that asked, also through a PendingIntent, and once for a plain start.
       List<Activity> from = new ArrayList<>();
       ExternalBinders.registerActivities((over, intent, answer) -> {
@@ -263,6 +267,7 @@ public final class ExternalBindersIsolationTest {
       Assert.assertEquals("stale callback from test1 must not fire", 0, LEAKED_CALLBACKS.get());
 
       Assert.assertFalse("ExternalBinders must be empty in test2", ExternalBinders.hasEntries());
+      Assert.assertNull("commands of test1 must be gone", ExternalBinders.command(new String[] {"hello", "you"}));
       Assert.assertFalse("activities of test1 must be gone", ExternalBinders.hasActivities());
       Assert.assertNull("resolveService must not see test1 registration",
           pm.resolveService(new Intent(ACT_LEAK), 0));

@@ -41,20 +41,22 @@ final class GmsPackages {
 
   private GmsPackages() {}
 
-  /** Makes both packages known, Play services with {@code service}, which answers {@code action}. */
+  /** Makes both packages known, one of them with {@code service}, which answers {@code action}. */
   static void install(Application app, ComponentName service, String action) {
     PackageInfo gms = known(GMS, "26.48.32 (260800-1038320082)", 264_832_038L);
     ServiceInfo info = new ServiceInfo();
-    info.packageName = GMS;
+    info.packageName = service.getPackageName();
     info.name = service.getClassName();
-    info.applicationInfo = gms.applicationInfo;
+    boolean play = PLAY_STORE.equals(service.getPackageName());
+    PackageInfo store = known(PLAY_STORE, "55.0.19-34", 85_501_940L);
+    info.applicationInfo = (play ? store : gms).applicationInfo;
     info.exported = true;
     info.enabled = true;
     ResolveInfo resolved = new ResolveInfo();
     resolved.serviceInfo = info;
     resolved.filter = new IntentFilter(action);
-    ExternalBinders.registerPackage(app, gms, List.of(), List.of(resolved));
-    ExternalBinders.registerPackage(app, known(PLAY_STORE, "55.0.19-34", 85_501_940L), List.of(), List.of());
+    ExternalBinders.registerPackage(app, gms, List.of(), play ? List.of() : List.of(resolved));
+    ExternalBinders.registerPackage(app, store, List.of(), play ? List.of(resolved) : List.of());
   }
 
   /** Says that Play services, once installed here, holds {@code permission}. */
