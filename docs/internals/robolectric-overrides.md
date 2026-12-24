@@ -107,6 +107,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     shares the memory, so the reader cannot write to it and a window of any size crosses. Here the cells take room in the Parcel,
     and between two apps they count against the 16 MB a `RemoteBinders` frame may have. A window with rows does not say how many
     columns it has, so one read past the last is tried, and the framework may log it ("Failed to read row 0, column 6"): harmless.
+  - `IntentSender` (`ShadowSimIntentSender`): Robolectric's has no `IIntentSender`, so `writeToParcel` was a NullPointerException, as were
+    `getCreatorPackage` and `getCreatorUid`. It now goes as its PendingIntent does, which a service's answer or an Intent's extra needs (`IntentSenderParcelTest`).
   - `libcore.io.Linux.chown`, with `lchown` and `fchown` (`FileAttributes`): the app's own uid, its own, cache, shared and user
     groups and -1 succeed and change nothing, any other id is EPERM, a missing file ENOENT; before, all succeeded.
     ContextImpl asks for the cache group as it makes the cache folders. Not done: groups a permission gives (inet), and a file of the host's
