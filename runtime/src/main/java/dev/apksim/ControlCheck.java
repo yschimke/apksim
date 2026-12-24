@@ -98,6 +98,9 @@ final class ControlCheck {
         && SimClock.calendar().getTimeInMillis() == at && SimClock.command(new String[] {"clock"}).equals("2026-01-01T09:41:00Z (frozen)"));
     expect("clock: what is no time changes nothing", Answers.isFailed(SimClock.command(new String[] {"clock", "2026-01-01T09:41:00Z", "frzen"}))
         && Answers.isFailed(SimClock.command(new String[] {"clock", "noon"})) && SimClock.currentTimeMillis() == at);
+    SimClock.command(new String[] {"clock", "1969-12-31T23:59:59Z", "frozen"});
+    SimClock.follow(SimClock.frozen());
+    expect("clock: one before 1970 reaches another process", SimClock.currentTimeMillis() == -1000);
     SimClock.command(new String[] {"clock", String.valueOf(at)});
     Thread.sleep(5);
     expect("clock: one that is set runs on", SimClock.currentTimeMillis() > at && kept.instant().toEpochMilli() > at);

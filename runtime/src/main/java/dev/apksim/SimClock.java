@@ -55,7 +55,7 @@ public final class SimClock {
     }
     boolean frozen = value.endsWith(FROZEN);
     if (frozen) value = value.substring(0, value.length() - FROZEN.length());
-    long at = !value.isEmpty() && value.chars().allMatch(Character::isDigit) ? Long.parseLong(value) : Instant.parse(value).toEpochMilli();
+    long at = value.matches("-?\\d+") ? Long.parseLong(value) : Instant.parse(value).toEpochMilli();
     // Never exactly 0: that means "real" (an offset of 0 ms is real time anyway).
     offsetMs = at - System.currentTimeMillis();
     frozenAt = frozen ? at : RUNS;
