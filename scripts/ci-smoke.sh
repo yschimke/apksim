@@ -392,6 +392,22 @@ redirect="$(drive activity)"
 echo "Redirect: $redirect"
 [[ "$redirect" == *SecondActivity ]] || { echo "an activity that finished in onCreate did not hand over" >&2; exit 1; }
 drive back >/dev/null
+
+# A tapped notification reaches it too: its PendingIntent asks for no result, and taken for a start that does it made a
+# second copy. One that is sent for a result gets it.
+opened="$(drive 'permission grant android.permission.POST_NOTIFICATIONS' 'open apksim://notify?kind=signin' 'wait 1500' 'notifications open last' 'wait 1500')"
+[[ "$opened" == *'opened: Sign in again'* ]] || { echo "no notification to open: $opened" >&2; exit 1; }
+copies="$(drive stack | grep -o SignInActivity | wc -l)"
+[[ "$copies" -eq 1 ]] || { echo "a notification's PendingIntent started a singleTask activity again ($copies in the stack)" >&2; exit 1; }
+drive 'open apksim://crossapp' 'wait until text=Open the peer present 15000' >/dev/null
+# On a busy machine a drag can come before the screen takes one, so again until the button is there.
+for _ in 1 2 3 4 5; do
+  drive nodes | grep -q 'text="Send for a sample"' && break
+  drive 'drag 411 1500 411 300' 'settle 5000 300' >/dev/null
+done
+sent="$(drive 'tap-text Send for a sample' 'wait until text=Choose the sample present 15000' 'tap-text Choose the sample' \
+  'wait until textContains=sample: sent present 15000' nodes back 'wait 800')"
+[[ "$sent" == *'sample: sent for content://'* ]] || { echo "startIntentSenderForResult got no result: $sent" >&2; exit 1; }
 # Activity.recreate() relaunches the activity (issue 410: Robolectric's ActivityController.recreate threw in
 # windowFocusChanged, exit 10); twice in a row is one relaunch, and one from the new activity's onCreate runs after.
 recreated() { drive nodes | grep -oE 'text="recreate: [^"]*"'; }
@@ -1084,6 +1100,9 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
     WEAR_MODERN=1 "$ROOT/scripts/wear-check.sh" "$wear" "$OUT/wear-modern" "$IMAGE"
   fi
   "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-home" "$IMAGE"
+  WEAR_NOTIFICATIONS=1 "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-notifications" "$IMAGE"
+  WEAR_ONGOING=1 "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-ongoing" "$IMAGE"
+  "$ROOT/scripts/notification-reply-check.sh" "$wear" "$OUT/wear-notify" "$IMAGE"
   "$ROOT/scripts/health-services-check.sh" "$wear" "$OUT/health-services" "$IMAGE"
   "$ROOT/scripts/wear-weather-check.sh" "$wear" "$OUT/wear-weather" "$IMAGE"
   # CI's minified job puts this one beside the fixture too; in a checkout it is where Gradle left it.
@@ -1099,6 +1118,7 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
   [[ -f "$tiles" ]] || tiles="$ROOT/work/runtime/wear-tile-host.apk"
   if [[ -f "$tiles" || "${SMOKE_WEAR:-}" == required ]]; then
     WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-tile-check.sh" "$wear" "$OUT/wear-tile" "$IMAGE"
+    WEAR_TILES=1 WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-home-tiles" "$IMAGE"
     # Without the face's APK, the complication check above has said so.
     if [[ -f "$face" || "${SMOKE_WEAR:-}" == required ]]; then
       format="${face/%watchface-debug.apk/formatface-debug.apk}"

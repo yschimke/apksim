@@ -12,10 +12,11 @@ import android.view.Gravity
 import android.widget.TextView
 
 /**
- * apksim://notify?kind=urgent|progress|ongoing|plain: posts one notification of that kind and finishes, for the system
+ * apksim://notify?kind=urgent|progress|ongoing|signin|plain: posts one notification of that kind and finishes, for the system
  * shell's notification shade and heads-up banners (`apksim os`, docs/multi-app.md; scripts/multiapp-check.sh):
  * urgent is on a high-importance channel (a heads-up), progress has a progress bar and two actions, ongoing cannot be
- * dismissed. Each opens apksim://composeapp/trips when tapped. The app needs POST_NOTIFICATIONS (target 33 and up).
+ * dismissed. Each opens apksim://composeapp/trips when tapped, and signin the [SignInActivity],
+ * which is singleTask. The app needs POST_NOTIFICATIONS (target 33 and up).
  */
 class NotifyActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,10 +34,12 @@ class NotifyActivity : Activity() {
       "progress" -> b.setContentTitle("Downloading maps").setContentText("Lisbon, 40%").setProgress(100, 40, false)
         .addAction(Notification.Action.Builder(null, "Pause", open).build())
         .addAction(Notification.Action.Builder(null, "Cancel", open).build())
+      "signin" -> b.setContentTitle("Sign in again").setContentIntent(PendingIntent.getActivity(this, 7,
+        Intent(this, SignInActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
       "ongoing" -> b.setContentTitle("Trip in progress").setContentText("Day 3 of 14").setOngoing(true).setAutoCancel(false)
       else -> b.setContentTitle("Trip reminder").setContentText("Italian vacation starts tomorrow")
     }
-    nm.notify(listOf("plain", "urgent", "progress", "ongoing").indexOf(kind) + 10, b.build())
+    nm.notify(listOf("plain", "urgent", "progress", "ongoing", "signin").indexOf(kind) + 10, b.build())
     setContentView(TextView(this).apply { text = "posted: $kind"; gravity = Gravity.CENTER; textSize = 20f })
     finish()
   }

@@ -224,6 +224,7 @@ com.google.android.support:wearable reads the crown through (below 1 it reports 
 Both keep the same list state through ambient. See the fixture README for commands.
 `MeasureActivity`, `ExerciseActivity` and `PassiveActivity` show what Health Services' client is told (health-services.md), and `WeatherActivity` a watch's weather (wear-weather.md).
 `LifeActivity` shows the callbacks it got as letters, and `OtherActivity` has a task affinity of its own (wear-home.md).
+`NotifyActivity` posts notifications with a reply and with actions of their own for a watch, and `OngoingTestActivity` two ongoing activities.
 `CounterTile`, `ClockTile`, `BrokenTile`, `DeepTile` and `EagerTile` are its tiles (wear-tiles.md).
 `testapks/wearapp/watchface` is a second app of the same build, for what a watch face and its complications need: androidx.wear.watchface and
 com.google.android.support:wearable, which `ButtonsActivity` uses, have classes of the same names. `CountComplication`, `ClockComplication` and

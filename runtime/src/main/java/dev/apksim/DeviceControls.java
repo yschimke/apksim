@@ -51,6 +51,8 @@ final class DeviceControls {
   private String hiddenBy;
   /** The watch's own screens while they are in front of the app (--launcher), else null. */
   private WearHome wearHome;
+  /** The tile the app in front was started from, which Back leads to, or null. */
+  private android.content.ComponentName startedFrom;
   /** The affinity of the task each activity is in, as far as the list of apps has asked ({@link #startFromLauncher}). */
   private final java.util.Map<ActivityController<? extends Activity>, String> taskOf = new java.util.WeakHashMap<>();
   private final Permissions permissions;
@@ -180,6 +182,7 @@ final class DeviceControls {
   /** An activity is being started: the watch's own screens go, if one is shown, and the caller arranges the stack. */
   boolean leaveWearHome() {
     if (wearHome == null) return false;
+    startedFrom = wearHome.tile();
     wearHome.close();
     wearHome = null;
     hiddenBy = null;
@@ -190,8 +193,12 @@ final class DeviceControls {
 
   private String launcherCommand(String[] a) {
     String to = a.length > 1 ? a[1] : "status";
-    if (a.length > 2 || !java.util.List.of("status", WearHome.FACE, WearHome.APPS).contains(to)) return Answers.failed("usage: launcher [status|face|apps]");
+    if (a.length > 2 || !java.util.List.of("status", WearHome.FACE, WearHome.APPS, WearHome.NOTIFICATIONS, WearHome.TILES).contains(to)) return Answers.failed("usage: launcher [status|face|apps|notifications|tiles]");
     if (!launcher()) return Answers.failed("error: no launcher (start a watch with --launcher)");
+    if (to.equals(WearHome.TILES)) {
+      if (WearTiles.carousel(app).isEmpty()) return Answers.failed("error: no tiles: the app has none, or `tile remove` took them away (`tile show` brings one back)");
+      if (WearTiles.missing() != null) return Answers.failed("error: " + WearTiles.missing());
+    }
     if (to.equals("status")) return wearHome != null ? wearHome.screen() : hiddenBy != null ? hiddenBy : "app";
     if (hiddenBy == null) hide("home");
     if (wearHome == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
@@ -233,7 +240,26 @@ final class DeviceControls {
       stack.remove(c);
       stack.push(c);
     }
-    show();
+    if (hears(intent.getComponent(), task)) app.startActivity(intent);  // Host.deliverToRunning
+    else show();
+  }
+
+  /**
+   * Whether an activity of {@code task}, bottom first, gets the launcher's intent (onNewIntent), as on a device: a singleTask one,
+   * which finishes those above it, and a singleTop one on top. Otherwise the task only comes to the front.
+   */
+  private boolean hears(android.content.ComponentName wanted, java.util.List<ActivityController<? extends Activity>> task) {
+    int mode;
+    try {
+      mode = app.getPackageManager().getActivityInfo(wanted, 0).launchMode;
+    } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+      return false;
+    }
+    String name = AppInfo.activityClass(wanted.getClassName());
+    if (mode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP) return task.get(task.size() - 1).get().getClass().getName().equals(name);
+    if (mode != android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK && mode != android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE) return false;
+    for (ActivityController<? extends Activity> c : task) if (c.get().getClass().getName().equals(name)) return true;
+    return false;
   }
 
   private String affinity(android.content.ComponentName c) {
@@ -462,6 +488,7 @@ final class DeviceControls {
     slowTickNanos = now;
     if (location != null) location.tick();
     if ((notifications != null || LazySystemServices.isLoaded("notification")) && !AppProcesses.other()) notifications().tick();
+    if (wearHome != null) wearHome.tick();
     if (BackgroundWork.used(app) || LazySystemServices.isLoaded("jobscheduler")) background().tick();
     if (SimWindow.isHeadless()) return;
     if (clipboard == null) {
@@ -648,7 +675,7 @@ final class DeviceControls {
         return show();
       }
       case "launcher" -> {
-        // launcher [status|face|apps]: the watch's own screens (WearHome, --launcher); status answers app, face or apps.
+        // launcher [status|face|apps|notifications|tiles]: the watch's own screens (WearHome, --launcher); status answers app or one of them.
         return launcherCommand(a);
       }
       case "sysbars" -> {
@@ -812,7 +839,15 @@ final class DeviceControls {
       }
       case "tile" -> {
         // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
-        return WearTiles.command(app, this::startSystemScreen, a);
+        // With --launcher it is beside the watch face; behind the lock screen, and without, an activity of its own.
+        return WearTiles.command(app, tile -> {
+          if (launcher() && (hiddenBy == null || wearHome != null)) {
+            if (hiddenBy == null) hide("home");
+            wearHome.show(tile);
+            return;
+          }
+          startSystemScreen(WearTiles.intent(app, tile));
+        }, a);
       }
       case "watchface" -> {
         // watchface [status | list | show COMPONENT | set SLOT [SOURCE [TYPE]] | style [SETTING=OPTION] | remove]: a watch face of the
@@ -1155,8 +1190,10 @@ final class DeviceControls {
     ShadowSimActivityManager.importance(why.equals("home") ? IMPORTANCE_CACHED : IMPORTANCE_TOP_SLEEPING);
     AgentEvents.note("screen", why);
     if (wear) {
-      wearHome = new WearHome(app, this::startFromLauncher);
-      wearHome.show(WearHome.FACE);
+      wearHome = new WearHome(app, this::startFromLauncher, this::notifications);
+      if (startedFrom != null && !leaving) wearHome.show(startedFrom);
+      else wearHome.show(WearHome.FACE);
+      startedFrom = null;
       return "ok";
     }
     FrameStream.hidden(true);
@@ -1175,7 +1212,15 @@ final class DeviceControls {
   void taskToFront() {
     if (!"home".equals(hiddenBy)) return;
     if (SystemLink.linked()) System.err.println("[apksim] bringing the app's own task to the front: not done under apksim os");
-    else show();
+    else {
+      startedFrom = wearHome == null ? null : wearHome.tile();
+      show();
+    }
+  }
+
+  /** `restart`: the app no longer is one that a tile has started. */
+  void startedAnew() {
+    startedFrom = null;
   }
 
   /** Brings the app back from the home or lock screen. */

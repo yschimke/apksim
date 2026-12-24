@@ -1,12 +1,23 @@
 #!/bin/bash
 # The watch's own screens behind the Wear fixture (--launcher, docs/internals/wear-home.md), against the local runtime or a
 # Linux image: wear-home-check.sh APK OUTPUT [IMAGE]
+# WEAR_ONGOING=1: what the app says goes on (OngoingTestActivity) instead, on the face and above the apps.
+# WEAR_TILES=1: the app's tiles beside the face instead. Needs scripts/build-tile-host.sh first, or WEAR_TILE_HOST=FILE.
+# WEAR_NOTIFICATIONS=1: the notifications under the face instead (NotifyActivity), read, answered and dismissed there.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$(mkdir -p "$2" && cd "$2" && pwd)"
 port="${WEAR_PORT:-7551}"
 cp "$1" "$out/wear.apk"
-args=(--headless --device watch --launcher --activity .LifeActivity --clock 2030-03-04T09:41:00Z --timezone UTC --control "$port")
+start=.LifeActivity
+[[ -z "${WEAR_NOTIFICATIONS:-}" ]] || start=.NotifyActivity
+[[ -z "${WEAR_ONGOING:-}" ]] || start=.OngoingTestActivity
+args=(--headless --device watch --launcher --permissions grant --activity "$start" --clock 2030-03-04T09:41:00Z --timezone UTC --control "$port")
+if [[ -n "${WEAR_TILES:-}" ]]; then
+  cp "${WEAR_TILE_HOST:-$root/work/runtime/wear-tile-host.apk}" "$out/tile-host.apk"
+  if [[ -n "${3:-}" ]]; then host=/work/tile-host.apk; else host=$out/tile-host.apk; fi
+  args+=(--jvm "-Dapksim.tileHost=$host")
+fi
 drive() { APKSIM_DRIVE_TRIES=900 python3 "$root/scripts/drive.py" "$port" "$@"; }
 if [[ -n "${3:-}" ]]; then
   name=apksim-wear-home-$$
@@ -43,7 +54,164 @@ shown() {
   grep -q '^wait until .* -> ok ' <<<"$got" || { printf 'wear-home-check: no "%s" on the screen\n%s\n' "$1" "$got" >&2; drive launcher nodes >&2; exit 1; }
 }
 
+# png FILE...: each is one.
+png() {
+  python3 - "$@" <<'P'
+import sys
+for path in sys.argv[1:]:
+    if open(path, 'rb').read(8) != b'\x89PNG\r\n\x1a\n': sys.exit(f'{path} is no PNG')
+P
+}
+
 rm -f "$out/control.log"
+if [[ -n "${WEAR_TILES:-}" ]]; then
+  left='swipe 380 227 100 227' right='swipe 100 227 380 227'
+  tile() { expect "$1" '-> ok' "wait until textContains=$2 present 15000"; }
+  shown 'LifeActivity csr'
+  drive home 'settle 10000 300' "$left" >/dev/null
+  tile 'a swipe left from the face' Sooner
+  expect 'the first tile' '.BrokenTile shown' tile
+  expect 'the screen' 'launcher -> tiles' launcher
+  drive "$left" >/dev/null
+  tile 'a swipe on' 'Seconds '
+  drive "$left" >/dev/null
+  tile 'and on, on its buttons' 'Count 0 on round'
+  expect 'a screenshot' '-> ok' 'settle 10000 300' "shot $shots/tile.png"
+  expect 'the app, which sees nothing of it' 'LifeActivity=stopped' stack
+  # A swipe that starts on a button is none of its clicks.
+  expect 'a swipe over a button' 'ClockTile shown' 'swipe 227 210 400 210' 'wait 1500' tile
+  drive "$left" >/dev/null
+  tile 'back on the third' 'Count 0 on round'
+  expect 'its events' 'Events aele' nodes
+  # What a tap on it starts comes to the front, and Back from the app's last activity leads to the tile.
+  expect 'Add' '-> tapped' 'tap-text Add'
+  tile 'its state' 'Count 1 on round'
+  expect 'Open' '-> tapped' 'settle 10000 300' 'tap-text Open'
+  shown 'Round row 0'
+  expect 'the app in front' 'launcher -> app' launcher
+  expect 'no tile then' 'tile -> no tile' tile
+  expect 'Back to the app that was there' 'LifeActivity=resumed' back 'settle 10000 300' stack
+  expect 'Back out of the app' 'CounterTile shown' back 'wait 1500' tile
+  expect 'home, after that' 'launcher -> face' resume 'settle 10000 300' home 'settle 10000 300' launcher
+  # Started anew, the app was not started from a tile: Back leads to the face.
+  expect 'restart' 'launcher -> face' 'launcher tiles' 'wait 1500' 'tap-text Open' 'wait 1000' restart 'settle 10000 300' back 'settle 10000 300' launcher
+  # The last tile has none after it, and the face is before the first one.
+  expect 'tile show' '-> ok' 'tile show .EagerTile'
+  tile 'the last one' 'Eager '
+  expect 'nothing after it' 'EagerTile shown' "$left" 'wait 1000' tile
+  expect 'tile show' '-> ok' 'tile show .BrokenTile' 'wait 500'
+  expect 'the face before it' 'launcher -> face' "$right" 'settle 10000 300' launcher
+  # A tile the user takes away is gone from there, until it is asked for by name.
+  expect 'taking the first away' 'launcher -> face' 'tile show .BrokenTile' 'wait 500' 'tile remove' 'settle 10000 300' launcher
+  drive "$left" >/dev/null
+  tile 'the first one now' 'Seconds '
+  expect 'the crown' 'launcher -> face' 'key STEM_PRIMARY' 'settle 10000 300' launcher
+  expect 'the last one shown' '-> ok' 'launcher tiles'
+  tile 'the last one shown' 'Seconds '
+  expect 'Back' 'launcher -> face' 'wait 500' back 'settle 10000 300' launcher
+  drive quit >/dev/null
+  python3 "$root/scripts/wear-tile-pixels.py" "$out/tile.png"
+  echo "The app's tiles were beside the watch face, and led to the app and back"
+  exit 0
+fi
+if [[ -n "${WEAR_ONGOING:-}" ]]; then
+  shown Running
+  drive 'wait 300' >/dev/null
+  expect 'the listing' 'ongoing -> 1: Morning run — Lap A #1 01:' 'settle 10000 300' 'notifications ongoing'
+  expect 'the stopped timer' '2: Kettle — 01:30' 'notifications ongoing'
+  # The newest is on the face, and its stopwatch goes on there.
+  drive home 'settle 10000 300' >/dev/null
+  status() { drive nodes | tee -a "$out/control.log" | grep -oE 'Lap A #1 [0-9:]+' | head -1; }
+  expect 'the face' 'clickable desc="Morning run"' nodes
+  expect 'a screenshot' '-> ok' "shot $shots/ongoing.png"
+  first="$(status)"
+  drive 'wait 1500' >/dev/null
+  later="$(status)"
+  [[ -n "$first" && -n "$later" && "$first" != "$later" ]] || { echo "wear-home-check: the stopwatch stands still: '$first', '$later'" >&2; exit 1; }
+  # A swipe up that starts on it leads to the notifications, as one beside it does.
+  expect 'a swipe up from it' 'launcher -> notifications' 'swipe 227 350 227 100' 'settle 10000 300' launcher
+  drive 'launcher face' 'settle 10000 300' >/dev/null
+  # A tap sends its touch intent, which the running activity (singleTop) gets.
+  expect 'a tap' '-> tapped' 'tap-text Morning run'
+  shown 'Touched: Morning run'
+  expect 'the app in front' 'OngoingTestActivity=resumed' stack
+  # Both are above the apps. The app says something new while the list is there, and then that the run has ended.
+  expect 'the list' 'text="Life test"' 'launcher apps' 'settle 10000 300' nodes
+  expect 'the list' 'text="Kettle"' nodes
+  expect 'a settled screen, though it counts' '-> settled' 'settle 3000 300'
+  expect 'a screenshot' '-> ok' "shot $shots/ongoing-apps.png"
+  run="$(drive notifications | grep -oE '[0-9]+: Morning run' | cut -d: -f1)"
+  expect 'pausing' '-> ok' "notifications action $run 1"
+  shown Paused
+  expect 'the other one' '-> tapped' 'tap-text Kettle'
+  shown 'Touched: Kettle'
+  run="$(drive notifications | grep -oE '[0-9]+: Morning run' | cut -d: -f1)"
+  drive "notifications action $run 2" home 'settle 10000 300' >/dev/null
+  expect 'the one left' 'clickable desc="Kettle"' nodes
+  got="$(drive 'notifications clear' 'wait 700' 'settle 10000 300' 'notifications ongoing' nodes | tee -a "$out/control.log")"
+  [[ "$got" == *'ongoing -> none'* && "$got" != *Kettle* ]] || { echo "wear-home-check: it is shown after its end: $got" >&2; exit 1; }
+  drive quit >/dev/null
+  png "$out/ongoing.png" "$out/ongoing-apps.png"
+  echo "What goes on showed on the watch face and above the apps, counted, and led back to the app"
+  exit 0
+fi
+if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
+  shown Notifications
+  drive home >/dev/null
+  expect 'the dot on the face' 'desc="5 notifications"' 'settle 10000 300' nodes
+  expect 'a swipe up on the face' 'launcher -> notifications' 'swipe 227 350 227 100' 'settle 10000 300' launcher
+  expect 'the list' 'Are you coming?' nodes
+  expect 'a screenshot' '-> ok' "shot $shots/notifications.png"
+  # The summary of a group that is there is not in the list. One posted again leaves the list where it was scrolled to.
+  got="$(drive nodes | tee -a "$out/control.log")"
+  [[ "$got" != *'2 new messages'* ]] || { echo "wear-home-check: a group's summary beside the group" >&2; exit 1; }
+  expect 'the end of the list' 'clickable text="Clear all"' 'rotary 12' 'settle 10000 300' nodes
+  expect 'a post meanwhile' 'clickable text="Clear all"' 'notifications action 1 2' 'wait 700' 'settle 10000 300' nodes
+  drive 'rotary -12' 'settle 10000 300' >/dev/null
+  # A reply that is typed, on the screen with the label of its RemoteInput; then one of its choices.
+  expect 'the message' '-> tapped' 'tap-text Ana'
+  shown 'Mark read'
+  expect 'its reply' '-> tapped' 'tap-text Reply'
+  shown 'Reply to Ana'
+  expect 'typing' '-> ok' 'type See you soon'
+  expect 'sending' '-> tapped' 'tap-text Send'
+  shown 'typed: See you soon'
+  expect 'the reply again' '-> tapped' 'tap-text Reply'
+  shown 'On my way'
+  expect 'a choice' '-> tapped' 'tap-text On my way'
+  shown 'chosen: On my way'
+  # The words of a choice, but typed.
+  expect 'the reply once more' '-> tapped' 'tap-text Reply'
+  shown 'Reply to Ana'
+  expect 'typing a choice' '-> tapped' 'type On my way' 'tap-text Send'
+  shown 'typed: On my way'
+  expect 'an action' '-> tapped' 'tap-text Mark read'
+  shown 'pressed: Mark read'
+  # Back leads to the list. The app takes back what is shown, and the screen follows.
+  expect 'Back to the list' 'launcher -> notifications' back 'settle 10000 300' launcher
+  shown 'Build finished'
+  # Its own action for a watch, and its contentIntent, which starts an activity and takes the notification away.
+  expect 'another one' '-> tapped' 'tap-text Build finished'
+  shown 'Run again'
+  expect 'all of its text' 'ran out of memory after two minutes' nodes
+  expect 'opening it' '-> tapped' 'tap-text Open'
+  shown 'Round row 0'
+  expect 'the app in front' 'launcher -> app' launcher
+  # Clear all leaves the one that is ongoing.
+  expect 'clearing' '-> ok' 'launcher notifications' 'settle 10000 300' 'rotary 12' 'settle 10000 300'
+  expect 'clearing' '-> tapped' 'tap-text Clear all'
+  shown 'Day 3 of 14'
+  expect 'the one left' 'notifications -> 1: Trip' notifications
+  expect 'Back to the face' 'launcher -> face' back 'settle 10000 300' launcher
+  expect 'the dot again' 'desc="1 notification"' nodes
+  drive 'clock 2030-03-04T09:41:00Z' 'notifications clear' >/dev/null
+  shown 9:41
+  expect 'none' 'text="No notifications"' 'launcher notifications' 'settle 10000 300' nodes
+  drive quit >/dev/null
+  png "$out/notifications.png"
+  echo "The app's notifications showed under the watch face, and were answered, opened and dismissed there"
+  exit 0
+fi
 shown 'LifeActivity csr'
 expect 'the app in front' 'launcher -> app' launcher
 # Home: the app is stopped and the face has the simulated time. The activity is not told of any screen in front of it.
@@ -78,11 +246,11 @@ shown 'LifeActivity csrLpTEsrLpTEsrpTEsr'
 # An activity with an affinity of its own is started. There is one stack, so it goes on top of the first one.
 expect 'another task' '-> tapped' 'launcher apps' 'settle 10000 300' 'tap-text Other task'
 shown 'OtherActivity csr'
-# Each of the two comes back as it was, the one tapped, and not a second copy of it.
+# Each of the two comes back as it was, the one tapped, and not a second copy of it. The singleTask one gets the intent.
 expect 'the first task' '-> tapped' 'launcher apps' 'settle 10000 300' 'tap-text Life test'
 shown 'LifeActivity csrLpTEsrLpTEsrpTEsrLpTEsr'
 expect 'the other task again' '-> tapped' 'launcher apps' 'settle 10000 300' 'tap-text Other task'
-shown 'OtherActivity csrLpTEsr'
+shown 'OtherActivity csrLpTIEsr'
 expect 'finishing it' '-> tapped' 'tap-text Finish'
 shown 'LifeActivity csrLpTEsrLpTEsrpTEsrLpTEsrLpTEsr'
 # A dialog the stopped app shows stays behind the face, and is there when the app is back.
@@ -108,9 +276,5 @@ expect 'a restart behind the face' 'launcher -> app' home 'settle 10000 300' res
 expect 'another device' 'launcher -> error: no launcher' home 'settle 10000 300' 'device phone' 'settle 10000 300' launcher
 expect 'the app on it' '=resumed' stack
 drive quit >/dev/null
-python3 - "$out/face.png" "$out/apps.png" <<'P'
-import sys
-for path in sys.argv[1:]:
-    if open(path, 'rb').read(8) != b'\x89PNG\r\n\x1a\n': sys.exit(f'{path} is no PNG')
-P
+png "$out/face.png" "$out/apps.png"
 echo "The watch face and the list of apps showed, and the app stopped behind them and came back"
