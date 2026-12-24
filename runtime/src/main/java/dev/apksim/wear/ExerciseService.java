@@ -1,5 +1,6 @@
 package dev.apksim.wear;
 
+import dev.apksim.Answers;
 import android.location.Location;
 import android.os.Handler;
 import android.os.IBinder;
@@ -566,29 +567,29 @@ final class ExerciseService extends HealthServices.Service {
     synchronized (this) {
       reply = switch (a[1]) {
         case "auto-pause" -> {
-          if (state != ACTIVE) yield "error: no exercise is active";
-          if (!config.autoPause) yield "error: the app did not turn auto-pause on";
+          if (state != ACTIVE) yield Answers.failed("error: no exercise is active");
+          if (!config.autoPause) yield Answers.failed("error: the app did not turn auto-pause on");
           stop(AUTO_PAUSED);
           tell(update());
           yield "ok";
         }
         case "auto-resume" -> {
-          if (state != AUTO_PAUSED) yield "error: no exercise is auto-paused";
+          if (state != AUTO_PAUSED) yield Answers.failed("error: no exercise is auto-paused");
           run();
           tell(update());
           yield "ok";
         }
         case "end" -> {
           Integer reason = a.length == 3 ? END_REASONS.get(a[2]) : null;
-          if (reason == null) yield "error: usage: whs end " + String.join("|", new TreeSet<>(END_REASONS.keySet()));
+          if (reason == null) yield Answers.failed("error: usage: whs end " + String.join("|", new TreeSet<>(END_REASONS.keySet())));
           boolean applies = switch (reason) {
             case PREPARE_EXPIRED -> state == PREPARING;
             case PAUSE_EXPIRED -> state == PAUSED || state == AUTO_PAUSED;
             case PERMISSION_LOST -> state == PREPARING || started();
             default -> started();
           };
-          if (!applies) yield "error: " + (reason == PREPARE_EXPIRED ? "no exercise is being prepared"
-              : reason == PAUSE_EXPIRED ? "no exercise is paused" : "no exercise is in progress");
+          if (!applies) yield Answers.failed("error: " + (reason == PREPARE_EXPIRED ? "no exercise is being prepared"
+              : reason == PAUSE_EXPIRED ? "no exercise is paused" : "no exercise is in progress"));
           tell(ended(reason));
           yield "ok";
         }
@@ -596,7 +597,7 @@ final class ExerciseService extends HealthServices.Service {
           int exercise = 0;
           for (var e : EXERCISES.entrySet()) if (a.length == 3 && e.getValue().equals(a[2])) exercise = e.getKey();
           if (exercise == 0 && !(a.length == 3 && a[2].equals("off"))) {
-            yield "error: usage: whs other-app " + String.join("|", EXERCISES.values()) + "|off";
+            yield Answers.failed("error: usage: whs other-app " + String.join("|", EXERCISES.values()) + "|off");
           }
           if (exercise != 0 && started()) tell(ended(SUPERSEDED));
           otherApp = exercise;

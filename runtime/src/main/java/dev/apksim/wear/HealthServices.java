@@ -1,5 +1,6 @@
 package dev.apksim.wear;
 
+import dev.apksim.Answers;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -267,7 +268,7 @@ public final class HealthServices {
     }
     if (a.length == 3 && ExerciseService.READING_COMMANDS.containsKey(a[1])) {
       Double value = a[2].equals("off") ? Double.valueOf(Double.NaN) : number(a[2], a[1].equals("elevation") ? -1e4 : 0);
-      if (value == null) return USAGE;
+      if (value == null) return Answers.failed(USAGE);
       exercise().read(ExerciseService.READING_COMMANDS.get(a[1]), value);
       return "ok";
     }
@@ -287,7 +288,7 @@ public final class HealthServices {
           return "ok";
         }
         default -> {
-          return USAGE;
+          return Answers.failed(USAGE);
         }
       }
     }
@@ -299,7 +300,7 @@ public final class HealthServices {
       default -> null;
     };
     Double amount = type == null ? null : number(a[2], 0);
-    if (amount == null) return USAGE;
+    if (amount == null) return Answers.failed(USAGE);
     add(type, amount);
     return "ok";
   }
@@ -328,7 +329,7 @@ public final class HealthServices {
 
   private static String availability(boolean gps, String word) {
     Integer set = (gps ? GPS_WORDS : HEART_RATE_WORDS).get(word);
-    if (set == null) return USAGE;
+    if (set == null) return Answers.failed(USAGE);
     if (gps) {
       gpsSet = set;
       locationChanged();
@@ -372,7 +373,7 @@ public final class HealthServices {
   }
 
   private static String lacks(String[] words) {
-    if (words.length == 0) return USAGE;
+    if (words.length == 0) return Answers.failed(USAGE);
     if (words.length == 1 && words[0].equals("nothing")) {
       lacking = Set.of();
       return "ok";
@@ -380,7 +381,7 @@ public final class HealthServices {
     Set<String> now = new TreeSet<>(List.of(words));
     for (String w : now) {
       if (LACKS.containsKey(w) || ExerciseService.isExercise(w)) continue;
-      return "error: usage: whs lacks nothing|" + String.join("|", new TreeSet<>(LACKS.keySet())) + "|EXERCISE...";
+      return Answers.failed("error: usage: whs lacks nothing|" + String.join("|", new TreeSet<>(LACKS.keySet())) + "|EXERCISE...");
     }
     lacking = now;
     return "ok";

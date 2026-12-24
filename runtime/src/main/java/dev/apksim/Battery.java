@@ -45,10 +45,10 @@ final class Battery {
         saver = a[++i].equals("on");
         asked = saver;
       } else {
-        return USAGE;
+        return Answers.failed(USAGE);
       }
     }
-    if (asked && plugged != 0) return "error: battery saver does not go on while the battery charges";
+    if (asked && plugged != 0) return Answers.failed("error: battery saver does not go on while the battery charges");
     if (plugged != 0) saver = false;  // as BatterySaverStateMachine has it
     change(app, level, plugged);
     if (saver != wasSaver) {

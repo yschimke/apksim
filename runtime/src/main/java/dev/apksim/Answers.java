@@ -1,42 +1,30 @@
 package dev.apksim;
 
-import java.util.regex.Pattern;
-
 /**
- * Which answers of the control channel say that the command failed, for `checked COMMAND` (Control). A new failure
- * starts with `error: ` or `usage: ` and needs nothing here. The older ones have wordings of their own, which scripts
- * match, so they keep them and are listed per command.
+ * How a control command says that it did not do what it was asked: where it finds that out, it returns
+ * {@code Answers.failed("no window")} instead of {@code "no window"}. The answer's text is what it was, for whoever
+ * reads it; {@code checked COMMAND} (Control) also says that it failed. A command that throws has failed as well, and one
+ * answered later, from Host's loop, calls {@link Control.Pending#fail}.
+ *
+ * <p>The mark is on the string object, not on its text: an app's own text that reads like a failure is none, and a
+ * command that calls another and answers something else has not failed because that one did. So the command returns the
+ * string it got here as it is: one that puts it into a longer answer marks that one.
  */
-final class Answers {
-  private static final Pattern FAILED = Pattern.compile("(error|usage|unknown command|unknown key): .*", Pattern.DOTALL);
+public final class Answers {
+  /** The last failure on this thread. A command runs and is answered on one thread, and its answer is asked about at once. */
+  private static final ThreadLocal<String> LAST = new ThreadLocal<>();
 
   private Answers() {}
 
-  static boolean failed(String[] a, String answer) {
-    String sub = a.length > 1 ? a[1] : "";
-    // The clipboard's text is the app's, whatever it says. A read that threw is known by Pending.fail.
-    if (a[0].equals("clipboard") && !sub.equals("set")) return false;
-    if (FAILED.matcher(answer).matches()) return true;
-    return switch (a[0]) {
-      case "tap-text" -> answer.startsWith("not found: ");
-      case "open" -> answer.startsWith("no activity in ");
-      case "home", "lock" -> answer.equals("no activity");
-      case "window", "zoom" -> answer.equals("no window");
-      case "record" -> !answer.startsWith("recording to ") && !answer.startsWith("saved ");
-      case "reveal" -> !answer.equals("ok");
-      case "push" -> !answer.startsWith("pushed through ");
-      case "pick" -> !answer.startsWith("picked ") && !(sub.equals("cancel") && answer.equals("cancelled"));
-      case "biometrics" -> answer.equals("no biometric prompt is showing");
-      case "permission" -> answer.equals("no permission request is waiting");
-      case "notifications" -> switch (sub) {
-        case "open", "action", "dismiss" -> !answer.equals("ok") && !answer.startsWith("opened: ");
-        default -> false;
-      };
-      case "jobs" -> sub.equals("run") && !answer.startsWith("ran job ");
-      case "location" -> answer.startsWith("cannot read ") || answer.startsWith("a route needs ");
-      case "system" -> answer.startsWith("no ");
-      case "selftest" -> answer.startsWith("fail: ");
-      default -> false;
-    };
+  /** `answer`, marked as a failure. */
+  public static String failed(String answer) {
+    String marked = new String(answer);  // a string of its own: a literal is one object for everybody who writes it
+    LAST.set(marked);
+    return marked;
+  }
+
+  /** Whether `answer` is what {@link #failed} returned last on this thread. */
+  static boolean isFailed(String answer) {
+    return answer != null && answer == LAST.get();
   }
 }

@@ -100,7 +100,7 @@ final class Browser {
         "--disable-extensions", "--disable-dev-shm-usage", "--password-store=basic", "--mute-audio", "--hide-scrollbars", "--disable-smooth-scrolling",
         "--touch-events=enabled", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
         "--force-color-profile=srgb", "--force-device-scale-factor=" + density, "--block-new-web-contents", "--disable-site-isolation-trials",
-        "--disable-features=IsolateOrigins,site-per-process,IsolateSandboxedIframes,SuppressDifferentOriginSubframeJSDialogs,Translate,MediaRouter,OptimizationHints",
+        "--disable-features=BackForwardCache,IsolateOrigins,site-per-process,IsolateSandboxedIframes,SuppressDifferentOriginSubframeJSDialogs,Translate,MediaRouter,OptimizationHints",
         "--proxy-server=http://127.0.0.1:" + way.port(), "--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
         "--ignore-certificate-errors-spki-list=" + way.key(), "--webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--test-third-party-cookie-phaseout"));  // no cookies of other sites, as Android has it by default

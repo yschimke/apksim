@@ -139,12 +139,13 @@ apk_cds_info() {
   APK_CDS_KEY="$s1${test:+-$s5}"
   APK_CDS_RT_STAT="$s2:$s3:$s4"
 }
-# Whether a build of APK_CDS_KEY failed with this runtime (ApkAot.markFailed): a first timeout does not count.
+# Whether a build of APK_CDS_KEY failed with this runtime (ApkAot.markFailed): a first timeout does not count, nor a
+# failure with another --gles or --skip-library than this launch has (CDS_GLES, CDS_SKIP), which the app may survive.
 apk_cds_failed() {
   local f="$STATE/cache/cds/$APK_CDS_KEY.failed" rt="" why=""
   [[ -f "$f" ]] || return 1
   { read -r rt; read -r why; } 2>/dev/null < "$f" || true
-  [[ "$rt" == "$APK_CDS_RT_STAT" && "$why" != timeout ]]
+  [[ "$rt" == "$APK_CDS_RT_STAT${CDS_GLES:+ gles}${CDS_SKIP:+ skip $CDS_SKIP}" && "$why" != timeout ]]
 }
 # Resolves the JDK binary into JAVA (shared by --build-apk-aot and normal launches).
 find_java() {
@@ -459,18 +460,22 @@ if [[ "${1:-}" == --build-apk-aot ]]; then
     [[ "$root" == "$ROOT" && "$stat" == "$APK_CDS_RT_STAT" && "$cp" == "$CP" ]]
   }
   shift
-  CDS_BG="" CDS_WAIT_PID="" CDS_TEST=""
+  CDS_BG="" CDS_WAIT_PID="" CDS_TEST="" CDS_GLES="" CDS_SKIP=""
   while [[ $# -gt 1 ]]; do
     case "$1" in
       --background) CDS_BG=1; shift ;;
       --wait-pid) CDS_WAIT_PID="$2"; shift 2 ;;
       # The cache of a pair: the app's and its test APK's classes, for test processes (TestAot).
       --test) CDS_TEST="$2"; [[ "$2" == /* ]] || CDS_TEST="$PWD/${2#./}"; shift 2 ;;
+      # As the launch the cache is for: the recording runs the app, which may crash without them.
+      --gles) [[ "$2" == on || "$2" == off ]] || no_apk_aot 2 "--gles takes on or off"
+        CDS_GLES=""; [[ "$2" == off ]] || CDS_GLES=1; shift 2 ;;
+      --skip-library) CDS_SKIP="${CDS_SKIP:+$CDS_SKIP,}$2"; shift 2 ;;
       *) break ;;
     esac
   done
   CDS_APK="${1:-}"
-  [[ -n "$CDS_APK" ]] || { echo "usage: apksim --build-apk-aot [--background] [--wait-pid PID] [--test TEST.apk] APK" >&2; exit 2; }
+  [[ -n "$CDS_APK" ]] || { echo "usage: apksim --build-apk-aot [--background] [--wait-pid PID] [--test TEST.apk] [--gles on|off] [--skip-library NAME] APK" >&2; exit 2; }
   [[ "$CDS_APK" == /* ]] || CDS_APK="$PWD/${CDS_APK#./}"
   [[ -f "$CDS_APK" ]] || no_apk_aot 2 "there is no APK $CDS_APK"
   [[ "$CDS_APK" == *.apk ]] || no_apk_aot 2 "not an .apk file: $CDS_APK"
@@ -520,7 +525,8 @@ if [[ "${1:-}" == --build-apk-aot ]]; then
   "${PRIO[@]+"${PRIO[@]}"}" "$JAVA" -XX:+UseSerialGC -Xmx2g -XX:TieredStopAtLevel=1 -Djava.awt.headless=true \
     -Drobolectric.dependency.dir="$LIBS" \
     -Dapksim.root="$ROOT" -Dapksim.cacheRoot="$STATE/cache" -Dapksim.runtime="$ROOT/work/runtime" \
-    -Dapksim.apkAot=true -Dapksim.quiet=true -cp "$CP" dev.apksim.ApkAot \
+    -Dapksim.apkAot=true -Dapksim.quiet=true ${CDS_GLES:+-Dapksim.gles=true} \
+    ${CDS_SKIP:+"-Dapksim.skipLibraries=$CDS_SKIP"} -cp "$CP" dev.apksim.ApkAot \
     "$CDS_APK" "$CDS_DIR" "$APK_CDS_KEY" "$ROOT" "$STATE" "$APK_CDS_RT_STAT" "$CP" ${CDS_TEST:+"$CDS_TEST"} || true
   # Not by its status: it says why it built nothing and ends with 0 then.
   apk_aot_current || no_apk_aot 1 "no startup cache was built for $CDS_APK (above)"
@@ -1187,23 +1193,31 @@ if [[ -n "${BUNDLES:-}" ]]; then
 fi
 # Always passed: a standby keeps the properties it booted with, and this launch's must replace them.
 EXTRA+=("-Dapksim.window=${WINDOW_MODE:-${APKSIM_WINDOW:-canvas}}")
-# Label the caller here, before a warm launch changes processes. Pass only a short hint from an agent's ID.
-OWNER="${APKSIM_OWNER:-}"
+# Name the caller here, before a warm launch changes processes. The label has only the end of an agent's ID.
+OWNER="${APKSIM_OWNER:-}" HARNESS="" AGENT="" AGENT_SESSION="" AGENT_HOME=""
 if [[ -n "${APKSIM_BEAM_SANDBOX:-}" ]]; then OWNER=""
-elif [[ -z "$OWNER" ]]; then
-  THREAD="${T3CODE_THREAD_ID:-}"
+else
   if [[ -n "${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}" ]]; then
-    OWNER=Codex; THREAD="${THREAD:-${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}}"
+    AGENT=Codex; AGENT_SESSION="${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}"; AGENT_HOME="${CODEX_HOME:-${HOME:-}/.codex}"
   elif [[ -n "${CLAUDECODE:-${CLAUDE_CODE_SESSION_ID:-}}" ]]; then
-    OWNER="Claude Code"; THREAD="${THREAD:-${CLAUDE_CODE_SESSION_ID:-}}"
-  elif [[ -n "${CURSOR_AGENT:-}" ]]; then OWNER=Cursor
+    AGENT="Claude Code"; AGENT_SESSION="${CLAUDE_CODE_SESSION_ID:-}"; AGENT_HOME="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
+  elif [[ -n "${CURSOR_AGENT:-}" ]]; then AGENT=Cursor
   fi
-  if [[ -n "${T3CODE_THREAD_ID:-}" ]]; then OWNER="T3 Code${OWNER:+ / $OWNER}"; fi
-  if [[ "$THREAD" =~ ^[a-zA-Z0-9_-]{8,}$ ]]; then OWNER="$OWNER #${THREAD: -8}"; fi
-  OWNER="${OWNER:-Local}"
+  [[ -n "${T3CODE_THREAD_ID:-}" ]] && HARNESS="T3 Code"
+  if [[ -z "$OWNER" ]]; then
+    OWNER="$HARNESS${HARNESS:+${AGENT:+ / }}$AGENT"; THREAD="${T3CODE_THREAD_ID:-$AGENT_SESSION}"
+    if [[ "$THREAD" =~ ^[a-zA-Z0-9_-]{8,}$ ]]; then OWNER="$OWNER #${THREAD: -8}"; fi
+    OWNER="${OWNER:-Local}"
+  fi
 fi
 OWNER=${OWNER//[[:cntrl:]]/ }
-EXTRA+=("-Dapksim.owner=${OWNER:0:64}")
+EXTRA+=("-Dapksim.owner=${OWNER:0:64}" "-Dapksim.harness=$HARNESS" "-Dapksim.agent=$AGENT")
+# The whole session ID, with where the agent keeps its sessions, goes only to an instance with a row in the menu: it
+# looks up the session's name and model there (native/agentsession.m). A test run has one only with a --window typed.
+if [[ "$OS" != Darwin || -n "${TEST_RUN:-}" && -z "$TYPED_WINDOW" || "${WINDOW_MODE:-${APKSIM_WINDOW:-canvas}}" != canvas || " ${EXTRA[*]} " == *" -Dapksim.headless=true "* ]]; then
+  AGENT_SESSION="" AGENT_HOME=""
+fi
+EXTRA+=("-Dapksim.agentSession=$AGENT_SESSION" "-Dapksim.agentHome=$AGENT_HOME")
 # The launch chooses the audio shim, even when a standby inherited a different environment.
 if [[ "$OS" == Darwin ]]; then
   [[ "${APKSIM_AAUDIO:-0}" == 1 ]] && EXTRA+=("-Dapksim.aaudio=true") || EXTRA+=("-Dapksim.aaudio=false")
@@ -1296,7 +1310,7 @@ if [[ -n "$STANDBY_ON" && -x "$CLIENT" && -z "${APKSIM_NOCACHE:-}" && -z "${APKS
       -Dapksim.trace=*) [[ "${e#*=}" == "$STATE"/* ]] || { WARM_OK=""; COLD_OPT="$e (outside the state folder)"; } ;;
       -Dapksim.trace.*) ;;
       -Dapksim.replay.out=*) [[ "${e#*=}" == "$STATE"/* ]] || { WARM_OK=""; COLD_OPT="$e (outside the state folder)"; } ;;  # a standby's sandbox writes only under STATE
-      -Dapksim.biometricsEnrolled=*|-Dapksim.biometricsAutoMatch=*|-Dapksim.softKeyboard=*|-Dapksim.statusBar=*|-Dapksim.navBar=*|-Dapksim.windowX=*|-Dapksim.window=*|-Dapksim.owner=*|-Dapksim.canvasPreview=*|-Dapksim.floatOnTop=*|-Dapksim.headless=*|-Dapksim.fresh=*|-Dapksim.relaunch=*|-Dapksim.restart=*|-Dapksim.logcat=*|-Dapksim.noAutofill=*|-Dapksim.dataSlots=*) ;;
+      -Dapksim.biometricsEnrolled=*|-Dapksim.biometricsAutoMatch=*|-Dapksim.softKeyboard=*|-Dapksim.statusBar=*|-Dapksim.navBar=*|-Dapksim.windowX=*|-Dapksim.window=*|-Dapksim.owner=*|-Dapksim.harness=*|-Dapksim.agent=*|-Dapksim.agentSession=*|-Dapksim.agentHome=*|-Dapksim.canvasPreview=*|-Dapksim.floatOnTop=*|-Dapksim.headless=*|-Dapksim.fresh=*|-Dapksim.relaunch=*|-Dapksim.restart=*|-Dapksim.logcat=*|-Dapksim.noAutofill=*|-Dapksim.dataSlots=*) ;;
       -Dapksim.timing=*|-Dapksim.noBoost=*|-Dapksim.profile=*|-Dapksim.profile.*|-Dapksim.jfr=*|-Dapksim.quiet=*|-Dapksim.traceExit=*|-Dapksim.crashes=*|-Dapksim.crashTest.*|-Dapksim.providerFailures=*) ;;
       # Not java.net.preferIPv4Stack: the JDK reads it once at JVM start, so a standby would ignore it (a beamed
       # instance's own `=true` is its standby's, from the beam profile below, when that JVM starts).
@@ -1571,6 +1585,7 @@ ${BEAM_LB_RULES}(deny network-outbound (remote unix-socket))
 (deny signal)
 (allow signal (target self))
 (deny file-read* (regex #\"/dev[.]apksim[.]canvas[.]2$\"))
+(deny mach-lookup (global-name-regex #\"^dev[.]apksim[.]canvas[.]\"))
 (deny mach-lookup (global-name \"com.apple.pasteboard.1\"))"
     EXTRA+=("-Djava.net.preferIPv4Stack=true")
     # Its crash report where it may write (its scratch), for the agent to summarise (Session.beamHsErr).
@@ -1666,7 +1681,7 @@ elif [[ "$AOT_ROOT" == "$ROOT" ]]; then
         && -z "${APKSIM_BEAM_SANDBOX:-}" && ( -z "${USER_JVM:-}" || -n "${TEST_RUN:-}" && -z "${TEST_JVM:-}" ) && -z "${APK_AOT_OFF:-}" \
         && "${APKSIM_AOT_RELOCATE:-}" != 1 && "${APKSIM_FLAT_FRAMEWORK:-1}" != 0 \
         && "$APK" == *.apk && -f "$APK" ]]; then
-    APK_AOT_OK=1 FILL="" WORKER="" LISTING=""
+    APK_AOT_OK=1 FILL="" WORKER="" LISTING="" CDS_GLES="" CDS_SKIP="${SKIP_LIBS:-}"
     for e in "${EXTRA[@]+"${EXTRA[@]}"}"; do
       case "$e" in
         -Dapksim.deps=*|-Dapksim.debugInfo=*|-Dapksim.coverage=*|-Dapksim.peephole=*|-Dapksim.stripKotlinMetadata=*|-Dapksim.classCache=false|-Dapksim.debugTypes=*|-Djava.system.class.loader=*)
@@ -1674,6 +1689,8 @@ elif [[ "$AOT_ROOT" == "$ROOT" ]]; then
         -Dapksim.prepare=true) FILL=1 ;;
         -Dapksim.testWorker=true) WORKER=1 ;;
         -Dapksim.instrument.log=true) LISTING=1 ;;
+        -Dapksim.gles=true) CDS_GLES=1 ;;
+        -Dapksim.gles=false) CDS_GLES="" ;;
       esac
     done
     # A process that only fills the APKs' caches (--prepare) runs no app code: nothing for an app's cache to give.
@@ -1719,6 +1736,8 @@ elif [[ "$AOT_ROOT" == "$ROOT" ]]; then
           if mkdir -p "$CDS_DIR" 2>/dev/null; then
             [[ -L "$CDS_DIR/build.log" ]] && rm -f "$CDS_DIR/build.log"
             if [[ -n "${TEST_RUN:-}" ]]; then CDS_ARGS=(--test "$TEST_APK"); else CDS_ARGS=(--wait-pid $$); fi
+            [[ -z "$CDS_GLES" ]] || CDS_ARGS+=(--gles on)
+            [[ -z "$CDS_SKIP" ]] || CDS_ARGS+=(--skip-library "$CDS_SKIP")
             APKSIM_SANDBOXED= "$CLIENT" detach "$CDS_DIR/build.log" "$ROOT/apksim" --build-apk-aot --background "${CDS_ARGS[@]}" "$APK" 2>/dev/null || true
           fi
         fi

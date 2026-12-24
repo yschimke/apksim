@@ -97,8 +97,8 @@ final class Permissions {
       // `permission` lists and `permission reset` takes back.
       granted.addAll(InstallState.granted(app, true));
       granted.removeAll(InstallState.granted(app, false));
-    } else if (Updates.justInstalled()) {
-      granted.addAll(InstallState.granted(app, true));  // those an updated app kept, or its `adb install -g` gave
+    } else if (Updates.justInstalled() || Restarts.stopped()) {
+      granted.addAll(InstallState.granted(app, true));  // those an updated or stopped app kept, or its `adb install -g` gave
       granted.removeAll(InstallState.granted(app, false));
       granted.removeIf(p -> app.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED);
     }
@@ -188,13 +188,13 @@ final class Permissions {
     String op = a.length > 1 ? a[1] : "";
     switch (op) {
       case "allow", "deny" -> {
-        if (pending == null) return "no permission request is waiting";
+        if (pending == null) return Answers.failed("no permission request is waiting");
         dismiss();
         answer(op.equals("allow"));
         return "ok";
       }
       case "grant", "revoke" -> {
-        if (a.length < 3) return "usage: permission " + op + " NAME...";
+        if (a.length < 3) return Answers.failed("usage: permission " + op + " NAME...");
         for (int i = 2; i < a.length; i++) {
           String p = fullName(a[i]);
           if (op.equals("grant")) {
@@ -223,7 +223,7 @@ final class Permissions {
         return "waiting: " + waiting + "; granted: " + (granted.isEmpty() ? "none" : String.join(", ", shortNames(granted)));
       }
       default -> {
-        return "usage: permission [status | allow | deny | grant NAME... | revoke NAME... | reset]";
+        return Answers.failed("usage: permission [status | allow | deny | grant NAME... | revoke NAME... | reset]");
       }
     }
   }

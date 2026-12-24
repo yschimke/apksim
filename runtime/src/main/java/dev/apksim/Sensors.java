@@ -883,7 +883,7 @@ public final class Sensors {
     // A value for a sensor this kind of device never has reaches no app: say so. One taken away with `off` keeps the
     // value set meanwhile, for when it is back.
     String wanted = cmd.equals("tilt") || cmd.equals("shake") ? "accelerometer" : key;
-    if ((a.length > 2 || cmd.equals("shake")) && wanted != null && !kindHas(wanted)) return "error: this device has no " + wanted + " sensor";
+    if ((a.length > 2 || cmd.equals("shake")) && wanted != null && !kindHas(wanted)) return Answers.failed("error: this device has no " + wanted + " sensor");
     if (key != null && a.length == 3 && (a[2].equals("on") || a[2].equals("off")) && !key.equals("heart-rate") || key != null && a.length == 3 && key.equals("heart-rate") && a[2].equals("on")) {
       synchronized (LOCK) {
         if (a[2].equals("off")) REMOVED.add(key); else REMOVED.remove(key);
@@ -967,7 +967,7 @@ public final class Sensors {
         }
         case "worn" -> {
           if (a.length == 3 && (a[2].equals("yes") || a[2].equals("no"))) {
-            if (!Device.peek().watch()) return "error: only a watch is worn (--device watch)";
+            if (!Device.peek().watch()) return Answers.failed("error: only a watch is worn (--device watch)");
             boolean before = worn;
             worn = a[2].equals("yes");
             if (worn != before) {
@@ -1001,9 +1001,9 @@ public final class Sensors {
         }
       }
     } catch (NumberFormatException e) {
-      return USAGE;
+      return Answers.failed(USAGE);
     }
-    return USAGE;
+    return Answers.failed(USAGE);
   }
 
   private interface FloatSetter {

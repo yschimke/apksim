@@ -328,12 +328,13 @@ final class SimWindow {
 
   private static native void nativeOpen(int w, int h, float scale, String title, int xOffset, int mode);
 
-  private static native void nativeCanvas(String owner, boolean shown, boolean preview, boolean sharePreview);
+  private static native void nativeCanvas(String[] launch, boolean shown, boolean preview, boolean sharePreview);
 
   private static void openWindow(int w, int h, float scale, String title, int mode) {
     if (mode == CANVAS) {
       String preview = System.getProperty("apksim.canvasPreview", "local");
-      nativeCanvas(owner(), Restarts.canvasShown(), !"0".equals(preview), "1".equals(preview));
+      nativeCanvas(new String[] {owner(), System.getProperty("apksim.harness", ""), System.getProperty("apksim.agent", ""),
+          System.getProperty("apksim.agentSession", ""), System.getProperty("apksim.agentHome", "")}, Restarts.canvasShown(), !"0".equals(preview), "1".equals(preview));
       if (!Boolean.getBoolean("apksim.quiet")) {
         System.err.println("[apksim] Choose this instance from the stack icon in the Mac menu bar (" + owner() + ")");
       }
@@ -540,10 +541,10 @@ final class SimWindow {
    * or with ms over that much real time as a live drag (120 steps a second, then its end). Answers "ok", or why not.
    */
   static String dragResize(int wPts, int hPts, int ms) {
-    if (headless) return "no window";
+    if (headless) return Answers.failed("no window");
     return switch (nativeDragResize(wPts, hPts, ms)) {
-      case 1 -> "error: a drag of the window is under way";
-      case 2 -> "error: a skinned window is its frame's size (skin off first)";
+      case 1 -> Answers.failed("error: a drag of the window is under way");
+      case 2 -> Answers.failed("error: a skinned window is its frame's size (skin off first)");
       default -> "ok";
     };
   }
