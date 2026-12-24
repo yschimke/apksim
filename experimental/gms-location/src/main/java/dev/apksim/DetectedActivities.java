@@ -6,11 +6,15 @@ import static dev.apksim.SafeParcels.writeIntField;
 import static dev.apksim.SafeParcels.writeListField;
 import static dev.apksim.SafeParcels.writeLongField;
 
+import android.Manifest;
 import android.app.Application;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.location.Location;
+import android.os.Build;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.SystemClock;
 import java.util.ArrayList;
 import java.util.List;
@@ -105,15 +109,24 @@ final class DetectedActivities {
     });
   }
 
+  /** Asked again at each result: the app may lose the permission while its request stands. */
+  static boolean permitted(Application app) {
+    return app.getApplicationInfo().targetSdkVersion < Build.VERSION_CODES.Q
+        || app.checkPermission(Manifest.permission.ACTIVITY_RECOGNITION, Process.myPid(), Process.myUid())
+            == PackageManager.PERMISSION_GRANTED;
+  }
+
   void moved(Application app, Location fix) {
     List<Integer> now = at(fix);
+    boolean told = !(updates.isEmpty() && transitions.isEmpty()) && permitted(app);
     if (!now.equals(doing)) {
       List<Transition> made = new ArrayList<>();
       for (int a : doing) if (!now.contains(a)) made.add(new Transition(a, EXIT));
       for (int a : now) if (!doing.contains(a)) made.add(new Transition(a, ENTER));
       doing = now;
-      for (Transitions t : List.copyOf(transitions)) tell(app, t, made);
+      if (told) for (Transitions t : List.copyOf(transitions)) tell(app, t, made);
     }
+    if (!told) return;
     long at = SystemClock.elapsedRealtime();
     for (Updates u : List.copyOf(updates)) if (at - u.lastAt >= u.interval - INTERVAL_SLACK_MS) tell(app, u, at);
   }

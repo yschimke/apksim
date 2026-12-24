@@ -112,6 +112,7 @@ public final class PushMessagesTest {
   @Test
   public void aMessageWithOnlyATopicIsNotData() throws Exception {
     assertTrue(push("'{\"message\":{\"topic\":\"news\"}}'").startsWith("usage: push"));
+    assertTrue(push("'{\"topic\":\"news\"}'").startsWith("usage: push"));
   }
 
   @Test

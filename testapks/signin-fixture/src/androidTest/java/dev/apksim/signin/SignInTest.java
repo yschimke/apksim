@@ -125,6 +125,9 @@ public class SignInTest {
     assertEquals("failed NoCredentialException", after(() -> activity.credential(new GetPasswordOption())));
     assertTrue(after(() -> activity.createPassword("grace", "cobol")).startsWith("created "));
     assertEquals("password grace/cobol", after(() -> activity.credential(new GetPasswordOption())));
+    assertTrue(after(() -> activity.createPassword("cancel", "cobol")).startsWith("created "));
+    google("choose cancel");  // and not the one of that name
+    assertTrue(after(() -> activity.credential(new GetPasswordOption())).contains("Cancel"));
   }
 
   @Test

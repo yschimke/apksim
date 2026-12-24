@@ -84,7 +84,8 @@ final class PushMessages {
   private static Map<String, String> message(JSONObject json, Intent intent) throws JSONException {
     JSONObject message = json.optJSONObject("message") != null ? json.getJSONObject("message") : json;
     Map<String, String> data = new LinkedHashMap<>();
-    if (message == json && !json.has("data") && !json.has("notification") && !json.has("android")) {
+    if (message == json && !json.has("data") && !json.has("notification") && !json.has("android")
+        && !json.has("topic")) {
       for (String key : keys(message)) data.put(key, message.getString(key));
       return data;
     }

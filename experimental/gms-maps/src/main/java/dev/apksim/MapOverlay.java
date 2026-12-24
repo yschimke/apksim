@@ -725,10 +725,10 @@ abstract class MapOverlay extends MapsBinder {
     @Override
     void draw(Canvas canvas) {
       RectF b = bounds();
-      if (!RectF.intersects(b, new RectF(-b.width(), -b.height(), map.getWidth() + b.width(), map.getHeight() + b.height()))) return;
+      if (!RectF.intersects(drawn(), new RectF(0, 0, map.getWidth(), map.getHeight()))) return;
       float[] p = map.toScreen(place);
       canvas.save();
-      canvas.rotate(rotation - (flat ? map.camera().bearing() : 0), p[0], p[1]);
+      canvas.rotate(turned(), p[0], p[1]);
       canvas.translate(b.left, b.top);
       if (iconView != null) {
         iconView.draw(canvas);
@@ -738,12 +738,31 @@ abstract class MapOverlay extends MapsBinder {
       canvas.restore();
     }
 
+    /** The upright box around it as it is drawn. */
+    RectF drawn() {
+      float[] p = map.toScreen(place);
+      Matrix turn = new Matrix();
+      turn.setRotate(turned(), p[0], p[1]);
+      RectF box = new RectF(bounds());
+      turn.mapRect(box);
+      return box;
+    }
+
+    /** How far it is turned on the screen around its place, clockwise. */
+    private float turned() {
+      return rotation - (flat ? map.camera().bearing() : 0);
+    }
+
     @Override
     boolean at(float x, float y) {
       RectF b = new RectF(bounds());
       float more = map.dp(6);
       b.inset(-more, -more);
-      return b.contains(x, y);
+      float[] p = map.toScreen(place);
+      double back = Math.toRadians(-turned());
+      float dx = x - p[0];
+      float dy = y - p[1];
+      return b.contains(p[0] + (float) (dx * Math.cos(back) - dy * Math.sin(back)), p[1] + (float) (dx * Math.sin(back) + dy * Math.cos(back)));
     }
   }
 

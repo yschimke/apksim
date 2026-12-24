@@ -802,7 +802,7 @@ final class MapSurface extends FrameLayout {
       info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
       info.setEnabled(true);
       android.graphics.Rect r = new android.graphics.Rect();
-      m.bounds().round(r);
+      m.drawn().round(r);
       info.setVisibleToUser(isShown() && r.intersects(0, 0, getWidth(), getHeight()));
       int[] at = new int[2];
       getLocationOnScreen(at);

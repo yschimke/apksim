@@ -143,6 +143,22 @@ public final class LocationUpdatesTest {
     fixAt(48.8584);
   }
 
+  /** The same for what is told first, that there is a location at all. */
+  @Test
+  public void anAvailabilityThatIsNotTakenHurtsNobody() throws Exception {
+    location("none");
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    LocationCallback gone = new LocationCallback() {};
+    await(client.requestLocationUpdates(everySecond().build(), executor, gone));
+    executor.shutdown();
+    await(client.requestLocationUpdates(everySecond().build(), callback, Looper.getMainLooper()));
+    assertEquals(false, next(available, 5000));
+    move("48.8584", "2.2945");
+    assertEquals(true, next(available, 5000));
+    fixAt(48.8584);
+    await(client.removeLocationUpdates(gone));
+  }
+
   @Test
   public void aListenerGetsAsManyUpdatesAsItAskedFor() throws Exception {
     LocationListener listener = fixes::add;
