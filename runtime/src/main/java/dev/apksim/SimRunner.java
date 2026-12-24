@@ -760,6 +760,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.app.JobSchedulerImpl", "dev.apksim.ShadowSimJobScheduler", "0"},
       {"android.os.Process", "dev.apksim.ShadowSimProcess", "0"},
       {"android.app.NotificationManager", "dev.apksim.ShadowSimNotificationManager", "0"},
+      {"android.app.PendingIntent", "dev.apksim.AppProcesses$ShadowSimPendingIntent", "0"},
       {"android.app.AlarmManager", "dev.apksim.TimeZones$ShadowSimAlarmManager", "0"},
       {"android.os.PowerManager", "dev.apksim.Thermal$ShadowSimPowerManager", "0"},
       {"android.compat.Compatibility", "dev.apksim.CompatShadows$ShadowSimCompatibility", "0"},

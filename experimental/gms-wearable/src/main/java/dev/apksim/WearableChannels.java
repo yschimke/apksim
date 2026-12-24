@@ -198,8 +198,13 @@ final class WearableChannels {
       if (toItself()) received.add(bytes);
       else {
         line("DATA", Base64.getEncoder().encodeToString(bytes));
-        pilot.awaitSent(peer, 8);  // so that a large file is not all in memory
+        awaitSent(8);  // so that a large file is not all in memory
       }
+    }
+
+    /** Waits until at most {@code left} lines are still to be sent. */
+    void awaitSent(int left) throws IOException {
+      if (!toItself() && !pilot.awaitSent(peer, left)) throw new IOException("the other node left");
     }
 
     void sentAll() {
@@ -346,7 +351,7 @@ final class WearableChannels {
         in.position(offset);
         sendAll(channel, in, length < 0 ? Long.MAX_VALUE : length);
         channel.sentAll();
-        pilot.awaitSent(channel.peer, 0);
+        channel.awaitSent(0);
       } catch (IOException | IllegalArgumentException e) {
         System.err.println("[wearable-pilot] sendFile on " + channel.path + " failed: " + e);
         status = STATUS_INTERNAL_ERROR;
