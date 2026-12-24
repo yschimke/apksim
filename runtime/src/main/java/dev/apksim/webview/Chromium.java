@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1516,13 +1517,20 @@ final class Chromium implements Engine {
       Chromium.this.emit(Mac.EV_INTERCEPT, id, key, main ? 1 : 0, 0, s.toArray(String[]::new));
     }
 
+    private static final java.util.regex.Pattern REST = java.util.regex.Pattern.compile("bytes=(\\d{1,17})-");
+    private static final int PART = 8 << 20;
+    /** DevTools' pipe ends, and the browser with it, at a message of 100 MB, which is 75 MB before base64. */
+    private static final int MOST = 72 << 20;
+
     /** One of the app's files, or what a provider has. */
     private void task(String url, JSONObject r, boolean main, BiConsumer<Integer, Reply> then) {
       String of = here(withoutPlace(url));
       long key = next++;
       tasks.put(key, new Task(this, then));
       emit(Mac.EV_RESOURCE, id, 0, 0, 0, of);
-      Chromium.this.emit(Mac.EV_TASK, id, key, main ? 1 : 0, 0, of, header(r, "Range"));
+      // A video asks for all that is left, and goes on from where its answer ended.
+      java.util.regex.Matcher rest = REST.matcher(header(r, "Range"));
+      Chromium.this.emit(Mac.EV_TASK, id, key, main ? 1 : 0, 0, of, rest.matches() ? "bytes=" + rest.group(1) + "-" + (Long.parseLong(rest.group(1)) + PART - 1) : header(r, "Range"));
     }
 
     /** One that a page or a frame of it has asked for. */
@@ -1580,6 +1588,11 @@ final class Chromium implements Engine {
     }
 
     private void fulfil(String request, Reply r) {
+      if (r.body().length() > MOST) {
+        System.err.println("[apksim] webview: an answer of " + r.body().length() + " bytes is more than Chromium takes from apksim at once (" + MOST + "): the page's request fails");
+        send("Fetch.failRequest", json("requestId", request, "errorReason", "Failed"), null);
+        return;
+      }
       browser.send(session, "Fetch.fulfillRequest", json("requestId", request, "responseCode", r.status(), "responsePhrase", "-", "responseHeaders", r.headers()), r.body(), a -> {  // without a phrase it takes no 999
         if (a.error() != null) send("Fetch.failRequest", json("requestId", request, "errorReason", "Failed"), null);  // a header of the app's that is none, say
       });
@@ -1609,7 +1622,7 @@ final class Chromium implements Engine {
           else had(request, reply);
         }, () -> {
           if (with != null && webOpen) send("Fetch.continueRequest", json("requestId", request, "headers", headers(n.asks, with, with)), null);
-          else proceed(request, to, r != null && intercepts);
+          else proceed(request, to, (r != null || n.appAsked) && intercepts);
         });
       }
     }
@@ -1668,7 +1681,10 @@ final class Chromium implements Engine {
         case "Fetch.requestPaused" -> paused(p);
         case "Page.frameNavigated" -> {
           JSONObject f = p.optJSONObject("frame");
+          if (f != null && web(f.optString("url")) && !f.optString("id").equals(target)) webFrames.add(f.optString("id"));
+          else if (f != null) webFrames.remove(f.optString("id"));
           if (f == null || !f.optString("id").equals(target)) return;
+          webFrames.clear();
           bridged.setLength(0);
           if (!f.optString("unreachableUrl").isEmpty() && fetched(f.optString("unreachableUrl"))) {  // Chromium's own page of an error
             broke(f.optString("loaderId"), f.optString("unreachableUrl"));
@@ -1834,6 +1850,7 @@ final class Chromium implements Engine {
       askedMethod = "GET";
     }
 
+    private final Set<String> webFrames = new HashSet<>();  // the page's frames with a page of the web's: they have nothing of the app's
     private Nav pending;  // the page's last, by its loader, whether Java has answered or not
 
     private void paused(JSONObject p) {
@@ -1843,7 +1860,7 @@ final class Chromium implements Engine {
       if (p.optString("resourceType").equals("Document")) {
         if (!p.optString("frameId").equals(target)) {
           frames.put(next, request + " " + to);
-          if (r != null) framesAsk.put(request, r);
+          if (r != null && !p.has("redirectedRequestId")) framesAsk.put(request, r);  // a redirect is not asked about
           emit(Mac.EV_POLICY, id, next++, byTouch(), 0, here(to), r == null ? "GET" : r.optString("method", "GET"), scheme(url));
           return;
         }
@@ -1875,7 +1892,7 @@ final class Chromium implements Engine {
         return;
       }
       if (local(to)) {
-        if (local(url)) file(request, to, r);
+        if (local(url) && !webFrames.contains(p.optString("frameId"))) file(request, to, r);
         else send("Fetch.failRequest", json("requestId", request, "errorReason", "AccessDenied"), null);  // as Chromium itself has it with file:
         return;
       }

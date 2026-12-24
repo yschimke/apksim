@@ -200,6 +200,36 @@ class WebViewNetworkTest {
     }
   }
 
+  /** A provider's video is refused a frame of the web's, which its page from assets is not. */
+  @Test fun aFrameOfTheWebHasNothingOfTheAppsFiles() {
+    val web = web()
+    onMain { web.settings.allowFileAccess = true }
+    val clip = "content://${context.packageName}.shared/clip.mp4"
+    val frame = page("<video src='$clip' muted onloadedmetadata=\"parent.postMessage('read', '*')\" onerror=\"parent.postMessage('refused', '*')\"></video>")
+    load(web, "file:///android_asset/web/next.html")
+    evaluate(web, "var frames = ''; onmessage = e => frames = e.data; var f = document.createElement('iframe'); f.src = '$frame'; document.body.append(f); 0")
+    waitFor("the frame's") { evaluate(web, "frames") != "" }
+    assertEquals("refused", evaluate(web, "frames"))
+    evaluate(web, "var own = '', v = document.createElement('video'); v.muted = true; v.onloadedmetadata = () => own = 'read'; v.onerror = () => own = 'refused'; v.src = '$clip'; document.body.append(v); 0")
+    waitFor("the page's") { evaluate(web, "own") != "" }
+    assertEquals("read", evaluate(web, "own"))
+  }
+
+  @Test fun aClientThatDoesNotAskHearsOfResources() {
+    val web = web(Asking())
+    load(web, "$WEB/ok")
+    val heard2 = CopyOnWriteArrayList<String>()
+    onMain {
+      web.webViewClient = object : android.webkit.WebViewClient() {
+        override fun onLoadResource(view: WebView, url: String) { heard2 += url }
+      }
+      web.loadUrl("$PLAIN/ok")
+    }
+    waitFor("the resource") { heard2.contains("$PLAIN/ok") }
+    Thread.sleep(300)
+    assertEquals(listOf("$PLAIN/ok"), heard2.toList())
+  }
+
   @Test fun theAppIsAskedOnEveryHop() {
     val web = web()
     val last = "$PLAIN/ok"

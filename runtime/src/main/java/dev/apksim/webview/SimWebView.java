@@ -432,6 +432,13 @@ final class SimWebView {
     return answer;
   }
 
+  /** On any thread. */
+  void resource(String url) {
+    Mac.onMain(() -> {
+      if (client != null) client.onLoadResource(webView, url);
+    });
+  }
+
   private static final Pattern ADDRESS = Pattern.compile("(?i)\\b(?:https?|wss?):(?!//www\\.w3\\.org/)");
   private static final Pattern RELATIVE = Pattern.compile("(?i)\\b(?:src|srcset|poster)\\s*=|<link\\b|url\\(|@import|\\bfetch\\(|XMLHttpRequest|\\bimport\\(|\\bcookie\\b");
 

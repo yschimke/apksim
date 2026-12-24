@@ -80,6 +80,7 @@ final class PageRequests {
         Map<String, String> headers = new LinkedHashMap<>();
         for (int i = 2; i + 1 < s.length; i += 2) headers.put(s[i], s[i + 1]);
         WebResourceResponse r = v == null ? null : v.intercept(s[0], s[1], said(headers), main, true);
+        if (r == null && v != null && !v.asks()) v.resource(s[0]);  // the client from before did, and Chromium has not said it
         if (r != null) PageFiles.give(key, part(headers, answer(r)));
         failed = r == null ? PageFiles.NOT_THE_APPS : 0;
       } catch (Throwable e) {

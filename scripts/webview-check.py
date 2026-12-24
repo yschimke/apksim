@@ -320,7 +320,7 @@ def web(out, port):
         return settled, " ".join(lines[:2])
 
     with servers(out) as (ports, options, asked):
-        log = suite(out, "web", *options, tests=NETWORK_TEST, least=58, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
+        log = suite(out, "web", *options, tests=NETWORK_TEST, least=60, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
         said = log.count("known gaps: the app called WebViewClient.shouldInterceptRequest. WebView does not call")
         check(f"and the log says {'once' if MAC else 'nothing'} of shouldInterceptRequest not being called for this machine's own servers ({said})", said == MAC)
         if MAC:

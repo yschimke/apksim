@@ -346,13 +346,15 @@ What differs from webview.m, and why:
   request that Fetch holds is an `EV_INTERCEPT`, which `PageRequests.start` puts to the app on `PageFiles`' threads, with the same headers, `Range` and answers as on a Mac. What comes back
   goes the way of a file's bytes (`taskAnswer`, `taskData`, `taskEnd`) and is `Fetch.fulfillRequest`'s; without an answer the request goes on as before. A document's is asked for before it is
   fetched (`Scout.first`), so it comes after `shouldOverrideUrlLoading`, and an answer with a file's type or a status of 400 or more is what a server's would be (`instead`).
-  No address is left out: localhost, this machine's own and IPv6 ones are asked about too. An app without the `INTERNET` permission has no proxy at all then, and what it does not answer is `net::ERR_INTERNET_DISCONNECTED`.
+  No address is left out: localhost, this machine's own and IPv6 ones are asked about too. An app without the `INTERNET` permission never gives the browser the proxy's password, so nothing gets out, and what it does not answer is `net::ERR_INTERNET_DISCONNECTED`.
   Not as on a Mac: DevTools takes an answer whole, so a page sees nothing of it before its end (`anAnswerCanBeAStream` is left out).
 - **Dialogs.** `alert`, `confirm` and `prompt` are an `EV_DIALOG`: `WebChromeClient` is asked first, then the framework's own `JsDialogHelper` shows its dialog; without a
   client, or an activity to show it in, it is cancelled. Until it is answered the page's scripts stand still, and so do `evaluateJavascript`, input and pictures, so `settle` does not
   wait for the page meanwhile (`SimWebView.dialog`). A load of the app's cancels it. `beforeunload` is not asked about: the page is left.
 - **Files** are `PageFiles`' here too (`EV_TASK`): Fetch holds what a page asks of `file:`, so Chromium reads none itself. `Body` keeps the bytes in pieces that are used again and
-  are written to the pipe as they are encoded: a page that reads 192 MB leaves the process as large as it was (1.6 GB larger before). `--allow-file-access-from-files` is on for every page, and `PageScripts.NO_READING` takes it back as on a Mac.
+  are written to the pipe as they are encoded: a page that reads 192 MB leaves the process as large as it was (1.6 GB larger before). `--allow-file-access-from-files` is on for every page, and `PageScripts.NO_READING` takes `fetch` and `XMLHttpRequest` back as on a Mac. What it does not take back: a page from a file can read the document of a frame that is one, and a worker of it can fetch files.
+  DevTools' pipe has a limit of 100 MB for one message, so an answer of over 72 MB fails with a line on stderr (`MOST`), and what a video asks for to the end comes in parts of 8 MB (`PART`).
+  A frame with a page of the web's has none of these, in a page that is a file too (`webFrames`).
   The encoding of a page that names none is UTF-8 for all (`--blink-settings`), whatever `setDefaultTextEncodingName` says.
 - **`content:`** is a scheme Chromium hands to the desktop: a page there is loaded as `file:///.apksim-content/...` (`CONTENT`), which its `location.href` shows and Java never does. Pictures, scripts and video at such an
   address work as they are, for a page that is itself a file (`paused`); a frame does not.
@@ -408,7 +410,7 @@ by `--test-third-party-cookie-phaseout`: without it a frame of another site had 
 - A page's own `history.back()` to one of the app's texts asks the server for the text's base address; a Mac passes over it.
 
 ### Checked on Linux
-The tests differ in three places: the two above, and a date field, which takes a day and a month as well as a year. `-Dapksim.webview.testPages=true` answers the
+The tests differ where the text above says so (`onAMac` in them, and the clip's sound alone), and for a date field, which takes a day and a month as well as a year. `-Dapksim.webview.testPages=true` answers the
 `apksim-test:` addresses here too (at `https://apksim-test.invalid/`), and `-Dapksim.webview.trace=true` prints what goes to the browser and comes back.
 
 Checked on Linux x86-64 in a container, as root, with version 159 of Chrome for Testing and of `chrome-headless-shell` (`webview-check.py`), and with Standard Notes, whose
@@ -560,7 +562,7 @@ gives a page the first of a stream only once it has some of it (1 byte was not e
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
 `WebViewPageTest` (28 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
-`WebViewInterceptTest` (16, the same), `WebViewDialogsTest` (4, with `-e webviewDialogs true`, on Linux alone), `WebViewNetworkTest` (58, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
+`WebViewInterceptTest` (16, the same), `WebViewDialogsTest` (4, with `-e webviewDialogs true`, on Linux alone), `WebViewNetworkTest` (60, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with

@@ -116,7 +116,7 @@ On an Apple Silicon Mac with macOS 14 or later, and on Linux with a Chromium, a 
 What does not work yet:
 
 - **`shouldInterceptRequest` for some servers.** On a Mac it is not called for `localhost`, `127.0.0.1`, this Mac's own addresses, IPv6 addresses and `https` names with an underscore, nor for sites that browsers know as https-only from a built-in list (`github.com`, every `.dev` name and many more). The log says so once. A site on that list sees one more header from such an app, `X-Apksim-View`. `data:` addresses, WebSockets and a service worker's `ServiceWorkerClient` are not asked about either, on Linux too.
-- **Large answers on Linux.** What the app answers, and a file of its own, reaches the page once all of it has been read.
+- **Large answers on Linux.** What the app answers, and a file of its own, reaches the page once all of it has been read, and one of more than 72 MB fails (a video from a file comes in parts, so it may be longer).
 - **`content:` on Linux.** A page at such an address sees `file:///.apksim-content/...` in `location.href`, and frames of a page cannot have one.
 - **`Set-Cookie` in an answer of the app's** is ignored: use `CookieManager`.
 - **Video and audio by a `file:` address** (`<video src="file:///android_asset/...">`) do not play on a Mac, except in a page that is itself one of the app's files.
@@ -131,7 +131,7 @@ What does not work yet:
 - **The page in `nodes`.** Text in a page cannot be found with `tap-text` or by UiAutomator: tap by coordinates.
 - **Very long pages.** A `WebView` as high as its page, in a `ScrollView` for example, is drawn for its first 16,384 pixels at most.
 - **Drawing a page that is in no window** (to make an image of it) works a moment after `onPageFinished`, not within it.
-- **`shouldInterceptRequest`, `alert`, `confirm` and `prompt` on a Mac.** The app is not asked for its own answers to requests, and the dialogs are dismissed at once. Both work on Linux.
+- **`alert`, `confirm` and `prompt` on a Mac** are dismissed at once. They work on Linux.
 
 On a Mac pages are drawn by its WebKit, not by Chromium, so they can look slightly different from a device.
 
