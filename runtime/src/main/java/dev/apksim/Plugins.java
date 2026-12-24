@@ -369,16 +369,61 @@ public final class Plugins {
       Collections.sort(cmds);
       return "plugins=" + String.join(",", ids) + " commands=" + String.join(",", cmds);
     }
-    if (COMMANDS.isEmpty()) return null;
     CommandHandler handler = COMMANDS.get(args[0]);
-    if (handler == null) return null;
-    return handler.handle(args);
+    return handler == null ? null : answer(handler.handle(args));
+  }
+
+  /** The same for a command registered by two words, before apksim's own of the first word sees it. */
+  static String runPart(String[] args) throws Exception {
+    CommandHandler handler = part(args);
+    return handler == null ? null : answer(handler.handle(args));
+  }
+
+  private static CommandHandler part(String[] args) {
+    return ACTIVE && args.length > 1 ? COMMANDS.get(args[0] + " " + args[1]) : null;
+  }
+
+  /** A plugin does not know Answers. */
+  private static String answer(String r) {
+    return r != null && fails(r) ? Answers.failed(r) : r;
+  }
+
+  private static boolean fails(String r) {
+    return r.startsWith("error: ") || r.startsWith("usage: ");
+  }
+
+  /** Answers a plugin's command that asks for a thread of its own ({@link CommandHandler#background}); false for any other. */
+  static boolean background(Control.Pending p) {
+    CommandHandler handler = part(p.args);
+    if (handler == null) handler = COMMANDS.get(p.args[0]);
+    if (handler == null) return false;
+    CommandHandler h = handler;
+    try {
+      if (!h.background(p.args)) return false;
+    } catch (RuntimeException e) {
+      System.err.println("[apksim] plugin command " + p.args[0] + ": background: " + e);
+      return false;
+    }
+    Thread t = new Thread(() -> {
+      try {
+        String r = h.handle(p.args);
+        if (r == null) p.finish("ok");
+        else if (fails(r)) p.fail(r);
+        else p.finish(r);
+      } catch (Throwable e) {
+        p.fail("error: " + p.args[0] + ": " + AppData.oneLine(e));
+      }
+    }, "apksim-plugin-" + p.args[0]);
+    t.setDaemon(true);
+    t.start();
+    return true;
   }
 
   /** Whether the command is a plugin's and changes what the app shows ({@link CommandHandler#changesApp}). */
   static boolean changesApp(String[] args) {
     if (!ACTIVE || args.length == 0) return false;
-    CommandHandler handler = COMMANDS.get(args[0]);
+    CommandHandler handler = part(args);
+    if (handler == null) handler = COMMANDS.get(args[0]);
     try {
       return handler != null && handler.changesApp(args);
     } catch (RuntimeException e) {

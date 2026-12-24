@@ -390,6 +390,7 @@ public class Host {
             ContentCommand.answer(app, cmd);  // likewise
             continue;
           }
+          if (Plugins.ACTIVE && Plugins.background(cmd)) continue;  // likewise
           if (cmd.args[0].equals("settle")) {
             // Answered later, from the loop, once the UI is quiet (or it gives up).
             Settle next;
@@ -3859,6 +3860,10 @@ public class Host {
 
   private String runCommand(String[] a) throws Exception {
     FlightRecorder.commandRan(a);
+    if (Plugins.ACTIVE) {
+      String part = Plugins.runPart(a);
+      if (part != null) return part;
+    }
     switch (a[0]) {
       case "kill-restore" -> { return killRestore(a); }
       case "events", "what-happened" -> {
@@ -4253,7 +4258,7 @@ public class Host {
         if (r != null) return r;
         if (Plugins.ACTIVE) {
           r = Plugins.runCommand(a);
-          if (r != null) return r.startsWith("error: ") || r.startsWith("usage: ") ? Answers.failed(r) : r;  // a plugin does not know Answers
+          if (r != null) return r;
         }
         return Answers.failed("unknown command: " + a[0]);
       }

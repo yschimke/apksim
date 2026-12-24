@@ -55,7 +55,10 @@ public interface PluginContext {
   /** Registers synthetic package, activity, and service visibility in {@code PackageManager}. */
   void addPackage(PackageInfo info, List<ResolveInfo> activities, List<ResolveInfo> services);
 
-  /** Registers a text control command dispatched over the {@code --control} channel. */
+  /**
+   * Registers a text control command dispatched over the {@code --control} channel. A name of two words, such as
+   * {@code "ui theme"}, answers that part of one of apksim's own commands; for one word apksim's own come first.
+   */
   void addCommand(String name, CommandHandler handler);
 
   /**
