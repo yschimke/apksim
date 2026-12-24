@@ -39,7 +39,7 @@ STATUS = {
     'camera': ('partial', '--camera fake, camera', 'Camera2 and CameraX see a test pattern or image, not a webcam; MediaRecorder records it, and an encoder\'s Surface takes it with --gles on; CameraX\'s VideoCapture does not work yet'),
     'camera-legacy': ('missing', '', 'android.hardware.Camera (the deprecated API) is not simulated'),
     'microphone': ('missing', '', 'AudioRecord/MediaRecorder/SpeechRecognizer have no input device (audio output plays)'),
-    'location-manager': ('simulated', 'location, --permissions', 'LocationManager fed by `location LAT LNG|run|bike|drive|gpx`'),
+    'location-manager': ('simulated', 'location, --permissions', 'LocationManager fed by `location LAT LNG|walk|run|bike|drive|gpx`'),
     'biometrics': ('simulated', 'biometrics, --biometrics', 'BiometricPrompt and FingerprintManager answered by `biometrics`'),
     'keystore': ('partial', '', 'test keystore: keys persist in the clear, no use restrictions enforced'),
     'mediacodec': ('partial', '--video, --audio', 'MediaCodec: H.264, HEVC, VP9, AAC, MP3, Opus decoders, AAC and H.264 encoders, H.264 from a Surface too with --gles on; no AV1/VP8/Vorbis/FLAC'),

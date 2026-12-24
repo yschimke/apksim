@@ -106,9 +106,23 @@ final class SafeParcels {
     private final Parcel parcel;
     private final Map<Integer, Integer> positions = new HashMap<>();
     private final Map<Integer, Integer> sizes = new HashMap<>();
+    private final int start;
+    private int end;
 
-    private Fields(Parcel parcel) {
+    private Fields(Parcel parcel, int start) {
       this.parcel = parcel;
+      this.start = start;
+    }
+
+    /** The object's own bytes. */
+    byte[] marshall() {
+      Parcel copy = Parcel.obtain();
+      try {
+        copy.appendFrom(parcel, start, end - start);
+        return copy.marshall();
+      } finally {
+        copy.recycle();
+      }
     }
 
     private <T> T at(int field, T absent, Supplier<T> reader) {
@@ -135,8 +149,17 @@ final class SafeParcels {
       return at(field, absent, parcel::readFloat);
     }
 
+    double doubled(int field, double absent) {
+      return at(field, absent, parcel::readDouble);
+    }
+
     String string(int field) {
       return at(field, null, parcel::readString);
+    }
+
+    /** Null when left out. */
+    List<String> strings(int field) {
+      return at(field, null, parcel::createStringArrayList);
     }
 
     byte[] bytes(int field) {
@@ -161,11 +184,20 @@ final class SafeParcels {
     }
 
     <T> List<T> list(int field, Parcelable.Creator<T> creator) {
+      return items(field, () -> creator.createFromParcel(parcel));
+    }
+
+    /** The fields of each object in a list. */
+    List<Fields> objects(int field) {
+      return items(field, () -> read(parcel));
+    }
+
+    private <T> List<T> items(int field, Supplier<T> reader) {
       return at(field, new ArrayList<>(), () -> {
         List<T> out = new ArrayList<>();
         int count = parcel.readInt();
         for (int i = 0; i < count; i++) {
-          if (parcel.readInt() != 0) out.add(creator.createFromParcel(parcel));
+          if (parcel.readInt() != 0) out.add(reader.get());
         }
         return out;
       });
@@ -178,11 +210,13 @@ final class SafeParcels {
   }
 
   static Fields read(Parcel p) {
+    int start = p.dataPosition();
     int header = p.readInt();
     if ((header & 0xFFFF) != SAFE_PARCEL_MAGIC) return null;
     int size = (header >>> 16) == 0xFFFF ? p.readInt() : (header >>> 16);
     int end = p.dataPosition() + size;
-    Fields f = new Fields(p);
+    Fields f = new Fields(p, start);
+    f.end = end;
     while (p.dataPosition() < end) {
       int fieldHeader = p.readInt();
       int fieldSize = (fieldHeader >>> 16) == 0xFFFF ? p.readInt() : (fieldHeader >>> 16);
