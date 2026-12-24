@@ -852,9 +852,9 @@ public final class PageProxy {
             c.socket = !c.two && new String(b, 0, n, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT).contains("upgrade: websocket");
           }
           c.within(stuckMs);
+          c.pageLast = true;  // before it is sent: the answer can be here before this thread goes on
           toServer.write(b, 0, n);
           toServer.flush();
-          c.pageLast = true;
           c.due = 0;
         }
         c.asked = true;
@@ -868,13 +868,13 @@ public final class PageProxy {
     try {
       byte[] b = new byte[1 << 14];
       for (int n; (n = fromServer.read(b)) >= 0; ) {
+        c.pageLast = false;  // before the page has it, and asks for the next
         if (c.frames != null) {
           c.frames.write(b, n);
         } else {
           toPage.write(b, 0, n);
           toPage.flush();
         }
-        c.pageLast = false;
         if (c.asked) c.within(quietMs);
       }
       if (c.over != null) return;
