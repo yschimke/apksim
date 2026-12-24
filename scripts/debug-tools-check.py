@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""The debug tools an app needs nothing for: `strictmode` (StrictModeWatch.java), `leaks` (Leaks.java) and `ui theme`
-(InspectTheme.java), on the test app and its apksim://debugtools screen: scripts/debug-tools-check.py [APK]
+"""The debug tools an app needs nothing for: `strictmode` (StrictModeWatch.java) and `leaks`
+(Leaks.java), on the test app and its apksim://debugtools screen: scripts/debug-tools-check.py [APK]
 
 A violation from before Application.onCreate and one of each kind the screen makes, none of apksim's own; a leaked
-activity and one that is not, closed and rotated, and the heap dump that has it; the theme's roles and fonts."""
+activity and one that is not, closed and rotated, and the heap dump that has it."""
 import json
 import pathlib
 import socket
@@ -133,14 +133,6 @@ def main():
             check(f"refused: {command.replace(str(folder), 'DIR')}", not right and why in answer, answer)
         check("leaks dump replace", said(f"leaks dump {dump} replace")["retained"] == 2)
         check("leaks clear retained", said("leaks clear retained") == {"retained": [], "pending": 0})
-
-        got = said("ui theme")
-        theme = got["themes"][0]
-        tokens = theme["resolvedTokens"]
-        check("ui theme: Material 3's roles", theme["system"] == "material3" and tokens["colorScheme"]["primary"].startswith("#FF")
-              and tokens["typography"]["bodyLarge"]["fontSizeUnit"] == "Sp" and "medium" in tokens["shapes"], theme)
-        fonts = got["fonts"]["fonts"]
-        check("ui theme: the fonts in use", any("Home" in f["samples"] for f in fonts) and all(f["uses"] > 0 for f in fonts), fonts)
         send("quit")
         app.wait(20)
     finally:

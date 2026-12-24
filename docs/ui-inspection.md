@@ -33,7 +33,6 @@ Every answer is one line. An answer that starts with `error:` is a message, anyt
 | `ui node ID` | Everything about one node: a view (`v12`), a Compose layout node (`c345`), or what the tree has of a node a view publishes (`v12:7`) |
 | `ui find SELECTOR [limit=N]` | The accessibility nodes that meet every `KEY=VALUE` (`text`, `textContains`, `desc`, `resId`/`testTag`, `role`, `clickable`, `enabled`, `field`, `visible`): `{"count","nodes"}`, each with the id `nodes tree ids` gives it, bounds, role and actions (docs/internals/control-commands.md) |
 | `wait until SELECTOR [present\|absent] [timeout=MS]` | Waits in the instance until a node that meets the selector is there (or gone, with `absent`), checked after each frame, up to 60000 ms (default 5000): `ok MS` and the nodes, or `error: timed out after MS:` and the closest node, or what is still there (docs/internals/control-commands.md) |
-| `ui theme` | The Material themes the layouts on screen were composed under and the fonts of their text; see [The theme](#the-theme) |
 | `ui names on\|off` | Composables' names and call sites. Reaches what is composed after the switch: `recreate` for the current screen |
 | `ui recompositions on\|off\|reset` | Count compositions and skips per composable. Turns names on (a count belongs to a named call) |
 | `ui attributes on\|off` | Record the attributes the layout XML set on each view inflated from now on (`ui node` shows them) |
@@ -45,29 +44,6 @@ nothing needs a `recreate`. Coordinates and bounds are screen pixels, as everywh
 Everything is **off and free by default**: an instance nobody asks pays nothing for these commands (one field
 increment a frame for the revision; [Flutter apps](#flutter-and-other-views-with-nodes-of-their-own) are the exception once asked). `ui tree`, `ui at` and `ui node` work at once on any app, with no switch; only
 names, counts and XML attributes need one, because the app has to record them as it composes or inflates.
-
-## The theme
-
-`ui theme` answers what `MaterialTheme` gave the layouts on screen, resolved: Material 3, Material, and Wear Compose's two.
-It needs no switch and no names. A minified app answers an empty list.
-
-```json
-{"themes":[{"system":"material3","resolvedTokens":{"colorScheme":{"primary":"#FF6451A6",...},
-   "typography":{"bodyLarge":{"fontFamily":"FontFamily.SansSerif","fontSize":16,"fontSizeUnit":"Sp",...},...},
-   "shapes":{"medium":"RoundedCornerShape(...)",...}},"consumers":[],"nodes":212,"bounds":[0,0,822,1782]}],
- "fonts":{"fonts":[{"requestedFamily":"sans-serif","resolvedFamily":"sans-serif","weight":500,"style":"normal",
-   "consumerNodeIds":[],"uses":9,"samples":["Home","Trips"]}]}}
-```
-
-| Key | Meaning |
-|---|---|
-| `themes` | One entry a theme, the most used first; a nested theme (a dark card, a dialog) is its own |
-| `system` | `material3`, `material`, `wear-material3` or `wear-material` |
-| `resolvedTokens` | `colorScheme`: role to `#AARRGGBB`; `typography`: role to its style; `shapes`: role to its description |
-| `nodes`, `bounds` | The layout nodes under it, and the part of the screen they cover |
-| `fonts.fonts` | Each family, weight and style the text asked for: what the resolver gave (`resolvedFamily`), the `sourceFile` of a font resource, `uses` and up to three `samples` of the text |
-| `consumers`, `consumerNodeIds` | Always empty for now |
-| `truncated` | `true` when the screen had more than 20,000 nodes |
 
 ## Following a screen: `rev` and `since`
 

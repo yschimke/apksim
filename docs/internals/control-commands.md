@@ -686,8 +686,6 @@ of a view), `InspectCompose` (layout nodes by reflection, the accessibility stan
   when `RecomposeScopeImpl.getSkipped` says so, a skip, per scope object, forgotten when Compose says the scope is disposed (`onScopeDisposed`). Hosts are observed at the switch
   and, while counts are on, looked for every 16 frames and whenever the number of windows changes (`Inspect.frame`),
   so a new screen is counted without a client asking. Nothing is registered while counts are off.
-- **`ui theme`** (`InspectTheme`): each layout node's `getCompositionLocalMap` asked for the theme locals of Material 3 (one `LocalMaterialTheme` since 1.5, three locals before), Material and Wear's two, so it needs no names; tokens are
-  read by their getters' types, and the fonts from the text modifiers' styles through the app's own `FontFamily.Resolver`. Reflection by name, on the main thread and only when asked: a minified app answers no theme.
 - `JsonOut` keeps "this container has a member" per depth in an array that grows: a tree level is two containers, and
   the first version's 64 bits made invalid JSON of a screen 31 levels deep (`apksim://inspect?depth=40` in the check).
   `InspectCalls` holds a composition's data and its scopes weakly (Compose's own set of a host's compositions is
