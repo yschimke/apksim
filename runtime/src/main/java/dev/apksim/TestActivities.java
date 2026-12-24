@@ -779,6 +779,21 @@ public final class TestActivities {
       }
     }
 
+    /** Within startIntentSenderForResult, whose start names no activity (ShadowSimInstrumentation's execStartActivity). */
+    static final ThreadLocal<Boolean> sendsForResult = ThreadLocal.withInitial(() -> false);
+
+    @Implementation
+    @Override
+    public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int mask, int values,
+        int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
+      sendsForResult.set(true);
+      try {
+        super.startIntentSenderForResult(sender, requestCode, fillIn, mask, values, extraFlags, options);
+      } finally {
+        sendsForResult.set(false);
+      }
+    }
+
     /**
      * A permission request that needs nobody to answer it is answered, as the framework does (Activity.requestPermissions'
      * "No requestable permission"): the permissions it has already (all of them under --permissions grant, an install
@@ -1811,7 +1826,10 @@ public final class TestActivities {
           && RuntimeEnvironment.getApplication().getPackageManager().resolveActivity(intent, 0) == null) {
         throw new android.content.ActivityNotFoundException("No Activity found to handle " + intent);
       }
-      Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
+      // Robolectric sends a PendingIntent.getActivity's start with request code 0 and no activity to answer: that is no start
+      // for a result, but for startIntentSenderForResult's. Tests see the start as Robolectric records it.
+      int code = target == null && !ShadowSimActivity.sendsForResult.get() && !testRun() ? -1 : requestCode;
+      Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, code, options);
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       AppTasks.requested(intent, who);
       if (testRun() && requestCode < 0) {
