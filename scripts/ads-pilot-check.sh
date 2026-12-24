@@ -92,7 +92,7 @@ stop
 echo "OK: a banner, a rewarded ad, an interstitial and a native ad by hand"
 
 # An app with ads, with another pilot but not this one: the client then finds a Play services without ads.
-for other in utilities wearable; do
+for other in utilities wallet wearable; do
   start --experimental-gms-$other --fresh
   shows 'BANNER'
   stop

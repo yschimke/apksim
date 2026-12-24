@@ -257,8 +257,8 @@ made up and kept with the app's data, so `--fresh` gives new ones.
 `--experimental-gms-ads` (`experimental/gms-ads`, own jar) gives an app with an unmodified `play-services-ads` plain test ads. Nothing goes to
 the network. Without it the client in the app carries on by itself, with its own copy of Google's ads code, requests and WebView.
 
-- **How the client gets there:** it takes the newer of its own ads module and that of Play services. `AdsPilot` makes the provider of Play
-  services' modules known, `AdsModule` (`DynamiteLoaderImpl`) says that there is a very new `com.google.android.gms.ads.dynamite` and no other
+- **How the client gets there:** it takes the newer of its own ads module and that of Play services. `ModuleLoader` (shared with the Google Pay
+  pilot) makes the provider of Play services' modules known, and as `DynamiteLoaderImpl` says that there is a very new `com.google.android.gms.ads.dynamite` and no other
   module, and the client then loads `AdManagerCreatorImpl` and the like by name. The provider is not the system's, which makes the client ask the
   loader and not look for files.
 - **Banners** (`AdBanner`) have the size the app asks for, say "Test ad" and the unit, and hear a click. An inline adaptive one is at most 250 dp high. **Interstitial, rewarded, rewarded
@@ -279,7 +279,32 @@ the network. Without it the client in the app carries on by itself, with its own
 - **Verification:** `scripts/ads-pilot-check.sh`, by hand as the ones above. Clients 23.6.0, 24.9.0 and 25.6.0 pass its tests (`-Pads=VERSION` for the
   fixture's build), and 22.6.0 does without the call of `isCollapsible`, which it lacks.
 
+## Opt-in Google Pay pilot
+
+`--experimental-gms-wallet` (`experimental/gms-wallet`, own jar) answers unmodified `play-services-wallet` and `play-services-pay` clients. The card
+and every token are made up: nothing is charged, nothing goes to the network, and no gateway takes the token.
+
+- **`PaymentsClient` (`WalletService`, `PayRequests`):** `isReadyToPay` and `loadPaymentData` read the JSON request and refuse a wrong one with status 10 and what is wrong
+  with it, which is in the log too. The rules are those of Google's reference for the parts every request has, not all of it, and the words after Google's first
+  line are ours. A watch refuses every `isReadyToPay`, as android-simulator notes of a Wear OS 6 emulator.
+- **The sheet (`Payment`):** `loadPaymentData` ends in `RESOLUTION_REQUIRED`, and starting that shows a dialog with the merchant, the items, the total and the card. The
+  `PaymentData` has what was asked for and no more: card network and digits, email, shipping and billing addresses, `assuranceDetails`, the
+  default shipping option. A card the app does not take becomes one of the first network it does. The token is Google's `examplePaymentMethodToken` for
+  the gateway `example`, `apksim-test-payment-token` for another, and an unsigned JSON message for `DIRECT`.
+- **Callbacks (`PayCallbacks`):** with `callbackIntents` the app's `BasePaymentDataCallbacksService` is bound and told of the address and the shipping option when the sheet
+  opens (`INITIALIZE`), whose new price and options the sheet takes, and asked before a payment is final (`PAYMENT_AUTHORIZATION`). A refusal shows the app's message and
+  leaves the sheet, also over an activity made again meanwhile; without a sheet it is a cancel. An app that does not answer in 30 seconds has failed.
+- **`PayButton` (`PayButtons`):** plain text on a black or white button, in the `wallet_dynamite` module that `ModuleLoader` offers beside that of the ads.
+- **Card recognition:** the scanner sees 4111 1111 1111 1111, 12/2030.
+- **`PayClient` (`WalletPasses`):** passes can be saved, from JSON or a JWT whose signature is not looked at, after a dialog. The product is Google Wallet.
+- **The `pay` command:** `pay` says how things stand, what was paid and which passes were saved. `pay ready on|off`; `pay sheet ask|ok|cancel|error [CODE]` is how
+  the sheet and the scanner go, `ok` in a test run; `pay card NETWORK [LAST4]`; `pay token TEXT|default`; `pay passes on|off|ask|ok|cancel|error`.
+- **Not done:** requests without JSON, payment methods other than cards, choosing another address, card or shipping option on the sheet, payment metadata, e-money cards, the
+  wallet on a watch, old wallet objects.
+- **Verification:** `scripts/wallet-pilot-check.sh`, by hand as the ones above. Clients 19.2.1, 19.4.0 and 20.0.0, with `play-services-pay` 16.1.0, 16.4.0 and 16.5.0, pass its
+  tests (`-Pwallet=VERSION -Ppay=VERSION` for the fixture's build; the first two have no callbacks).
+
 ## All of them (`--experimental-play-services`)
 
-Stands for the eight flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
+Stands for the nine flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
 runs every fixture's tests with it, so that no pilot takes what is another's.

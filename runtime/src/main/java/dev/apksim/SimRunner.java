@@ -534,6 +534,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (Plugins.ACTIVE) Plugins.onReset();
       if (Device.peek().watch() || isLoaded(loader, "dev.apksim.wear.WearServices")) dev.apksim.wear.WearServices.reset();
       if (isLoaded(loader, "dev.apksim.SignInPilot")) resetExperimentalPilot("dev.apksim.SignInPilot");
+      if (isLoaded(loader, "dev.apksim.WalletPilot")) resetExperimentalPilot("dev.apksim.WalletPilot");
       if (mediaCodecInstalled) {
         mediaCodecInstalled = false;
         dev.apksim.video.ShadowSimMediaCodec.resetInstalled();
