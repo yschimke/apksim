@@ -304,8 +304,8 @@ public final class WearablePilot {
     WearablePilot installed = pilot;
     if (!first) pilot.onDeliveryThread(() -> installed.services.of(app));
 
-    PackageInfo gmsPkg = syntheticPackage(GMS_PACKAGE, GMS_VERSION_CODE, "24.36.35", GMS_CERTIFICATE);
-    PackageInfo vendingPkg = syntheticPackage(VENDING_PACKAGE, 84000000L, "40.0.0", GMS_CERTIFICATE);
+    PackageInfo gmsPkg = syntheticPackage(app, GMS_PACKAGE, GMS_VERSION_CODE, "24.36.35", GMS_CERTIFICATE);
+    PackageInfo vendingPkg = syntheticPackage(app, VENDING_PACKAGE, 84000000L, "40.0.0", GMS_CERTIFICATE);
 
     ServiceInfo si = new ServiceInfo();
     si.packageName = COMPONENT.getPackageName();
@@ -350,7 +350,8 @@ public final class WearablePilot {
     return pilot;
   }
 
-  private static PackageInfo syntheticPackage(String pkg, long versionCode, String versionName, String certB64) {
+  private static PackageInfo syntheticPackage(
+      Application by, String pkg, long versionCode, String versionName, String certB64) {
     PackageInfo pi = new PackageInfo();
     pi.packageName = pkg;
     pi.versionName = versionName;
@@ -359,6 +360,7 @@ public final class WearablePilot {
     ApplicationInfo ai = new ApplicationInfo();
     ai.packageName = pkg;
     ai.uid = GMS_UID;
+    ai.dataDir = GmsPackages.dataDir(by, pkg);
     ai.enabled = true;
     ai.flags = ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_SYSTEM;
     pi.applicationInfo = ai;
