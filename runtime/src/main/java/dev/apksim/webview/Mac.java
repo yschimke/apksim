@@ -38,8 +38,8 @@ public final class Mac {
   static final int EV_STATE = 1, EV_STARTED = 2, EV_COMMITTED = 3, EV_FINISHED = 4, EV_ERROR = 5, EV_POLICY = 6, EV_BRIDGE = 7, EV_EVAL = 8,
       EV_FRAME = 9, EV_SIZE = 10, EV_DIALOG = 11, EV_CRASHED = 12, EV_BLOCKED = 13, EV_STOPPED = 14, EV_INPUT = 15,
       EV_PAGE = 16, EV_COPIED = 17, EV_SAME = 18, EV_TAKE_FOCUS = 19, EV_STILL = 20, EV_PLACE = 21, EV_RESOURCE = 22,
-      EV_HTTP_ERROR = 23, EV_FAILED_PART = 24, EV_DOWNLOAD = 25,
-      EV_INTERCEPT = 26;
+      EV_HTTP_ERROR = 23, EV_FAILED_PART = 24, EV_DOWNLOAD = 25, EV_TASK = 26,
+      EV_INTERCEPT = 27;
 
   static final int GOES_MAIN = 1, GOES_REDIRECT = 2, GOES_GESTURE = 4, GOES_HISTORY = 8, GOES_NEW_WINDOW = 16, GOES_FILE = 32;
 
@@ -101,11 +101,18 @@ public final class Mac {
     return available = true;
   }
 
+  /** nativeOpen: what pages reach. Names alone without the INTERNET permission, and for those only what the app answers. */
+  private static final int WEB = 0, MAPPED = 1, ASKED = 2;
+
   /**
    * Before the first thing of an app's pages that may need the web: they have no network until then, and an app that never
    * gets here has neither the proxy's threads nor its keys. What is asked of pages after this waits until they have it.
    */
-  static synchronized void open() {
+  static synchronized void open(boolean internet) {
+    if (!internet && !HostOs.MAC) {  // there is only what the app answers, and Chromium asks it without a proxy
+      shareCookies();
+      return;
+    }
     boolean first = !opening;
     opening = true;
     if (first) engine.opening();
@@ -113,19 +120,70 @@ public final class Mac {
     if (!first) return;
     daemon(() -> {
       try {
-        PageProxy p = startProxy();
+        PageProxy p = startProxy(internet);
         p.leafKey();
-        proxy = p;
-        engine.open(p, null);
+        synchronized (Mac.class) {
+          if (asking) p.ask(PageRequests::ask);
+          proxy = p;
+        }
+        engine.open(p, internet, null);
       } catch (Exception | LinkageError e) {
-        engine.open(null, String.valueOf(e));
+        engine.open(null, internet, String.valueOf(e));
       }
     }, "apksim-webview-open").start();
   }
 
   /** The process's one, from its first call on. WebKit goes to this Mac's own addresses without it, Chromium does not. */
-  static PageProxy startProxy() throws java.io.IOException {
-    return PageProxy.start(NO_NETWORK, engine::onlyItsOwn, !HostOs.MAC);
+  static PageProxy startProxy(boolean internet) throws java.io.IOException {
+    return PageProxy.start(NO_NETWORK, !internet, engine::onlyItsOwn, !HostOs.MAC);
+  }
+
+  /** Some view's client has a shouldInterceptRequest: until the next reset pages' requests are read (PageProxy.ask). Chromium says itself what they are. */
+  private static boolean asking;
+  /** Begins each view's mark on its requests (nativeMark), which only its own pages and PageProxy see. */
+  private static final String MARK = Long.toHexString(new java.security.SecureRandom().nextLong()) + "-";
+
+  private static final java.util.Set<Long> MARKED = java.util.concurrent.ConcurrentHashMap.newKeySet();  // views whose page has its mark
+
+  static synchronized void ask(long id) {
+    if (MARKED.add(id)) engine.ask(id);
+    if (asking || !HostOs.MAC) return;
+    asking = true;
+    if (proxy != null) proxy.ask(PageRequests::ask);
+  }
+
+  /** Whether this WebKit puts marks on requests: else the app is not asked about the web's. */
+  static boolean marks() {
+    if (marks == null) marks = engine.asks();
+    return marks;
+  }
+
+  private static Boolean marks;
+
+  /** This Mac's own, as they are in an address: WebKit goes there by itself, so nothing would take the mark away again. */
+  private static String[] ownAddresses() {
+    List<String> all = new ArrayList<>();
+    try {
+      for (java.net.NetworkInterface n : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+        for (java.net.InetAddress a : java.util.Collections.list(n.getInetAddresses())) if (a instanceof java.net.Inet4Address) all.add(a.getHostAddress());
+      }
+    } catch (java.net.SocketException e) {
+      // then a server here sees the mark
+    }
+    return all.toArray(String[]::new);
+  }
+
+  /** The view a request is of by its mark, or null. After the last dot of one: 1 for the page itself. */
+  static SimWebView marked(String mark) {
+    if (mark == null || !mark.startsWith(MARK)) return null;
+    WeakReference<SimWebView> r = views.get(Long.parseLong(mark.substring(MARK.length(), mark.lastIndexOf('.'))));
+    return r == null ? null : r.get();
+  }
+
+  static List<SimWebView> views() {
+    List<SimWebView> all = new ArrayList<>();
+    for (WeakReference<SimWebView> r : views.values()) if (r.get() != null) all.add(r.get());
+    return all;
   }
 
   /** Before a page that may have cookies, which it can without a network too. */
@@ -169,6 +227,7 @@ public final class Mac {
 
   private static void end(long id) {
     views.remove(id);
+    MARKED.remove(id);
     busy(id, null);
     evaluations.values().removeIf(e -> e.id() == id);  // unanswered, as on a device
     engine.destroy(id);
@@ -238,6 +297,10 @@ public final class Mac {
       if (v != null) v.end();
     }
     evaluations.clear();
+    synchronized (Mac.class) {
+      asking = false;
+      if (proxy != null) proxy.ask(null);
+    }
     if (proxy != null) proxy.closeConnections();
     synchronized (Mac.class) {
       if (HostOs.MAC && proxy == null && !left) return;  // Chromium has a folder of its own from the first page on
@@ -258,14 +321,6 @@ public final class Mac {
       bridge = null;
     }
     throw new IllegalStateException("the bridge thread has ended");
-  }
-
-  /** On threads of their own, as Chromium asks: an app may read a file there, or wait for its own server. */
-  private static java.util.concurrent.ExecutorService askers;
-
-  private static void ask(Runnable r) {
-    if (askers == null) askers = java.util.concurrent.Executors.newCachedThreadPool(x -> daemon(x, "apksim-webview-asks"));
-    askers.execute(r);
   }
 
   private static void events() {
@@ -293,6 +348,7 @@ public final class Mac {
             Evaluation ev = evaluations.remove(key);
             if (ev != null && views.containsKey(id)) onMain(() -> ev.callback().onReceiveValue(s[0]));
           }
+          case EV_TASK -> PageFiles.start(v, key, s[0], s[1], e.b() != 0);
           case EV_STILL -> {
             if (v != null) v.still();
           }
@@ -304,19 +360,7 @@ public final class Mac {
               engine.answer(key, result);
             }
           });
-          case EV_INTERCEPT -> ask(() -> {
-            SimWebView.Answer a = null;
-            try {
-              if (v != null) a = v.intercept(s, e.b() != 0, e.c() != 0);
-            } catch (RuntimeException | Error x) {  // the app's, which ends it on its main thread, as Chromium has it
-              onMain(() -> {
-                throw x;
-              });
-            } finally {
-              if (a == null) engine.intercepted(key, 0, null, null);
-              else engine.intercepted(key, a.status(), a.headers(), a.body());
-            }
-          });
+          case EV_INTERCEPT -> PageRequests.start(v, key, s, e.b() != 0);
           default -> {
             if (v != null) onMain(() -> v.event(e.type(), new long[] {e.type(), id, e.a(), e.b(), e.c()}, s));
           }
@@ -390,18 +434,26 @@ public final class Mac {
       nativeOpening();
     }
 
-    @Override public void open(PageProxy p, String why) {
+    @Override public void ask(long id) {
+      nativeMark(id, MARK + id, ownAddresses());
+    }
+
+    @Override public boolean asks() {
+      return nativeMarks();
+    }
+
+    @Override public void open(PageProxy p, boolean internet, String why) {
       try {
         if (why == null) {
           byte[] key = p.leafKey().getEncoded();
-          nativeOpen(null, p.port(), p.user(), p.password(), java.util.Arrays.copyOfRange(key, key.length - 65, key.length), NO_NETWORK,
-              NO_NETWORK ? PageProxy.answeredAddresses().toArray(String[]::new) : null);
+          nativeOpen(null, p.port(), p.user(), p.password(), java.util.Arrays.copyOfRange(key, key.length - 65, key.length), !internet ? ASKED : NO_NETWORK ? MAPPED : WEB,
+              NO_NETWORK && internet ? PageProxy.answeredAddresses().toArray(String[]::new) : null);
           return;
         }
       } catch (java.io.IOException | RuntimeException e) {
         why = String.valueOf(e);
       }
-      nativeOpen(why, 0, "", "", new byte[0], true, null);
+      nativeOpen(why, 0, "", "", new byte[0], ASKED, null);
     }
 
     @Override public boolean onlyItsOwn(String host) {
@@ -441,8 +493,8 @@ public final class Mac {
     }
 
     @Override public void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
-        long form, long item, boolean anew, String[] headers) {
-      nativeLoad(id, token, data, mime, base, userAgent, script, javaScript, dark, form, item, anew, headers);
+        long form, long item, boolean anew, String[] headers, String encoding) {
+      nativeLoad(id, token, data, mime, base, userAgent, script, javaScript, dark, form, item, anew, headers, encoding);
     }
 
     @Override public void post(long id, long form, byte[] url, byte[] body) {
@@ -492,13 +544,34 @@ public final class Mac {
     @Override public void answer(long call, String result) {
       nativeAnswer(call, result);
     }
+
+    @Override public boolean taskResponse(long key, String type, long length, String part) {
+      return nativeTaskResponse(key, type, length, part);
+    }
+
+    @Override public boolean taskAnswer(long key, int status, String[] headers) {
+      return nativeTaskAnswer(key, status, headers);
+    }
+
+    @Override public boolean taskData(long key, byte[] data, int length) {
+      return nativeTaskData(key, data, length);
+    }
+
+    @Override public void taskEnd(long key, int failed) {
+      nativeTaskEnd(key, failed);
+    }
   }
 
   private static native boolean nativeInit(String bridgePrefix, String ruleDir, String pageKey, String pageScript, String watchScript, boolean testPages);
 
   private static native void nativeOpening();
 
-  private static native void nativeOpen(String why, int port, String user, String password, byte[] leafPoint, boolean noNetwork, String[] answered);
+  private static native void nativeOpen(String why, int port, String user, String password, byte[] leafPoint, int reach, String[] answered);
+
+  /** From the next load on each request of page `id` through the proxy has this in a header (PageReader.TAG), with ".1" after it for the page itself, else ".0". */
+  private static native void nativeMark(long id, String mark, String[] own);
+
+  private static native boolean nativeMarks();
 
   private static native void nativeReset();
 
@@ -536,9 +609,10 @@ public final class Mac {
    * move in the page there. `form`: what is sent to the address is what the page posted, by the decision on that; 0: nothing.
    * `item`: one of WebKit's list to go to, by the number EV_COMMITTED and EV_PLACE gave it; `data` is loaded where it is there no more.
    * `anew`: the app takes the page there for gone, so this is no move in it. `headers`: names and values to ask for the address with, or null.
+   * `encoding`: of a page that does not say its own.
    */
   private static native void nativeLoad(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
-      long form, long item, boolean anew, String[] headers);
+      long form, long item, boolean anew, String[] headers, String encoding);
 
   /** What the app posts to `url` (UTF-8), kept as a page's form is, by a number of Java's: nativeLoad's `form`. */
   private static native void nativePost(long id, long form, byte[] url, byte[] body);
@@ -573,4 +647,17 @@ public final class Mac {
   private static native void nativeFocus(long id, boolean focused);
 
   private static native void nativeAnswer(long call, String result);
+
+  // What answers EV_TASK (PageFiles), in this order. False: the page does not want it any more. Data waits until WebKit has taken most of what came before.
+
+  /** `length`: -1 where nobody knows. `part`: which of the file it is, as Content-Range has it, or null for all. */
+  private static native boolean nativeTaskResponse(long key, String type, long length, String part);
+
+  /** The app's own answer. `headers`: names and values. */
+  private static native boolean nativeTaskAnswer(long key, int status, String[] headers);
+
+  private static native boolean nativeTaskData(long key, byte[] data, int length);
+
+  /** `failed`: 0, or one of PageFiles' reasons. */
+  private static native void nativeTaskEnd(long key, int failed);
 }

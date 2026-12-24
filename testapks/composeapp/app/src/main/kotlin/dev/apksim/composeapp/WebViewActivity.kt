@@ -12,7 +12,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
@@ -24,7 +23,7 @@ import android.widget.TextView
  * waited, and evaluateJavascript's answer. The page is green with a colour in each corner. ?url=URL loads that instead,
  * ?input a long page with a button, four fields and a list that scrolls, which says in the "bridge" line what it was given,
  * ?link=URL a green page that is a link there. With &hidden the view is not shown, with &throws the app throws when asked
- * about the link, with &answers when it is asked for an answer of its own.
+ * about the link.
  * Drives scripts/webview-check.py; WebViewPageTest gives [WebViewActivity] pages of its own (the extra "blank").
  */
 class WebViewActivity : Activity() {
@@ -71,10 +70,6 @@ class WebViewActivity : Activity() {
       override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         page.append(" error ${error.errorCode} ${error.description}")
       }
-    }
-    if (intent.data?.getQueryParameter("answers") != null) web.webViewClient = object : WebViewClient() {
-      override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-        throw IllegalStateException("thrown by shouldInterceptRequest")
     }
     web.webChromeClient = object : WebChromeClient() {
       override fun onReceivedTitle(view: WebView, text: String?) {

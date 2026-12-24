@@ -2,8 +2,6 @@ package dev.apksim.webview;
 
 import static dev.apksim.webview.Browser.json;
 
-import android.app.ActivityThread;
-import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import apksim.relocated.com.google.common.net.InternetDomainName;
@@ -12,7 +10,6 @@ import dev.apksim.ShadowSimCookieManager.Cookie;
 import dev.apksim.net.PageProxy;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -26,9 +23,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -113,7 +112,7 @@ final class Chromium implements Engine {
 
   private static Browser.Way way() {
     try {
-      PageProxy p = Mac.startProxy();
+      PageProxy p = Mac.startProxy(true);
       byte[] key = java.security.MessageDigest.getInstance("SHA-256").digest(p.leafKey().getEncoded());
       return new Browser.Way(p.port(), Base64.getEncoder().encodeToString(key));
     } catch (IOException | java.security.GeneralSecurityException e) {
@@ -218,7 +217,7 @@ final class Chromium implements Engine {
     run(() -> waiting = new ArrayList<>());
   }
 
-  @Override public void open(PageProxy proxy, String why) {
+  @Override public void open(PageProxy proxy, boolean internet, String why) {
     run(() -> {
       webOpen = why == null;
       if (why != null) System.err.println("[apksim] webview: pages have no network: " + why);
@@ -319,7 +318,7 @@ final class Chromium implements Engine {
   }
 
   @Override public void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark, long form,
-      long item, boolean anew, String[] headers) {
+      long item, boolean anew, String[] headers, String encoding) {
     with(id, p -> {
       p.userAgent = userAgent;
       p.dark = dark;
@@ -362,23 +361,53 @@ final class Chromium implements Engine {
     });
   }
 
-  private final Map<Long, Consumer<Reply>> asks = new HashMap<>();  // shouldInterceptRequest's, in progress
+  /** What Java has for a request that Chromium holds (EV_TASK, EV_INTERCEPT), as it comes: Fetch takes it whole. */
+  private static final class Task {
+    final Page page;
+    final BiConsumer<Integer, Reply> then;  // `failed`, or 0 and the answer
+    final Body body = new Body();
+    final JSONArray headers = new JSONArray();
+    int status;
 
-  @Override public void intercepts(long id, boolean may) {
-    with(id, p -> p.intercepts = may);
+    Task(Page page, BiConsumer<Integer, Reply> then) {
+      this.page = page;
+      this.then = then;
+    }
   }
 
-  @Override public void intercepted(long call, int status, String[] headers, byte[] body) {
+  private final Map<Long, Task> tasks = new ConcurrentHashMap<>();
+
+  @Override public void ask(long id) {
+    with(id, p -> p.intercepts = true);
+  }
+
+  @Override public boolean taskResponse(long key, String type, long length, String part) {
+    return taskAnswer(key, part == null ? 200 : 206, part == null ? new String[] {"Content-Type", type, "Accept-Ranges", "bytes"}
+        : new String[] {"Content-Type", type, "Accept-Ranges", "bytes", "Content-Range", part});
+  }
+
+  /** Without what is the connection's business: the body comes whole. Only CookieManager sets an app's cookies. */
+  @Override public boolean taskAnswer(long key, int status, String[] headers) {
+    Task t = tasks.get(key);
+    if (t == null) return false;
+    t.status = status;
+    for (int i = 0; i + 1 < headers.length; i += 2) {
+      if (!headers[i].matches("(?i)content-length|transfer-encoding|content-encoding|set-cookie")) t.headers.put(json("name", headers[i], "value", headers[i + 1]));
+    }
+    return true;
+  }
+
+  @Override public boolean taskData(long key, byte[] data, int length) {
+    Task t = tasks.get(key);
+    if (t == null) return false;
+    t.body.add(data, length);
+    return true;
+  }
+
+  @Override public void taskEnd(long key, int failed) {
     run(() -> {
-      Consumer<Reply> then = asks.remove(call);
-      if (then == null) return;
-      if (headers == null) {
-        then.accept(null);
-        return;
-      }
-      JSONArray all = new JSONArray();
-      for (int i = 0; i + 1 < headers.length; i += 2) all.put(json("name", headers[i], "value", headers[i + 1]));
-      then.accept(new Reply(status, all, body));
+      Task t = tasks.remove(key);
+      if (t != null && !t.page.gone) t.then.accept(failed, failed != 0 ? null : new Reply(t.status, t.headers, t.body));
     });
   }
 
@@ -444,12 +473,17 @@ final class Chromium implements Engine {
   /** apksim-test: pages (webview.m, TestPages) are of a scheme no Chromium loads, so they have a server's address there. */
   private static final String[][] TEST = {{"apksim-test://", "https://apksim-test.invalid/"}, {"apksim-test-hang://", "https://apksim-test-hang.invalid/"}};
 
+  /** Chromium hands an address of content: to the desktop and loads no page of it, so a page there has a file's. */
+  private static final String CONTENT = "file:///.apksim-content/";
+
   private static String there(String address) {
+    if (address.regionMatches(true, 0, "content://", 0, 10)) return CONTENT + address.substring(10);
     if (Mac.TEST_PAGES) for (String[] t : TEST) if (address.startsWith(t[0])) return t[1] + address.substring(t[0].length());
     return address;
   }
 
   private static String here(String url) {
+    if (url.startsWith(CONTENT)) return "content://" + url.substring(CONTENT.length());
     if (Mac.TEST_PAGES) for (String[] t : TEST) if (url.startsWith(t[1])) return t[0] + url.substring(t[1].length());
     return url;
   }
@@ -479,18 +513,6 @@ final class Chromium implements Engine {
       case "http", "https", "file" -> true;
       default -> false;
     };
-  }
-
-  /** The app's own file at file:///android_asset/ or file:///android_res/, or null. */
-  private static byte[] file(String url) {
-    String path = android.net.Uri.decode(url.replaceFirst("[?#].*", "").substring("file:///".length()));
-    Context app = ActivityThread.currentApplication();
-    if (app == null) return null;
-    try (InputStream in = path.startsWith("android_asset/") ? app.getAssets().open(path.substring("android_asset/".length())) : resource(app, path)) {
-      return in == null ? null : in.readAllBytes();
-    } catch (IOException | RuntimeException e) {
-      return null;
-    }
   }
 
   private static String header(JSONObject request, String name) {
@@ -550,28 +572,18 @@ final class Chromium implements Engine {
     return new Posted(body.toByteArray(), header(r, "Content-Type"), header(r, "Origin"));
   }
 
-  private static InputStream resource(Context app, String path) {
-    String[] parts = path.split("/");  // android_res, type, name.ext
-    if (parts.length != 3) return null;
-    int id = app.getResources().getIdentifier(parts[2].replaceFirst("\\..*", ""), parts[1], app.getPackageName());
-    return id == 0 ? null : app.getResources().openRawResource(id);
+  private static boolean local(String url) {
+    return PageFiles.local(scheme(url));
   }
 
-  private static final Map<String, String> TYPES = Map.ofEntries(Map.entry("html", "text/html"), Map.entry("htm", "text/html"), Map.entry("xhtml", "application/xhtml+xml"),
-      Map.entry("js", "text/javascript"), Map.entry("mjs", "text/javascript"), Map.entry("css", "text/css"), Map.entry("json", "application/json"), Map.entry("map", "application/json"),
-      Map.entry("svg", "image/svg+xml"), Map.entry("png", "image/png"), Map.entry("jpg", "image/jpeg"), Map.entry("jpeg", "image/jpeg"), Map.entry("gif", "image/gif"),
-      Map.entry("webp", "image/webp"), Map.entry("ico", "image/x-icon"), Map.entry("woff", "font/woff"), Map.entry("woff2", "font/woff2"), Map.entry("ttf", "font/ttf"),
-      Map.entry("otf", "font/otf"), Map.entry("wasm", "application/wasm"), Map.entry("txt", "text/plain"), Map.entry("md", "text/plain"), Map.entry("xml", "text/xml"),
-      Map.entry("mp3", "audio/mpeg"), Map.entry("ogg", "audio/ogg"), Map.entry("wav", "audio/wav"), Map.entry("mp4", "video/mp4"), Map.entry("webm", "video/webm"),
-      Map.entry("pdf", "application/pdf"));
-
-  private static String type(String url) {
-    String path = url.replaceFirst("[?#].*", "");
-    return TYPES.getOrDefault(path.substring(path.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT), "application/octet-stream");
+  /** Asked for by its address, and not from memory. */
+  private static boolean fetched(String url) {
+    return web(url) || local(url);
   }
 
-  static boolean ownFile(String url) {
-    return url.startsWith("file:///android_asset/") || url.startsWith("file:///android_res/");
+  /** As Chromium says it of an app's own file. */
+  private static String error(int failed) {
+    return failed == PageFiles.DENIED ? "net::ERR_ACCESS_DENIED" : failed == PageFiles.NOT_FOUND ? "net::ERR_FILE_NOT_FOUND" : "net::ERR_FAILED";
   }
 
   // ---------------------------------------------------------------- scripts
@@ -713,11 +725,11 @@ final class Chromium implements Engine {
   }
 
   /** null body: nothing is served, Chromium gets it itself (blob:, about:, data:). */
-  private record Reply(int status, JSONArray headers, byte[] body) {
+  private record Reply(int status, JSONArray headers, Body body) {
     static final Reply NONE = new Reply(0, null, null);
 
     static Reply of(String type, byte[] body) {
-      return new Reply(200, new JSONArray().put(json("name", "Content-Type", "value", type)), body);
+      return new Reply(200, new JSONArray().put(json("name", "Content-Type", "value", type)), Body.of(body));
     }
   }
 
@@ -1107,7 +1119,7 @@ final class Chromium implements Engine {
       l.url = l.writes() ? "about:blank" : to;
       // An address that differs from the page's behind the '#' only is a move in that page: a new text there is loaded without it,
       // which a script then adds.
-      boolean moves = l.text == null && l.item == 0 && l.post == null && web(to) && to.contains("#") && there != null && web(there(url)) && withoutPlace(to).equals(withoutPlace(there(url)));
+      boolean moves = l.text == null && l.item == 0 && l.post == null && fetched(to) && to.contains("#") && there != null && fetched(there(url)) && withoutPlace(to).equals(withoutPlace(there(url)));
       if (moves && !l.anew && l.with == null && fromWeb(there) && !to.equals(there(url))) {
         l.within = true;
         go(l);
@@ -1262,7 +1274,7 @@ final class Chromium implements Engine {
     }
 
     private boolean fromWeb(Nav n) {
-      return n != null && (n.app == null || n.app.text == null) && web(n.url);
+      return n != null && (n.app == null || n.app.text == null) && fetched(n.url);
     }
 
     private void old(Nav n) {
@@ -1330,10 +1342,11 @@ final class Chromium implements Engine {
     /** The document of a navigation that Java or the app wants, and then Chromium goes to it. */
     private void fetch(Nav n) {
       String to = there(n.url);
-      if (ownFile(to)) {
-        byte[] body = file(to);
-        if (body == null) lost(n, "net", "net::ERR_FAILED");
-        else had(n, Reply.of(type(to), body));
+      if (local(to)) {
+        task(to, null, true, (failed, reply) -> {
+          if (failed != 0) lost(n, "net", error(failed));
+          else given(n, reply);
+        });
       } else if (Mac.TEST_PAGES && to.startsWith(TEST[1][1])) {
         return;  // never
       } else if (Mac.TEST_PAGES && to.startsWith(TEST[0][1])) {
@@ -1343,8 +1356,7 @@ final class Chromium implements Engine {
         n.scout.go(this, n);
       } else if (intercepts && web(to)) {  // without the web there is only what the app has
         JSONObject r = json("headers", json("User-Agent", userAgent == null ? "" : userAgent, "Accept", DOCUMENT, "Upgrade-Insecure-Requests", "1"));
-        emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(to));
-        intercept(r, n.with, to, n.post != null ? "POST" : "GET", Mac.GOES_MAIN | n.touch, reply -> given(n, reply), () -> lost(n, "net", "net::ERR_INTERNET_DISCONNECTED"));
+        intercept(r, n.with, to, n.post != null ? "POST" : "GET", true, reply -> given(n, reply), () -> lost(n, "net", "net::ERR_INTERNET_DISCONNECTED"));
       } else if (held(to)) {
         lost(n, "net", "net::ERR_INTERNET_DISCONNECTED");
       } else if (scheme(to).equals("data") && n.app == null) {
@@ -1407,13 +1419,13 @@ final class Chromium implements Engine {
       long decision = n.redirected ? next++ : n.decision;
       decisions.put(decision, n);
       if (n.post != null && !method.equals("GET")) posts(decision, n.post);
-      emit(Mac.EV_POLICY, id, decision, flags, 0, n.url, method);
+      emit(Mac.EV_POLICY, id, decision, flags, 0, n.url, method, scheme(url));
     }
 
     void decide(long decision, boolean allow) {
       String frame = frames.remove(decision);
       if (frame != null) {
-        if (allow) proceed(frame, frame.substring(frame.indexOf(' ') + 1));
+        if (allow) proceed(frame.substring(0, frame.indexOf(' ')), frame.substring(frame.indexOf(' ') + 1));
         else refuse(frame.substring(0, frame.indexOf(' ')));
         return;
       }
@@ -1484,8 +1496,8 @@ final class Chromium implements Engine {
       send("Fetch.failRequest", json("requestId", request, "errorReason", "Aborted"), null);
     }
 
-    /** The app's own answer (shouldInterceptRequest) goes to `has`; `not` is what comes of the request where it has none. */
-    private void intercept(JSONObject r, String[] with, String url, String method, int flags, Consumer<Reply> has, Runnable not) {
+    /** The app's own answer (shouldInterceptRequest) goes to `has`; `not` is what comes of the request where it has none. The app hears of it by then, unless `r` is null. */
+    private void intercept(JSONObject r, String[] with, String url, String method, boolean main, Consumer<Reply> has, Runnable not) {
       if (!intercepts || r == null) {
         not.run();
         return;
@@ -1496,26 +1508,49 @@ final class Chromium implements Engine {
         JSONObject h = headers.optJSONObject(i);
         s.addAll(List.of(h.optString("name"), h.optString("value")));
       }
-      long call = next++;
-      asks.put(call, reply -> {
-        if (gone) return;
-        if (reply == null) not.run();
-        else has.accept(reply);
+      long key = next++;
+      tasks.put(key, new Task(this, (failed, reply) -> {
+        if (failed == PageFiles.NOT_THE_APPS) not.run();
+        else has.accept(reply == null ? Reply.NONE : reply);
+      }));
+      Chromium.this.emit(Mac.EV_INTERCEPT, id, key, main ? 1 : 0, 0, s.toArray(String[]::new));
+    }
+
+    /** One of the app's files, or what a provider has. */
+    private void task(String url, JSONObject r, boolean main, BiConsumer<Integer, Reply> then) {
+      String of = here(withoutPlace(url));
+      long key = next++;
+      tasks.put(key, new Task(this, then));
+      emit(Mac.EV_RESOURCE, id, 0, 0, 0, of);
+      Chromium.this.emit(Mac.EV_TASK, id, key, main ? 1 : 0, 0, of, header(r, "Range"));
+    }
+
+    /** One that a page or a frame of it has asked for. */
+    private void file(String request, String url, JSONObject r) {
+      task(url, r, false, (failed, reply) -> {
+        if (failed == 0) {
+          had(request, reply);
+          return;
+        }
+        send("Fetch.failRequest", json("requestId", request, "errorReason", failed == PageFiles.DENIED ? "AccessDenied" : "Failed"), null);
+        emit(Mac.EV_FAILED_PART, id, -1, 0, 0, here(withoutPlace(url)), "GET", error(failed));
       });
-      Chromium.this.emit(Mac.EV_INTERCEPT, id, call, flags & Mac.GOES_MAIN, flags & Mac.GOES_GESTURE, s.toArray(String[]::new));
     }
 
     /** The app's answer to a request of the page's. */
     private void had(String request, Reply r) {
       if (r.body() == null) send("Fetch.failRequest", json("requestId", request, "errorReason", "Failed"), null);
-      else fulfil(request, r);
+      else {
+        fulfil(request, r);
+        r.body().free();
+      }
     }
 
     /** The app's answer to a navigation, before Chromium has been sent there. */
     private void given(Nav n, Reply r) {
       if (coming != n || n.old) return;
       if (r.body() == null) lost(n, "net", "net::ERR_FAILED");
-      else if (!instead(n, r.status(), r.headers(), r.body().length)) had(n, r);
+      else if (!instead(n, r.status(), r.headers(), r.body().length())) had(n, r);
     }
 
     /** Whether no page comes of what a server or the app has answered, but a file or nothing. The app hears of that, and of an error's page. */
@@ -1545,8 +1580,7 @@ final class Chromium implements Engine {
     }
 
     private void fulfil(String request, Reply r) {
-      send("Fetch.fulfillRequest", json("requestId", request, "responseCode", r.status(), "responsePhrase", "-", "responseHeaders", r.headers(),  // without a phrase it takes no 999
-          "body", Base64.getEncoder().encodeToString(r.body())), a -> {
+      browser.send(session, "Fetch.fulfillRequest", json("requestId", request, "responseCode", r.status(), "responsePhrase", "-", "responseHeaders", r.headers()), r.body(), a -> {  // without a phrase it takes no 999
         if (a.error() != null) send("Fetch.failRequest", json("requestId", request, "errorReason", "Failed"), null);  // a header of the app's that is none, say
       });
     }
@@ -1557,42 +1591,48 @@ final class Chromium implements Engine {
       else if (n.reply != null && n.reply.body() != null) fulfil(request, n.reply);
       else {
         String to = there(n.url);
+        if (local(to)) {  // back to it
+          task(to, n.asks, true, (failed, reply) -> {
+            if (failed == 0) {
+              fulfil(request, reply);
+              return;
+            }
+            refuse(request);
+            lost(n, "net", error(failed));
+          });
+          return;
+        }
         String[] with = n.with != null && n.asks != null && sameSite(to, n.asks.optString("url")) ? n.with : null;
-        JSONObject r = web(to) && !n.appAsked ? n.asks : null;  // the app's own files are not asked for
-        intercept(r, with, to, r == null ? "GET" : r.optString("method", "GET"), Mac.GOES_MAIN | n.touch, reply -> {
-          emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(to));
-          if (reply.body() != null && instead(n, reply.status(), reply.headers(), reply.body().length)) refuse(request);
+        JSONObject r = web(to) && !n.appAsked ? n.asks : null;
+        intercept(r, with, to, r == null ? "GET" : r.optString("method", "GET"), true, reply -> {
+          if (reply.body() != null && instead(n, reply.status(), reply.headers(), reply.body().length())) refuse(request);
           else had(request, reply);
         }, () -> {
           if (with != null && webOpen) send("Fetch.continueRequest", json("requestId", request, "headers", headers(n.asks, with, with)), null);
-          else proceed(request + " ", to);
+          else proceed(request, to, r != null && intercepts);
         });
       }
     }
 
+    /** What a frame goes to, or a part of the page without a server. */
     private void proceed(String request, String url) {
-      String at = request.substring(0, request.indexOf(' '));
-      JSONObject r = framesAsk.remove(at);
-      if (r != null && web(url)) {  // a frame's
-        intercept(r, null, url, r.optString("method", "GET"), 0, reply -> {
-          emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(url));
-          had(at, reply);
-        }, () -> proceed(request, url));
-        return;
-      }
-      if (ownFile(url)) {
-        byte[] body = file(url);
-        if (body == null) send("Fetch.failRequest", json("requestId", at, "errorReason", "Failed"), null);
-        else fulfil(at, Reply.of(type(url), body));
-      } else if (webOpen && web(url)) {
-        emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(url));
-        send("Fetch.continueRequest", json("requestId", at), null);
+      JSONObject r = framesAsk.remove(request);
+      if (local(url)) file(request, url, r);
+      else intercept(web(url) ? r : null, null, url, r == null ? "GET" : r.optString("method", "GET"), false, reply -> had(request, reply),
+          () -> proceed(request, url, r != null && intercepts && web(url)));
+    }
+
+    /** `said`: the app has heard of it. */
+    private void proceed(String request, String url, boolean said) {
+      if (webOpen && web(url)) {
+        if (!said) emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(url));
+        send("Fetch.continueRequest", json("requestId", request), null);
       } else if (intercepts && web(url)) {
-        blocked(at, url);
+        blocked(request, url);
       } else if (held(url)) {
-        refuse(at);
+        refuse(request);
       } else {
-        send("Fetch.continueRequest", json("requestId", at), null);
+        send("Fetch.continueRequest", json("requestId", request), null);
       }
     }
 
@@ -1619,7 +1659,7 @@ final class Chromium implements Engine {
             askedMethod = p.optString("reason").equals("formSubmissionPost") ? "POST" : "GET";
           } else if (!held(to) && !scheme(to).equals("about") && !scheme(to).equals("javascript")) {
             frames.put(next, "- ");  // Chromium holds none of these; an app may only take one it would not load
-            emit(Mac.EV_POLICY, id, next++, byTouch(), 0, to, "GET");
+            emit(Mac.EV_POLICY, id, next++, byTouch(), 0, to, "GET", scheme(url));
           }
         }
         case "Page.frameStartedNavigating" -> {
@@ -1630,7 +1670,7 @@ final class Chromium implements Engine {
           JSONObject f = p.optJSONObject("frame");
           if (f == null || !f.optString("id").equals(target)) return;
           bridged.setLength(0);
-          if (!f.optString("unreachableUrl").isEmpty() && web(f.optString("unreachableUrl"))) {  // Chromium's own page of an error
+          if (!f.optString("unreachableUrl").isEmpty() && fetched(f.optString("unreachableUrl"))) {  // Chromium's own page of an error
             broke(f.optString("loaderId"), f.optString("unreachableUrl"));
             return;
           }
@@ -1802,13 +1842,9 @@ final class Chromium implements Engine {
       String to = r == null ? "" : r.optString("url") + r.optString("urlFragment");
       if (p.optString("resourceType").equals("Document")) {
         if (!p.optString("frameId").equals(target)) {
-          if (ownFile(to)) {
-            proceed(request + " ", to);
-            return;
-          }
           frames.put(next, request + " " + to);
           if (r != null) framesAsk.put(request, r);
-          emit(Mac.EV_POLICY, id, next++, byTouch(), 0, here(to), r == null ? "GET" : r.optString("method", "GET"));
+          emit(Mac.EV_POLICY, id, next++, byTouch(), 0, here(to), r == null ? "GET" : r.optString("method", "GET"), scheme(url));
           return;
         }
         Nav n = coming != null && loader.equals(coming.loader) ? coming : pending != null && loader.equals(pending.loader) ? pending : null;
@@ -1838,8 +1874,13 @@ final class Chromium implements Engine {
         send("Page.crash", null, null);
         return;
       }
-      if (ownFile(to) || !held(to)) {
-        proceed(request + " ", to);
+      if (local(to)) {
+        if (local(url)) file(request, to, r);
+        else send("Fetch.failRequest", json("requestId", request, "errorReason", "AccessDenied"), null);  // as Chromium itself has it with file:
+        return;
+      }
+      if (!held(to)) {
+        proceed(request, to);
         return;
       }
       if ((webOpen || intercepts) && web(to)) {
@@ -1847,9 +1888,9 @@ final class Chromium implements Engine {
           refuse(request);
           return;
         }
-        boolean first = !p.has("redirectedRequestId") && r != null && !r.optString("method").equals("OPTIONS");
-        if (first) emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(to));
-        intercept(first ? r : null, null, to, first ? r.optString("method", "GET") : "", 0, reply -> had(request, reply), () -> {
+        boolean first = !p.has("redirectedRequestId") && r != null;
+        if (first && !intercepts && !r.optString("method").equals("OPTIONS")) emit(Mac.EV_RESOURCE, id, 0, 0, 0, withoutPlace(to));
+        intercept(first ? r : null, null, to, first ? r.optString("method", "GET") : "", false, reply -> had(request, reply), () -> {
           if (webOpen) send("Fetch.continueRequest", json("requestId", request), null);
           else blocked(request, to);
         });
@@ -2389,10 +2430,10 @@ final class Chromium implements Engine {
       asked = true;
       from = to;
       page.emit(Mac.EV_STARTED, page.id, n.of(), n.app != null ? n.app.token : 0, 0, to);  // now as a browser writes it
-      page.emit(Mac.EV_RESOURCE, page.id, 0, 0, 0, r.optString("url"));
+      if (!page.intercepts) page.emit(Mac.EV_RESOURCE, page.id, 0, 0, 0, r.optString("url"));
       Page by = page;
       n.appAsked = true;
-      by.intercept(r, n.with, to, n.post != null ? "POST" : method, Mac.GOES_MAIN | n.touch, reply -> {
+      by.intercept(r, n.with, to, n.post != null ? "POST" : method, true, reply -> {
         if (nav != n) return;
         back();
         by.given(n, reply);
@@ -2484,7 +2525,7 @@ final class Chromium implements Engine {
         });
         read(n, stream, new java.io.ByteArrayOutputStream(), body -> {
           back();
-          by.had(n, new Reply(status, kept, body));
+          by.had(n, new Reply(status, kept, Body.of(body)));
         });
       });
     }

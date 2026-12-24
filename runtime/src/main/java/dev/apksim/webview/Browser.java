@@ -2,6 +2,7 @@ package dev.apksim.webview;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -9,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -103,7 +105,8 @@ final class Browser {
         "--disable-features=BackForwardCache,IsolateOrigins,site-per-process,IsolateSandboxedIframes,SuppressDifferentOriginSubframeJSDialogs,Translate,MediaRouter,OptimizationHints",
         "--proxy-server=http://127.0.0.1:" + way.port(), "--proxy-bypass-list=<-loopback>", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
         "--ignore-certificate-errors-spki-list=" + way.key(), "--webrtc-ip-handling-policy=disable_non_proxied_udp",
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--test-third-party-cookie-phaseout"));  // no cookies of other sites, as Android has it by default
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--test-third-party-cookie-phaseout",  // no cookies of other sites, as Android has it by default
+        "--allow-file-access-from-files", "--blink-settings=defaultTextEncodingName=UTF-8"));  // PageScripts.NO_READING takes the first back
     if (root || "1".equals(System.getenv("APKSIM_CHROMIUM_NO_SANDBOX"))) c.add("--no-sandbox");  // it does not start as root with it
     c.add("about:blank");
     return c;
@@ -124,6 +127,34 @@ final class Browser {
     try {
       synchronized (out) {
         out.write(bytes);
+        out.flush();
+      }
+    } catch (IOException e) {
+      asked.remove(id);
+      if (then != null) on.execute(() -> then.answer(new Answer(new JSONObject(), "the browser has ended", null)));
+    }
+  }
+
+  /** With `body` as its "body", in base64: written as it is encoded, as it may be of many megabytes. */
+  void send(String session, String method, JSONObject params, Body body, Then then) {
+    int id = ids.incrementAndGet();
+    JSONObject m = json("id", id, "method", method, "sessionId", session);
+    if (then != null) asked.put(id, new Asked(then, false));
+    if (TRACE) trace(" > ", m + " " + params + " and " + body.length() + " bytes");
+    String all = m.toString(), first = all.substring(0, all.length() - 1) + ",\"params\":", with = params.toString();
+    try {
+      synchronized (out) {
+        out.write((first + with.substring(0, with.length() - 1) + ",\"body\":\"").getBytes(StandardCharsets.UTF_8));
+        try (OutputStream base64 = Base64.getEncoder().wrap(new FilterOutputStream(out) {
+          @Override public void write(byte[] b, int from, int length) throws IOException {
+            out.write(b, from, length);
+          }
+
+          @Override public void close() {}  // the end of this body, not of the pipe
+        })) {
+          body.writeTo(base64);
+        }
+        out.write("\"}}\0".getBytes(StandardCharsets.UTF_8));
         out.flush();
       }
     } catch (IOException e) {
