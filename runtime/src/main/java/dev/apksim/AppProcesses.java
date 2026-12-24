@@ -389,6 +389,14 @@ final class AppProcesses {
 
   /** ActivityManager.getRunningAppProcesses() in each process: the ones that run now. */
   private static void tellRunning() {
+    synchronized (TELLING) {  // two at once would let the older list arrive last
+      tellRunningNow();
+    }
+  }
+
+  private static final Object TELLING = new Object();
+
+  private static void tellRunningNow() {
     List<String> names = new ArrayList<>(List.of(self()));
     List<Integer> pids = new ArrayList<>(List.of(android.os.Process.myPid()));
     synchronized (OTHERS) {
@@ -436,14 +444,15 @@ final class AppProcesses {
   /** The app's permissions changed (the user answered, or a command): in the default process, which asks the user. */
   static void permissionsChanged() {
     if (!on || other()) return;
-    List<String> granted = granted(app());
-    for (var e : running(null).entrySet()) {
-      later(e.getKey(), () -> {
-        Parcel data = request();
-        data.writeStringList(granted);
-        call(e.getValue(), PERMISSIONS, data).recycle();
-      });
-    }
+    for (var e : running(null).entrySet()) tellPermissions(e.getKey(), e.getValue());
+  }
+
+  private static void tellPermissions(String process, IBinder node) {
+    later(process, () -> {
+      Parcel data = request();
+      data.writeStringList(granted(app()));  // as they are when this goes out
+      call(node, PERMISSIONS, data).recycle();
+    });
   }
 
   // ---------------------------------------------------------------- calls to another process
@@ -1095,6 +1104,7 @@ final class AppProcesses {
     o.pid = pid;
     theirs.linkToDeath(() -> gone(o), 0);
     o.node.complete(theirs);
+    tellPermissions(name, theirs);  // it began with those of when it was started, and one may have changed since
     tellRunning();
   }
 }
