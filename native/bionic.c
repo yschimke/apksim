@@ -1792,7 +1792,11 @@ static ssize_t told(ssize_t r) {
   return r;
 }
 // Vector and positional I/O must update the Android errno even when the caller cached __errno().
-static ssize_t s_readv(int fd, const struct iovec *iov, int count) { return told(readv(fd, iov, count)); }
+static ssize_t s_readv(int fd, const struct iovec *iov, int count) {
+  ssize_t r = readv(fd, iov, count);
+  signals_read();
+  return told(r);
+}
 static ssize_t s_writev(int fd, const struct iovec *iov, int count) { return told(writev(fd, iov, count)); }
 static ssize_t s_pread(int fd, void *buf, size_t n, off_t off) { return told(pread(fd, buf, n, off)); }
 static ssize_t s_pwrite(int fd, const void *buf, size_t n, off_t off) { return told(pwrite(fd, buf, n, off)); }

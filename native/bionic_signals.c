@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <sys/uio.h>
 #include <sys/syscall.h>
 #endif
 
@@ -130,9 +131,16 @@ enum { MOST = 8192 };  // pending signals: a real-time signal past them is EAGAI
 static void grab(void) { pthread_mutex_lock(&lock); }
 static void release(void) { pthread_mutex_unlock(&lock); }
 static void thread_ends(void *);
+static _Atomic char left_over;  // a signal found its descriptor full: the next read may have made room for it
+// Nothing is pending in a child, and what its parent queued must not go into the descriptor they share a second time.
+static void in_child(void) {
+  for (Thread *t = threads; t; t = t->next) t->pending = NULL;
+  to_process = NULL, queued = 0, left_over = 0;
+  release();
+}
 static void init(void) {
   pthread_key_create(&key, thread_ends);
-  pthread_atfork(grab, release, release);  // a child sets its masks before it runs its program
+  pthread_atfork(grab, release, in_child);  // a child sets its masks before it runs its program
 }
 static void enter(void) {
   static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -212,6 +220,7 @@ typedef struct SignalFd {
   dev_t dev;
   ino_t ino;                // the app's end, by any number
   uint64_t set;
+  int full;                 // had no room since the last refresh
   struct { unsigned to; int signo; } sent[512];  // the records in the pipe, first the oldest; to: a thread's serial, 0 the process
 } SignalFd;
 static SignalFd *signal_fds;
@@ -220,6 +229,7 @@ static SignalFd *signal_fds;
 static void refresh(void) {
   for (SignalFd **at = &signal_fds; *at;) {
     SignalFd *f = *at;
+    f->full = 0;
     struct pollfd p = {f->end, POLLOUT, 0};
     if (poll(&p, 1, 0) == 1 && p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
       close(f->end);
@@ -254,25 +264,43 @@ static uint64_t unread(unsigned to) {
 static int write_to(SignalFd *f, unsigned to, const ASiginfo *i) {
   ARecord r = {.signo = (uint32_t)i->signo, .error = i->error, .code = i->code, .pid = (uint32_t)i->pid, .uid = i->uid,
                .value_int = (int)i->value, .value_ptr = i->value};
-  if (!(f->set & BIT(i->signo)) || f->count == sizeof f->sent / sizeof f->sent[0] || write(f->end, &r, sizeof r) != sizeof r) return 0;
+  if (!(f->set & BIT(i->signo))) return 0;
+  if (f->full || f->count == sizeof f->sent / sizeof f->sent[0] || write(f->end, &r, sizeof r) != sizeof r) return f->full = left_over = 1, 0;
   f->sent[f->count].to = to, f->sent[f->count++].signo = i->signo;
   return 1;
 }
 // Moves what the descriptors ask for of t's signals and the process's into them, but for what a thread is waking up to
-// take. What does not fit stays pending, until a later call.
+// take. What does not fit stays pending, until a read has made room (signals_read) or a later call.
 static void feed(Thread *t) {
-  if (!signal_fds) return;
-  refresh();
   Queued **lists[] = {&t->pending, &to_process};
-  for (int l = 0; l < 2; l++) {
-    for (Queued **at = lists[l]; *at;) {
-      Queued *q = *at;
-      SignalFd *f = q->holder && q->holder->waiting & BIT(q->info.signo) ? NULL : signal_fds;
-      while (f && !write_to(f, l ? 0 : t->serial, &q->info)) f = f->next;
-      if (f) free(cut(at));
-      else at = &q->next;
+  // Twice when one was full: a read that emptied it before left_over was set did not see that, and none may follow.
+  for (int again = 0, full = 1; full && again < 2; again++) {
+    if (!signal_fds) return;
+    refresh();
+    full = 0;
+    for (int l = 0; l < 2; l++) {
+      for (Queued **at = lists[l]; *at;) {
+        Queued *q = *at;
+        SignalFd *f = q->holder && q->holder->waiting & BIT(q->info.signo) ? NULL : signal_fds;
+        while (f && !write_to(f, l ? 0 : t->serial, &q->info)) full |= f->full, f = f->next;
+        if (f) free(cut(at));
+        else at = &q->next;
+      }
     }
   }
+}
+
+// After each read of an app's, of any descriptor: signals that a full one had no room for go into it. All threads', as
+// the reader may have taken another's. One load of a flag when there are none, which is always but after a burst.
+void signals_read(void) {
+  if (!left_over) return;
+  int e = errno;
+  enter();
+  left_over = 0;
+  own();  // the process's signals need one to go in with
+  for (Thread *t = threads; t; t = t->next) if (t->pending || to_process) feed(t);
+  release();
+  errno = e;
 }
 
 // Keeps a signal for `to`, or with to NULL for the process, if it is blocked or waited for: 1. 0: it is not, and is the
@@ -637,6 +665,26 @@ static char *s_strsignal(int s) {
   return text;
 }
 
+#ifdef __linux__
+// The host's, but for signals_read. (The Mac's are events_read, in bionic_events.c, and bionic.c's s_readv.)
+static ssize_t s_readv(int fd, const struct iovec *to, int n) {
+  ssize_t r = readv(fd, to, n);
+  signals_read();
+  return r;
+}
+static ssize_t s_read(int fd, void *to, size_t n) {
+  ssize_t r = read(fd, to, n);
+  signals_read();
+  return r;
+}
+ssize_t __read_chk(int fd, void *to, size_t n, size_t room);
+static ssize_t s_read_chk(int fd, void *to, size_t n, size_t room) {
+  ssize_t r = __read_chk(fd, to, n, room);
+  signals_read();
+  return r;
+}
+#endif
+
 typedef struct { const char *name; void *fn; } Entry;
 #define E(a, b) {a, (void *)b}
 void *signals_lookup(const char *name) {
@@ -652,6 +700,9 @@ void *signals_lookup(const char *name) {
       E("kill", s_kill), E("raise", s_raise), E("pthread_kill", s_pthread_kill), E("tgkill", s_tgkill), E("strsignal", s_strsignal),
       E("__libc_current_sigrtmin", s_sigrtmin), E("__libc_current_sigrtmax", s_sigrtmax),
       E("sys_siglist", signal_texts), E("sys_signame", signal_names),
+#ifdef __linux__
+      E("readv", s_readv), E("read", s_read), E("__read_chk", s_read_chk),
+#endif
   };
   for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
     if (!strcmp(table[i].name, name)) return table[i].fn;

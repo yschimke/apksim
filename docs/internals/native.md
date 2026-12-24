@@ -742,7 +742,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     the process's), so a standard signal is pending once in each. A thread that waits comes before a descriptor. Closed descriptors are
     found, and the records that were read counted, whenever a signal is written or one of these calls asks. Different from Linux: any
     thread reads any thread's signals from it; of two descriptors for one signal only the newest gets it; `sigtimedwait` cannot take back what is in it, and
-    closing it loses that; with 512 signals unread the next ones are written only when another signal comes or a `sigtimedwait` ends; and a `read` of less than 128 bytes
+    closing it loses that; it holds 512 signals, and those after them go in as the app reads (`signals_read`, after its `read`, `readv` and `__read_chk`,
+    which Linux has shims of for that alone; a burst once left its rest pending until another signal came), so not when Java is what
+    reads, nor on Linux a raw system call (a forked child starts with nothing pending, as on Linux, so it does not write its parent's there too); and a `read` of less than 128 bytes
     takes part of a record where Linux says EINVAL.
   - System calls: the Mac's `syscall()` and raw `svc` go here too (74, 137, 138, 240 besides those of before). On Linux
     `syscall()` is a shim for these alone, which keeps a library's `rt_sigprocmask` from the JVM's thread; a raw `svc` (Go's) is still the kernel's

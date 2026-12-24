@@ -12,7 +12,9 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
+#include <sys/uio.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -192,6 +194,8 @@ static int open_descriptors(void) {
   return n;
 }
 
+ssize_t __read_chk(int, void *, size_t, size_t);  // what read is with _FORTIFY_SOURCE
+
 // Descriptors of the same signals, closed ones, and one through which more go than fit in it at once.
 static const char *descriptors(void) {
   int first = SIGRTMIN;
@@ -205,6 +209,31 @@ static const char *descriptors(void) {
     if (pthread_sigqueue(pthread_self(), first, (union sigval){.sival_int = n}) || poll(&p, 1, 0) != 1) FAIL("real-time signal %d is not readable", n);
     if (read(fd, i, sizeof i) != sizeof i[0] || i[0].ssi_int != n) FAIL("real-time signal %d: value %d", n, i[0].ssi_int);
   }
+
+  // More unread at once than a pipe holds: each way to read makes room for the rest, until none is pending.
+  static const char *const ways[] = {"read", "readv", "__read_chk"};
+  struct iovec whole = {i, sizeof i};
+  for (int way = 0; way < 3; way++) {
+    for (int n = 0; n < 1000; n++) if (pthread_sigqueue(pthread_self(), first, (union sigval){.sival_int = n})) FAIL("pthread_sigqueue %d", n);
+    if (raise(SIGALRM)) FAIL("raise after 1000");
+    int next = 0, alarms = 0;
+    for (ssize_t r; (r = way == 0 ? read(fd, i, sizeof i) : way == 1 ? readv(fd, &whole, 1) : __read_chk(fd, i, sizeof i, sizeof i)) > 0;) {
+      for (int n = 0; n < (int)(r / (ssize_t)sizeof i[0]); n++) {
+        if (i[n].ssi_signo == SIGALRM) alarms++;
+        else if (i[n].ssi_int != next++) FAIL("%s: of 1000 signals, value %d in place %d", ways[way], i[n].ssi_int, next - 1);
+      }
+    }
+    if (errno != EAGAIN || next != 1000 || alarms != 1 || waiting(first) || waiting(SIGALRM)) FAIL("%s: %d of 1000 signals and %d alarms were read, then errno %d", ways[way], next, alarms, errno);
+  }
+
+  // A forked child starts with none pending. SIGUSR1 is not the descriptor's, so it waits outside.
+  if (raise(SIGUSR1) || waiting(SIGUSR1) != 1) FAIL("raise(SIGUSR1)");
+  int status;
+  pid_t child = fork();
+  if (!child) _exit(waiting(SIGUSR1));
+  if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status)) FAIL("fork: errno %d", errno);
+  sigset64_t user = set_of(SIGUSR1, 0);
+  if (WEXITSTATUS(status) || sigtimedwait64(&user, NULL, &at_once) != SIGUSR1) FAIL("a signal pending before a fork: %d in the child, or gone here", WEXITSTATUS(status));
 
   // One that was closed takes nothing, and leaves no descriptor behind.
   close(signalfd64(-1, &both, 0));

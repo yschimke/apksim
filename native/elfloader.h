@@ -148,6 +148,7 @@ void *signals_lookup(const char *name);  // bionic_signals.c, as are these: for 
 void *signals_new_thread(void);          // its state; holds a lock until
 void signals_made(void *state, pthread_t id, int failed);
 void signals_begin(void *state);         // on the thread
+void signals_read(void);                 // after a read of an app's, of any descriptor
 int signal_syscall(long n, long a, long b, long c, long d, long *answer);  // 1: one of its system calls; minus the host's errno
 locale_t bionic_locale(void);          // Android's: Unicode characters, all else as in "C"
 void *libc_lookup(const char *name);   // bionic_libc.c
