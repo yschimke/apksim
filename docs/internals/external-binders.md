@@ -217,3 +217,8 @@ made up and kept with the app's data, so `--fresh` gives new ones.
   or `referrer TEXT`.
 - **`ProviderInstaller`** finds a `ProviderInstallerImpl` that has nothing to do.
 - **Verification:** `scripts/utilities-pilot-check.sh`, by hand as the ones above.
+
+## All of them (`--experimental-play-services`)
+
+Stands for the seven flags of the sections here, for an app whose Google services are not known, or one of many. `scripts/play-services-check.sh`
+runs every fixture's tests with it, so that no pilot takes what is another's.
