@@ -133,7 +133,6 @@ final class DeviceControls {
   /** Launch options (--appearance, --locale, --font-scale, --cutout), applied before the first activity starts. */
   static void applyLaunchOptions() {
     String appearance = System.getProperty("apksim.appearance");
-    if (appearance == null && Device.current().glasses()) appearance = "dark";
     if (appearance != null) overlayQualifiers(nightQualifier(appearance));
     String locale = System.getProperty("apksim.locale");
     if (locale != null) applyLocale(locale);
@@ -1710,7 +1709,7 @@ final class DeviceControls {
   }
 
   private String rebuildFromSavedState() {
-    if (Glasses.on()) Glasses.empty(null);
+    if (Plugins.ACTIVE && SecondDisplay.on()) SecondDisplay.empty(null);
     results.cancelForOthers();  // the activities other apps are waiting on are replaced: their requests are cancelled
     java.util.List<ActivityController<? extends Activity>> old = new java.util.ArrayList<>(stack);
     java.util.Collections.reverse(old);  // bottom first

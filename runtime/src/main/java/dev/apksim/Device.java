@@ -31,8 +31,6 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
     new Device("watch-large", "watch", 240, 240, 2f),
     // Android Automotive's 1080p landscape head unit (1920x1080 px at 160 dpi): UI_MODE_TYPE_CAR, the automotive feature.
     new Device("auto", "auto", 1920, 1080, 1f),
-    // The screen of AI glasses, for an app of Jetpack Compose Glimmer alone (450x394 px); --glasses connects them to a phone.
-    new Device("glasses", "glasses", Glasses.WIDTH, Glasses.HEIGHT, 1f),
     // Samsung's phones at the resolution they ship with (FHD+: the S25+ and Ultra panels are 1440x3120, scaled to
     // 1080x2340 unless the user picks WQHD+, which keeps the same dp), as Samsung sets them; not read from devices.
     new Device("galaxy-s25", "phone", 384, 832, 450 / 160f, 1080, 2340),
@@ -143,8 +141,7 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
 
   /** Phones, foldables and tablets have a status bar and gesture navigation; desktop and TV have neither. */
   boolean systemBars() {
-    return !kind.equals("desktop") && !kind.equals("tv") && !kind.equals("watch") && !kind.equals("auto")
-        && !kind.equals("glasses");
+    return !kind.equals("desktop") && !kind.equals("tv") && !kind.equals("watch") && !kind.equals("auto");
   }
 
   /** A Wear OS watch: round screen, UI_MODE_TYPE_WATCH, no system bars of its own. */
@@ -152,9 +149,19 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
     return kind.equals("watch");
   }
 
-  /** AI glasses' own screen, dark and with a D-pad and a touchpad to focus on it, no touch ({@link Glasses}). */
-  boolean glasses() {
-    return kind.equals("glasses");
+  /** No screen to touch, but a D-pad: a TV, or any device with {@code --feature android.hardware.touchscreen=false}. */
+  boolean noTouch() {
+    if (tv()) return true;
+    // Read each time: a standby has this class before it has the launch's options.
+    String features = System.getProperty("apksim.features");
+    if (features == null) return false;
+    boolean touch = true;
+    for (String f : features.split(",")) {  // the last one counts, as in SystemFeatures.launchOptions
+      f = f.trim();
+      if (f.startsWith("android.hardware.touchscreen=")) touch = !f.substring(f.indexOf('=') + 1).equalsIgnoreCase("false");
+      else if (f.equals("android.hardware.touchscreen")) touch = true;
+    }
+    return !touch;
   }
 
   /** Android Automotive: a landscape head unit, UI_MODE_TYPE_CAR, no phone system bars. */
@@ -212,8 +219,8 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
     if (auto()) out.add("car");
     if (night != null) out.add(night);
     out.add(density == 2f ? "xhdpi" : Math.round(density * 160) + "dpi");
-    out.add(tv() || glasses() ? "notouch" : "finger");
-    out.add(tv() || glasses() ? "dpad" : "nonav");
+    out.add(noTouch() ? "notouch" : "finger");
+    out.add(noTouch() ? "dpad" : "nonav");
     return String.join("-", out);
   }
 

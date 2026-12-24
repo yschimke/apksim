@@ -35,12 +35,8 @@ work = "2.12.0"
 room = "2.8.5"
 datastore = "1.3.0"
 ksp = "2.3.12"
-xrProjected = "1.0.0-alpha16"
-xrGlimmer = "1.0.0-alpha22"
 
 [libraries]
-androidx-xr-projected = { module = "androidx.xr.projected:projected", version.ref = "xrProjected" }
-androidx-xr-glimmer = { module = "androidx.xr.glimmer:glimmer", version.ref = "xrGlimmer" }
 androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 androidx-work-testing = { module = "androidx.work:work-testing", version.ref = "work" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }

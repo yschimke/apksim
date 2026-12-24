@@ -15,9 +15,12 @@ import android.location.Location;
 import android.os.IBinder;
 import dev.apksim.plugin.ActivityResultHandler;
 import dev.apksim.plugin.ApksimPlugin;
+import dev.apksim.plugin.AddedDisplay;
+import dev.apksim.plugin.AppDisplay;
 import dev.apksim.plugin.AppNatives;
 import dev.apksim.plugin.BoundServiceHandler;
 import dev.apksim.plugin.CommandHandler;
+import dev.apksim.plugin.DisplaySpec;
 import dev.apksim.plugin.PluginContext;
 import dev.apksim.plugin.WindowScene;
 import java.io.File;
@@ -699,6 +702,16 @@ public final class Plugins {
       public void setWindowScene(WindowScene placing) {
         scene = placing;
         Panels.replaced();
+      }
+
+      @Override
+      public AddedDisplay addDisplay(DisplaySpec spec) {
+        return SecondDisplay.add(app, spec);
+      }
+
+      @Override
+      public AppDisplay deviceDisplay() {
+        return SecondDisplay.own();
       }
 
       @Override

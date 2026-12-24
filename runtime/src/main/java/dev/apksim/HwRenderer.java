@@ -280,7 +280,7 @@ final class HwRenderer {
     }
   }
 
-  /** The window's own, at once: one of the glasses' display, which no frame of this renderer shows ({@link Glasses#drawn}). */
+  /** The window's own, at once: one of a second display, which no frame of this renderer shows ({@link SecondDisplay#drawn}). */
   ArrayList<Runnable> commits(View root) {
     captureCommits(root);
     return recordedCommits.remove(root);

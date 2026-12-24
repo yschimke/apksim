@@ -81,6 +81,19 @@ public interface PluginContext {
     throw new UnsupportedOperationException("setWindowScene");
   }
 
+  /**
+   * Adds a display beside the device's, on which the app can start activities: they run in its process with a stack and a
+   * focus of their own, and are drawn apart ({@link AddedDisplay#screenshot}). One at a time. In a test run it throws.
+   */
+  default AddedDisplay addDisplay(DisplaySpec spec) {
+    throw new UnsupportedOperationException("addDisplay");
+  }
+
+  /** The device's own display, for input devices that are no touchscreen. */
+  default AppDisplay deviceDisplay() {
+    throw new UnsupportedOperationException("deviceDisplay");
+  }
+
   /** Answers the native methods of the packages the descriptor's {@code nativePackages} names. One at a time. */
   default void setAppNatives(AppNatives natives) {
     throw new UnsupportedOperationException("setAppNatives");

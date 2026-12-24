@@ -22,7 +22,6 @@ title: "Android device profiles and launch options"
 | `tv` | 960 × 540 | 1080p; television UI mode, D-pad, no touchscreen |
 | `watch` (also `wear`), `watch-small`, `watch-large` | 227 × 227, 192 × 192, 240 × 240 | Wear OS: a round screen, watch UI mode, no system bars (below) |
 | `auto` | 1920 × 1080 at 160 dpi | Android Automotive's landscape head unit: car UI mode, the `android.hardware.type.automotive` feature, no phone system bars. It has no car services (no `CarService`, vehicle properties or car app library), so an app that needs them runs but gets none |
-| `glasses` | 450 × 394 at 160 dpi | The screen of AI glasses alone, for a Jetpack Compose Glimmer screen: dark, no touchscreen, a D-pad and a touchpad (the [`glasses` command](automation.md)). `--glasses` instead connects glasses to a phone, for an app of Jetpack Projected |
 | `WxH[@density]` | custom | For example `1024x768@1.5` |
 
 **Folding phones** (`pixel-10-pro-fold`, `galaxy-z-fold7`, `galaxy-z-flip7`, `galaxy-z-trifold`):
@@ -176,7 +175,6 @@ Finder (opt-in). Details: [saved options](https://github.com/aglose/apksim/blob/
 | `--activity PKG/.Act\|.Act\|CLASS` | Start this activity instead of the manifest's first launcher one, as `am start -n` would |
 | `--no-activity` | Start the app's process with no activity: what an app of services alone runs as |
 | `--launcher` | On a watch, leaving the app shows a watch face and the list of its apps (no effect on other devices) |
-| `--glasses` | Connects AI glasses to the phone, with a display of their own, for an app of Jetpack Projected; the [`glasses` command](automation.md) drives them (not in test runs) |
 | `--processes one\|declared` | `declared` runs the app's `android:process` services, receivers and providers in processes of their own ([limits](limitations.md#processes-of-their-own)); `one`, the default, runs them in the app's |
 | `--peer OTHER.apk` | Another app on this app's device, in its PackageManager from its first line (repeatable) |
 | `--engine apksim\|droidsim` | `droidsim` runs the app in the simulator of Google's Android CLI, which you install yourself, with the options and control commands it has an equivalent for ([Google's droidsim as the engine](droidsim-engine.md)) |
@@ -315,7 +313,7 @@ is allowed in `serve` catalog lines and URL adds, and in beam.
 | Option | Effect |
 |---|---|
 | `--serial VALUE` | `Build.getSerial()` and `Build.SERIAL`. By default 16 letters and digits, the same every launch of one data slot (and in test runs), not Robolectric's `unknown` |
-| `--feature NAME[=false]` | A system feature that `PackageManager.hasSystemFeature` reports; `=false` takes one away. Repeatable |
+| `--feature NAME[=false]` | A system feature that `PackageManager.hasSystemFeature` reports; `=false` takes one away. Repeatable. `android.hardware.touchscreen=false` also gives the app a device without touch: a D-pad, and focus from the start |
 | `--camera off\|fake\|fake=IMAGE` | Simulated cameras, a back and a front one (default off) |
 | `--mic off\|synthetic\|FILE.wav` | A simulated microphone for `AudioRecord` (default off) |
 | `--bluetooth on\|off` | The Bluetooth adapter at launch (default on, as an emulator boots) |

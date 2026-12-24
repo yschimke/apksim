@@ -63,7 +63,7 @@ launch with `--timezone America/New_York`; see `TimeZones` in mac-window.md), `c
 services and the providers, then the activities, each with its own copy: `DeviceControls.configureApp`, `apksim://configuration`. `memory` and
 `home` go the same way. Not done: `settings put system font_scale` in a test run tells nobody, and `--appearance` and `--locale` apply after `Application.onCreate`),
 `fold [open|half|closed|toggle|angle DEGREES]` (a folding device's posture and hinge angle, see `Fold`),
-`device [phone|foldable|tablet|desktop|tv|glasses|pixel-10-pro-fold|galaxy-...|WxH[@density]]` (switch devices while the app runs: size, density, system
+`device [phone|foldable|tablet|desktop|tv|pixel-10-pro-fold|galaxy-...|WxH[@density]]` (switch devices while the app runs: size, density, system
 bars, and for TV UI_MODE_TYPE_TELEVISION, no touchscreen and a D-pad), `size WxH` (display size in dp, same device),
 `window WxH [MS]` (the Mac window's content in points, as dragging its corner would: checks the drag path; with MS a
 live drag over that much real time, 120 steps a second: `scripts/window-resize-check.py PORT`, run by hand on the Mac),
@@ -426,8 +426,6 @@ already covers the SDK classes outside `dev/apksim`. `--device watch|watch-small
 (qualifier `round`), UI_MODE_TYPE_WATCH, `android.hardware.type.watch`, no bars; `FrameStream.roundMask` clears the corners of
 streamed frames and default `shot` / first-frame `--shot` captures (unless `shot --raw`). Not done: a round mask in the Mac window.
 
-`glasses [info|connect|disconnect|nodes|shot FILE.png|tap|swipe forward|backward|up|down|key up|down|left|right|center|back|camera|battery LEVEL [charging]|active on|off|visuals on|off|audio on|off]`
-(`Glasses`): AI glasses connected to the phone (`--glasses`, or `glasses connect`), or the only screen (`--device glasses`); see glasses.md.
 
 `tile [status|list|show COMPONENT|refresh|remove]` (`WearTiles`): a Wear OS tile of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
 component as `--activity` does and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.

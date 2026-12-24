@@ -16,7 +16,7 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/apksim-plugin-check.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 IMAGE=""
 if [[ "${1:-}" == --image ]]; then IMAGE="${2:?usage: plugin-check.sh --image IMAGE APK}"; shift 2; fi
-APK="${1:-$ROOT/testapks/library-fixture/library-fixture.apk}"
+APK="${1:-$ROOT/testapks/gaps-fixture/gaps-fixture-quiet.apk}"
 
 if [[ -n "${PLUGIN_CHECK_JAR:-}" ]]; then
   JDK="${JAVA_HOME:-}"  # in the image: the jar is built, and the launcher finds its JRE
@@ -45,10 +45,20 @@ cat > "$TMP/src/testplugin/DemoPlugin.java" <<'EOF'
 package testplugin;
 
 import android.app.Activity;
+import android.app.ActivityOptions;
+import android.companion.virtual.VirtualDeviceManager;
+import android.content.res.Configuration;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.Window;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.Map;
 import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.view.View;
 import java.util.List;
+import java.util.Set;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Binder;
@@ -57,16 +67,20 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.widget.Button;
 import dev.apksim.plugin.ApksimPlugin;
+import dev.apksim.plugin.AddedDisplay;
 import dev.apksim.plugin.AppNatives;
 import dev.apksim.plugin.CommandHandler;
+import dev.apksim.plugin.DisplaySpec;
 import dev.apksim.plugin.PluginContext;
 import dev.apksim.plugin.WindowScene;
 import java.lang.reflect.Method;
+import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class DemoPlugin implements ApksimPlugin {
   private final AtomicInteger cycles = new AtomicInteger();
   private String greeting = "default";
+  private AddedDisplay display;
   private boolean installed;
   private boolean early;
   private boolean appCreated;
@@ -145,6 +159,34 @@ public final class DemoPlugin implements ApksimPlugin {
       }
       return "error: no such method";
     });
+    // The app's front activity again, on a display of its own.
+    ctx.addCommand("demodisplay", args -> {
+      if (args[1].equals("add")) {
+        if (display == null) display = ctx.addDisplay(new DisplaySpec("Demo device", "Demo display", 320, 240, 160, Set.of()));
+        Activity front = ctx.frontActivity();
+        front.startActivity(new Intent(front, front.getClass()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+            ActivityOptions.makeBasic().setLaunchDisplayId(display.id()).toBundle());
+        return "ok";
+      }
+      List<Activity> there = display.activities();
+      Activity shown = there.isEmpty() ? null : there.get(0);
+      String says = "ok there=" + there.size() + " nodes=" + !display.nodes().isEmpty() + " shot=" + display.screenshot(Path.of(args[2]));
+      if (args[1].equals("back")) return says + " back=" + display.back();
+      if (args[1].equals("remove")) {
+        display.remove();
+        display = null;
+        return says + " destroyed=" + shown.isDestroyed()
+            + " devices=" + ctx.application().getSystemService(VirtualDeviceManager.class).getVirtualDevices().size();
+      }
+      if (shown == null) return says;
+      // A key reaches the window of the display it is for, and only that.
+      Configuration c = shown.getResources().getConfiguration();
+      InputDevice pad = display.inputDevice("demo-pad", InputDevice.SOURCE_DPAD | InputDevice.SOURCE_KEYBOARD, InputDevice.SOURCE_DPAD, Map.of());
+      Keys here = new Keys(shown), front = new Keys(ctx.frontActivity());
+      display.key(KeyEvent.KEYCODE_DPAD_CENTER, pad);
+      ctx.deviceDisplay().key(KeyEvent.KEYCODE_A, null);
+      return says + " width=" + c.screenWidthDp + " touch=" + c.touchscreen + " nav=" + c.navigation + " keys=" + here.seen + front.seen;
+    });
     ctx.addCommand("demoscreen", new CommandHandler() {
       @Override
       public String handle(String[] args) {
@@ -196,6 +238,22 @@ public final class DemoPlugin implements ApksimPlugin {
     ctx.addCommand("ui broken", args -> "error: a part that fails");
     ctx.addCommand("ui demo", args -> "a part of ui, " + args.length + " words");
     ctx.addCommand("ui find", args -> "in place of apksim's own");
+  }
+
+  /** The keys that reach an activity's window from now on, with the device each came from. */
+  private static final class Keys {
+    final List<String> seen = new ArrayList<>();
+
+    Keys(Activity a) {
+      Window.Callback app = a.getWindow().getCallback();
+      a.getWindow().setCallback((Window.Callback) Proxy.newProxyInstance(DemoPlugin.class.getClassLoader(), new Class<?>[] {Window.Callback.class}, (p, m, args) -> {
+        if (args != null && args[0] instanceof KeyEvent e && e.getAction() == KeyEvent.ACTION_DOWN && m.getName().equals("dispatchKeyEvent")) {
+          seen.add(e.getKeyCode() + (e.getDevice() != null && e.getDevice().getName().equals("demo-pad") ? "pad" : ""));
+          return true;
+        }
+        return m.invoke(app, args);
+      }));
+    }
   }
 
   /** Every window at half its size, at 100,200: a touch and `nodes` have to go through the same place. */
@@ -373,9 +431,18 @@ SCENE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscene on' 'settle 5000 30
 PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" democalls demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
 # In place of a command that only reads, a plugin's is still a write under a write lease.
 LEASE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' claim 2>&1; python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' 'ui stats' 'claim --force' 'claim release' 2>&1 || true)"
+# The app on a second display: beside the device's, at its size, drawn, with keys of its own, gone with Back, and with the display.
+SECOND="$(python3 "$ROOT/scripts/drive.py" "$PORT" back 'settle 5000 300' 'demodisplay add' 'settle 5000 300' "demodisplay show $TMP/second.png" \
+  "demodisplay back $TMP/none.png" 'settle 5000 300' "demodisplay show $TMP/none.png" 'demodisplay add' 'settle 5000 300' \
+  "demodisplay remove $TMP/none.png" 'demodisplay add' 'settle 5000 300' "demodisplay back $TMP/none.png")"
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
 
+[[ "$(grep -o 'there=.*' <<<"$SECOND")" == "there=1 nodes=true shot=true width=320 touch=1 nav=2 keys=[23pad][29]
+there=1 nodes=true shot=true back=true
+there=0 nodes=false shot=false
+there=1 nodes=true shot=true destroyed=true devices=0
+there=1 nodes=true shot=true back=true" && -s "$TMP/second.png" ]] || { echo "FAIL: an activity on a second display: $SECOND" >&2; exit 1; }
 [[ "$(grep -c "testplugin.DemoPlugin.DemoScreen" <<<"$SCREEN")" == 2 ]] || { echo "FAIL: the plugin's screen did not open, close and open again: $SCREEN" >&2; exit 1; }
 grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plugin's screen: $SCREEN" >&2; exit 1; }
 [[ "$(grep -o 'text="Demo [a-z]*"' <<<"$SCENE" | tr '\n' ' ')" == 'text="Demo screen" text="Demo screen" text="Demo tapped" text="Demo tapped" ' ]] \
@@ -404,9 +471,10 @@ if holds "$APK" classes 'Landroidx/graphics/path/ConicConverter;'; then
   wait "$SIM_PID" || true
   grep -q "natives=2507 apkAot=false" <<<"$NATIVES" || { echo "FAIL: the plugin did not answer the app's native method, or not in the plugin launch's own translation: $NATIVES" >&2; exit 1; }
 fi
-launch alone.log --no-activity
-ALONE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscreen show' 'settle 5000 300' 'rec checkpoint now' quit)"
+launch alone.log --no-activity --feature android.hardware.touchscreen=false
+ALONE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscreen show' 'settle 5000 300' 'rec checkpoint now' touchmode config quit)"
 wait "$SIM_PID" || true
 grep -q "only a plugin's screen is open" <<<"$ALONE" || { echo "FAIL: a checkpoint of a plugin's screen alone: $ALONE" >&2; exit 1; }
+grep -q "config -> .*-touch .* dpad/" <<<"$ALONE" || { echo "FAIL: a device without a touchscreen: $ALONE" >&2; exit 1; }
 
 echo "plugin-check: ALL PASSED"

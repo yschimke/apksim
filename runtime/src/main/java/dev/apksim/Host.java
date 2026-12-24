@@ -151,7 +151,7 @@ public class Host {
    */
   static boolean recreate(org.robolectric.android.controller.ActivityController<?> c) {
     Host h = current;
-    return h != null && h.controls != null && (h.controls.recreate(c) || Glasses.on() && Glasses.recreate(c));
+    return h != null && h.controls != null && (h.controls.recreate(c) || Plugins.ACTIVE && SecondDisplay.on() && SecondDisplay.recreate(c));
   }
 
   /**
@@ -561,10 +561,10 @@ public class Host {
         lastFinished = null;  // only the exit line needs it, once nothing is left
         List<View> roots = rootViews();
         syncWindowPositions(roots);
-        if (Glasses.on()) {
-          List<View> there = Glasses.windows();
+        if (Plugins.ACTIVE && SecondDisplay.on()) {
+          List<View> there = SecondDisplay.windows();
           syncWindowPositions(there);
-          Glasses.frame(there, hw);
+          SecondDisplay.frame(there, hw);
         }
         // A frame is drawn at a vsync (the Choreographer's, which this turn ran) or when none is pending (a window dirtied
         // outside a traversal: a TextureView's picture). Not on a turn between: input dispatched at a turn's start
@@ -1031,7 +1031,7 @@ public class Host {
       if (top != null) top.pause().stop();
       while (!stack.isEmpty()) destroyActivity(stack.pop());
     });
-    if (Glasses.on()) Glasses.empty(null);
+    if (Plugins.ACTIVE && SecondDisplay.on()) SecondDisplay.empty(null);
     controls.results().clear();
     controls.permissions().clear();
     pendingScript.clear();
@@ -1916,7 +1916,7 @@ public class Host {
 
   /** The windows of the display the activity is on. */
   private static List<View> windowsOf(Activity a) {
-    return Glasses.has(a) ? Glasses.windows() : rootViews();
+    return Plugins.ACTIVE && SecondDisplay.has(a) ? SecondDisplay.windows() : rootViews();
   }
 
   private static void setChildWindowVisible(View r, boolean visible) {
@@ -2187,7 +2187,7 @@ public class Host {
     while (!forwards && (start = nextStart()) != null) {
       Intent next = start.intent;
       ActivityController<? extends Activity> onTop = stack.isEmpty() ? null : stack.peek();
-      ActivityController<? extends Activity> asking = Glasses.on() ? Glasses.asking(next, onTop) : onTop;
+      ActivityController<? extends Activity> asking = Plugins.ACTIVE && SecondDisplay.on() ? SecondDisplay.asking(next, onTop) : onTop;
       Activity requester = asking == null ? null : asking.get();
       boolean forResult = requester != null && start.requestCode >= 0;
       ComponentName c = next.getComponent();
@@ -2236,8 +2236,8 @@ public class Host {
         }
         continue;
       }
-      if (Glasses.on() && token == 0 && Glasses.takes(next, start.options)) {
-        ActivityController<? extends Activity> made = Glasses.start(c.getClassName(), next, forResult);
+      if (Plugins.ACTIVE && SecondDisplay.on() && token == 0 && SecondDisplay.takes(next, start.options)) {
+        ActivityController<? extends Activity> made = SecondDisplay.start(c.getClassName(), next, forResult);
         if (forResult) results.started(made, asking, next);
         continue;
       }
@@ -2249,7 +2249,7 @@ public class Host {
       // The task's earlier activities finish (issue 892), and a no-history one (a splash, a sign-in screen) once an
       // opaque start covers it, as a device finishes it on stop: the loops below stop and destroy them.
       Activity top = stack.peek().get();
-      Activity below = onTop == null ? null : onTop.get();  // not the requester, which may be on the glasses
+      Activity below = onTop == null ? null : onTop.get();  // not the requester, which may be on a second display
       boolean covered = below != null && !top.isFinishing() && !seeThrough(top) && noHistory(below);
       Crashes.app(() -> {
         for (ActivityController<? extends Activity> old : cleared) if (!old.get().isFinishing()) old.get().finish();
@@ -2283,7 +2283,7 @@ public class Host {
     // What it covered may now show: under a see-through top, the one below it is paused and visible again (it
     // stayed stopped and hidden until the top finished).
     if (removed) arrange(new ArrayList<>(stack), controls.away());
-    if (Glasses.on()) Glasses.update(results);
+    if (Plugins.ACTIVE && SecondDisplay.on()) SecondDisplay.update(results);
   }
 
   // ---------------------------------------------------------------- input
@@ -2293,8 +2293,8 @@ public class Host {
    * on a device, where the watch's own screens are drawn; behind the still picture nothing is.
    */
   static void windowAdded(View root) {
-    if (Glasses.on() && Glasses.owns(root)) {
-      Glasses.added(root);
+    if (Plugins.ACTIVE && SecondDisplay.on() && SecondDisplay.owns(root)) {
+      SecondDisplay.added(root);
       return;
     }
     Host h = current;
@@ -2320,7 +2320,7 @@ public class Host {
       throw new IllegalStateException(e);
     }
     if (Plugins.ACTIVE) added = Panels.windows(added);
-    if (Glasses.on()) added = Glasses.phone(added);
+    if (Plugins.ACTIVE && SecondDisplay.on()) added = SecondDisplay.without(added);
     return stackSubWindows(added);
   }
 
@@ -2735,6 +2735,17 @@ public class Host {
     Panels.pointer(action, e.x(), e.y());
     float[] at = Panels.onTouched(e.x(), e.y());
     return new SimWindow.Event(e.type(), at[0], at[1], e.value());
+  }
+
+  /** What a finished activity answers goes through these; null without a running app. */
+  static ActivityResults results() {
+    Host h = current;
+    return h == null || h.controls == null ? null : h.controls.results();
+  }
+
+  static HwRenderer renderer() {
+    Host h = current;
+    return h == null ? null : h.hw;
   }
 
   /** The activity in front, whose window is on top; null with none. */
@@ -3297,8 +3308,8 @@ public class Host {
   static void recordIfRunning(View root) {
     Host h = current;
     if (h == null || h.controls == null || root == null || !Looper.getMainLooper().isCurrentThread()) return;
-    if (Glasses.on() && Glasses.owns(root)) {
-      if (root.isDirty() && HwRenderer.drawn(root)) Glasses.drawn(root, h.hw);
+    if (Plugins.ACTIVE && SecondDisplay.on() && SecondDisplay.owns(root)) {
+      if (root.isDirty() && HwRenderer.drawn(root)) SecondDisplay.drawn(root, h.hw);
       return;
     }
     if (h.controls.hidden() || !root.isDirty() || !HwRenderer.drawn(root)) return;
@@ -3330,7 +3341,7 @@ public class Host {
   /** Where a window of this size goes: its gravity and offsets on the display. */
   private int[] position(View root, int rw, int rh) {
     if (Plugins.ACTIVE && Panels.fills(root)) return new int[2];
-    if (Glasses.on() && Glasses.owns(root)) return Glasses.position(root, rw, rh);
+    if (Plugins.ACTIVE && SecondDisplay.on() && SecondDisplay.owns(root)) return SecondDisplay.position(root, rw, rh);
     int x = 0;
     int y = 0;
     if (root.getLayoutParams() instanceof WindowManager.LayoutParams appLp) {
@@ -3911,10 +3922,6 @@ public class Host {
       case "back" -> pendingScript.add(new SimWindow.Event(SimWindow.BACK, 0, 0, 0));
       case "backgesture" -> {
         return backGesture(a);
-      }
-      // glasses [...]: AI glasses connected to the phone, their touchpad, and what is on their display (Glasses.USAGE).
-      case "glasses" -> {
-        return Glasses.command(app, hw, controls.results(), a);
       }
       case "pinch" -> {
         // pinch CX CY FROM TO [ms]: two fingers FROM px apart, moving to TO px apart around CX,CY (zoom in: TO > FROM).

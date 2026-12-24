@@ -117,7 +117,8 @@ digits hashed from the data slot's name, so one slot keeps one serial and `insta
 the `default` slot's: Robolectric's `unknown` failed a backend's format check), system features (`SystemFeatures`:
 Robolectric's few (touchscreen, wifi*, telephony*), then what an emulator of the device's kind lists for what apksim
 simulates: bluetooth, bluetooth_le, location*, multitouch*, faketouch, fingerprint, audio.output, both screen
-orientations; a TV drops touchscreen, telephony, GPS and fingerprint and has leanback and type.television, a desktop
+orientations; `--feature android.hardware.touchscreen=false` makes any device one without a touchscreen
+and with a D-pad (`Device.noTouch`), as a TV; a TV drops touchscreen, telephony, GPS and fingerprint and has leanback and type.television, a desktop
 adds type.pc; no camera* unless `--camera fake` (see "Camera"). The `device`
 command re-applies them for the new kind. `pm list features` and getSystemAvailableFeatures list them), `--feature
 NAME[=false]` (repeatable, after the defaults: `=false` takes one away, a default too) and

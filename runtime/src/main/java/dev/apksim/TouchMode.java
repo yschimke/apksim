@@ -71,9 +71,9 @@ final class TouchMode {
     }
   }
 
-  /** A TV or AI glasses: no screen to touch. */
+  /** A TV, or a device launched without a touchscreen: no screen to touch. */
   static boolean focusOnly(Device d) {
-    return d.tv() || d.glasses();
+    return d.noTouch();
   }
 
   static boolean get() {
@@ -128,7 +128,7 @@ final class TouchMode {
     global(inTouch);
     List<ViewRootImpl> roots = new ArrayList<>(ReflectionHelpers.<List<ViewRootImpl>>getField(WindowManagerGlobal.getInstance(), "mRoots"));
     for (ViewRootImpl vri : roots) {
-      if (Glasses.on() && vri.getView() != null && Glasses.owns(vri.getView())) continue;  // another display's, never touched
+      if (Plugins.ACTIVE && SecondDisplay.on() && vri.getView() != null && SecondDisplay.owns(vri.getView())) continue;  // another display's, never touched
       // A window added but not laid out yet (its views not attached, so no view finds this ViewRootImpl) takes the
       // mode the window manager answered when it was added, at its first traversal: a popup shown and a key at once
       // left it in touch mode. It takes the display's now instead.

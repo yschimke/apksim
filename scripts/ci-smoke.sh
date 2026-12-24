@@ -166,13 +166,6 @@ app_first_checks() {
   "$ROOT/scripts/widget-check.sh" "$APK" "$OUT/widgets" "$IMAGE"
   # A plugin's hooks (docs/internals/plugins.md).
   "$ROOT/scripts/plugin-check.sh" --image "$IMAGE" "$APK"
-  # A phone app's screen on AI glasses, and one on --device glasses (docs/internals/glasses.md), from R8's build of it.
-  GLASSES_APK="$(dirname "$APK")/../../../../../glasses/build/outputs/apk/minified/glasses-minified.apk"
-  if [[ -f "$GLASSES_APK" ]]; then
-    "$ROOT/scripts/glasses-check.sh" "$GLASSES_APK" "$OUT/glasses" "$IMAGE"
-  elif [[ "${SMOKE_WEBRTC:-}" == required ]]; then  # the legs whose artifact must have the fixtures
-    echo "no $GLASSES_APK: linux-build builds it (:glasses:assembleMinified) and the testapp artifact carries it" >&2; exit 1
-  fi
   # The JVM client (client/) starts the image's launcher and drives it, on the image's JRE.
   "$ROOT/scripts/client-check.sh" --image "$IMAGE"
   # Lazy external binder registration, PackageManager service discovery, multi-service & rebind tokens, and SimRunner teardown isolation (#1051).

@@ -125,12 +125,12 @@ final class DeviceSettings {
     return dark ? "2" : "1";
   }
 
-  /** --appearance (a running instance's option: Host.run), else a night qualifier of the launch's; AI glasses' own screen is dark. */
+  /** --appearance (a running instance's option: Host.run), else a night qualifier of the launch's. */
   static boolean launchesDark() {
     String a = TestActivities.testRun() ? null : System.getProperty("apksim.appearance");
     if (a != null) return a.equals("dark") || a.equals("night");
     String q = System.getProperty("apksim.qualifiers");
-    return Device.peek().glasses() || q != null && ("-" + q.toLowerCase(Locale.ROOT) + "-").contains("-night-");
+    return q != null && ("-" + q.toLowerCase(Locale.ROOT) + "-").contains("-night-");
   }
 
   /**

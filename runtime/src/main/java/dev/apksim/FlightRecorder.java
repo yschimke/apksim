@@ -493,7 +493,7 @@ final class FlightRecorder {
       "rotate", "animscale", "memory", "home", "resume", "lock", "unlock", "open", "push", "permission", "location",
       "biometrics", "recreate", "process-death", "keyboard", "clock", "timezone", "bluetooth", "notifications", "jobs",
       "pick", "clipboard", "paste", "bars", "battery", "thermal", "restart", "network", "ambient", "camera", "mic", "sensor", "health", "whs",
-      "screenreader", "tile", "widget", "glasses", "launcher", "watch", "complication", "watchface", "debug", "cutout");
+      "screenreader", "tile", "widget", "launcher", "watch", "complication", "watchface", "debug", "cutout");
 
   /** A control command (or menu item) about to run (main thread): kept if a replay must repeat it. */
   static void commandRan(String[] a) {
@@ -504,7 +504,6 @@ final class FlightRecorder {
     if (a[0].equals("cutout") && a.length == 1) return;  // the status query
     if (a[0].equals("debug") && (a.length < 3 || !a[1].equals("rtl"))) return;  // the layout bounds are only drawn over the app
     if (a[0].equals("launcher") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
-    if (a[0].equals("glasses") && (a.length == 1 || List.of("info", "nodes", "shot").contains(a[1]))) return;  // queries
     if (a[0].equals("complication") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
     if (a[0].equals("watchface") && (a.length == 1 || a[1].equals("status") || a[1].equals("list") || a[1].equals("style") && a.length == 2)) return;  // queries
     if (a[0].equals("tile") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries

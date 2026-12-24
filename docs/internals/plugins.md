@@ -53,6 +53,8 @@ startup time, or memory to ordinary launches or standby JVMs.
     asked in each turn of the loop, and the rest while drawing. Without a plugin each site is one check of a constant
   - `setAppNatives(natives)` — answers the native methods of a library the app brings, whose `.so` files need another device
     (`nativePackages` below)
+  - `addDisplay(spec)` — a display beside the device's, on which the app starts activities ("A second display" below);
+    `deviceDisplay()` is the device's own, for the keys and motion of input devices that are no touchscreen
   - `frontActivity()` — the activity in front
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`
   - `deviceRole()`, `scenePeerSocket()`, `application()`, `stateDir()`, `options()`, `currentTimeMillis()`
@@ -98,21 +100,43 @@ rather than registered, because a launch binds each method's call site for good 
 (`android.app.ApplicationPackageManager`, not `PackageManager`), and a method that is native or that Robolectric or apksim
 has a shadow of: `android-all-flat.jar` calls the others directly. A name that matches nothing is not reported.
 
+## A second display (`SecondDisplay`)
+
+`addDisplay` makes a virtual device with one display, by the names, size, density and categories of its `DisplaySpec`, as the
+companion app of AI glasses does on a phone. The app finds it in `VirtualDeviceManager` and `DisplayManager`. One at a time; it
+goes with `AddedDisplay.remove()`. In an ordinary launch each place that asks for it is one check of a constant.
+- **Activities**: a start whose options name the display, or that an activity there makes without options, goes to a stack of
+  its own; launch modes, `CLEAR_TOP`, results and Back work in it as in the device's. The top of each stack is resumed, and
+  each display has a focused window. `recreate()` keeps the display (`ActivityController.stayOn`). Removing it ends them, and
+  one started for a result gives RESULT_CANCELED; `restart` and `process-death` end them too, where a device would bring them
+  back after the latter. `Host.rootViews` leaves its windows out, so `nodes`, `shot`, touches and frames are the device's.
+- **Configuration**: Robolectric gives every activity the device's. `configure` puts the display's size and density, no
+  touchscreen and a D-pad in the activity's own resources; the rest (locale, font scale, night) stays the device's.
+- **Drawing** (`Screen`): a renderer of its own draws every frame that is recorded, also when nobody looks. Drawing only
+  for a screenshot lost the backgrounds of list items after the first picture: HWUI drops the display lists of
+  Compose's layers when a frame that has them is recorded but not drawn.
+- **Input** (`AppDisplay`): `motion` and `key` go to the window that has the keys, from an `inputDevice` that the plugin names.
+  The windows start out of touch mode whatever the device is in.
+
+Not done: the process ends with the device's last activity, though one is still on the display; a change of the device's
+configuration does not reach a running activity there; in a test run it throws; the window on the Mac, `serve` and
+recordings show the device alone; a start whose activity only declares a `requiredDisplayCategory` goes to the device.
+
 ## Who uses it
 
 android-simulator (`simulator/apksim-plugins/` there) builds plugins against this package and hands them to apksim with
-`--plugin`. Its car host and its XR headset were in the runtime here until they moved: the `car` and `xr` commands, their fixtures
-and their checks are there now.
+`--plugin`. Its car host, XR headset and AI glasses were in the runtime here until they moved: the `car`, `xr` and `glasses` commands,
+their fixtures and their checks are there now.
 Its tools that look into an app are a plugin too: `strictmode`, `leaks` and `ui theme` were in the runtime here for a while.
 A hook goes in here when such a plugin needs it.
 
 ## Verification
 
 ```bash
-scripts/plugin-check.sh                          # this checkout, with testapks/library-fixture
+scripts/plugin-check.sh                          # this checkout, with testapks/gaps-fixture's quiet APK
 scripts/plugin-check.sh APK                      # with the test app's APK also `setAppNatives`, for its androidx.graphics.path
 scripts/plugin-check.sh --image IMAGE APK        # the same in the Linux image (ci-smoke.sh's part `app`)
 ```
 It makes a small plugin and uses each hook: services, commands, a screen of the plugin's own, a scene that shows the windows at
-half their size, an app's native methods with and without a per-APK AOT cache of the app, and a plugin's screen with none of the
+half their size, a second display with an activity of the app's, an app's native methods with and without a per-APK AOT cache of the app, and a plugin's screen with none of the
 app's behind it.
