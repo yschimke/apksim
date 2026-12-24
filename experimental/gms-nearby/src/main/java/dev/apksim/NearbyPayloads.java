@@ -58,6 +58,7 @@ final class NearbyPayloads {
     final ByteArrayOutputStream first = new ByteArrayOutputStream();
     long read;
     boolean over;
+    boolean toApp;
 
     Transfer(long id, List<NearbyPhone> to, String name, long size) {
       this.id = id;
@@ -204,11 +205,11 @@ final class NearbyPayloads {
     if (t.over) return;
     t.over = true;
     going.remove(t);
-    keep(t.to, t.name != null ? "file " + t.name + " " + t.read + " bytes" : "stream " + t.read + " bytes " + text(t.first.toByteArray()));
+    if (!t.toApp) keep(t.to, t.name != null ? "file " + t.name + " " + t.read + " bytes" : "stream " + t.read + " bytes " + text(t.first.toByteArray()));
     update(t.to, t.id, state, t.size, t.read);
   }
 
-  /** The app takes back what it sends: it hears so at once, which has the client close what the reader may wait for. */
+  /** The app takes back what it sends, or a stream it gets: it hears so at once, which has the client close what the reader may wait for. */
   void cancel(long id) {
     for (Transfer t : List.copyOf(going)) {
       if (t.id == id) end(t, CANCELED);
@@ -255,16 +256,25 @@ final class NearbyPayloads {
     ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
     received(from, id, STREAM, p -> writeParcelableField(p, 4, out -> pipe[0].writeToParcel(out, 0)));
     pipe[0].close();
+    Transfer t = new Transfer(id, new ArrayList<>(List.of(from)), null, -1);
+    t.toApp = true;
+    going.add(t);
+    // Longer than a pipe holds, it is there only once the app has read most of it, or not at all if the app closes it.
     Thread writer = new Thread(() -> {
+      boolean whole = false;
       try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
         out.write(bytes);
+        whole = true;
       } catch (IOException e) {
         System.err.println("[apksim] nearby: the app did not read the stream to its end: " + e);
+      }
+      synchronized (NearbyPilot.class) {
+        if (whole) t.read = bytes.length;
+        end(t, whole ? SUCCESS : FAILURE);
       }
     }, "apksim-nearby-stream-" + id);
     writer.setDaemon(true);
     writer.start();
-    update(List.of(from), id, SUCCESS, -1, bytes.length);
   }
 
   /** {@code file} of the host's comes in as Downloads/Nearby/NAME. */

@@ -257,6 +257,17 @@ public final class ConnectionsTest {
     assertFalse(uri.equals(app.received.get(1).asFile().asUri()));
   }
 
+  /** Longer than a pipe holds, and not read: it is on its way until the phone leaves. */
+  @Test
+  public void aStreamIsCutOff() throws Exception {
+    connected();
+    nearby("send-stream Alice " + "a".repeat(100_000));
+    until("a stream", () -> !app.received.isEmpty());
+    assertFalse("" + app.heard, app.heard.stream().anyMatch(h -> h.startsWith("transfer ")));
+    nearby("disconnect Alice");
+    until("its end", () -> app.heard.contains("transfer 2 0/-1"));
+  }
+
   @Test
   public void streams() throws Exception {
     connected();
