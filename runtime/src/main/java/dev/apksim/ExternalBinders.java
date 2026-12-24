@@ -85,6 +85,23 @@ public final class ExternalBinders {
     }
   }
 
+  private static volatile java.util.Map<String, Function<String[], String>> commands;
+
+  /** Adds a control command {@code name}, until {@link #clear}. It gets the whole line, its own name first. */
+  public static void registerCommand(String name, Function<String[], String> command) {
+    synchronized (LOCK) {
+      if (commands == null) commands = new java.util.concurrent.ConcurrentHashMap<>();
+      commands.put(name, command);
+    }
+  }
+
+  /** Null when no integration has the command. */
+  static String command(String[] a) {
+    java.util.Map<String, Function<String[], String>> known = commands;
+    Function<String[], String> command = known == null ? null : known.get(a[0]);
+    return command == null ? null : command.apply(a);
+  }
+
   static boolean hasActivities() {
     return activities != null;
   }
@@ -426,6 +443,7 @@ public final class ExternalBinders {
         activeBindings = null;
       }
       activities = null;
+      commands = null;
       hasEntries = false;
     }
   }

@@ -1664,6 +1664,9 @@ public final class TestActivities {
         if (Boolean.getBoolean("apksim.experimental.gmsSignin")) {
           SimRunner.installExperimentalPilot("dev.apksim.SignInPilot", app);
         }
+        if (Boolean.getBoolean("apksim.experimental.playStore")) {
+          SimRunner.installExperimentalPilot("dev.apksim.PlayStorePilot", app);
+        }
         if (Boolean.getBoolean("apksim.experimental.gmsWearable")) {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }
