@@ -5,6 +5,8 @@ import static org.robolectric.Shadows.shadowOf;
 import android.app.Application;
 import android.location.Location;
 import android.location.LocationManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,8 +21,7 @@ import org.robolectric.shadows.ShadowLocationManager;
  * The device's location, as the iOS Simulator's Features > Location sets it: a fixed point, a moving route (run,
  * bicycle ride, freeway drive, or a GPX track), or none. Fixes go to the GPS, network and fused providers once a
  * second while moving. Apps that use Play Services' FusedLocationProviderClient are not covered by default (no Play
- * Services); an opt-in source-checkout pilot ({@code --experimental-gms-location}, #1011) observes fixes here for
- * {@code getLastLocation()}.
+ * Services); an opt-in source-checkout pilot ({@code --experimental-gms-location}, #1011) observes fixes here.
  */
 public final class LocationSim {
   /** Apple Park, as the Simulator's default custom location; routes loop around it. */
@@ -35,12 +36,53 @@ public final class LocationSim {
   private double routeSeconds;
   private long routeStart;
   private long lastFix;
+  private boolean ticking;  // a test run's next tick is posted
 
   LocationSim(Application app) {
     manager = app.getSystemService(LocationManager.class);
     shadow = shadowOf(manager);
     String start = System.getProperty("apksim.location");  // --location LAT,LNG
     if (start != null) run(("location " + start).split(" "));
+  }
+
+  /** The device's location in a test run, which has no Host to call {@link #tick}: from {@link #testRun} on. */
+  private static volatile LocationSim testRun;
+
+  /**
+   * `adb shell apksim location ...` in a test, until the next test's setup. Fixes come once a second from the main
+   * looper, as they do from Host's loop in a running instance.
+   */
+  static String testRunCommand(Application app, String[] a) {
+    LocationSim sim = testRun(app);
+    String answer = sim.run(a);
+    sim.tickLater();
+    return answer;
+  }
+
+  /** Started at --location, if any: by a test's first command, or as it is set up when the Play services pilot is on. */
+  static LocationSim testRun(Application app) {
+    LocationSim sim = testRun;
+    if (sim == null) {
+      testRun = sim = new LocationSim(app);
+      sim.tickLater();
+    }
+    return sim;
+  }
+
+  /** Fixes go on while there is a location. Until then no message waits, which runToEndOfTasks would run for ever. */
+  private void tickLater() {
+    if (ticking || route == null && fixed == null) return;
+    ticking = true;
+    new Handler(Looper.getMainLooper()).postDelayed(() -> {
+      ticking = false;
+      if (testRun != this) return;
+      tick();
+      tickLater();
+    }, 100);
+  }
+
+  static void reset() {
+    testRun = null;
   }
 
   void tick() {

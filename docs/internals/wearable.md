@@ -5,7 +5,7 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 `--experimental-gms-wearable` answers unmodified `play-services-wearable` clients (issue 1026). It is a pilot outside
 `work/apksim.jar`, in `experimental/gms-wearable/`; how it is loaded, the binder route and the measured cost are in
 `external-service-trace-note.md`. `WearablePilot` is the binder, the nodes and the messages; `SafeParcels` reads and writes Play
-services' parcels without its classes. Transaction codes and field numbers are the client library's, the same in 18.2.0 and 20.0.1.
+services' parcels without its classes (`experimental/gms-common/`, shared with the location pilot). Transaction codes and field numbers are the client library's, the same in 18.2.0 and 20.0.1.
 
 Two instances are paired with `-Dapksim.experimental.wearablePeer=listen:PATH` and `connect:PATH`, a Unix socket with one
 line per change. A line names its target node, and the listening instance passes on those for others. The nodes' ids are
