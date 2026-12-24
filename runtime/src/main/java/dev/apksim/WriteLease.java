@@ -62,7 +62,7 @@ final class WriteLease {
       case "mode" -> a.length == 2 && sub.equals("cursor");
       case "network" -> a.length == 1 || a.length == 2 && (sub.equals("failures") || sub.equals("status"));
       case "notifications" -> a.length == 1 || sub.equals("actions") || sub.equals("ongoing") && a.length == 2;
-      case "launcher" -> a.length == 1 || sub.equals("status");
+      case "launcher" -> a.length == 1 || sub.equals("status") || sub.equals("list");
       case "device", "window", "keyboard", "permission", "jobs", "rec", "skin", "audio",
           "video", "maxfps", "touchmode", "gaps", "battery" -> a.length == 1;
       default -> false;
