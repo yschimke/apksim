@@ -3,6 +3,7 @@ package dev.apksim.ads;
 import android.app.Activity;
 import android.os.Bundle;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.google.android.gms.ads.AdError;
@@ -17,6 +18,9 @@ import com.google.android.gms.ads.MobileAds;
 import com.google.android.gms.ads.appopen.AppOpenAd;
 import com.google.android.gms.ads.interstitial.InterstitialAd;
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback;
+import com.google.android.gms.ads.nativead.MediaView;
+import com.google.android.gms.ads.nativead.NativeAd;
+import com.google.android.gms.ads.nativead.NativeAdView;
 import com.google.android.gms.ads.rewarded.RewardItem;
 import com.google.android.gms.ads.rewarded.RewardedAd;
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback;
@@ -37,6 +41,8 @@ public final class MainActivity extends Activity {
   RewardedAd rewarded;
   RewardedInterstitialAd rewardedInterstitial;
   AppOpenAd appOpen;
+  NativeAd nativeAd;
+  NativeAdView nativeView;
 
   @Override
   protected void onCreate(Bundle state) {
@@ -53,7 +59,8 @@ public final class MainActivity extends Activity {
     button("Show rewarded", this::showRewarded);
     button("Load app open", this::loadAppOpen);
     button("Show app open", () -> show(appOpen::show));
-    button("Native", this::nativeAd);
+    button("Load native", this::nativeAd);
+    button("Show native", this::showNativeAd);
     setContentView(column);
     MobileAds.initialize(this, status -> say("initialized " + status.getAdapterStatusMap().values().stream()
         .map(s -> s.getInitializationState().name()).toList()));
@@ -186,12 +193,70 @@ public final class MainActivity extends Activity {
   }
 
   void nativeAd() {
-    new AdLoader.Builder(this, UNIT + "2247696110").forNativeAd(ad -> say("native loaded")).withAdListener(new AdListener() {
-      @Override
-      public void onAdFailedToLoad(LoadAdError e) {
-        say("native " + text(e));
-      }
-    }).build().loadAd(new AdRequest.Builder().build());
+    nativeAds(1);
+  }
+
+  void nativeAds(int count) {
+    AdLoader loader = new AdLoader.Builder(this, UNIT + "2247696110").forNativeAd(ad -> {
+      nativeAd = ad;
+      say("native loaded " + ad.getHeadline());
+    }).withAdListener(new NativeTold()).build();
+    if (count == 1) loader.loadAd(new AdRequest.Builder().build());
+    else loader.loadAds(new AdRequest.Builder().build(), count);
+  }
+
+  /** An AdLoader for a kind of ad that is not native. */
+  void customAd() {
+    new AdLoader.Builder(this, UNIT + "2247696110").forCustomFormatAd("10063170", ad -> say("custom loaded"), null)
+        .withAdListener(new NativeTold()).build().loadAd(new AdRequest.Builder().build());
+  }
+
+  private final class NativeTold extends AdListener {
+    @Override
+    public void onAdLoaded() {
+      say("native listener loaded");
+    }
+
+    @Override
+    public void onAdFailedToLoad(LoadAdError e) {
+      say("native " + text(e));
+    }
+
+    @Override
+    public void onAdImpression() {
+      say("native impression");
+    }
+
+    @Override
+    public void onAdClicked() {
+      say("native clicked");
+    }
+  }
+
+  /** The app's own layout of the ad. */
+  void showNativeAd() {
+    nativeView = new NativeAdView(this);
+    LinearLayout parts = new LinearLayout(this);
+    parts.setOrientation(LinearLayout.VERTICAL);
+    TextView headline = new TextView(this);
+    headline.setText(nativeAd.getHeadline());
+    ImageView icon = new ImageView(this);
+    icon.setImageDrawable(nativeAd.getIcon().getDrawable());
+    MediaView media = new MediaView(this);
+    Button action = new Button(this);
+    action.setText(nativeAd.getCallToAction());
+    parts.addView(icon);
+    parts.addView(headline);
+    parts.addView(media, new LinearLayout.LayoutParams(600, 314));
+    parts.addView(action);
+    nativeView.addView(parts);
+    nativeView.setIconView(icon);
+    nativeView.setHeadlineView(headline);
+    nativeView.setMediaView(media);
+    nativeView.setCallToActionView(action);
+    media.setMediaContent(nativeAd.getMediaContent());
+    nativeView.setNativeAd(nativeAd);
+    column.addView(nativeView, 1);
   }
 
   private static String text(AdError e) {

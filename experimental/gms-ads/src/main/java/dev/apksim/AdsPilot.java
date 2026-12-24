@@ -38,7 +38,13 @@ public final class AdsPilot {
   private static volatile String show;
   private static volatile boolean initialized;  // from test to test too, as the client's own
   private static final Map<String, Integer> loaded = new TreeMap<>();
-  private static WeakReference<AdBanner> banner = new WeakReference<>(null);
+  /** An ad in the app's own screen. */
+  interface Clickable {
+    /** False when it is not on the screen. */
+    boolean click();
+  }
+
+  private static WeakReference<Clickable> shown = new WeakReference<>(null);
 
   private AdsPilot() {}
 
@@ -84,8 +90,8 @@ public final class AdsPilot {
     return f;
   }
 
-  static void shown(AdBanner b) {
-    banner = new WeakReference<>(b);
+  static void shown(Clickable ad) {
+    shown = new WeakReference<>(ad);
   }
 
   /** How a full-screen ad goes: {@code ask} shows it and waits. */
@@ -112,10 +118,8 @@ public final class AdsPilot {
       }
     }
     if (a.length == 2 && a[1].equals("click")) {
-      AdBanner b = banner.get();
-      if (b == null || !b.isShown()) return Answers.failed("error: no banner is shown");
-      b.performClick();
-      return "ok";
+      Clickable ad = shown.get();
+      return ad != null && ad.click() ? "ok" : Answers.failed("error: no banner or native ad is shown");
     }
     if (a.length != 3) return Answers.failed(USAGE);
     switch (a[1]) {
