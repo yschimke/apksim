@@ -4061,7 +4061,7 @@ public class Host {
         return StrictModeWatch.command(a);
       }
       case "ui" -> {
-        // ui [rev | tree | find SELECTOR | node ID | at X Y | names | recompositions | attributes]: the UI hierarchy for an
+        // ui [rev | tree | find SELECTOR | node ID | at X Y | theme | names | recompositions | attributes]: the UI hierarchy for an
         // inspector (Inspect; find: Selector). From the control channel, `rev`, `tree` and `at` are answered without waiting for this loop.
         ClassLoader loader = stack.isEmpty() ? app.getClassLoader() : stack.peek().get().getClass().getClassLoader();
         return Inspect.command(a, rootViews(), w, h, stack.isEmpty() ? null : stack.peek().get().getClass().getName(), loader);

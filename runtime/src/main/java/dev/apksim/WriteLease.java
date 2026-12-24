@@ -55,7 +55,7 @@ final class WriteLease {
       case "ping", "nodes", "shot", "wshot", "activity", "stack", "windows", "viewtree", "ui-tree",
           "stats", "config", "info", "display", "insets", "slop", "shaders", "services", "alarms" -> true;
       case "ui" -> switch (sub) {
-        case "", "rev", "stats", "tree", "at", "node", "find" -> true;
+        case "", "rev", "stats", "tree", "at", "node", "find", "theme" -> true;
         default -> false;
       };
       case "events", "what-happened" -> !sub.equals("on") && !sub.equals("off");
