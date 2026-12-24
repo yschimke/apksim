@@ -42,7 +42,7 @@ Processes then call each other directly.
 **Checked.** `scripts/app-processes-check.sh` (ci-smoke's device leg) with `testapks/process-fixture`: what a device
 guarantees across processes, with a third process of a full name, a kill, and no process left behind.
 
-**Cost.** Another process is a JVM: about 1 s to start and 190 MB resident in a 4-core x86-64 Linux container without a
+**Cost.** Another process is a JVM: about 430 ms to start on a Mac mini M4; 1 s and 190 MB resident in a 4-core x86-64 Linux container without a
 startup cache. The pages it shares with the first are counted in both.
 
 **Not done.**

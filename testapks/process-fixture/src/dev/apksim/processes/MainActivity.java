@@ -141,6 +141,9 @@ public class MainActivity extends Activity {
       same("the default process's provider, from :remote", pid, () -> remote.ask("local provider"));
       same("a multiprocess provider is made in :remote too", remotePid, () -> remote.ask("each provider"));
 
+      var keys = java.security.KeyStore.getInstance("AndroidKeyStore");
+      keys.load(null);
+      for (String old : java.util.Collections.list(keys.aliases())) keys.deleteEntry(old);  // an earlier launch's
       same("a Keystore key made here", "[made here]", () -> App.key("made here", true));
       same("and one in :remote", "[made here, made in :remote]", () -> remote.ask("make key"));
       same("are both here", "[made here, made in :remote]", () -> App.key(null, false));
