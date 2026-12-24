@@ -997,6 +997,7 @@ public class Host {
     }
     String name = intent.getComponent().getClassName();
     if (controls.away()) controls.show();
+    controls.startedAnew();
     while (nextStart() != null) {
       // Starts not yet acted on belong to the activities being dropped.
     }

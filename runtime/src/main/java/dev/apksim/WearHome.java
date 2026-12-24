@@ -33,7 +33,7 @@ import java.util.function.Supplier;
 
 /**
  * What a watch shows when no app is in front ({@code --launcher}): a watch face with the time, the list of the app's
- * launcher activities, and its notifications ({@link WearNotifications}). Nothing here is loaded without the option, or before the app is left.
+ * launcher activities, its notifications ({@link WearNotifications}) and its tiles ({@link WearTiles}). Nothing here is loaded without the option, or before the app is left.
  *
  * <p>It is a window, not an activity: the app's activities are stopped below it, as they are for `home` without the option,
  * and the app's lifecycle callbacks see nothing of it. Host draws it and sends it input as it does any window, so `tap`,
@@ -43,6 +43,7 @@ final class WearHome {
   static final String FACE = "face";
   static final String APPS = "apps";
   static final String NOTIFICATIONS = "notifications";
+  static final String TILES = "tiles";
 
   private static final int CHIP = 0xFF2A2B2E;
 
@@ -54,6 +55,9 @@ final class WearHome {
   private String screen;
   /** The notifications' screen once it has been shown; it knows which of its own parts it is on. */
   private WearNotifications stream;
+  /** The tile on the screen, and the one {@link #TILES} leads to: the last one shown, or null for the first. */
+  private WearTiles.Shown tile;
+  private ComponentName lastTile;
   /** What was posted when the screen was drawn ({@link #tick}). */
   private String posted = "";
   /** The statuses of ongoing activities on the screen, with what each is of. */
@@ -83,7 +87,32 @@ final class WearHome {
     return screen;
   }
 
+  /** The tile on the screen, or null. */
+  ComponentName tile() {
+    return tile == null ? null : tile.tile;
+  }
+
+  /** One of the app's tiles. */
+  void show(ComponentName which) {
+    lastTile = which;
+    show(TILES);
+  }
+
+  /** The tile {@code by} places from the one shown, or from the face: before the first one is the face, after the last one nothing. */
+  private void swipe(int by) {
+    List<ComponentName> tiles = WearTiles.carousel(app);
+    int to = (tile == null ? -1 : tiles.indexOf(tile.tile)) + by;
+    if (to < 0) show(FACE);
+    else if (to < tiles.size()) show(tiles.get(to));
+  }
+
   void show(String which) {
+    if (tile != null) tile.close();
+    tile = null;
+    List<ComponentName> tiles = which.equals(TILES) ? WearTiles.carousel(app) : List.of();
+    // `tile show` brings one back that was taken away.
+    if (which.equals(TILES) && lastTile == null) lastTile = tiles.isEmpty() ? null : tiles.get(0);
+    if (which.equals(TILES) && lastTile == null) which = FACE;
     if (!which.equals(NOTIFICATIONS)) stream = null;
     else if (stream == null) stream = new WearNotifications(this, notifications.get());
     screen = which;
@@ -92,15 +121,26 @@ final class WearHome {
     View next = new Root(context, switch (which) {
       case APPS -> apps();
       case NOTIFICATIONS -> stream.view();
+      case TILES -> new FrameLayout(context);
       default -> face();
     });
     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,
         WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.OPAQUE);
-    lp.setTitle(which.equals(APPS) ? "Apps" : which.equals(NOTIFICATIONS) ? "Notifications" : "Watch face");
+    lp.setTitle(which.equals(APPS) ? "Apps" : which.equals(NOTIFICATIONS) ? "Notifications" : which.equals(TILES) ? "Tile" : "Watch face");
     app.getSystemService(WindowManager.class).addView(next, lp);
     close();
     window = next;
+    if (!which.equals(TILES)) return;
+    FrameLayout place = (FrameLayout) ((Root) next).getChildAt(0);
+    tile = new WearTiles.Shown(context, lastTile, v -> {
+      place.removeAllViews();
+      place.addView(v);
+    }, () -> {
+      lastTile = null;
+      show(FACE);
+    });
+    tile.open(true);
   }
 
   /** The app's notifications as last looked at, of which the list of apps has only the ongoing activities; "" without any. Nothing of theirs is loaded for an app that posts none. */
@@ -111,7 +151,7 @@ final class WearHome {
   /** A few times a second: the face, the list's ongoing activities and the notifications follow what the app posts and takes back, not under a finger. */
   void tick() {
     count();
-    if (((Root) window).touched || posted().equals(posted) || stream != null && !stream.changed()) return;
+    if (screen.equals(TILES) || ((Root) window).touched || posted().equals(posted) || stream != null && !stream.changed()) return;
     View before = ((Root) window).getChildAt(0);
     int down = before.getScrollY();
     show(screen);
@@ -126,6 +166,8 @@ final class WearHome {
   }
 
   void close() {
+    if (tile != null) tile.close();
+    tile = null;
     if (window != null) app.getSystemService(WindowManager.class).removeViewImmediate(window);
     window = null;
   }
@@ -350,14 +392,28 @@ final class WearHome {
       if (what == MotionEvent.ACTION_DOWN) {
         downX = e.getX();
         downY = e.getY();
-      } else if (what == MotionEvent.ACTION_UP && screen.equals(FACE)) {
-        // As on a Pixel Watch: the notifications are below the face. Seen here, so also when it starts on something to tap.
-        float up = downY - e.getY();
-        if (up >= dp(40) && up > Math.abs(e.getX() - downX)) post(() -> {
-          if (window == this) show(NOTIFICATIONS);
-        });
+      } else if (what == MotionEvent.ACTION_UP && swiped(e.getX() - downX, e.getY() - downY)) {
+        // Seen here, so also when it starts on something to tap, which must not take it for a tap.
+        MotionEvent none = MotionEvent.obtain(e);
+        none.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(none);
+        none.recycle();
+        return true;
       }
       return super.dispatchTouchEvent(e);
+    }
+
+    /** As on a Pixel Watch: the notifications are below the face, and the tiles to its right. */
+    private boolean swiped(float x, float y) {
+      if (Math.max(Math.abs(x), Math.abs(y)) < dp(40)) return false;
+      boolean sideways = Math.abs(x) > Math.abs(y);
+      if (!screen.equals(TILES) && !(screen.equals(FACE) && (sideways ? x < 0 : y < 0)) || screen.equals(TILES) && !sideways) return false;
+      post(() -> {
+        if (window != this) return;
+        if (sideways) swipe(x < 0 ? 1 : -1);
+        else show(NOTIFICATIONS);
+      });
+      return true;
     }
 
     @Override

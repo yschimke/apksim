@@ -374,7 +374,7 @@ already covers the SDK classes outside `dev/apksim`. `--device watch|watch-small
 streamed frames and default `shot` / first-frame `--shot` captures (unless `shot --raw`). Not done: a round mask in the Mac window, complications.
 `tile [status|list|show COMPONENT|refresh|remove]` (`WearTiles`): a Wear OS tile of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
 component as `--activity` does and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
-`launcher [status|face|apps|notifications]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps or the notifications, in front of the
+`launcher [status|face|apps|notifications|tiles]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications or the tiles, in front of the
 stopped app; `launcher` answers `app` or one of them. See wear-home.md.
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
