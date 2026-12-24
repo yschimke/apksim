@@ -1617,7 +1617,7 @@ final class AdbShell {
     };
   }
 
-  private static void put(String ns, String key, String value) {
+  static void put(String ns, String key, String value) {
     android.content.ContentResolver cr = app().getContentResolver();
     Uri uri;
     switch (ns) {
@@ -1634,6 +1634,7 @@ final class AdbShell {
         uri = Settings.Secure.getUriFor(key);
       }
     }
+    if (AppProcesses.on) ProcessDevice.setting(ns, key, value);
     cr.notifyChange(uri, null);
   }
 
