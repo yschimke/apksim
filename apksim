@@ -291,6 +291,8 @@ Common options (each is listed with its values in the README, "Devices and launc
   --experimental-gms-signin     opt-in source-checkout pilot of signing in with Google (GoogleSignIn, One Tap, Credential Manager)
   --experimental-play-store     opt-in source-checkout pilot of the Play Store: Play Billing, in-app updates and reviews, all made up
   --experimental-gms-maps       opt-in source-checkout pilot of Google Maps: a plain map with the app's markers, shapes and tiles
+  --experimental-gms-utilities  opt-in source-checkout pilot of the advertising and app set ids, SMS codes, code scanner, Block Store, install referrer
+  --experimental-play-services  opt-in: all of the Play services pilots above and --experimental-gms-wearable
 
 Full reference: https://github.com/aglose/apksim#devices-and-launch-options
 EOF
@@ -952,6 +954,16 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       EXP_JAR="$ROOT/work/experimental/gms-maps.jar"
       [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-maps: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
       EXTRA+=("-Dapksim.experimental.gmsMaps=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
+    # Opt-in pilot of Google's smaller services: as the ones above.
+    --experimental-gms-utilities)
+      EXP_JAR="$ROOT/work/experimental/gms-utilities.jar"
+      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-utilities: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
+      EXTRA+=("-Dapksim.experimental.gmsUtilities=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
+    # All of Google's pilots above, and the Wearable Data Layer.
+    --experimental-play-services)
+      shift
+      set -- --experimental-gms-location --experimental-gms-messaging --experimental-gms-signin --experimental-play-store \
+        --experimental-gms-maps --experimental-gms-utilities --experimental-gms-wearable "$@" ;;
     # Scripted BLE peripherals (dev.apksim.ble, docs/ble.md): a JSON file or a preset (heart-rate, battery). Repeatable.
     --ble) EXTRA+=("-Dapksim.ble.${BLE_N:-0}=$2"); BLE_N=$((${BLE_N:-0} + 1)); shift 2 ;;
     # Health Connect records to start with (dev.apksim.health, docs/health-connect.md): a JSON file or a preset (week).
