@@ -2654,6 +2654,9 @@ final class AdbShell {
       case "health" -> {
         return dev.apksim.health.Health.command(a);  // until the next test's setup, which starts from --health again
       }
+      case "push" -> {
+        return PushMessages.command(app(), String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)));
+      }
       case "camera" -> {
         return Cameras.command(a);  // until the next test's setup
       }
@@ -2672,7 +2675,8 @@ final class AdbShell {
         return "ok";
       }
       default -> {
-        return "error: " + a[0] + " is not available in a test run";
+        String r = ExternalBinders.command(a);
+        return r != null ? r : "error: " + a[0] + " is not available in a test run";
       }
     }
   }

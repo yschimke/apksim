@@ -42,6 +42,15 @@ final class ElfLoader {
     }
   }
 
+  /** Asked by native/criticalnative.h as native code registers natives of the class: AppClasses.criticalNatives, or null. */
+  private static String criticalNatives(Class<?> c) {
+    try {
+      return AppClasses.criticalNatives(c);
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
   /** The folder the APK's libraries were extracted to, once per process. */
   private static Path filesDir;
 
@@ -213,7 +222,11 @@ final class ElfLoader {
   private static volatile String[] refused;
 
   private static UnsatisfiedLinkError refused(String soName, UnsatisfiedLinkError why) {
-    if (why.getMessage() != null) refused = new String[] {soName, why.getMessage()};
+    String said = why.getMessage();
+    String[] last = refused;
+    // A second try of a library whose JNI_OnLoad failed says only that: the first one's reason stays.
+    boolean again = said != null && said.startsWith("JNI_OnLoad failed on a previous attempt") && last != null && last[0].equals(soName);
+    if (said != null && !again) refused = new String[] {soName, said};
     return why;
   }
 
@@ -443,7 +456,7 @@ final class ElfLoader {
   /** Space 0 marks the app's own libraries. */
   private static native long nativeLoad(String path, String searchDir, long space);
 
-  /** Runs JNI_OnLoad (the library's, else the first among those it needs) once for this library, resolving classes in {@code loader}. */
+  /** Runs JNI_OnLoad (the library's, else the first among those it needs) once for this library, resolving classes in {@code loader}; throws UnsatisfiedLinkError when it refused, now or before. */
   private static native void nativeOnLoad(long handle, ClassLoader loader);
 
   /** This library and its transitive DT_NEEDED dependencies, breadth first. */

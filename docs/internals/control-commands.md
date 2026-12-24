@@ -176,7 +176,17 @@ stops whatever the id, and the messaging service `push` binds is an instance of 
 `android:process` service gets its local binder, not a proxy.
 `push key=value...` or `push {"data":{..},"notification":{..}}` delivers an FCM message as Play Services would: the
 c2dm RECEIVE broadcast to the app's FCM receiver, with the messaging service pre-bound (Robolectric connects a binding
-only to a registered binder). Checked with the owner's app: its messaging service posts the alert.
+only to a registered binder). Checked with the owner's app: its messaging service posts the alert. `PushMessages` takes the
+JSON of the server's send call, with or without its outer `message`: `android` (`notification`, `data`, `priority`,
+`collapse_key`, `ttl`) and `topic` (what `RemoteMessage.getFrom` answers) too; an object with none of these names is the
+data. Times, lights and the words for a priority or visibility become what the server makes of them for the device. The other
+targets and `fcm_options` are ignored, and a control line's runs of spaces become one. It works in a test run
+as well (`executeShellCommand("apksim push '{...}'")`). `push token` prints the token the Firebase client keeps in the app's
+data; it has one only with `--experimental-gms-messaging` (external-binders.md). Behind the home or lock screen
+`getRunningAppProcesses` and `getMyMemoryState` (`ShadowSimActivityManager`) no longer say the app is in front (a foreground service does not count), so the client then shows a notification
+message itself, as on a device; in front, and in a test run, the app's service is told of it.
+`billing` is there only with `--experimental-play-store` (external-binders.md "Opt-in Play Store pilot"), which adds it
+through `ExternalBinders.registerCommand`.
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
 find and talk to (apksim answers their IBluetoothScan/IBluetoothGatt binders), in running instances and test runs

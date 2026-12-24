@@ -212,6 +212,25 @@ static void *tls_thread(void *p) {
   return NULL;
 }
 
+// A constructor that waits for its thread, whose use of a thread-local variable is the library's first. Two seconds at most.
+static _Atomic long in_constructor;
+static long after_constructor;
+static void *first_tls(void *p) {
+  in_constructor = tls_shared;
+  return p;
+}
+__attribute__((constructor)) static void waits_for_tls(void) {
+  pthread_t t;
+  if (pthread_create(&t, NULL, first_tls, NULL)) return;
+  for (int i = 0; i < 2000 && !in_constructor; i++) usleep(1000);
+  after_constructor = in_constructor;
+  pthread_detach(t);
+}
+static const char *check_tls_in_constructor(void) {
+  if (after_constructor != 42) FAIL("the constructor's thread read %ld in its two seconds, want 42", after_constructor);
+  return "ok";
+}
+
 static const char *check_tls(void) {
   enum { N = 4 };
   pthread_barrier_t barrier;
@@ -885,6 +904,39 @@ __attribute__((noinline)) static const char *check_setjmp_with(long seed) {
   if (!KEPT(k, d)) FAIL("callee-saved registers were not restored by siglongjmp");
   for (int i = 0; i < 8; i++) if (sigjump.after[i] != CANARY) FAIL("sigsetjmp wrote past sigjmp_buf (word %d after it)", i);
   return "ok";
+}
+
+// To another stack, at a lower address than the one left, as a coroutine library jumps between those it allocated.
+static struct { jmp_buf env; char *high; const char *seen; } coroutine;
+
+__attribute__((noinline)) static void run_on(char *top, void (*fn)(void)) {
+#if defined(__aarch64__)
+  __asm__ volatile("mov x19, sp\n mov sp, %0\n blr %1\n mov sp, x19\n" :: "r"(top), "r"(fn)
+                   : "x19", "x30", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
+                     "x15", "x16", "x17", "cc", "memory", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19",
+                     "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+#else
+  __asm__ volatile("mov %%rsp, %%rbx\n mov %0, %%rsp\n call *%1\n mov %%rbx, %%rsp\n" : "+r"(top), "+r"(fn) :
+                   : "rbx", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "cc", "memory", "xmm0", "xmm1", "xmm2",
+                     "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+#endif
+}
+static void on_high(void) { longjmp(coroutine.env, 5); }
+static void on_low(void) {
+  int r = setjmp(coroutine.env);
+  if (!r) run_on(coroutine.high, on_high);
+  coroutine.seen = r == 5 ? "ok" : "the jump to the other stack did not arrive";
+}
+
+static const char *check_setjmp_stacks(void) {
+  enum { SIZE = 256 * 1024 };
+  char *stacks = mmap(NULL, 2 * SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (stacks == MAP_FAILED) FAIL("mmap failed");
+  coroutine.high = stacks + 2 * SIZE;
+  coroutine.seen = "the first stack did not run";
+  run_on(stacks + SIZE, on_low);
+  munmap(stacks, 2 * SIZE);
+  return coroutine.seen;
 }
 
 static const char *check_setjmp(void) {
@@ -1954,12 +2006,14 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
   const char *r = !strcmp(name, "stackGuard") ? check_stack_guard()
                   : !strcmp(name, "table")    ? check_table()
                   : !strcmp(name, "tls")      ? check_tls()
+                  : !strcmp(name, "tls-in-constructor") ? check_tls_in_constructor()
                   : !strcmp(name, "mutex")    ? check_mutex()
                   : !strcmp(name, "cond")     ? check_cond()
                   : !strcmp(name, "threadAttr") ? check_thread_attr()
                   : !strcmp(name, "barrier")  ? check_barrier()
                   : !strcmp(name, "sem")      ? check_sem()
                   : !strcmp(name, "setjmp")   ? check_setjmp()
+                  : !strcmp(name, "setjmp-stacks") ? check_setjmp_stacks()
                   : !strcmp(name, "zlib")     ? check_zlib()
                   : !strcmp(name, "timerfd")  ? check_timerfd()
                   : !strcmp(name, "priority") ? check_priority()
