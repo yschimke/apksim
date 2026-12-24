@@ -272,10 +272,11 @@ final class PageProxyCheck {
     same("h2", () -> offering("choosy.localhost:" + choosy, "h2"), "one it takes works at once");
     ServerSocket first = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
     int full = first.getLocalPort();
-    serve(first, PageProxyCheck::http1);
+    Thread accepting = serve(first, PageProxyCheck::http1);
     try (Socket kept = tunnel("full.localhost:" + full)) {
       same("200 /a", () -> http(kept, "/a"), "a connection to a server");
       first.close();
+      accepting.join();
       same("HTTP/1.1 502 Bad Gateway REFUSED", () -> refused("full.localhost", full), "that then refuses one");
       try (ServerSocket again = new ServerSocket(full, 5, InetAddress.getLoopbackAddress())) {
         serve(again, PageProxyCheck::http1);
@@ -1060,7 +1061,8 @@ final class PageProxyCheck {
     return ss.getLocalPort();
   }
 
-  private static void serve(ServerSocket ss, Handler h) {
+  /** The thread that accepts: once [ss] is closed, the port still takes a connection until this one has ended. */
+  private static Thread serve(ServerSocket ss, Handler h) {
     Thread t = new Thread(() -> {
       while (true) {
         try {
@@ -1079,6 +1081,7 @@ final class PageProxyCheck {
     }, "check-server");
     t.setDaemon(true);
     t.start();
+    return t;
   }
 
   /** A server with a certificate for `host` from `ca`, that takes `alpn` alone (null: names no protocol). */
