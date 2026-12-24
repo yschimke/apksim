@@ -44,9 +44,10 @@ public final class HealthServices {
 
   private HealthServices() {}
 
-  /** The device is a watch, or (the `device` command) no longer one. */
+  /** The device is a watch, or (the `device` command) no longer one: a client that is bound by then hears nothing more. */
   public static synchronized void install(boolean watch) {
     present = watch;
+    if (watch && exercise != null) exercise.tickAgain();
     if (!watch || registered) return;
     registered = true;
     register("hs.measureclient.BIND", "MeasureService", HealthServices::measure);
@@ -56,6 +57,11 @@ public final class HealthServices {
     steps = Sensors.steps();
     Sensors.onBody(HealthServices::bodyChanged);
     LocationSim.onFix(HealthServices::located);
+  }
+
+  /** Whether the device is a watch now. */
+  static boolean present() {
+    return present;
   }
 
   private static void register(String action, String service, Supplier<IBinder> binder) {
@@ -86,7 +92,7 @@ public final class HealthServices {
   }
 
   /** `sensor heart-rate`, `sensor steps` or `sensor reset`. */
-  private static void bodyChanged() {
+  private static void bodyChanged(boolean reset) {
     MeasureService m;
     ExerciseService e;
     PassiveService p;
@@ -97,7 +103,7 @@ public final class HealthServices {
       p = passive;
       before = heartRate;
       heartRate = bpm;
-      walked = Sensors.steps() - steps;
+      walked = reset ? 0 : Sensors.steps() - steps;
       steps = Sensors.steps();
       if (!present) return;
     }

@@ -38,6 +38,11 @@ the active duration. Anything else is refused, as Health Services rejects what i
   is paused. A resumed exercise measures distance from where the device then is.
 - **Distance** is the ground between fixes when the app asked for GPS. A jump faster than 100 m/s is somebody moving the
   device (`location LAT LNG`) and does not count. Steps alone cover no distance: give it with `whs distance`.
+- **Goals:** a one-time goal is told in `latestAchievedGoals`, a milestone in `latestMilestoneMarkerSummaries`, with the
+  totals and the active time since the one before. A jump over several milestones gives one summary. The summary names the
+  goal as the app made it, first threshold included; what a watch puts there was not checked.
+- **`device phone`:** what is bound hears nothing more, the update each second included, until the device is a watch again.
+  `sensor reset` brings back the launch's `--sensor` values, and nobody walked those steps.
 - **No listener:** the amounts, the goals and an end wait for the next one. The exercise lives in the app's process, so it ends with it.
 - **Starting** while one is in progress ends that one as superseded.
 - `getApiVersion` answers 2, so the client itself refuses what came later (debounced goals, batching modes, type configs).
