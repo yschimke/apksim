@@ -12,10 +12,7 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import dev.apksim.GoogleAccounts.Account;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -28,18 +25,8 @@ public final class SignInPilot {
   private static final String RESTORE_ACTION = "com.google.android.gms.auth.blockstore.restorecredential.service.START_RESTORE_CRED";
   private static final ComponentName RESTORE =
       new ComponentName(GmsPackages.GMS, "com.google.android.gms.auth.blockstore.restorecredential.service.RestoreCredentialService");
-  /** Our own, in PendingIntents given to the client: an entry of WAITING. */
-  private static final String CONTINUE = "dev.apksim.google.CONTINUE";
-  private static final String TICKET = "ticket";
   private static final int ERROR_CANCELED = 13;
 
-  /** What an activity of Play services does once the app starts it. */
-  interface Screen {
-    void show(Activity over, ExternalBinders.Answer answer);
-  }
-
-  private static final Map<Integer, Screen> WAITING = new HashMap<>();
-  private static int tickets;
   private static volatile Application app;
 
   private SignInPilot() {}
@@ -63,9 +50,7 @@ public final class SignInPilot {
   }
 
   public static void reset() {
-    synchronized (WAITING) {
-      WAITING.clear();
-    }
+    Screens.reset();
     GoogleAccounts.reset();
     AccountChooser.reset();
   }
@@ -78,27 +63,13 @@ public final class SignInPilot {
   }
 
   /** A PendingIntent that shows {@code screen} when the app starts it. */
-  static PendingIntent screen(Screen screen) {
-    int ticket;
-    synchronized (WAITING) {
-      ticket = ++tickets;
-      WAITING.put(ticket, screen);
-    }
-    return PendingIntent.getActivity(app, ticket,
-        new Intent(CONTINUE).setPackage(GmsPackages.GMS).putExtra(TICKET, ticket), PendingIntent.FLAG_IMMUTABLE);
+  static PendingIntent screen(Screens.Screen screen) {
+    return Screens.pending(app, screen);
   }
 
   private static boolean start(Application app, Activity from, Intent intent, ExternalBinders.Answer answer) {
     if (!GmsPackages.GMS.equals(intent.getPackage())) return false;
-    if (CONTINUE.equals(intent.getAction())) {
-      Screen screen;
-      synchronized (WAITING) {
-        screen = WAITING.get(intent.getIntExtra(TICKET, 0));
-      }
-      if (screen == null) return false;
-      screen.show(from, answer);
-      return true;
-    }
+    if (Screens.start(from, intent, answer)) return true;
     if (!SIGN_IN.equals(intent.getAction())) return false;
     Fields options = optionsOf(intent);
     AccountChooser.choose(from, app, GoogleAccounts.onDevice(), account -> {
@@ -139,16 +110,5 @@ public final class SignInPilot {
     boolean code = options != null && options.integer(5, 0) != 0;
     GoogleAccounts.writeSignInAccount(p, account, scopes,
         idToken ? GoogleAccounts.idToken(account, client, null) : null, code ? GoogleAccounts.authorizationCode() : null);
-  }
-
-  /** The bytes of an object, as the client reads it from an extra. */
-  static byte[] bytes(Consumer<Parcel> writer) {
-    Parcel p = Parcel.obtain();
-    try {
-      writer.accept(p);
-      return p.marshall();
-    } finally {
-      p.recycle();
-    }
   }
 }

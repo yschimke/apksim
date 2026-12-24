@@ -2,8 +2,6 @@ package dev.apksim;
 
 import android.app.Application;
 import android.content.ComponentName;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.ProviderInfo;
 import android.os.Parcel;
 import java.lang.ref.WeakReference;
 import java.util.List;
@@ -13,7 +11,7 @@ import java.util.TreeMap;
 /**
  * Opt-in pilot of Google Mobile Ads for the unmodified client ({@code --experimental-gms-ads}), built into
  * {@code work/experimental/gms-ads.jar}. The client asks Play services for its ads module, and when that one is newer
- * than the one in the app it loads everything from there: {@link AdsModule} says so. The ads are plain test ads, and
+ * than the one in the app it loads everything from there: {@link ModuleLoader} says so. The ads are plain test ads, and
  * nothing goes to the network.
  */
 public final class AdsPilot {
@@ -55,18 +53,7 @@ public final class AdsPilot {
       loaded.clear();
     }
     GmsPackages.install(app, new ComponentName(GmsPackages.GMS, "com.google.android.gms.ads.apksim.NoService"), "dev.apksim.ads.NONE");
-    ProviderInfo modules = new ProviderInfo();
-    modules.packageName = GmsPackages.GMS;
-    modules.name = com.google.android.gms.chimera.container.GmsModuleProvider.class.getName();
-    modules.authority = "com.google.android.gms.chimera";
-    modules.exported = true;
-    modules.enabled = true;
-    // Not the system's: the client then loads its modules through DynamiteLoaderImpl, and not from files.
-    modules.applicationInfo = new ApplicationInfo();
-    modules.applicationInfo.packageName = GmsPackages.GMS;
-    modules.applicationInfo.enabled = true;
-    modules.applicationInfo.flags = ApplicationInfo.FLAG_INSTALLED;
-    org.robolectric.Shadows.shadowOf(app.getPackageManager()).addOrUpdateProvider(modules);
+    ModuleLoader.offer(app, "com.google.android.gms.ads.dynamite");
     ExternalBinders.registerCommand("ads", AdsPilot::command);
   }
 

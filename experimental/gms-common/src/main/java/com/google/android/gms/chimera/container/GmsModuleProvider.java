@@ -6,7 +6,7 @@ import android.database.Cursor;
 import android.net.Uri;
 
 /**
- * The provider of Play services' modules, which the ads client wants to see there. It has no answer to anything: a client
+ * The provider of Play services' modules, which the clients want to see there. It has no answer to anything: a client
  * then goes to DynamiteLoaderImpl for a module, and binds a service by its action.
  */
 public final class GmsModuleProvider extends ContentProvider {
