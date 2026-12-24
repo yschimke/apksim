@@ -62,6 +62,11 @@ final class SafeParcels {
     p.writeInt(val ? 1 : 0);
   }
 
+  static void writeDoubleField(Parcel p, int fieldId, double val) {
+    p.writeInt((8 << 16) | (fieldId & 0xFFFF));
+    p.writeDouble(val);
+  }
+
   static void writeStringField(Parcel p, int fieldId, String val) {
     if (val == null) return;
     int pos = beginField(p, fieldId);
@@ -96,6 +101,21 @@ final class SafeParcels {
       p.setDataPosition(end);
     }
     finishField(p, pos);
+  }
+
+  /** An object of a Parcelable class in the app, whose name its library keeps, for an extra the app reads as one. */
+  static Parcelable clientObject(android.app.Application app, String name, Consumer<Parcel> writer) {
+    Parcel p = Parcel.obtain();
+    try {
+      writer.accept(p);
+      p.setDataPosition(0);
+      Object creator = app.getClassLoader().loadClass(name).getField("CREATOR").get(null);
+      return (Parcelable) ((Parcelable.Creator<?>) creator).createFromParcel(p);
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException("the app has no " + name, e);
+    } finally {
+      p.recycle();
+    }
   }
 
   /**
