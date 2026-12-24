@@ -1091,6 +1091,7 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
   fi
   "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-home" "$IMAGE"
   WEAR_NOTIFICATIONS=1 "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-notifications" "$IMAGE"
+  WEAR_ONGOING=1 "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-ongoing" "$IMAGE"
   "$ROOT/scripts/notification-reply-check.sh" "$wear" "$OUT/wear-notify" "$IMAGE"
   "$ROOT/scripts/health-services-check.sh" "$wear" "$OUT/health-services" "$IMAGE"
   # CI's minified job puts the tile host beside the fixture; in a checkout it is where build-tile-host.sh left it.

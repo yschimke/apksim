@@ -1,6 +1,7 @@
 #!/bin/bash
 # The watch's own screens behind the Wear fixture (--launcher, docs/internals/wear-home.md), against the local runtime or a
 # Linux image: wear-home-check.sh APK OUTPUT [IMAGE]
+# WEAR_ONGOING=1: what the app says goes on (OngoingTestActivity) instead, on the face and above the apps.
 # WEAR_NOTIFICATIONS=1: the notifications under the face instead (NotifyActivity), read, answered and dismissed there.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -9,6 +10,7 @@ port="${WEAR_PORT:-7551}"
 cp "$1" "$out/wear.apk"
 start=.LifeActivity
 [[ -z "${WEAR_NOTIFICATIONS:-}" ]] || start=.NotifyActivity
+[[ -z "${WEAR_ONGOING:-}" ]] || start=.OngoingTestActivity
 args=(--headless --device watch --launcher --permissions grant --activity "$start" --clock 2030-03-04T09:41:00Z --timezone UTC --control "$port")
 drive() { APKSIM_DRIVE_TRIES=900 python3 "$root/scripts/drive.py" "$port" "$@"; }
 if [[ -n "${3:-}" ]]; then
@@ -56,6 +58,47 @@ P
 }
 
 rm -f "$out/control.log"
+if [[ -n "${WEAR_ONGOING:-}" ]]; then
+  shown Running
+  drive 'wait 300' >/dev/null
+  expect 'the listing' 'ongoing -> 1: Morning run — Lap A #1 01:' 'settle 10000 300' 'notifications ongoing'
+  expect 'the stopped timer' '2: Kettle — 01:30' 'notifications ongoing'
+  # The newest is on the face, and its stopwatch goes on there.
+  drive home 'settle 10000 300' >/dev/null
+  status() { drive nodes | tee -a "$out/control.log" | grep -oE 'Lap A #1 [0-9:]+' | head -1; }
+  expect 'the face' 'clickable desc="Morning run"' nodes
+  expect 'a screenshot' '-> ok' "shot $shots/ongoing.png"
+  first="$(status)"
+  drive 'wait 1500' >/dev/null
+  later="$(status)"
+  [[ -n "$first" && -n "$later" && "$first" != "$later" ]] || { echo "wear-home-check: the stopwatch stands still: '$first', '$later'" >&2; exit 1; }
+  # A swipe up that starts on it leads to the notifications, as one beside it does.
+  expect 'a swipe up from it' 'launcher -> notifications' 'swipe 227 350 227 100' 'settle 10000 300' launcher
+  drive 'launcher face' 'settle 10000 300' >/dev/null
+  # A tap sends its touch intent, which the running activity (singleTop) gets.
+  expect 'a tap' '-> tapped' 'tap-text Morning run'
+  shown 'Touched: Morning run'
+  expect 'the app in front' 'OngoingTestActivity=resumed' stack
+  # Both are above the apps. The app says something new while the list is there, and then that the run has ended.
+  expect 'the list' 'text="Life test"' 'launcher apps' 'settle 10000 300' nodes
+  expect 'the list' 'text="Kettle"' nodes
+  expect 'a settled screen, though it counts' '-> settled' 'settle 3000 300'
+  expect 'a screenshot' '-> ok' "shot $shots/ongoing-apps.png"
+  run="$(drive notifications | grep -oE '[0-9]+: Morning run' | cut -d: -f1)"
+  expect 'pausing' '-> ok' "notifications action $run 1"
+  shown Paused
+  expect 'the other one' '-> tapped' 'tap-text Kettle'
+  shown 'Touched: Kettle'
+  run="$(drive notifications | grep -oE '[0-9]+: Morning run' | cut -d: -f1)"
+  drive "notifications action $run 2" home 'settle 10000 300' >/dev/null
+  expect 'the one left' 'clickable desc="Kettle"' nodes
+  got="$(drive 'notifications clear' 'wait 700' 'settle 10000 300' 'notifications ongoing' nodes | tee -a "$out/control.log")"
+  [[ "$got" == *'ongoing -> none'* && "$got" != *Kettle* ]] || { echo "wear-home-check: it is shown after its end: $got" >&2; exit 1; }
+  drive quit >/dev/null
+  png "$out/ongoing.png" "$out/ongoing-apps.png"
+  echo "What goes on showed on the watch face and above the apps, counted, and led back to the app"
+  exit 0
+fi
 if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   shown Notifications
   drive home >/dev/null

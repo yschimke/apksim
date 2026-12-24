@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ApplicationInfo;
 import android.service.notification.StatusBarNotification;
 import android.os.Bundle;
+import android.os.SystemClock;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -123,6 +124,20 @@ final class Notifications {
         }
         return out.isEmpty() ? "none" : out.toString();
       }
+      case "ongoing" -> {
+        // ongoing [N]: a watch app's ongoing activities, newest first, with their status now; N: tapped, as on the watch face.
+        List<WearOngoing> list = ongoing();
+        if (a.length > 2) {
+          for (int i = 0; i < list.size(); i++) if (a[2].equals(String.valueOf(i + 1))) return touch(list.get(i));
+          return Answers.failed("no such ongoing activity");
+        }
+        StringBuilder out = new StringBuilder();
+        for (WearOngoing o : list) {
+          out.append(out.isEmpty() ? "" : " ; ").append(list.indexOf(o) + 1).append(": ").append(o.title).append(" — ")
+              .append(o.status(SystemClock.elapsedRealtime()));
+        }
+        return out.isEmpty() ? "none" : out.toString();
+      }
       case "reply" -> {
         // reply N|KEY|last TEXT: TEXT typed under the first action that takes one, and sent.
         StatusBarNotification n = a.length > 3 ? find(all, a[2]) : null;
@@ -154,7 +169,7 @@ final class Notifications {
         return out.toString();
       }
       default -> {
-        return Answers.failed("usage: notifications [list | open N|KEY|last | clear | watch | shell | actions N|KEY|last | action KEY N | reply N|KEY|last TEXT | dismiss KEY]");
+        return Answers.failed("usage: notifications [list | open N|KEY|last | clear | watch | shell | actions N|KEY|last | action KEY N | reply N|KEY|last TEXT | ongoing [N] | dismiss KEY]");
       }
     }
   }
@@ -170,6 +185,21 @@ final class Notifications {
     return last;
   }
 
+  /** The ongoing activities (androidx.wear.ongoing) among those shown, newest first. */
+  List<WearOngoing> ongoing() {
+    return WearOngoing.of(shown(), app.getClassLoader());
+  }
+
+  static String touch(WearOngoing o) {
+    if (o.touch == null) return Answers.failed("it has no touch intent");
+    try {
+      o.touch.send();
+    } catch (PendingIntent.CanceledException e) {
+      return Answers.failed("its intent was cancelled");
+    }
+    return "ok";
+  }
+
   /** What the device shows, as its shade has it: none without the permission, and not the summary of a group that has others. */
   List<StatusBarNotification> shown() {
     if (!allowed()) return List.of();
@@ -178,10 +208,11 @@ final class Notifications {
         o -> o != s && s.getNotification().getGroup() != null && s.getNotification().getGroup().equals(o.getNotification().getGroup()))).toList();
   }
 
-  /** The keys and post times of {@link #shown}, as one string: another one means something was posted, changed or taken back. */
-  String shownKeys() {
+  /** The keys and post times of {@link #shown}, as one string: another one means something was posted, changed or taken back. {@code ongoing}: of ongoing activities alone. */
+  String shownKeys(boolean ongoing) {
     StringBuilder keys = new StringBuilder();
     for (StatusBarNotification s : shown()) {
+      if (ongoing && !WearOngoing.is(s.getNotification())) continue;
       keys.append(s.getKey()).append('@').append(s.getPostTime()).append('/').append(System.identityHashCode(s.getNotification())).append(';');
     }
     return keys.toString();

@@ -5,7 +5,6 @@ import android.app.RemoteInput;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.os.Parcelable;
 import android.service.notification.StatusBarNotification;
@@ -171,7 +170,7 @@ final class WearNotifications {
   /** The notification's icon, title and text; {@code whole}: all of the text, and its picture. */
   private View card(Notification n, boolean whole) {
     LinearLayout card = home.column();
-    card.setBackground(round(CARD));
+    card.setBackground(WearHome.round(CARD, home.dp(22)));
     card.setPadding(home.dp(12), home.dp(8), home.dp(12), home.dp(10));
     LinearLayout top = new LinearLayout(home.context);
     top.setGravity(Gravity.CENTER_VERTICAL);
@@ -243,16 +242,9 @@ final class WearNotifications {
     b.setText(label);
     WearHome.text(b, 15, Color.WHITE);
     b.setMinHeight(home.dp(44));
-    b.setBackground(round(BUTTON));
+    b.setBackground(WearHome.round(BUTTON, home.dp(22)));
     b.setOnClickListener(v -> tapped.run());
     return b;
-  }
-
-  private GradientDrawable round(int color) {
-    GradientDrawable d = new GradientDrawable();
-    d.setColor(color);
-    d.setCornerRadius(home.dp(22));
-    return d;
   }
 
   private LinearLayout.LayoutParams wide() {
