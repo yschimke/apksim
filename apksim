@@ -290,7 +290,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --experimental-gms-location   opt-in source-checkout GMS Fused Location pilot (location, geofences, detected activity; #1011)
   --experimental-gms-messaging  opt-in source-checkout Firebase Cloud Messaging pilot: a token, and messages from `push`
   --experimental-gms-signin     opt-in source-checkout pilot of signing in with Google (GoogleSignIn, One Tap, Credential Manager)
-  --experimental-play-store     opt-in source-checkout pilot of the Play Store: Play Billing, in-app updates and reviews, all made up
+  --experimental-play-store     opt-in source-checkout pilot of the Play Store: Play Billing, in-app updates, reviews and integrity tokens, all made up
   --experimental-gms-maps       opt-in source-checkout pilot of Google Maps: a plain map with the app's markers, shapes and tiles
   --experimental-gms-utilities  opt-in source-checkout pilot of the advertising and app set ids, SMS codes, code scanner, Block Store, install referrer
   --experimental-gms-ads        opt-in source-checkout pilot of Google Mobile Ads: plain test banners, native and full-screen ads, no network

@@ -164,7 +164,7 @@ answer is made up here; nothing goes to Google.
 Built and installed as the Fused Location one: `experimental/gms-play-store/` into `work/experimental/gms-play-store.jar`. Nothing
 is paid and nothing goes to Google.
 
-- **Scope:** in-app updates and reviews (below), and Play Billing: `IInAppBillingService` of `com.android.vending`, for product details (and the older SKU details), the
+- **Scope:** in-app updates, reviews and Play Integrity (below), and Play Billing: `IInAppBillingService` of `com.android.vending`, for product details (and the older SKU details), the
   purchase flow with accounts and replaced subscriptions, purchases, consuming, acknowledging and the billing country (US).
 - **Versions:** it answers calls up to version 20 of the interface, what billing 8 needs to query products. A newer client asks for
   its newest first, hears it is not there and does without: alternative billing, billing programs and external offers are absent.
@@ -188,9 +188,20 @@ is paid and nothing goes to Google.
   pending|downloading [BYTES]|downloaded|installed|failed|canceled`, and `update` says how it stands.
 - **In-app reviews** (`Reviews`, `IInAppReviewService`): a card over the app, over at once in a test run. The app never hears whether it was shown or sent, on a
   device neither, so `review` counts what was requested, launched and submitted; `review flow quota` is the user who was asked lately: the client starts nothing.
+- **Play Integrity** (`Integrity`; `IIntegrityService` for classic requests, `IExpressIntegrityService` for standard ones): **the tokens vouch for nothing.** One is
+  `apksim-test-integrity.` and, in base64url without padding, the JSON that Google's `decodeIntegrityToken` returns as `tokenPayloadExternal`, neither encrypted nor
+  signed and with `testingDetails.isTestingResponse`. A server that asks Google refuses it, and must; a test's own server can read it.
+  It says a virtual device, an app that Google Play does not know, and no license, until `integrity device
+  none|virtual|basic|device|strong`, `integrity app recognized|unrecognized|unevaluated` or `integrity license licensed|unlicensed|unevaluated`. `integrity fail
+  ERROR_NAME [remediable]` (as `NETWORK_ERROR`; another name lists them) fails every request until `integrity ok`, `integrity expire` ends the token providers an app
+  has (`INTEGRITY_TOKEN_PROVIDER_INVALID`), and `integrity` says how it stands and counts the requests. The limits are Google's: a nonce of 16 to 500 bytes before base64, as the client's own error
+  says (its `=` padding is written in the token, which Google may not do: the client sends the bytes only), a request hash of up to 500 bytes, a cloud project number for a standard request. The dialogs for a license and for (strong) integrity show a screen over the app. Accepting it makes the app licensed and recognized and, for the
+  latter two, the device good enough and requests succeed again, which a token provider already prepared says too, where Google's has to be prepared again; `integrity dialog ask|accept|cancel` is how it goes. The dialogs
+  about apps that capture the screen are unavailable. So is every one in a test run, which only records the client's start of its screen for a result.
 - **Not done:** renewals and expiry of subscriptions, quantities above one, in-app messages, price changes, `serializedDocid`;
-  installing an update, the reasons an update type is not allowed, asset packs.
-- **Verification:** `scripts/play-store-pilot-check.sh`, by hand as the ones above. `-PbillingClient=7.1.1` builds the fixture with another
+  installing an update, the reasons an update type is not allowed, asset packs; the optional parts of an integrity verdict (recent device
+  activity, device recall, app access risk, Play Protect).
+- **Verification:** `scripts/play-store-pilot-check.sh`, by hand as the ones above. `-PbillingClient=7.1.1` or `-Pintegrity=1.4.0` builds the fixture with another
   release of the client.
 
 ## Opt-in Google Maps pilot (`--experimental-gms-maps`, #1011)
