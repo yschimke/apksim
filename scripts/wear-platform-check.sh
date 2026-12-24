@@ -2,7 +2,7 @@
 # End-to-end Wear OS Platform Compatibility verification (issue #1052):
 # 1. Phone isolation: zero dev.apksim.wear.* or com.google.wear.* classes loaded on ordinary phone launches.
 # 2. Watch platform parity: wear-sdk, unified ambient (burnin/lowbit), rotary scroll factor + InputDevice,
-#    stem keys, shot, watch Settings, declared properties,
+#    stem keys, shot, watch Settings,
 #    Tiles (complications and watch faces: wear-complication-check.sh, wear-watch-face-check.sh).
 # 3. Paired phone<->watch GMS Wearable Data Layer (--plugin gms-wearable).
 set -euo pipefail

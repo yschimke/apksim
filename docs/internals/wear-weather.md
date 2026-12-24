@@ -30,7 +30,6 @@ registration's reply (2026-12-24, on Linux). Google's APK is not in the repo.
 
 ## Not done
 
-- A whole watch face: apksim does not run Watch Face Format faces.
 - Permissions: a watch lets only holders of `com.google.wear.permission.RECEIVE_WEATHER` bind, and here any app can.
 - `dayIndex` is counted from today, a guess: the runtime does not read it. Precipitation at night is the day's.
 - The error a watch gives for a missing location (codes 2, 7 and 8): `watch weather off` is code 1, "no data".

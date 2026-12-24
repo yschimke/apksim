@@ -368,13 +368,10 @@ ambient screen (`EXTRA_BURN_IN_PROTECTION`, `EXTRA_LOWBIT_AMBIENT`, `Configurati
 `isBurnInProtectionRequired` and `isLowBitAmbientSupported`): told once, as a screen enters, so changing them needs `ambient
 off` first (an activity paused through that leaves ambient and enters again as it resumes). `wear-check.sh` drives both
 ways of asking on `testapks/wearapp`. apksim itself neither shifts the pixels nor drops colours. On watches, Wear Compose's
-`rememberAmbientModeManager()` obtains `AmbientManager` through `com.google.wear.Sdk` (`getWearManager`, `hasApiFeature`
-and `isApiVersionAtLeast` returning false, `VERSION_CODES.lookup` returning null and each of its constants a version the watch has not, `VERSION.WEAR_SDK_INT`/`RELEASE` 0,
-`VERSION.isIncrementalRelease()` false). Its activity controller delegates to the shared library, including resume,
+`rememberAmbientModeManager()` obtains `AmbientManager` through `com.google.wear.Sdk` (which versions and managers that has: wear.md). Its activity controller delegates to the shared library, including resume,
 pause, destroy and the minute update (`SimRunner.resetState` resets `WearableActivityController` between instrumentation
 tests). A watch face's controller (`makeWatchFaceOptions`) works the same way. Only these two are implemented (not `Controller.setAmbientSupportLevel`/`getAmbientSupportLevel`/
-`isAmbientSupportEnabled`/`isAutoResumeEnabled`, `AmbientTransitionListener` transition types
-or other Wear SDK managers but `ComplicationsManager`, wear-complications.md). Transitions are immediate (`onEnterAmbient(..., true)`). The runtime jar precedes APK classes and `ClassCache.keyPart`
+`isAmbientSupportEnabled`/`isAutoResumeEnabled`, `AmbientTransitionListener` transition types). Transitions are immediate (`onEnterAmbient(..., true)`). The runtime jar precedes APK classes and `ClassCache.keyPart`
 already covers the SDK classes outside `dev/apksim`. `--device watch|watch-small|watch-large`: round
 (qualifier `round`), UI_MODE_TYPE_WATCH, `android.hardware.type.watch`, no bars; `FrameStream.roundMask` clears the corners of
 streamed frames and default `shot` / first-frame `--shot` captures (unless `shot --raw`). Not done: a round mask in the Mac window.

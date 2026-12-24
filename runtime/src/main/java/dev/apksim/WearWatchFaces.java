@@ -576,7 +576,7 @@ final class WearWatchFaces {
       int type = action == MotionEvent.ACTION_DOWN ? TAP_DOWN : action == MotionEvent.ACTION_UP ? TAP_UP
           : action == MotionEvent.ACTION_CANCEL ? TAP_CANCEL : -1;
       if (type == TAP_DOWN) waking = controller.isAmbient();
-      if (waking && type == TAP_DOWN) WearableActivityController.setAmbient(false);
+      if (waking && type == TAP_DOWN) dev.apksim.wear.WearServices.setAmbient(false, false, false);
       if (type != -1 && !waking) client("touch", (int) event.getX(), (int) event.getY(), type);
       return true;
     }
