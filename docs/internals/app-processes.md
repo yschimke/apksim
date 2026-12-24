@@ -28,7 +28,8 @@ Processes then call each other directly.
   service's process binds it as any service (`BoundServices`) and calls the client's `Bound` back. A process that ends
   gives onServiceDisconnected, and a binding with BIND_AUTO_CREATE starts it again after a second, as ActiveServices does,
   unless it ended four times within a minute. One without the flag starts nothing: it is made when the process comes up
-  (`bindIfWaiting`). stopService goes the way of the starts before it, and waits for its answer.
+  (`bindIfWaiting`), and ended with onBindingDied when the service is destroyed under it. The bindings of one connection
+  share what it was last given (`Bound.active`), so a second one calls nothing back. stopService goes the way of the starts before it, and waits for its answer.
 - Providers: `RemoteProviders.Remote`, as for another app's, without the checks between apps. A provider with
   `android:multiprocess="true"` is made in each process that asks for it.
 - Broadcasts: to every running process, and to a manifest receiver's, which is started for an explicit broadcast (for any,

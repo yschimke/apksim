@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
     @Override public void onServiceConnected(ComponentName n, IBinder b) { events.add(b); }
     @Override public void onServiceDisconnected(ComponentName n) { events.add("disconnected"); }
     @Override public void onNullBinding(ComponentName n) { events.add("null binding"); }
+    @Override public void onBindingDied(ComponentName n) { events.add("binding died"); }
 
     Object next() throws InterruptedException { return events.poll(60, TimeUnit.SECONDS); }
   }
@@ -184,13 +185,19 @@ public class MainActivity extends Activity {
       same("bindService that creates nothing", true, () -> bindService(new Intent(this, ThirdService.class).setAction("waits"), waits, 0));
       Thread.sleep(300);
       same("starts no process", false, () -> names().contains("dev.apksim.third"));
+      Link third = new Link();
       same("a process with a name of its own", "dev.apksim.third", () -> {
-        Link third = new Link();
         bindService(new Intent(this, ThirdService.class), third, BIND_AUTO_CREATE);
         return IRemote.Stub.asInterface((IBinder) third.next()).ask("process");
       });
       same("and connects the binding that waited", true, () -> waits.next() instanceof IBinder);
       becomes("the running processes", "[" + pkg + ", " + pkg + ":remote, dev.apksim.third]", () -> names().toString());
+      bindService(new Intent(this, ThirdService.class), third, BIND_AUTO_CREATE);
+      Thread.sleep(500);
+      same("a second bind of a connection calls nothing back", "[]", third.events::toString);
+      unbindService(third);
+      same("the last BIND_AUTO_CREATE unbound destroys the service", "disconnected", waits::next);
+      same("and ends the other bindings", "binding died", waits::next);
 
       AtomicInteger died = new AtomicInteger();
       binder.linkToDeath(died::incrementAndGet, 0);

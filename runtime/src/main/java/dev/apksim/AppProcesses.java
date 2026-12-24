@@ -630,9 +630,13 @@ final class AppProcesses {
     final Intent intent;
     final int flags;
     final Away to;
+    /** What its connection was last given by each service, over all its bindings; guarded by itself. */
+    private Map<ComponentName, IBinder> active = new HashMap<>();
     private IBinder service;
     private IBinder node;
     private boolean forgotten;
+    /** The service was destroyed under this binding, which nothing connects again. */
+    private boolean dead;
     private final List<Long> ended = new ArrayList<>();
 
     Bound(ServiceConnection connection, Executor executor, Intent intent, int flags, Away to) {
@@ -667,23 +671,35 @@ final class AppProcesses {
     }
 
     synchronized void bindIfWaiting() {
-      if (!forgotten && node == null) bind();
+      if (!forgotten && !dead && node == null) bind();
     }
 
     @Override
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-      if (code != CONNECTED && code != DISCONNECTED) return super.onTransact(code, data, reply, flags);
+      if (code != CONNECTED && code != DISCONNECTED && code != DIED) return super.onTransact(code, data, reply, flags);
       data.enforceInterface(DESCRIPTOR);
       IBinder b = code == CONNECTED ? data.readStrongBinder() : null;
       synchronized (this) {
         if (forgotten) return true;
         if (b != null) {
           service = b;
-          tell(() -> connection.onServiceConnected(to.name, b), b);
+          tell(() -> {
+            IBinder old;
+            synchronized (active) {
+              old = active.put(to.name, b);
+            }
+            if (old == b) return;  // another binding of this connection has told it
+            if (old != null) connection.onServiceDisconnected(to.name);
+            connection.onServiceConnected(to.name, b);
+          }, b);
         } else if (code == CONNECTED) {
           tell(() -> connection.onNullBinding(to.name), null);
         } else {
           disconnected();
+          if (code == DIED) {  // the service was destroyed: a new one is only for a new binding
+            dead = true;
+            tell(() -> connection.onBindingDied(to.name), null);
+          }
         }
       }
       reply.writeNoException();
@@ -691,16 +707,22 @@ final class AppProcesses {
     }
 
     private synchronized void disconnected() {
-      if (service == null) return;
+      IBinder lost = service;
+      if (lost == null) return;
       service = null;
-      tell(() -> connection.onServiceDisconnected(to.name), null);
+      tell(() -> {
+        synchronized (active) {
+          if (!active.remove(to.name, lost)) return;
+        }
+        connection.onServiceDisconnected(to.name);
+      }, null);
     }
 
     private synchronized void died(IBinder which) {
       if (which != node || forgotten) return;
       node = null;
       disconnected();
-      if ((flags & Context.BIND_AUTO_CREATE) == 0) return;
+      if (dead || (flags & Context.BIND_AUTO_CREATE) == 0) return;
       long now = System.nanoTime();
       ended.removeIf(t -> now - t > LOOP_MS * 1_000_000);
       ended.add(now);
@@ -750,6 +772,7 @@ final class AppProcesses {
     if (a == null) return false;
     Bound b = new Bound(connection, executor, new Intent(intent).setComponent(a.name), flags, a);
     synchronized (BOUND) {
+      for (Bound other : BOUND) if (other.connection == connection) b.active = other.active;
       BOUND.add(b);
     }
     b.bind();
@@ -792,6 +815,11 @@ final class AppProcesses {
       @Override
       public void onServiceDisconnected(ComponentName name) {
         tell(DISCONNECTED, null);
+      }
+
+      @Override
+      public void onBindingDied(ComponentName name) {
+        tell(DIED, null);
       }
     };
     synchronized (SERVED) {
@@ -1002,7 +1030,7 @@ final class AppProcesses {
   /** The default process's alone. */
   private static final int ATTACH = 20, PROCESS = 21, ROUTE = 22, ACTIVITY = 23, KILL = 24;
   /** To a {@link Bound}. */
-  private static final int CONNECTED = 40, DISCONNECTED = 41;
+  private static final int CONNECTED = 40, DISCONNECTED = 41, DIED = 42;
 
   private static Node node;
 
