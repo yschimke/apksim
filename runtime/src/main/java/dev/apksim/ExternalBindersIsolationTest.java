@@ -16,6 +16,8 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.IBinder;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -230,10 +232,6 @@ public final class ExternalBindersIsolationTest {
       }, neverTold()));
       REFUSE.set(true);
 
-      ExternalBinders.registerCommand("hello", a -> "hello " + a[1]);
-      Assert.assertEquals("hello you", ExternalBinders.command(new String[] {"hello", "you"}));
-      Assert.assertNull(ExternalBinders.command(new String[] {"other"}));
-
       // An activity of another app: answered to the one that asked, also through a PendingIntent, and once for a plain start.
       List<Activity> from = new ArrayList<>();
       ExternalBinders.registerActivities((over, intent, answer) -> {
@@ -258,11 +256,27 @@ public final class ExternalBindersIsolationTest {
       ShadowLooper.idleMainLooper();
       Assert.assertEquals(List.of("3 -1 answer", "5 -1 answer", "6 -1 answer"), asking.results);
       Assert.assertEquals(List.of(asking, asking, asking, asking), from);
+      readsAFile(asking.getApplication());
+    }
+
+    /** A file of the host's is read by its address, in the second test too: the reset drops every provider. */
+    private static void readsAFile(Application app) {
+      try {
+        Path file = Files.writeString(Files.createTempFile("apksim-shared", ".txt"), "shared");
+        try (InputStream in = app.getContentResolver().openInputStream(PickedFiles.add(file))) {
+          Assert.assertEquals("shared", new String(in.readAllBytes()));
+        } finally {
+          Files.delete(file);
+        }
+      } catch (IOException e) {
+        throw new AssertionError(e);
+      }
     }
 
     @Test
     public void test2_seesNoOldRegistrationsOrCallbacks() {
       Application app = RuntimeEnvironment.getApplication();
+      readsAFile(app);
       PackageManager pm = app.getPackageManager();
 
       // Draining the stale callback queued during test1 must not deliver anything after teardown.
@@ -270,7 +284,6 @@ public final class ExternalBindersIsolationTest {
       Assert.assertEquals("stale callback from test1 must not fire", 0, LEAKED_CALLBACKS.get());
 
       Assert.assertFalse("ExternalBinders must be empty in test2", ExternalBinders.hasEntries());
-      Assert.assertNull("commands of test1 must be gone", ExternalBinders.command(new String[] {"hello", "you"}));
       Assert.assertFalse("activities of test1 must be gone", ExternalBinders.hasActivities());
       Assert.assertNull("resolveService must not see test1 registration",
           pm.resolveService(new Intent(ACT_LEAK), 0));

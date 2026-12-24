@@ -1719,36 +1719,6 @@ public final class TestActivities {
         if (Boolean.getBoolean("apksim.experimental.gmsLocation")) {
           SimRunner.installExperimentalPilot("dev.apksim.FusedLocationPilot", app);
         }
-        if (Boolean.getBoolean("apksim.experimental.gmsMessaging")) {
-          SimRunner.installExperimentalPilot("dev.apksim.MessagingPilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.gmsSignin")) {
-          SimRunner.installExperimentalPilot("dev.apksim.SignInPilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.playStore")) {
-          SimRunner.installExperimentalPilot("dev.apksim.PlayStorePilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.gmsMaps")) {
-          SimRunner.installExperimentalPilot("dev.apksim.MapsPilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.gmsUtilities")) {
-          SimRunner.installExperimentalPilot("dev.apksim.UtilitiesPilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.gmsAds")) {
-          SimRunner.installExperimentalPilot("dev.apksim.AdsPilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.gmsWallet")) {
-          SimRunner.installExperimentalPilot("dev.apksim.WalletPilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.gmsCast")) {
-          SimRunner.installExperimentalPilot("dev.apksim.CastPilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.gmsNearby")) {
-          SimRunner.installExperimentalPilot("dev.apksim.NearbyPilot", app);
-        }
-        if (Boolean.getBoolean("apksim.experimental.gmsHome")) {
-          SimRunner.installExperimentalPilot("dev.apksim.HomePilot", app);
-        }
         if (Boolean.getBoolean("apksim.experimental.gmsWearable")) {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }

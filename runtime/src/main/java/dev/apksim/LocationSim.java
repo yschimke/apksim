@@ -21,7 +21,7 @@ import org.robolectric.shadows.ShadowLocationManager;
  * The device's location, as the iOS Simulator's Features > Location sets it: a fixed point, a moving route (walk, run,
  * bicycle ride, freeway drive, or a GPX track), or none. Fixes go to the GPS, network and fused providers once a
  * second while moving. Apps that use Play Services' FusedLocationProviderClient are not covered by default (no Play
- * Services); an opt-in source-checkout pilot ({@code --experimental-gms-location}, #1011) observes fixes here.
+ * Services); an opt-in source-checkout pilot ({@code --experimental-gms-location}, #1011) and plugins observe fixes here.
  */
 public final class LocationSim {
   /** Apple Park, as the Simulator's default custom location; routes loop around it. */
@@ -61,7 +61,7 @@ public final class LocationSim {
     return answer;
   }
 
-  /** Started at --location, if any: by a test's first command, or as it is set up when the Play services pilot is on. */
+  /** Started at --location, if any: by a test's first command, or as it is set up when a plugin observes the location. */
   static LocationSim testRun(Application app) {
     LocationSim sim = testRun;
     if (sim == null) {
@@ -128,6 +128,7 @@ public final class LocationSim {
   }
 
   private static void observed(Location l) {
+    if (Plugins.ACTIVE) Plugins.onLocation(l);
     var obs = observer;
     if (obs != null) obs.accept(l);
     var fixes = onFix;
@@ -208,7 +209,6 @@ public final class LocationSim {
       copy.setProvider(p);
       shadow.simulateLocation(copy);
     }
-    if (Plugins.ACTIVE) Plugins.onLocation(l);
     observed(l);
   }
 

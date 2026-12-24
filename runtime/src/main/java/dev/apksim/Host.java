@@ -4228,7 +4228,6 @@ public class Host {
       }
       default -> {
         String r = controls.run(a);
-        if (r == null) r = ExternalBinders.command(a);
         if (r != null) return r;
         if (Plugins.ACTIVE) {
           r = Plugins.runCommand(a);

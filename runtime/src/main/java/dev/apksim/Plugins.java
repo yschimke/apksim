@@ -12,7 +12,10 @@ import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.location.Location;
+import android.net.Uri;
 import android.os.IBinder;
+import android.os.Process;
+import android.os.UserHandle;
 import dev.apksim.plugin.ActivityResultHandler;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.AddedDisplay;
@@ -31,6 +34,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -48,8 +52,11 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowPackageManager;
+import org.robolectric.shadows.ShadowServiceManager;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Opt-in plugin loader and runtime hook dispatcher.
@@ -63,6 +70,9 @@ public final class Plugins {
   /** True only when one or more plugins were explicitly activated via {@code --plugin}. */
   public static final boolean ACTIVE = hasPluginsProperty();
 
+  /** Whom the app's services see calling in {@link PluginContext#callAs}: a uid for each package, down from the last an app can have. */
+  private static final Map<String, Integer> CALLER_UIDS = new ConcurrentHashMap<>();
+  private static final int LAST_UID = 19_999;
   private static final String DESCRIPTOR_PATH = "META-INF/apksim-plugin.properties";
 
   private static boolean hasPluginsProperty() {
@@ -85,14 +95,10 @@ public final class Plugins {
   private static final Map<String, Supplier<IBinder>> SYSTEM_SERVICES = new ConcurrentHashMap<>();
   private static final List<Function<Intent, ComponentName>> START_SERVICE_HANDLERS = new CopyOnWriteArrayList<>();
   private static final List<Predicate<Intent>> BROADCAST_INTERCEPTORS = new CopyOnWriteArrayList<>();
-  private static final List<ActivityResultHandler> ACTIVITY_RESULT_HANDLERS = new CopyOnWriteArrayList<>();
   private static final Map<String, CommandHandler> COMMANDS = new ConcurrentHashMap<>();
   /** Plugins' own screens ({@link PluginContext#showScreen}), which the app's class loader does not have. */
   private static final Map<String, Class<? extends Activity>> SCREENS = new ConcurrentHashMap<>();
   private static final List<Consumer<Location>> LOCATION_OBSERVERS = new CopyOnWriteArrayList<>();
-  private static final List<ResolveInfo> EXTRA_ACTIVITIES = new CopyOnWriteArrayList<>();
-  private static final List<ResolveInfo> EXTRA_SERVICES = new CopyOnWriteArrayList<>();
-  private static final Map<String, PackageInfo> INSTALLED_PACKAGES = new ConcurrentHashMap<>();
   private static volatile WindowScene scene;
   /** By class and method, the plugins that hear of its calls. Filled once, by {@link #ensureLoaded}. */
   private static final Map<String, CopyOnWriteArrayList<ApksimPlugin>> CALLS = new ConcurrentHashMap<>();
@@ -356,12 +362,9 @@ public final class Plugins {
     SYSTEM_SERVICES.clear();
     START_SERVICE_HANDLERS.clear();
     BROADCAST_INTERCEPTORS.clear();
-    ACTIVITY_RESULT_HANDLERS.clear();
     COMMANDS.clear();
     SCREENS.clear();
     LOCATION_OBSERVERS.clear();
-    EXTRA_ACTIVITIES.clear();
-    EXTRA_SERVICES.clear();
     scene = null;
     PluginNatives.reset();
     currentApp = null;
@@ -406,20 +409,6 @@ public final class Plugins {
         if (interceptor.test(intent)) return true;
       } catch (RuntimeException e) {
         System.err.println("[apksim] plugin broadcast interceptor failed: " + e);
-      }
-    }
-    return false;
-  }
-
-  /** External {@code startActivityForResult} hook from {@link ActivityResults}. */
-  static boolean handleActivityResult(
-      Activity requester, Intent intent, ActivityResultHandler.ResultCallback callback) {
-    if (!ACTIVE || intent == null || ACTIVITY_RESULT_HANDLERS.isEmpty()) return false;
-    for (ActivityResultHandler h : ACTIVITY_RESULT_HANDLERS) {
-      try {
-        if (h.handle(requester, intent, callback)) return true;
-      } catch (RuntimeException e) {
-        System.err.println("[apksim] plugin activity result handler failed: " + e);
       }
     }
     return false;
@@ -526,37 +515,20 @@ public final class Plugins {
     return natives != null && natives.library(name);
   }
 
-  /** Notifies registered location observers when {@link LocationSim} emits a fix. */
+  /** Notifies registered location observers when {@link LocationSim} emits a fix, or null for no location. */
   static void onLocation(Location location) {
-    if (!ACTIVE || location == null || LOCATION_OBSERVERS.isEmpty()) return;
+    if (!ACTIVE || LOCATION_OBSERVERS.isEmpty()) return;
     for (Consumer<Location> observer : LOCATION_OBSERVERS) {
       try {
-        observer.accept(new Location(location));
+        observer.accept(location == null ? null : new Location(location));
       } catch (RuntimeException e) {
         System.err.println("[apksim] plugin location observer failed: " + e);
       }
     }
   }
 
-  /** Returns synthetic {@link ResolveInfo} services added via {@link PluginContext#addPackage}. */
-  public static List<ResolveInfo> extraServices(Intent intent) {
-    if (!ACTIVE || EXTRA_SERVICES.isEmpty() || intent == null) return List.of();
-    List<ResolveInfo> out = null;
-    String targetPkg = intent.getPackage();
-    ComponentName cn = intent.getComponent();
-    for (ResolveInfo ri : EXTRA_SERVICES) {
-      if (ri.serviceInfo == null) continue;
-      if (cn != null) {
-        if (!cn.getPackageName().equals(ri.serviceInfo.packageName)
-            || !cn.getClassName().equals(ri.serviceInfo.name)) continue;
-      } else if (targetPkg != null && !targetPkg.equals(ri.serviceInfo.packageName)) {
-        continue;
-      }
-      if (ri.filter != null && ri.filter.match(null, intent, false, "apksim") < 0) continue;
-      if (out == null) out = new ArrayList<>(2);
-      out.add(ri);
-    }
-    return out == null ? List.of() : out;
+  private static synchronized int callerUid(String packageName) {
+    return CALLER_UIDS.computeIfAbsent(packageName, p -> LAST_UID - CALLER_UIDS.size());
   }
 
   private static Map<String, String> optionsFor(String id) {
@@ -589,6 +561,8 @@ public final class Plugins {
       public void addSystemService(String name, Supplier<IBinder> supplier) {
         if (name == null || supplier == null) throw new IllegalArgumentException("name and supplier required");
         SYSTEM_SERVICES.put(name, supplier);
+        // Robolectric has empty ones of its own, which would be found first.
+        ReflectionHelpers.<Map<String, ?>>getStaticField(ShadowServiceManager.class, "binderServices").remove(name);
       }
 
       @Override
@@ -598,7 +572,9 @@ public final class Plugins {
 
       @Override
       public void addBoundService(ComponentName component, Predicate<Intent> matcher, BoundServiceHandler handler) {
-        ExternalBinders.register(component, matcher, handler == null ? null : handler::onBind);
+        Function<Intent, IBinder> binder = handler == null ? null : handler::onBind;
+        if (component == null) ExternalBinders.register(null, matcher, binder);
+        else ExternalBinders.registerLasting(component, matcher, binder);
       }
 
       @Override
@@ -626,48 +602,20 @@ public final class Plugins {
 
       @Override
       public void addActivityResultHandler(ActivityResultHandler handler) {
-        if (handler != null) ACTIVITY_RESULT_HANDLERS.add(handler);
+        if (handler == null) return;
+        ExternalBinders.registerActivities((from, intent, answer) -> {
+          try {
+            return handler.handle(from, intent, answer::result);
+          } catch (RuntimeException e) {
+            System.err.println("[apksim] plugin activity result handler failed: " + e);
+            return false;
+          }
+        });
       }
 
       @Override
       public void addPackage(PackageInfo info, List<ResolveInfo> activities, List<ResolveInfo> services) {
-        ShadowPackageManager spm = shadowOf(app.getPackageManager());
-        if (info != null && info.packageName != null) {
-          PackageInfo existing = INSTALLED_PACKAGES.putIfAbsent(info.packageName, info);
-          if (existing == null) {
-            spm.installPackage(info);
-          } else {
-            // Merge signatures and higher version code without clobbering services registered by earlier plugins.
-            if ((existing.signatures == null || existing.signatures.length == 0)
-                && info.signatures != null && info.signatures.length > 0) {
-              existing.signatures = info.signatures;
-            }
-            if (info.getLongVersionCode() > existing.getLongVersionCode()) {
-              existing.setLongVersionCode(info.getLongVersionCode());
-              if (info.versionName != null) existing.versionName = info.versionName;
-            }
-          }
-        }
-        if (activities != null) {
-          EXTRA_ACTIVITIES.addAll(activities);
-          for (ResolveInfo ri : activities) {
-            if (ri.activityInfo != null && ri.filter != null) {
-              ComponentName cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
-              spm.addOrUpdateActivity(ri.activityInfo);
-              spm.addIntentFilterForActivity(cn, ri.filter);
-            }
-          }
-        }
-        if (services != null) {
-          EXTRA_SERVICES.addAll(services);
-          for (ResolveInfo ri : services) {
-            if (ri.serviceInfo != null) {
-              ComponentName cn = new ComponentName(ri.serviceInfo.packageName, ri.serviceInfo.name);
-              spm.addOrUpdateService(ri.serviceInfo);
-              if (ri.filter != null) spm.addIntentFilterForService(cn, ri.filter);
-            }
-          }
-        }
+        ExternalBinders.registerPackage(app, info, activities, services);
       }
 
       @Override
@@ -726,7 +674,39 @@ public final class Plugins {
 
       @Override
       public void addLocationObserver(Consumer<Location> observer) {
-        if (observer != null) LOCATION_OBSERVERS.add(observer);
+        if (observer == null) return;
+        LOCATION_OBSERVERS.add(observer);
+        // In a running instance Host sends the fixes.
+        if (TestActivities.testRun() && System.getProperty("apksim.location") != null) LocationSim.testRun(app);
+      }
+
+      @Override
+      public void callAs(String packageName, Runnable action) {
+        int uid = callerUid(packageName);
+        shadowOf(app.getPackageManager()).setPackagesForUid(uid, packageName);
+        ShadowBinder.CallingIdentity before = ShadowBinder.setCallingIdentityForCurrentThread(
+            ShadowBinder.CallingIdentity.newBuilder().setUid(uid).setPid(Process.myPid())
+                .setUserHandle(UserHandle.getUserHandleForUid(uid)).build());
+        try {
+          action.run();
+        } finally {
+          ShadowBinder.setCallingIdentityForCurrentThread(before);
+        }
+      }
+
+      @Override
+      public Uri share(Path file) {
+        return PickedFiles.add(file);
+      }
+
+      @Override
+      public URLConnection openConnection(URL url) throws IOException {
+        return dev.apksim.net.Net.openConnection(url);
+      }
+
+      @Override
+      public boolean testRun() {
+        return TestActivities.testRun();
       }
 
       @Override

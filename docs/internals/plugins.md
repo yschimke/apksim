@@ -25,22 +25,26 @@ startup time, or memory to ordinary launches or standby JVMs.
 - `ApksimPlugin`: `id()`, `order()`, `onInstall(PluginContext)`, `onAppCreated(PluginContext)`,
   `onCall(className, method, args)`, `onCycle(wallNowMs, elapsedNowMs)`, `onReset()`, `onShutdown()`.
 - `PluginContext`:
-  - `addSystemService(name, supplier)` — lazy Binder lookup via `LazyBinderServices.onMiss`
+  - `addSystemService(name, supplier)` — lazy Binder lookup via `LazyBinderServices.onMiss`, in place of an empty one that Robolectric has
+    under the name (`credential`)
   - `addBoundService([component,] matcher, handler)` — backed by `ExternalBinders` (shared with core
     platform services such as Wear Health Services and Wear Weather) and surfaced in
-    `ShadowSimPackageManager.queryIntentServices` / `resolveService`
+    `ShadowSimPackageManager.queryIntentServices` / `resolveService`. With a component it outlasts a test
+    (`ExternalBinders.registerLasting`)
   - `addStartServiceHandler(handler)` — external `startService` routing in `BackgroundWork`
   - `addBroadcastInterceptor(interceptor)` — broadcast interception in `TestActivities.ShadowSimContextImpl`
   - `addContentProvider(authority, provider)` — registers external providers in `ShadowContentResolver`
-  - `addActivityResultHandler(handler)` — external `startActivityForResult` flows in `ActivityResults`
-  - `addPackage(info, activities, services)` — synthetic package/component visibility
+  - `addActivityResultHandler(handler)` — activities outside the app that it starts, for a result or not, in a test run
+    too (`ExternalBinders.registerActivities`)
+  - `addPackage(info, activities, services)` — synthetic package/component visibility, with the package's providers and granted
+    permissions; adding one again merges
   - `addCommand(name, handler)` — control channel commands dispatched from `Host.runCommand`. A handler
     whose `changesApp(args)` is true runs after the input sent before it, and the flight recorder keeps the command.
     One whose `background(args)` is true gets a thread of its own, for a command that waits or dumps the heap: the frame
     loop goes on. A name of two words (`"ui theme"`) makes that part of one of apksim's own commands the plugin's, asked
     first, except what apksim answers before the command reaches `runCommand` (`ui rev|tree|at`, `db`, `content`,
     `settle`, `wait`). A name of one word never replaces a command of apksim's. Under a write lease (`claim`) a plugin's
-    command counts as a write.
+    command counts as a write. A test run (`adb shell apksim`) has a plugin's commands of one word without a thread of their own
   - `showScreen(activityClass)` — an activity of the plugin's own over the app's, on the app's stack as a tile's or the
     widget home screen's is. The class comes from the plugin's loader (`Plugins.screen`, asked by `Host.start`), and it is
     given every configuration change itself. For a test run there is no such stack: it throws.
@@ -56,7 +60,13 @@ startup time, or memory to ordinary launches or standby JVMs.
   - `addDisplay(spec)` — a display beside the device's, on which the app starts activities ("A second display" below);
     `deviceDisplay()` is the device's own, for the keys and motion of input devices that are no touchscreen
   - `frontActivity()` — the activity in front
-  - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`
+  - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`, and null when there is no location any more. In a test
+    run too, where `--location` starts with the first observer
+  - `callAs(packageName, action)` — a call to the app's service or callback as from a package the plugin added:
+    `Binder.getCallingUid` names that one meanwhile
+  - `share(file)` — a `content://` address by which the app reads a file of the host's (`PickedFiles`)
+  - `openConnection(url)` — a connection of the plugin's that is recorded, replayed and slowed down as the app's (`Net`)
+  - `testRun()` — whether this is `--instrument`, whose activities and services Robolectric only records
   - `deviceRole()`, `scenePeerSocket()`, `application()`, `stateDir()`, `options()`, `currentTimeMillis()`
 
 ## Descriptor (`META-INF/apksim-plugin.properties`)
@@ -126,7 +136,9 @@ recordings show the device alone; a start whose activity only declares a `requir
 
 android-simulator (`simulator/apksim-plugins/` there) builds plugins against this package and hands them to apksim with
 `--plugin`. Its car host, XR headset and AI glasses were in the runtime here until they moved: the `car`, `xr` and `glasses` commands,
-their fixtures and their checks are there now.
+their fixtures and their checks are there now. So are the stand-ins for Google Play services that were in `experimental/gms-*` and
+`plugins/` here, as one plugin. Here are left aglose's own two pilots, for the location client and the Wearable Data Layer, and
+`plugins/gms-wearable`, which pairs a phone and a watch by itself (wear.md).
 Its tools that look into an app are a plugin too: `strictmode`, `leaks` and `ui theme` were in the runtime here for a while.
 A hook goes in here when such a plugin needs it.
 

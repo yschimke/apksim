@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageInfo;
+import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Handler;
@@ -83,23 +84,6 @@ public final class ExternalBinders {
       if (activities == null) activities = new CopyOnWriteArrayList<>();
       activities.add(stand);
     }
-  }
-
-  private static volatile java.util.Map<String, Function<String[], String>> commands;
-
-  /** Adds a control command {@code name}, until {@link #clear}. It gets the whole line, its own name first. */
-  public static void registerCommand(String name, Function<String[], String> command) {
-    synchronized (LOCK) {
-      if (commands == null) commands = new java.util.concurrent.ConcurrentHashMap<>();
-      commands.put(name, command);
-    }
-  }
-
-  /** Null when no integration has the command. */
-  static String command(String[] a) {
-    java.util.Map<String, Function<String[], String>> known = commands;
-    Function<String[], String> command = known == null ? null : known.get(a[0]);
-    return command == null ? null : command.apply(a);
   }
 
   static boolean hasActivities() {
@@ -239,7 +223,8 @@ public final class ExternalBinders {
    *
    * <p>Multiple callers targeting the same external package (for example {@code com.google.android.gms}
    * or {@code com.android.vending}) are merged safely: signatures and the higher version code are
-   * preserved without clobbering activities or services registered by earlier callers.
+   * preserved without clobbering activities or services registered by earlier callers, and providers and granted
+   * permissions add up.
    */
   public static void registerPackage(
       Application app,
@@ -264,6 +249,8 @@ public final class ExternalBinders {
           existing.setLongVersionCode(info.getLongVersionCode());
           if (info.versionName != null) existing.versionName = info.versionName;
         }
+        if (info.providers != null) for (ProviderInfo provider : info.providers) spm.addOrUpdateProvider(provider);
+        if (info.requestedPermissions != null) grant(existing, info);
       }
     }
     if (activities != null) {
@@ -284,6 +271,19 @@ public final class ExternalBinders {
         }
       }
     }
+  }
+
+  /** Adds to {@code to} the permissions that {@code from} holds. */
+  private static void grant(PackageInfo to, PackageInfo from) {
+    List<String> names = new ArrayList<>(to.requestedPermissions == null ? List.of() : List.of(to.requestedPermissions));
+    int[] had = to.requestedPermissionsFlags;
+    int[] given = from.requestedPermissionsFlags;
+    for (String name : from.requestedPermissions) if (!names.contains(name)) names.add(name);
+    int[] flags = new int[names.size()];
+    if (had != null) System.arraycopy(had, 0, flags, 0, Math.min(had.length, flags.length));
+    for (int i = 0; given != null && i < given.length; i++) flags[names.indexOf(from.requestedPermissions[i])] |= given[i];
+    to.requestedPermissions = names.toArray(new String[0]);
+    to.requestedPermissionsFlags = flags;
   }
 
   static final int NOT_HANDLED = 0;
@@ -443,7 +443,6 @@ public final class ExternalBinders {
         activeBindings = null;
       }
       activities = null;
-      commands = null;
       hasEntries = false;
     }
   }
