@@ -368,6 +368,9 @@ already covers the SDK classes outside `dev/apksim`. `--device watch|watch-small
 streamed frames and default `shot` / first-frame `--shot` captures (unless `shot --raw`). Not done: a round mask in the Mac window, complications.
 `tile [status|list|show COMPONENT|refresh|remove]` (`WearTiles`): a Wear OS tile of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
 component as `--activity` does and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
+`widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`): the
+app's home screen widgets, on a home screen that draws them; see app-widgets.md. PROVIDER is as `--activity`'s component, `add` answers the widget's id,
+and `info` is JSON.
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
 so apksim gives SystemUi a behaviour of its own (a proxy: bottom, or the side of a phone turned sideways), and

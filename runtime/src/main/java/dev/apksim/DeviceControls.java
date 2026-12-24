@@ -137,6 +137,14 @@ final class DeviceControls {
     return hiddenBy != null;
   }
 
+  /** A system screen that a command opens on the app's stack: a tile, the home screen with widgets. */
+  private void startSystemScreen(Intent intent) {
+    if (hiddenBy != null) show();
+    ActivityController<? extends Activity> top = stack.peek();
+    if (top != null) top.get().startActivity(intent);
+    else app.startActivity(intent);
+  }
+
   private String push(String spec) {
     // Play Services hands a message to the app's FCM receiver (FirebaseInstanceIdReceiver) as this broadcast; FCM
     // then queues it for the app's FirebaseMessagingService, which BackgroundWork starts.
@@ -725,12 +733,12 @@ final class DeviceControls {
       }
       case "tile" -> {
         // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
-        return WearTiles.command(app, intent -> {
-          if (hiddenBy != null) show();
-          ActivityController<? extends Activity> top = stack.peek();
-          if (top != null) top.get().startActivity(intent);
-          else app.startActivity(intent);
-        }, a);
+        return WearTiles.command(app, this::startSystemScreen, a);
+      }
+      case "widget" -> {
+        // widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize|move|update|configure|remove ID|pin accept|reject]:
+        // the app's home screen widgets, on a home screen that draws them (WidgetScreen).
+        return WidgetScreen.command(app, this::startSystemScreen, a);
       }
       case "sensor" -> {
         // sensor [list|accel X Y Z|gyro X Y Z|tilt P R|shake|light LUX|proximity near|far|steps N|heart-rate BPM|NAME off|on]: Sensors.

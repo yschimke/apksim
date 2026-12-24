@@ -1434,6 +1434,7 @@ public class Host {
   private static boolean startsActivity(String[] a) {
     return a[0].equals("open") || a.length > 1 && (a[0].equals("system") && a[1].equals("deliver")
         || a[0].equals("tile") && a[1].equals("show")
+        || a[0].equals("widget") && List.of("show", "add", "configure", "pin").contains(a[1])
         || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action")));
   }
 
@@ -2033,6 +2034,8 @@ public class Host {
     boolean singleTop = info.launchMode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP
         || (intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
     if (!(singleTop && onTop && target != null) && AppTasks.bringsToFront(intent, className, info)) {
+      Activity covering = stack.isEmpty() ? null : stack.peek().get();
+      if (covering != null && covering.getClass().getName().equals(WidgetScreen.HOME)) covering.finish();  // its task goes behind the app's
       controls.taskToFront();
       return true;
     }
