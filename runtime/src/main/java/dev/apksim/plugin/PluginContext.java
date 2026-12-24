@@ -68,6 +68,24 @@ public interface PluginContext {
     throw new UnsupportedOperationException("showScreen");
   }
 
+  /**
+   * Hands the app's windows to {@code scene}, which says where they are from now on: in a room, not flat on the screen. One
+   * scene at a time.
+   */
+  default void setWindowScene(WindowScene scene) {
+    throw new UnsupportedOperationException("setWindowScene");
+  }
+
+  /** Answers the native methods of the packages the descriptor's {@code nativePackages} names. One at a time. */
+  default void setAppNatives(AppNatives natives) {
+    throw new UnsupportedOperationException("setAppNatives");
+  }
+
+  /** The app's activity in front; null before the first and in a test run. */
+  default Activity frontActivity() {
+    return null;
+  }
+
   /** Registers a system feature flag on {@code PackageManager} (e.g. automotive, XR, NFC HCE, Thread). */
   default void addSystemFeature(String feature, int version) {}
 

@@ -40,6 +40,15 @@ startup time, or memory to ordinary launches or standby JVMs.
     widget home screen's is. The class comes from the plugin's loader (`Plugins.screen`, asked by `Host.start`), and it is
     given every configuration change itself. For a test run there is no such stack: it throws.
     A checkpoint and `kill-restore` leave it out, so a replay opens it again only from the recorded command, with `--plugin`
+  - `setWindowScene(scene)` — a `WindowScene` says where the app's windows are when they do not lie flat on the screen: which
+    windows there are, the `Panel` each is on (a matrix to and from the screen), and what is drawn behind them. `Panels`
+    answers `Host`, `HwRenderer`, `Nodes` and `AccessibleWindows` from it: a touch goes to the topmost window under it, at its
+    place on the panel, and gives that window the focus; `nodes` has bounds on the screen; a window covers only what is on
+    its own panel; Back on a panel that is no activity's window is the front activity's `onBackPressed`. `changed()` is
+    asked in each turn of the loop, and the rest while drawing. Without a plugin each site is one check of a constant
+  - `setAppNatives(natives)` — answers the native methods of a library the app brings, whose `.so` files need another device
+    (`nativePackages` below)
+  - `frontActivity()` — the activity in front
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`
   - `deviceRole()`, `scenePeerSocket()`, `application()`, `stateDir()`, `options()`, `currentTimeMillis()`
 
@@ -52,17 +61,30 @@ class=com.example.MyPlugin
 frameworkShadows=false
 shadows=android.foo.Bar=com.example.ShadowBar:0
 appPackages=com.example.sharedlib
+nativePackages=com.example.devicelib
 ```
 
 When `frameworkShadows=true`, the launcher opts that launch out of `android-all-flat.jar` and
 `-Dapksim.singleShadowMap=true` so `SimRunner.addLazyShadows` can register the plugin's shadows.
 When `appPackages=...` is set, `AppClasses.open` serves matching `.class` bytes from the plugin's
-`URLClassLoader` to APK DEX code.
+`URLClassLoader` to APK DEX code. They are then the only copy: list every package of the plugin's that they use, and give the
+plugin's own class (in `class=`) none of those packages, since it is loaded before.
+
+`nativePackages=...` names packages of the app's whose native methods the plugin answers (`setAppNatives`). The launcher
+passes them on as `apksim.nativePackages`, which the translator reads (`dex/PluginPackages`):
+- their native methods get a Java body that asks the plugin (`PluginNatives`), so R8 may have renamed anything but the
+  classes, and `System.loadLibrary` loads nothing for a library the plugin says is its own;
+- they read `Build.FINGERPRINT` as `apksim/device` in a test run, where the field is Robolectric's; in a launch they read the
+  field;
+- what any of the app's code makes a WeakReference for in its first 5 seconds is held (`PluginNatives.weakly`): Jetpack XR's
+  owner of its lifecycle, which nothing else holds after R8, was collected before the message that resumes it.
+Translations made so have a key of their own in the class cache (`-nativesHASH`). An ordinary launch's have none of this.
 
 ## Who uses it
 
 android-simulator (`simulator/apksim-plugins/` there) builds plugins against this package and hands them to apksim with
-`--plugin`. Its car host was in the runtime here until it moved: the `car` command, its fixture and its check are there now.
+`--plugin`. Its car host and its XR headset were in the runtime here until they moved: the `car` and `xr` commands, their fixtures
+and their checks are there now.
 A hook goes in here when such a plugin needs it.
 
 ## Verification

@@ -252,7 +252,7 @@ Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, AP
        apksim inspect [optional|on|off]    allow a web app's network inspector, and restart the beam agent
 
 Common options (each is listed with its values in the README, "Devices and launch options"):
-  --device NAME|WxH[@density]   phone, foldable, tablet, desktop, tv, xr, glasses, pixel-10-pro-fold, galaxy-s25|-plus|-ultra,
+  --device NAME|WxH[@density]   phone, foldable, tablet, desktop, tv, glasses, pixel-10-pro-fold, galaxy-s25|-plus|-ultra,
                                 galaxy-a56, galaxy-z-fold7|flip7|trifold, or a size in dp (density 0.75-4)
   --fold open|half|closed       a folding device's posture at launch (closed: its cover display)
   --skin NAME                   a stored device skin drawn around the screen, and its device (docs/skins.md)
@@ -869,6 +869,9 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
         APKSIM_FLAT_FRAMEWORK=0
         PLUGIN_FRAMEWORK_SHADOWS=1
       fi
+      # Read before the plugin loads: the translator gives these packages' native methods a body (dex/PluginPackages.java).
+      P_NATIVES="$(sed -n 's/^nativePackages[[:space:]]*=[[:space:]]*//p' <<<"$P_DESC" | tr -d '[:space:]')"
+      PLUGIN_NATIVES="${PLUGIN_NATIVES:-}${P_NATIVES:+${PLUGIN_NATIVES:+,}$P_NATIVES}"
       PLUGIN_JARS="${PLUGIN_JARS:+$PLUGIN_JARS:}$P_JAR"
       shift 2 ;;
     --plugin-opt)
@@ -1394,6 +1397,7 @@ elif [[ "$OS" == Linux && ( "${APKSIM_STANDBY:-}" == 1 || "${APKSIM_STANDBY:-}" 
 WARM_OK="" COLD_OPT=""
 if [[ -n "${PLUGIN_JARS:-}" ]]; then
   EXTRA+=("-Dapksim.plugins=$PLUGIN_JARS" "-Dapksim.state=$STATE")
+  [[ -z "${PLUGIN_NATIVES:-}" ]] || EXTRA+=("-Dapksim.nativePackages=$PLUGIN_NATIVES")
 fi
 # Passwords typed while recording are kept, sealed to this key (apksim rec secrets on; Secrets.java).
 [[ -f "${HOME:-}/.apksim-secrets/public.key" ]] && EXTRA+=("-Dapksim.rec.seal=$HOME/.apksim-secrets/public.key")

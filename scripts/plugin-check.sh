@@ -50,6 +50,10 @@ cat > "$TMP/src/testplugin/DemoPlugin.java" <<'EOF'
 package testplugin;
 
 import android.app.Activity;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.view.View;
+import java.util.List;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Binder;
@@ -60,6 +64,7 @@ import android.widget.Button;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
+import dev.apksim.plugin.WindowScene;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class DemoPlugin implements ApksimPlugin {
@@ -97,6 +102,10 @@ public final class DemoPlugin implements ApksimPlugin {
           + " cycles=" + cycles.get() + " resolved=" + resolved + " sys=" + (sys != null)
           + " role=" + ctx.deviceRole();
     });
+    ctx.addCommand("demoscene", args -> {
+      ctx.setWindowScene(args[1].equals("on") ? new HalfScene() : null);
+      return "ok " + (ctx.frontActivity() != null);
+    });
     ctx.addCommand("demoscreen", new CommandHandler() {
       @Override
       public String handle(String[] args) {
@@ -109,6 +118,59 @@ public final class DemoPlugin implements ApksimPlugin {
         return !args[1].equals("status");  // throws without an argument: the command must run all the same
       }
     });
+  }
+
+  /** Every window at half its size, at 100,200: a touch and `nodes` have to go through the same place. */
+  private static final class HalfScene implements WindowScene {
+    private boolean drawn;
+
+    @Override
+    public boolean active() {
+      return true;
+    }
+
+    @Override
+    public boolean changed() {
+      return !drawn;
+    }
+
+    @Override
+    public List<View> windows(List<View> windows) {
+      return windows;
+    }
+
+    @Override
+    public Panel panel(View window) {
+      return new Panel() {
+        @Override
+        public View root() {
+          return window;
+        }
+
+        @Override
+        public float[] toPanel(float x, float y) {
+          return new float[] {(x - 100) * 2, (y - 200) * 2};
+        }
+
+        @Override
+        public void toScreen(Rect r) {
+          r.set(r.left / 2 + 100, r.top / 2 + 200, r.right / 2 + 100, r.bottom / 2 + 200);
+        }
+
+        @Override
+        public void enter(Canvas canvas, View drawing) {
+          canvas.translate(100, 200);
+          canvas.scale(0.5f, 0.5f);
+        }
+      };
+    }
+
+    @Override
+    public boolean drawBackground(Canvas canvas, int width, int height) {
+      drawn = true;
+      canvas.drawColor(0xff204060);
+      return true;
+    }
   }
 
   /** The plugin's own screen, which the app's class loader does not have. */
@@ -165,12 +227,17 @@ OUT="$(python3 "$ROOT/scripts/drive.py" "$PORT" demo)"
 echo "demo command output: $OUT"
 # A screen of the plugin's own: shown over the app's, used, and gone with Back.
 SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 'settle 5000 300' activity 'tap-text Demo screen' \
-  'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
+  'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'rec checkpoint now' 'settle 5000 300' activity)"
+# The plugin places the windows: the button, which fills the screen, is pressed at its place on the panel and not beside it.
+SCENE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscene on' 'settle 5000 300' nodes 'tap 20 20' 'settle 5000 300' nodes \
+  'tap 200 400' 'settle 5000 300' nodes 'demoscene off' 'settle 5000 300' nodes)"
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
 
 [[ "$(grep -c "testplugin.DemoPlugin.DemoScreen" <<<"$SCREEN")" == 2 ]] || { echo "FAIL: the plugin's screen did not open, close and open again: $SCREEN" >&2; exit 1; }
 grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plugin's screen: $SCREEN" >&2; exit 1; }
+[[ "$(grep -o 'text="Demo [a-z]*"' <<<"$SCENE" | tr '\n' ' ')" == 'text="Demo screen" text="Demo screen" text="Demo tapped" text="Demo tapped" ' ]] \
+  || { echo "FAIL: touches do not go through the scene's panel: $SCENE" >&2; exit 1; }
 grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
 grep -q "greeting=hi_plugin" <<<"$OUT" || { echo "FAIL: missing option value in $OUT" >&2; exit 1; }
 grep -q "installed=true" <<<"$OUT" || { echo "FAIL: onInstall not called: $OUT" >&2; exit 1; }
