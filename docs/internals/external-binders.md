@@ -29,6 +29,11 @@ synthetic package/service visibility on `PackageManager`:
   test of the run, when the first one ended while it connected. Such a bind is made again when the service is registered for the next
   test, and so is one made between the two. Both Play services pilots and Health Services use it (`EndsAtOnceTest`,
   `ExternalBindersIsolationTest`).
+- **Activities (`ExternalBinders.registerActivities`):** stands in for activities of other apps. `Host.updateActivityStack` asks it
+  before anything else about a start, and a test run (`ShadowSimInstrumentation.execStartActivity`) about each start
+  too; the answer to one for a result goes to `onActivityResult`. A PendingIntent the app starts for a result comes the same way: Robolectric does not
+  say which activity started it, so `ShadowSimActivity.startIntentSenderForResult` notes it. A start from a platform
+  `Fragment` (deprecated; AndroidX's start from their activity) is not answered in a test run. Nothing registered: one null check.
 
 ## Opt-in Fused Location pilot (`--experimental-gms-location`, #1011)
 
@@ -102,3 +107,32 @@ Built and installed as the Fused Location one: `experimental/gms-messaging/` int
   (delegation).
 - **Verification:** `scripts/messaging-pilot-check.sh`, by hand as the one above. `-PmessagingClient=23.4.1` builds the
   fixture with another release of the client.
+
+## Opt-in Google sign-in pilot (`--experimental-gms-signin`, #1011)
+
+Built and installed as the Fused Location one: `experimental/gms-signin/` into `work/experimental/gms-signin.jar`. Every
+answer is made up here; nothing goes to Google.
+
+- **Accounts:** `--jvm "-Dapksim.google.accounts=ada.lovelace@example.com grace@example.com"`, by default
+  `test.user@example.com`, and `none` for a device without one. The name comes from the address, and the id is the same each time.
+- **ID tokens** have the claims of Google's (`aud` the server client id asked for, `nonce`, `sub`, `email`, name) and a
+  signature that is noise: an app or a server that verifies it refuses it.
+- **Scope:** `GoogleSignIn` (sign-in, silent sign-in, sign-out, revoke), `Identity`'s sign-in client (One Tap, the button), its
+  authorization client (every scope is granted without asking; the access token is made up) and credential saving, and
+  Credential Manager: Google's two options and passwords.
+- **Credential Manager** does not go through Play services from Android 14 on: AndroidX asks the system's `credential` service,
+  which `CredentialService` stands in for.
+- **The chooser** (`AccountChooser`) is a dialog over the app, not Google's sheet; a rotation brings it back over the new activity. A test run has nobody to choose, so the first
+  account is taken there.
+- **The `google` command** says which accounts the device has and who is signed in to the app. `google accounts EMAIL...` (or
+  `none`) replaces them, until the app ends; an app signed in with one that is gone is signed out. `google choose first`, `cancel` or an EMAIL answers the chooser without showing it,
+  from the next one on; an account that is not offered cancels it. `google choose ask` shows it, in a test run too. A test starts
+  again from the launch's accounts.
+- **What is kept**, in the app's data (`apksim.google` preferences): the accounts that signed in, the last one first, which is what
+  "filter by authorized accounts" and silent sign-in go by, whether it signed out, and saved passwords in the clear.
+- **Test runs:** `GoogleSignIn` starts the client's own `SignInHubActivity` for a result, which a test run records and does not
+  open (instrumentation-tests.md). Starting it with `startActivitySync` works; `Identity` and Credential Manager need nothing.
+- **Not done:** passkeys, phone number hints, account linking, One Tap's automatic sign-in without a tap, `AccountManager`, and
+  apps that use Google's servers with the token.
+- **Verification:** `scripts/signin-pilot-check.sh`, by hand as the ones above. `-PauthClient=20.7.0` builds the fixture with another
+  release of the client (22.0.0 no longer has `GoogleSignIn`).

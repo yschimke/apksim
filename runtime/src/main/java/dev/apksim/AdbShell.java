@@ -2660,7 +2660,8 @@ final class AdbShell {
         return "ok";
       }
       default -> {
-        return "error: " + a[0] + " is not available in a test run";
+        String r = ExternalBinders.command(a);
+        return r != null ? r : "error: " + a[0] + " is not available in a test run";
       }
     }
   }

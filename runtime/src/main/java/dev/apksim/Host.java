@@ -2118,6 +2118,9 @@ public class Host {
       // Delivered by the system for another app (SystemLink): the token its result goes back under.
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
       if (token != 0) next.removeExtra(SystemLink.TOKEN_EXTRA);
+      if (ExternalBinders.hasActivities() && ExternalBinders.startActivity(requester, next, (code, data) -> {
+        if (forResult) ActivityResults.answer(asking, next, code, data);
+      })) continue;
       if (c == null) {
         android.content.pm.ResolveInfo r = app.getPackageManager().resolveActivity(next, 0);
         if (r != null && r.activityInfo != null) c = new ComponentName(r.activityInfo.packageName, r.activityInfo.name);
@@ -4020,6 +4023,7 @@ public class Host {
       }
       default -> {
         String r = controls.run(a);
+        if (r == null) r = ExternalBinders.command(a);
         return r != null ? r : Answers.failed("unknown command: " + a[0]);
       }
     }

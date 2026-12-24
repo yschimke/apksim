@@ -683,6 +683,22 @@ public final class TestActivities {
       return window != null ? window.getCurrentFocus() : null;
     }
 
+    /** The activity in startIntentSenderForResult: Robolectric's start of the PendingIntent does not name it. */
+    static Activity sending;
+
+    @Implementation
+    @Override
+    public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int flagsMask,
+        int flagsValues, int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
+      Activity before = sending;
+      sending = realActivity;
+      try {
+        super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+      } finally {
+        sending = before;
+      }
+    }
+
     /** The app says its screen is complete, which ends the start of a Baseline Profile being recorded. */
     @Implementation
     @Override
@@ -1612,6 +1628,9 @@ public final class TestActivities {
         if (Boolean.getBoolean("apksim.experimental.gmsMessaging")) {
           SimRunner.installExperimentalPilot("dev.apksim.MessagingPilot", app);
         }
+        if (Boolean.getBoolean("apksim.experimental.gmsSignin")) {
+          SimRunner.installExperimentalPilot("dev.apksim.SignInPilot", app);
+        }
         if (Boolean.getBoolean("apksim.experimental.gmsWearable")) {
           SimRunner.installExperimentalPilot("dev.apksim.WearablePilot", app);
         }
@@ -1817,6 +1836,14 @@ public final class TestActivities {
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       AppTasks.requested(intent, who);
+      if (testRun() && r == null && ExternalBinders.hasActivities()) {
+        Activity from = target != null ? target : ShadowSimActivity.sending;
+        post(() -> ExternalBinders.startActivity(from, intent, (code, data) -> {
+          if (from != null && requestCode >= 0) {
+            org.robolectric.Shadows.shadowOf(from).internalCallDispatchActivityResult(null, requestCode, code, data);
+          }
+        }));
+      }
       if (testRun() && requestCode < 0) {
         Intent copy = new Intent(intent);
         AppTasks.requested(copy, who);
