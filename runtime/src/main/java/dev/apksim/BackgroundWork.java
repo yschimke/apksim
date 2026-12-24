@@ -70,6 +70,7 @@ final class BackgroundWork {
     if (!used(app)) return l;
     for (ServiceController<? extends Service> s : current.bound.values()) l.add(s.get());
     for (ServiceController<? extends Service> s : current.runningJobs.values()) l.add(s.get());
+    for (ServiceController<? extends Service> s : current.forOthers.keySet()) l.add(s.get());  // jobs of another process
     return l;
   }
 
