@@ -64,6 +64,15 @@ final class BackgroundWork {
     return current != null && current.app == app;
   }
 
+  /** The services this made that still run: jobs, and what {@link #bindable} keeps. Main thread. */
+  static synchronized List<Service> running(Application app) {
+    List<Service> l = new ArrayList<>();
+    if (!used(app)) return l;
+    for (ServiceController<? extends Service> s : current.bound.values()) l.add(s.get());
+    for (ServiceController<? extends Service> s : current.runningJobs.values()) l.add(s.get());
+    return l;
+  }
+
   /** Before the app runs: Robolectric then fires alarms itself when the clock reaches them. */
   static void enableAlarms() {
     ShadowAlarmManager.setAutoSchedule(true);
