@@ -59,6 +59,42 @@ class NativeLoaderTest {
     for (name in listOf("own", "mid", "near", "deep")) assertEquals(emptyList<String>(), OnLoadDepsFixture.load(name))
   }
 
+  // ART reads what JNI_OnLoad returns: a library that says no is not loaded, then or later, and an app with a fallback for
+  // that (or a loader helper that tries again) needs the UnsatisfiedLinkError. A version there is none of counts as no.
+  @Test fun aJniOnLoadThatFailsFailsTheLoad() {
+    for ((name, why) in listOf(
+      "err" to "JNI_ERR returned from JNI_OnLoad in ",
+      "version" to "Bad JNI version returned from JNI_OnLoad in ",
+      "throws" to "JNI_ERR returned from JNI_OnLoad in ",  // in place of its own exception
+    )) {
+      OnLoadResultFixture.runs = 0
+      val first = OnLoadResultFixture.load(name)
+      assertTrue("$name: $first", first is UnsatisfiedLinkError && first.message!!.startsWith(why))
+      val again = OnLoadResultFixture.load(name)
+      assertTrue("$name again: $again", again is UnsatisfiedLinkError && again.message!!.startsWith("JNI_OnLoad failed on a previous attempt"))
+      assertEquals("$name: runs", 1, OnLoadResultFixture.runs)
+    }
+    OnLoadResultFixture.runs = 0
+    assertEquals("from JNI_OnLoad", (OnLoadResultFixture.load("pending") as? IllegalStateException)?.message)
+    assertEquals("loaded all the same", null, OnLoadResultFixture.load("pending"))
+    assertEquals("pending: runs", 1, OnLoadResultFixture.runs)
+  }
+
+  // @CriticalNative: the function gets the method's arguments and nothing else. HotSpot's call has JNIEnv* and the class
+  // first, which MapLibre took for the size and the pointer it was given (StreetComplete ended at its first allocation).
+  @Test fun criticalNativesGetTheirArgumentsAlone() {
+    assertEquals(7, CriticalFixture.none())
+    assertEquals(4100002L, CriticalFixture.two(4100, 2))
+    assertEquals(4100002L, CriticalFixture.exported(4100, 2))
+    assertEquals(4100002L, CriticalFixture.plain(4100, 2))
+    assertEquals(4100002L, CriticalFixture.fast(4100, 2))
+    assertEquals(-80000000L + 7000000 + 100000 + 50000 - 4000 - 300 - 20 + 1, CriticalFixture.eight(1, -2, -3, -4, 5.toChar(), true, 7, -8))
+    assertEquals(123456788992L, CriticalFixture.twelve(1, 2, 3, 4, 5, 6, 7, 8, 9, 0, -1, 2))
+    assertEquals(12345678901.0, CriticalFixture.floats(1f, 2.0, 3.0, 4.0, 5, 6.0, 7.0, 8.0, 9.0, 0.0, 1f), 0.0)
+    val mixed = CriticalFixture.mixed(1, 2, 3, 4, 5, 6, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.5f, -16, 17, 18.5, -19)
+    assertEquals(1048270.0, mixed, 0.0)
+  }
+
   // Exported Java_* functions in direct and transitive DT_NEEDED dependencies are bound when their dependent library is
   // loaded (matching ART's FindNativeMethod -> bionic dlsym(handle)), with the loaded library taking precedence over its
   // dependencies. The child's JNI_OnLoad runs too, as the parent has none.
@@ -496,6 +532,9 @@ class NativeLoaderTest {
 
   @Test fun stackGuardIsStableOnEveryThread() = assertEquals("ok", LoaderFixture.check("stackGuard"))
 
+  // A constructor may start a thread and wait for it, and that thread use the library's thread-local variables.
+  @Test fun aConstructorsThreadHasThreadLocals() = assertEquals("ok", LoaderFixture.check("tls-in-constructor"))
+
   @Test fun threadLocalsArePerThreadAndKeepRegisters() = assertEquals("ok", LoaderFixture.check("tls"))
 
   @Test fun mutexesWorkAtFourModEight() = assertEquals("ok", LoaderFixture.check("mutex"))
@@ -511,6 +550,9 @@ class NativeLoaderTest {
   @Test fun semaphoresBlockUntilPostedAtFourModEight() = assertEquals("ok", LoaderFixture.check("sem"))
 
   @Test fun setjmpStaysInsideItsBuffer() = assertEquals("ok", LoaderFixture.check("setjmp"))
+
+  // Between two stacks of its own, as a coroutine library does, to the one at the lower address.
+  @Test fun longjmpReachesAnotherStack() = assertEquals("ok", LoaderFixture.check("setjmp-stacks"))
 
   // The library imports zlib from libz.so: on Linux the JVM keeps its zlib private, so the loader must find the host's (issue 148).
   @Test fun zlibRoundTripsThroughTheHostsLibz() = assertEquals("ok", LoaderFixture.check("zlib"))
@@ -1120,5 +1162,14 @@ class NativeLoaderTest {
   @Test fun anExceptionsDestructorMayHaveOneOfItsOwn() {
     val seen = UnwindFixture.nested()
     assertTrue(seen, seen == "arm64" || seen == "1000 7 0")
+  }
+
+  // The rest of it, for a library that throws or walks the stack with it. Not on arm64 yet.
+  @Test fun theUnwinderOfAndroidsLibcWalksAndCleansUp() {
+    val seen = UnwindFixture.unwinder()
+    assertTrue(seen, seen == "arm64" || seen == "walked, cleaned 12, raised 5")
+    // And leaves those that are not its own alone: a thread that ends in C++ code, and a C++ exception through a C function.
+    val others = UnwindFixture.others()
+    assertTrue(others, others == "arm64" || others == "left 0, caught 42")
   }
 }

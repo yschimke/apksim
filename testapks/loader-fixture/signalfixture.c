@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/signalfd.h>
+#include <sys/uio.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -205,6 +206,19 @@ static const char *descriptors(void) {
     if (pthread_sigqueue(pthread_self(), first, (union sigval){.sival_int = n}) || poll(&p, 1, 0) != 1) FAIL("real-time signal %d is not readable", n);
     if (read(fd, i, sizeof i) != sizeof i[0] || i[0].ssi_int != n) FAIL("real-time signal %d: value %d", n, i[0].ssi_int);
   }
+
+  // More unread at once than a pipe holds: a read, or a readv, makes room for the rest, until none is pending.
+  for (int n = 0; n < 1000; n++) if (pthread_sigqueue(pthread_self(), first, (union sigval){.sival_int = n})) FAIL("pthread_sigqueue %d", n);
+  if (raise(SIGALRM)) FAIL("raise after 1000");
+  int next = 0, alarms = 0;
+  struct iovec whole = {i, sizeof i};
+  for (ssize_t r; (r = next % 8 ? read(fd, i, sizeof i) : readv(fd, &whole, 1)) > 0;) {
+    for (int n = 0; n < (int)(r / (ssize_t)sizeof i[0]); n++) {
+      if (i[n].ssi_signo == SIGALRM) alarms++;
+      else if (i[n].ssi_int != next++) FAIL("of 1000 signals, value %d in place %d", i[n].ssi_int, next - 1);
+    }
+  }
+  if (errno != EAGAIN || next != 1000 || alarms != 1 || waiting(first) || waiting(SIGALRM)) FAIL("%d of 1000 signals and %d alarms were read, then errno %d", next, alarms, errno);
 
   // One that was closed takes nothing, and leaves no descriptor behind.
   close(signalfd64(-1, &both, 0));

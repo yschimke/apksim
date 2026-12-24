@@ -349,6 +349,11 @@ final class ActivityResults {
     return "picked " + uris;
   }
 
+  /** The result of an activity an integration stands in for (ExternalBinders). */
+  static void answer(ActivityController<? extends Activity> requester, Intent intent, int code, Intent data) {
+    deliver(new Request(requester, intent), code, data);
+  }
+
   private static void deliver(Request r, int code, Intent data) {
     if (r.requester().isDestroyed()) return;
     shadowOf(r.requester()).receiveResult(r.intent(), code, data);
