@@ -164,6 +164,8 @@ app_first_checks() {
   APKSIM="docker run --rm --platform $PLATFORM -v $OUT:/work $IMAGE" "$ROOT/scripts/library-fixture-check.sh" --launch-only
   # Home screen widgets, placed, used, configured and pinned (docs/internals/app-widgets.md).
   "$ROOT/scripts/widget-check.sh" "$APK" "$OUT/widgets" "$IMAGE"
+  # A plugin's hooks (docs/internals/plugins.md).
+  "$ROOT/scripts/plugin-check.sh" --image "$IMAGE" "$APK"
   # A phone app's screen on AI glasses, and one on --device glasses (docs/internals/glasses.md), from R8's build of it.
   GLASSES_APK="$(dirname "$APK")/../../../../../glasses/build/outputs/apk/minified/glasses-minified.apk"
   if [[ -f "$GLASSES_APK" ]]; then

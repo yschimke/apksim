@@ -70,8 +70,9 @@ When `appPackages=...` is set, `AppClasses.open` serves matching `.class` bytes 
 `URLClassLoader` to APK DEX code. They are then the only copy: list every package of the plugin's that they use, and give the
 plugin's own class (in `class=`) none of those packages, since it is loaded before.
 
-`nativePackages=...` names packages of the app's whose native methods the plugin answers (`setAppNatives`). The launcher
-passes them on as `apksim.nativePackages`, which the translator reads (`dex/PluginPackages`):
+`nativePackages=...` names packages of the app's whose native methods the plugin answers (`setAppNatives`, in `onInstall`: what
+the app calls in `attachBaseContext` or a static initializer of its Application comes before). The launcher reads it with
+`sed`, so it is one line that starts with the key, and passes them on as `apksim.nativePackages`, which the translator reads (`dex/PluginPackages`):
 - their native methods get a Java body that asks the plugin (`PluginNatives`), so R8 may have renamed anything but the
   classes, and `System.loadLibrary` loads nothing for a library the plugin says is its own;
 - they read `Build.FINGERPRINT` as `apksim/device` in a test run, where the field is Robolectric's; in a launch they read the
@@ -79,6 +80,10 @@ passes them on as `apksim.nativePackages`, which the translator reads (`dex/Plug
 - what any of the app's code makes a WeakReference for in its first 5 seconds is held (`PluginNatives.weakly`): Jetpack XR's
   owner of its lifecycle, which nothing else holds after R8, was collected before the message that resumes it.
 Translations made so have a key of their own in the class cache (`-nativesHASH`). An ordinary launch's have none of this.
+A launch with such a plugin does not use the per-APK AOT cache (launch.md), whose classes were translated without it, and which
+would come first on the class path.
+
+An app's other processes (app-processes.md) run without the plugins of the first.
 
 ## Who uses it
 
@@ -90,5 +95,10 @@ A hook goes in here when such a plugin needs it.
 ## Verification
 
 ```bash
-scripts/plugin-check.sh
+scripts/plugin-check.sh                          # this checkout, with testapks/library-fixture
+scripts/plugin-check.sh APK                      # with the test app's APK also `setAppNatives`, for its androidx.graphics.path
+scripts/plugin-check.sh --image IMAGE APK        # the same in the Linux image (ci-smoke.sh's part `app`)
 ```
+It makes a small plugin and uses each hook: services, commands, a screen of the plugin's own, a scene that shows the windows at
+half their size, an app's native methods with and without a per-APK AOT cache of the app, and a plugin's screen with none of the
+app's behind it.

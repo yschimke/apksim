@@ -871,6 +871,9 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       fi
       # Read before the plugin loads: the translator gives these packages' native methods a body (dex/PluginPackages.java).
       P_NATIVES="$(sed -n 's/^nativePackages[[:space:]]*=[[:space:]]*//p' <<<"$P_DESC" | tr -d '[:space:]')"
+      if [[ "$P_NATIVES" == *\\ ]] || { [[ -z "$P_NATIVES" ]] && grep -q '^[[:space:]]*nativePackages' <<<"$P_DESC"; }; then
+        echo "--plugin: $P_JAR: write nativePackages=PACKAGE,PACKAGE on one line of its descriptor" >&2; exit 2
+      fi
       PLUGIN_NATIVES="${PLUGIN_NATIVES:-}${P_NATIVES:+${PLUGIN_NATIVES:+,}$P_NATIVES}"
       PLUGIN_JARS="${PLUGIN_JARS:+$PLUGIN_JARS:}$P_JAR"
       shift 2 ;;
@@ -1798,7 +1801,7 @@ elif [[ "$AOT_ROOT" == "$ROOT" ]]; then
     APK_AOT_OK=1 FILL="" WORKER="" LISTING="" CDS_GLES="" CDS_SKIP="${SKIP_LIBS:-}" CDS_MOVE=""
     for e in "${EXTRA[@]+"${EXTRA[@]}"}"; do
       case "$e" in
-        -Dapksim.deps=*|-Dapksim.debugInfo=*|-Dapksim.coverage=*|-Dapksim.peephole=*|-Dapksim.stripKotlinMetadata=*|-Dapksim.classCache=false|-Dapksim.debugTypes=*|-Djava.system.class.loader=*)
+        -Dapksim.deps=*|-Dapksim.debugInfo=*|-Dapksim.coverage=*|-Dapksim.peephole=*|-Dapksim.stripKotlinMetadata=*|-Dapksim.classCache=false|-Dapksim.debugTypes=*|-Dapksim.nativePackages=*|-Djava.system.class.loader=*)
           APK_AOT_OK=""; break ;;
         -Dapksim.prepare=true) FILL=1 ;;
         -Dapksim.testWorker=true) WORKER=1 ;;

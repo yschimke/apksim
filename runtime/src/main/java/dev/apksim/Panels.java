@@ -70,6 +70,12 @@ final class Panels {
     return out;
   }
 
+  /** Another scene, or none: a gesture's panel was the old one's, and the picture is drawn again without it. */
+  static void replaced() {
+    touched = null;
+    if (Host.front() != null) for (View w : Host.rootViews()) w.invalidate();
+  }
+
   /** The panel that a gesture went down on, whose coordinates its events have; null for none. */
   private static WindowScene.Panel touched;
 

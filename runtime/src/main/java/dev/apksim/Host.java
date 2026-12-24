@@ -2730,7 +2730,7 @@ public class Host {
     int action = e.type() == SimWindow.DOWN ? MotionEvent.ACTION_DOWN : e.type() == SimWindow.UP ? MotionEvent.ACTION_UP
         : e.type() == SimWindow.CANCEL ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_MOVE;
     if (e.type() == SimWindow.DOWN) Panels.down(rootViews(), this::position, e.x(), e.y());
-    if (e.type() == SimWindow.DOWN && !Panels.beside()) {
+    if (e.type() == SimWindow.DOWN && Plugins.scene() != null && !Panels.beside()) {
       List<View> roots = rootViews();
       View focus = focusableWindow(Panels.touched(roots), 0);
       if (focus != null) ShadowSimWindowManagerImpl.focus(focus, roots);

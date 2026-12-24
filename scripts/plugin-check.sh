@@ -7,44 +7,37 @@
 #    runs lifecycle hooks (onInstall, onAppCreated, onCycle, onShutdown), dispatches control
 #    commands (addCommand), registers lazy system/bound services, and forces a cold launch.
 set -euo pipefail
+# 5. A library of the app's whose native methods the plugin answers (the test app's androidx.graphics.path), also once the
+#    app has a per-APK AOT cache; a checkpoint refused with only the plugin's screen open.
+#   plugin-check.sh [APK]                  this checkout
+#   plugin-check.sh --image IMAGE APK      the Linux image: the plugin is compiled here, all else runs in the image
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-source "$ROOT/scripts/jdk.sh"
-APK="${1:-$ROOT/testapks/library-fixture/library-fixture.apk}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/apksim-plugin-check.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
+IMAGE=""
+if [[ "${1:-}" == --image ]]; then IMAGE="${2:?usage: plugin-check.sh --image IMAGE APK}"; shift 2; fi
+APK="${1:-$ROOT/testapks/library-fixture/library-fixture.apk}"
 
-echo "==> 1. Check no plugin jars in core classpath (work/lib, work/runtime/lib)"
-for dir in "$ROOT/work/lib" "$ROOT/work/runtime/lib"; do
-  [[ -d "$dir" ]] || continue
-  for jar in "$dir"/*.jar; do
-    [[ -f "$jar" ]] || continue
-    if unzip -Z1 "$jar" META-INF/apksim-plugin.properties >/dev/null 2>&1; then
-      echo "FAIL: plugin jar found in core classpath: $jar" >&2
-      exit 1
-    fi
-  done
-done
-
-echo "==> 2. Check unknown --plugin fails fast with exit 2"
-set +e
-ERR="$(JAVA_HOME="$JDK" "$ROOT/apksim" --headless --plugin nonexistent-plugin-xyz "$APK" 2>&1)"
-RC=$?
-set -e
-if [[ "$RC" -ne 2 ]]; then
-  echo "FAIL: expected exit 2 for unknown plugin, got $RC: $ERR" >&2
-  exit 1
+if [[ -n "${PLUGIN_CHECK_JAR:-}" ]]; then
+  JDK="${JAVA_HOME:-}"  # in the image: the jar is built, and the launcher finds its JRE
+else
+  CLASSPATH_ROOT="$ROOT"
+  if [[ -n "$IMAGE" ]]; then
+    # A GitHub runner's JAVA_HOME is older than the runtime's classes.
+    export APKSIM_JDK="${APKSIM_JDK:-${JAVA_HOME_25_X64:-${JAVA_HOME_25_ARM64:-}}}"
+    CLASSPATH_ROOT="$TMP/image"
+    mkdir -p "$CLASSPATH_ROOT/work/runtime"
+    CID="$(docker create "$IMAGE")"
+    docker cp -q "$CID:/opt/apksim/work/apksim.jar" "$CLASSPATH_ROOT/work/"
+    docker cp -q "$CID:/opt/apksim/work/runtime/lib" "$CLASSPATH_ROOT/work/runtime/"
+    docker rm "$CID" >/dev/null
+  fi
+  source "$ROOT/scripts/jdk.sh"
 fi
 
-echo "==> 3. Check zero dev.apksim.plugin.* classes loaded during ordinary launch"
-JAVA_HOME="$JDK" "$ROOT/apksim" --headless --exit-after-first-frame \
-  --jvm "-Xlog:class+load:file=$TMP/classes.log" "$APK" >/dev/null 2>&1
-if grep -q "dev\.apksim\.plugin\." "$TMP/classes.log"; then
-  echo "FAIL: plugin SPI classes loaded on ordinary launch:" >&2
-  grep "dev\.apksim\.plugin\." "$TMP/classes.log" >&2
-  exit 1
-fi
-
-echo "==> 4. Build a minimal test plugin jar and verify SPI end-to-end"
+JAR="${PLUGIN_CHECK_JAR:-$TMP/demo.jar}"
+if [[ -z "${PLUGIN_CHECK_JAR:-}" ]]; then
+echo "==> 0. Build a minimal test plugin jar"
 mkdir -p "$TMP/src/testplugin" "$TMP/classes/META-INF"
 cat > "$TMP/src/testplugin/DemoPlugin.java" <<'EOF'
 package testplugin;
@@ -62,9 +55,11 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.widget.Button;
 import dev.apksim.plugin.ApksimPlugin;
+import dev.apksim.plugin.AppNatives;
 import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
 import dev.apksim.plugin.WindowScene;
+import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class DemoPlugin implements ApksimPlugin {
@@ -105,6 +100,28 @@ public final class DemoPlugin implements ApksimPlugin {
     ctx.addCommand("demoscene", args -> {
       ctx.setWindowScene(args[1].equals("on") ? new HalfScene() : null);
       return "ok " + (ctx.frontActivity() != null);
+    });
+    ctx.setAppNatives(new AppNatives() {
+      @Override
+      public boolean library(String name) {
+        return name.equals("androidx.graphics.path");
+      }
+
+      @Override
+      public Object call(Class<?> owner, String name, Class<?> type, Object[] args) {
+        return type == int.class ? args.length * 100 + (Integer) args[1] + Math.round((Float) args[3] * 1000) : null;
+      }
+    });
+    // The app's own class, whose method is `external fun internalConicToQuadratics(FloatArray, Int, FloatArray, Float, Float): Int`.
+    ctx.addCommand("demonatives", args -> {
+      Class<?> conics = ctx.application().getClassLoader().loadClass("androidx.graphics.path.ConicConverter");
+      Object converter = conics.getConstructor().newInstance();
+      for (Method m : conics.getDeclaredMethods()) {
+        if (!m.getName().equals("internalConicToQuadratics")) continue;
+        m.setAccessible(true);
+        return "ok natives=" + m.invoke(converter, new float[6], 7, new float[60], 2f, 0.25f) + " apkAot=" + Boolean.getBoolean("apksim.apkAot");
+      }
+      return "error: no such method";
     });
     ctx.addCommand("demoscreen", new CommandHandler() {
       @Override
@@ -205,14 +222,62 @@ EOF
 cat > "$TMP/classes/META-INF/apksim-plugin.properties" <<'EOF'
 id=demo
 class=testplugin.DemoPlugin
+nativePackages=androidx.graphics.path
 EOF
-CP="$ROOT/work/apksim.jar:$(ls "$ROOT"/work/runtime/lib/*.jar | tr '\n' ':')"
+CP="$CLASSPATH_ROOT/work/apksim.jar:$(ls "$CLASSPATH_ROOT"/work/runtime/lib/*.jar | tr '\n' ':')"
 "$JDK/bin/javac" --release 22 -cp "$CP" -d "$TMP/classes" "$TMP/src/testplugin/DemoPlugin.java"
 "$JDK/bin/jar" cf "$TMP/demo.jar" -C "$TMP/classes" .
+fi
 
+if [[ -n "$IMAGE" ]]; then
+  cp "$APK" "$TMP/app.apk"
+  chmod -R a+rX "$TMP"
+  CID="$(docker create --init --entrypoint bash -e PLUGIN_CHECK_JAR=/plugin-check/demo.jar "$IMAGE" \
+    /opt/apksim/scripts/plugin-check.sh /plugin-check/app.apk)"
+  trap 'docker rm -f "$CID" >/dev/null; rm -rf "$TMP"' EXIT
+  rm -rf "$TMP/image"
+  docker cp -q "$TMP" "$CID:/plugin-check"
+  docker cp -q "$ROOT/scripts/plugin-check.sh" "$CID:/opt/apksim/scripts/plugin-check.sh"
+  docker start -a "$CID"
+  exit
+fi
+
+echo "==> 1. Check no plugin jars in core classpath (work/lib, work/runtime/lib)"
+for dir in "$ROOT/work/lib" "$ROOT/work/runtime/lib"; do
+  [[ -d "$dir" ]] || continue
+  for jar in "$dir"/*.jar; do
+    [[ -f "$jar" ]] || continue
+    if unzip -Z1 "$jar" META-INF/apksim-plugin.properties >/dev/null 2>&1; then
+      echo "FAIL: plugin jar found in core classpath: $jar" >&2
+      exit 1
+    fi
+  done
+done
+
+echo "==> 2. Check unknown --plugin fails fast with exit 2"
+set +e
+ERR="$(JAVA_HOME="$JDK" "$ROOT/apksim" --headless --plugin nonexistent-plugin-xyz "$APK" 2>&1)"
+RC=$?
+set -e
+if [[ "$RC" -ne 2 ]]; then
+  echo "FAIL: expected exit 2 for unknown plugin, got $RC: $ERR" >&2
+  exit 1
+fi
+
+echo "==> 3. Check zero dev.apksim.plugin.* classes loaded during ordinary launch"
+# Without the startup cache: a JVM loads some of what is in that as it starts, whether it is used or not.
+JAVA_HOME="$JDK" "$ROOT/apksim" --headless --exit-after-first-frame --jvm -XX:AOTMode=off \
+  --jvm "-Xlog:class+load:file=$TMP/classes.log" "$APK" >/dev/null 2>&1
+if grep -q "dev\.apksim\.plugin\." "$TMP/classes.log"; then
+  echo "FAIL: plugin SPI classes loaded on ordinary launch:" >&2
+  grep "dev\.apksim\.plugin\." "$TMP/classes.log" >&2
+  exit 1
+fi
+
+echo "==> 4. Verify SPI end-to-end"
 PORT=17451
 JAVA_HOME="$JDK" "$ROOT/apksim" --headless --control "$PORT" \
-  --plugin "$TMP/demo.jar" --plugin-opt demo.greeting=hi_plugin "$APK" >"$TMP/run.log" 2>&1 &
+  --plugin "$JAR" --plugin-opt demo.greeting=hi_plugin "$APK" >"$TMP/run.log" 2>&1 &
 SIM_PID=$!
 trap 'kill "$SIM_PID" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
@@ -227,7 +292,7 @@ OUT="$(python3 "$ROOT/scripts/drive.py" "$PORT" demo)"
 echo "demo command output: $OUT"
 # A screen of the plugin's own: shown over the app's, used, and gone with Back.
 SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 'settle 5000 300' activity 'tap-text Demo screen' \
-  'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'rec checkpoint now' 'settle 5000 300' activity)"
+  'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
 # The plugin places the windows: the button, which fills the screen, is pressed at its place on the panel and not beside it.
 SCENE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscene on' 'settle 5000 300' nodes 'tap 20 20' 'settle 5000 300' nodes \
   'tap 200 400' 'settle 5000 300' nodes 'demoscene off' 'settle 5000 300' nodes)"
@@ -245,5 +310,31 @@ grep -q "appCreated=true" <<<"$OUT" || { echo "FAIL: onAppCreated not called: $O
 grep -q "resolved=yes" <<<"$OUT" || { echo "FAIL: external bound service not visible to resolveService: $OUT" >&2; exit 1; }
 grep -q "sys=true" <<<"$OUT" || { echo "FAIL: lazy system service not resolved: $OUT" >&2; exit 1; }
 grep -q "\[demo-plugin\] shutdown ok" "$TMP/run.log" || { echo "FAIL: onShutdown not called" >&2; cat "$TMP/run.log" >&2; exit 1; }
+
+echo "==> 5. An app's native methods, and a plugin's screen alone"
+# launch LOG OPTS...: with the plugin, once it answers.
+launch() {
+  local log="$TMP/$1"
+  shift
+  JAVA_HOME="$JDK" "$ROOT/apksim" --headless --control "$PORT" --plugin "$JAR" "$@" "$APK" >"$log" 2>&1 &
+  SIM_PID=$!
+  for _ in $(seq 1 240); do
+    if APKSIM_DRIVE_TRIES=1 python3 "$ROOT/scripts/drive.py" "$PORT" ping 2>/dev/null | grep -q pong; then return; fi
+    sleep 0.25
+  done
+  echo "FAIL: no answer" >&2; cat "$log" >&2; exit 1
+}
+if unzip -p "$APK" 'classes*.dex' | grep -a 'Landroidx/graphics/path/ConicConverter;' >/dev/null; then  # not -q: it would end unzip early
+  # The classes of that cache were translated without the plugin, so a launch with it must not take them.
+  if [[ -f "$ROOT/work/app.aot" ]]; then JAVA_HOME="$JDK" "$ROOT/apksim" --build-apk-aot "$APK"; fi
+  launch natives.log
+  NATIVES="$(python3 "$ROOT/scripts/drive.py" "$PORT" demonatives quit)"
+  wait "$SIM_PID" || true
+  grep -q "natives=2507 apkAot=false" <<<"$NATIVES" || { echo "FAIL: the plugin did not answer the app's native method, or not in the plugin launch's own translation: $NATIVES" >&2; exit 1; }
+fi
+launch alone.log --no-activity
+ALONE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscreen show' 'settle 5000 300' 'rec checkpoint now' quit)"
+wait "$SIM_PID" || true
+grep -q "only a plugin's screen is open" <<<"$ALONE" || { echo "FAIL: a checkpoint of a plugin's screen alone: $ALONE" >&2; exit 1; }
 
 echo "plugin-check: ALL PASSED"

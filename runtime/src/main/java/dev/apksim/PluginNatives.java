@@ -47,6 +47,22 @@ public final class PluginNatives {
     return answer(owner, name, float.class, args) instanceof Float v ? v : 0;
   }
 
+  public static double callDouble(Class<?> owner, String name, Object[] args) {
+    return answer(owner, name, double.class, args) instanceof Double v ? v : 0;
+  }
+
+  public static byte callByte(Class<?> owner, String name, Object[] args) {
+    return answer(owner, name, byte.class, args) instanceof Byte v ? v : 0;
+  }
+
+  public static short callShort(Class<?> owner, String name, Object[] args) {
+    return answer(owner, name, short.class, args) instanceof Short v ? v : 0;
+  }
+
+  public static char callChar(Class<?> owner, String name, Object[] args) {
+    return answer(owner, name, char.class, args) instanceof Character v ? v : 0;
+  }
+
   /**
    * What the app makes a WeakReference for, kept for its first seconds. Jetpack XR's StubProcessLifecycleOwner is an object
    * that nothing holds after R8 but the WeakReference in its LifecycleRegistry, and a message posted at once moves that

@@ -453,6 +453,9 @@ public final class ClassTranslator implements Opcodes {
       local += t.getSize();
       String box = switch (params[i].charAt(0)) {
         case 'Z' -> "java/lang/Boolean";
+        case 'B' -> "java/lang/Byte";
+        case 'S' -> "java/lang/Short";
+        case 'C' -> "java/lang/Character";
         case 'I' -> "java/lang/Integer";
         case 'J' -> "java/lang/Long";
         case 'F' -> "java/lang/Float";
@@ -466,9 +469,13 @@ public final class ClassTranslator implements Opcodes {
     String ret = m.ret(), args = "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)";
     String method = switch (ret.charAt(0)) {
       case 'Z' -> "callBoolean";
+      case 'B' -> "callByte";
+      case 'S' -> "callShort";
+      case 'C' -> "callChar";
       case 'I' -> "callInt";
       case 'J' -> "callLong";
       case 'F' -> "callFloat";
+      case 'D' -> "callDouble";
       case 'V', 'L', '[' -> "call";
       default -> throw new IllegalStateException(ret);
     };

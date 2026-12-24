@@ -584,6 +584,7 @@ public final class Plugins {
       @Override
       public void setWindowScene(WindowScene placing) {
         scene = placing;
+        Panels.replaced();
       }
 
       @Override
