@@ -164,6 +164,13 @@ app_first_checks() {
   APKSIM="docker run --rm --platform $PLATFORM -v $OUT:/work $IMAGE" "$ROOT/scripts/library-fixture-check.sh" --launch-only
   # Home screen widgets, placed, used, configured and pinned (docs/internals/app-widgets.md).
   "$ROOT/scripts/widget-check.sh" "$APK" "$OUT/widgets" "$IMAGE"
+  # A Car App Library app's templates on the `car` command's host (docs/internals/car-apps.md), from R8's build of it.
+  CAR_APK="$(dirname "$APK")/../../../../../car/build/outputs/apk/minified/car-minified.apk"
+  if [[ -f "$CAR_APK" ]]; then
+    "$ROOT/scripts/car-check.sh" "$CAR_APK" "$OUT/car" "$IMAGE"
+  elif [[ "${SMOKE_WEBRTC:-}" == required ]]; then  # the legs whose artifact must have the fixtures
+    echo "no $CAR_APK: linux-build builds it (:car:assembleMinified) and the testapp artifact carries it" >&2; exit 1
+  fi
   # A plugin's hooks (docs/internals/plugins.md).
   "$ROOT/scripts/plugin-check.sh" --image "$IMAGE" "$APK"
   # A phone app's screen on AI glasses, and one on --device glasses (docs/internals/glasses.md), from R8's build of it.
