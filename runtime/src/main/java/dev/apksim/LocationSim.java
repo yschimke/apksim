@@ -40,7 +40,9 @@ public final class LocationSim {
     manager = app.getSystemService(LocationManager.class);
     shadow = shadowOf(manager);
     String start = System.getProperty("apksim.location");  // --location LAT,LNG
-    if (start != null) run(("location " + start).split(" "));
+    if (start == null) return;
+    String r = run(("location " + start).split(" "));
+    if (Answers.isFailed(r)) System.err.println("[apksim] --location " + start.replace(' ', ',') + ": " + r);
   }
 
   void tick() {
