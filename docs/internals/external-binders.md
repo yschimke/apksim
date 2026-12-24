@@ -339,8 +339,8 @@ is what the `nearby` command says, nobody to begin with.
 - **The phones (`NearbyPhone`):** `nearby add NAME` brings one near, which is found if it advertises what the app looks for (`service=ID` limits it to one, `id=ID` gives it that endpoint id); `nearby connect PHONE` has it
   ask the app, which must advertise. A connection is there when both sides have accepted: the phones do at once, or `nearby answer reject`, or `ask`, which leaves it to `nearby accept|reject PHONE`.
 - **Payloads (`NearbyPayloads`):** what the app sends is read to its end by a thread, with its progress, and a line of it is in what `nearby` says. `nearby send PHONE TEXT`, `send-bytes`
-  (base64), `send-stream` and `send-file PHONE PATH` are the phone's; a file comes into Download/Nearby and has a path, a uri and a descriptor. `nearby transfer fail` breaks all that the app
-  sends, `nearby fail CODE` refuses what it starts or asks for.
+  (base64), `send-stream` and `send-file PHONE PATH` are the phone's (a stream longer than a pipe holds is there once the app has read it, and fails when it closes it before); a file comes into Download/Nearby and has a path, a uri and a descriptor. `nearby transfer fail` breaks all that the app
+  sends, `nearby fail CODE` refuses what it starts or asks for. A stream of the app's that neither ends nor has more to read keeps its thread after it is cancelled, until the app closes it.
 - **Guessed, not seen on a device:** the code for accepting what nobody asked (8011) or twice (8009), and that a received file has a path as well (on Android 11 and later a device may leave it out), and that what is on its way fails
   when the app disconnects.
 - **Not done:** two instances that find each other, the limits of the star and point-to-point strategies, location or Bluetooth switched off, a file's progress in more than two steps,
