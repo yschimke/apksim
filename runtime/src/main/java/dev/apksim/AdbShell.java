@@ -2605,6 +2605,9 @@ final class AdbShell {
       case "touchmode" -> {
         return TouchMode.command(a);  // carries over to later tests in the process, as on a device
       }
+      case "location" -> {
+        return LocationSim.testRunCommand(app(), a);
+      }
       case "fold" -> {
         return Fold.testRunCommand(a);  // until the next test's setup
       }
@@ -2640,6 +2643,7 @@ final class AdbShell {
             org.robolectric.Shadows.shadowOf(app()).denyPermissions(p);
           }
         }
+        if (a[1].equals("revoke")) SystemFeatures.permissionLost();
         return "ok";
       }
       default -> {

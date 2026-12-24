@@ -25,13 +25,12 @@ with zero startup or memory regression on ordinary phone launches and standby JV
    `ManifestProperties.declare` gives a package a property its manifest lacks (the Watch Face Format runtime's version).
 3. **Shared lazy external Binder seam:** `dev.apksim.ExternalBinders` (from #1051).
 4. **Health Services:** health-services.md.
-5. **Tiles:** wear-tiles.md. `--tile COMPONENT` runs `tile show` once the app is up, and the launcher shell shows tiles the same way.
+5. **Tiles:** wear-tiles.md. `--tile COMPONENT` runs `tile show` once the app is up.
 6. **Complications, Watch Faces & DWF (`dev.apksim.wear.watchface.WatchFaceHost`):**
    `--watchface COMPONENT`, `--dwf-runtime APK`, `complication list|request`, `watchface list|show|ambient|tap|dwf`.
 7. **Watch state and weather (`dev.apksim.wear.WatchState`, `Weather`):** `sensor worn`, `watch`, `watch step-goal N` and
    `watch weather ...` (control-commands.md, wear-weather.md).
-8. **Opt-in Wear System UI launcher (`dev.apksim.wear.launcher.WearLauncherHost`):**
-   `--launcher`, `launcher status|enable|home|swipe left|right|tile N|picker|pick N|apps`.
+8. **The watch's own screens behind an app (`WearHome`, `--launcher`):** wear-home.md.
 9. **Paired phone↔watch GMS Wearable Data Layer (`plugins/gms-wearable`):**
    `--plugin gms-wearable` implements real GMS `IGmsServiceBroker.getService` (tx 46) → `IWearableService`
    SafeParcelable Binder IPC (`NodeClient`, `MessageClient`, `DataClient`, `IWearableListener`) and registers

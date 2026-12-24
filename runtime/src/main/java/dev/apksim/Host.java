@@ -251,8 +251,7 @@ public class Host {
     try {
       if (replay == null) {
         LaunchBroadcasts.send(app);  // --broadcast: after Application.onCreate, before the first activity
-        if (System.getProperty("apksim.tile") != null || System.getProperty("apksim.watchface") != null
-            || Boolean.getBoolean("apksim.wearLauncher")) {
+        if (System.getProperty("apksim.tile") != null || System.getProperty("apksim.watchface") != null) {
           dev.apksim.wear.WearServices.device(controls::run);
           dev.apksim.wear.WearServices.startLaunchHosts(app);
         }
@@ -513,15 +512,20 @@ public class Host {
           background = false;
           emptySince = 0;
         }
-        if (stack.isEmpty()) {
+        if (stack.isEmpty() && (controls.hidden() || !controls.away())) {
           if (nativeVsync) NativeVsync.callbacks(vsyncNanos(displayVsync, last));
           if (events != null) events.sample(null, List.of());
           if (Inspect.wanted()) Inspect.serve(rootViews(), false, false, 0, w, h, null);  // answered, with no windows
           // The last activity finished. A device's process lingers, and a hand-off that finished first may start the
           // next activity from a posted message or a coroutine: the app runs on for a moment before apksim ends.
           if (emptySince == 0) emptySince = System.nanoTime();
+          boolean lingered = System.nanoTime() - emptySince >= Exits.LINGER_MS * 1_000_000L;
+          if ((background || lingered) && !controls.away() && DeviceControls.launcher()) {
+            controls.showWearHome();  // a watch's process stays, behind the watch face
+            continue;
+          }
           if (!background) {
-            if (System.nanoTime() - emptySince >= Exits.LINGER_MS * 1_000_000L) break;
+            if (lingered && !DeviceControls.launcher()) break;
             pace(last, false);
             continue;
           }
@@ -596,9 +600,9 @@ public class Host {
         // the rest of the frame interval for it (Inspect).
         if (Inspect.wanted()) {
           Inspect.serve(roots, frames != framesAtTurnStart, !firstFrame && vsyncWanted(),
-              System.nanoTime() - looperStart, w, h, stack.peek().get().getClass().getName());
+              System.nanoTime() - looperStart, w, h, stack.isEmpty() ? null : stack.peek().get().getClass().getName());
         }
-        if (events != null) events.sample(stack.peek().get(), roots);
+        if (events != null) events.sample(stack.isEmpty() ? null : stack.peek().get(), roots);
         if (settle != null) settle.roots = roots;
         if (settle != null && settle.check(firstFrame ? "no first frame yet" : busy(looper, roots),
             !firstFrame && pendingScript.isEmpty() && drag == null,
@@ -999,7 +1003,7 @@ public class Host {
       if (intent == null) return "error: no activity in " + pkg + " handles " + url;
     }
     String name = intent.getComponent().getClassName();
-    if (controls.hidden()) controls.show();
+    if (controls.away()) controls.show();
     while (nextStart() != null) {
       // Starts not yet acted on belong to the activities being dropped.
     }
@@ -1807,10 +1811,11 @@ public class Host {
     Intent started = intent.getComponent() == null
         ? new Intent(intent).setComponent(new ComponentName(System.getProperty("apksim.package"), name)) : intent;
     String className = AppInfo.activityClass(name);
+    boolean stopped = controls.leaveWearHome();
     Crashes.app(() -> {
       Class<? extends Activity> cls = Class.forName(className, true, Host.class.getClassLoader()).asSubclass(Activity.class);
       ActivityController<? extends Activity> top = stack.peek();
-      if (top != null) top.pause();
+      if (top != null && !stopped) top.pause();
       ActivityController<? extends Activity> c = AppTasks.start(intent, () -> Robolectric.buildActivity(cls, started));
       stack.push(c);
       Restarts.beforeCreate(className, started);
@@ -2065,6 +2070,7 @@ public class Host {
         ? new Intent(intent).setComponent(new ComponentName(app.getPackageName(), name)) : intent;
     ActivityController<? extends Activity> running = target;
     ActivityResults results = controls.results();
+    controls.leaveWearHome();
     Crashes.app(() -> {
       // Those above it go (the finishing ones too: they would be destroyed at this turn's end anyway).
       while (stack.peek() != running) {
@@ -2078,7 +2084,7 @@ public class Host {
       // As ActivityThread: a resumed one is paused around onNewIntent; a stopped one gets it before onRestart.
       if (running.get().isResumed()) running.pause();
       running.newIntent(delivered);
-      arrange(new ArrayList<>(stack), controls.hidden());
+      arrange(new ArrayList<>(stack), controls.away());
       return null;
     });
     return true;
@@ -2187,7 +2193,7 @@ public class Host {
       destroyActivity(done);
       results.finished(done);  // its setResult, delivered before the requester resumes
       ActivityController<? extends Activity> below = stack.peek();
-      if (below != null) arrange(new ArrayList<>(stack), false);
+      if (below != null) arrange(new ArrayList<>(stack), controls.away());
     }
     // An activity below the top that finished (startActivity(next) then finish(), the usual hand-off) is destroyed
     // too, as the system server would. It stayed stopped instead, its window up and its ViewModels alive.
@@ -2203,10 +2209,23 @@ public class Host {
     }
     // What it covered may now show: under a see-through top, the one below it is paused and visible again (it
     // stayed stopped and hidden until the top finished).
-    if (removed) arrange(new ArrayList<>(stack), controls.hidden());
+    if (removed) arrange(new ArrayList<>(stack), controls.away());
   }
 
   // ---------------------------------------------------------------- input
+
+  /**
+   * A window was added. One of a stopped activity (a dialog shown by a late callback) stays hidden with its activity, as
+   * on a device, where the watch's own screens are drawn; behind the still picture nothing is.
+   */
+  static void windowAdded(View root) {
+    Host h = current;
+    if (h == null || h.controls == null || !h.controls.wearHomeShown()) return;
+    Activity a = TestActivities.activityOf(root);
+    if (a == null || !isStopped(a)) return;
+    setWindowVisible(a, false);
+    ShadowSimWindowManagerImpl.focusTop();
+  }
 
   /** "home" or "lock" while that screen is in front of the app, else null. */
   static String hiddenBy() {
@@ -2374,7 +2393,7 @@ public class Host {
         if (Boolean.getBoolean("apksim.fastTransitions")) fastTransitionMs = 220;
       }
       case SimWindow.KEY -> {
-        sendKey((int) e.value(), (int) e.x(), now);
+        if (!controls.systemKey((int) e.value())) sendKey((int) e.value(), (int) e.x(), now);
         if (gridHz() < 120) postInputFrames = 4;
         if (Boolean.getBoolean("apksim.fastTransitions")) fastTransitionMs = 220;
       }
@@ -3622,7 +3641,7 @@ public class Host {
     if (a.length != 2 || !a[1].matches("[a-f0-9]{32}")) return "error: expected a task id";
     if (stack.isEmpty() || dataDir == null || Control.port() == 0 || Restarts.mode() == Restarts.SESSION
         || System.getProperty("apksim.replay") != null) return "error: need a standalone app with a task";
-    boolean foreground = !controls.hidden();
+    boolean foreground = !controls.away();
     Path task = Files.createFile(taskFile(a[1]), java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
         java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
     try {
@@ -3635,7 +3654,7 @@ public class Host {
         Files.deleteIfExists(task);
       } finally {
         // Only reached on failure. Leave an already backgrounded task alone.
-        if (foreground && controls.hidden()) controls.run(new String[] {"resume"});
+        if (foreground && controls.away()) controls.run(new String[] {"resume"});
       }
     }
   }
@@ -4022,7 +4041,7 @@ public class Host {
         for (View r : rootViews()) r.invalidate();
         controls.streamHidden();  // nothing draws in the background
       }
-      case "complication", "watchface", "launcher" -> {
+      case "complication", "watchface" -> {
         dev.apksim.wear.WearServices.device(controls::run);
         return dev.apksim.wear.WearServices.command(app, a);
       }

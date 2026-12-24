@@ -486,7 +486,7 @@ final class FlightRecorder {
       "rotate", "animscale", "memory", "home", "resume", "lock", "unlock", "open", "push", "permission", "location",
       "biometrics", "recreate", "process-death", "keyboard", "clock", "timezone", "bluetooth", "notifications", "jobs",
       "pick", "clipboard", "paste", "bars", "battery", "thermal", "restart", "network", "ambient", "camera", "sensor", "health", "whs",
-      "screenreader", "tile", "watch");
+      "screenreader", "tile", "launcher", "watch");
 
   /** A control command (or menu item) about to run (main thread): kept if a replay must repeat it. */
   static void commandRan(String[] a) {
@@ -494,6 +494,7 @@ final class FlightRecorder {
     if (a[0].equals("network") && (a.length == 1 || a[1].equals("status") || a[1].equals("unmatched") || a[1].equals("save")
         || a[1].equals("failures"))) return;
     if (a[0].equals("sensor") && (a.length == 1 || a[1].equals("list"))) return;  // the status query
+    if (a[0].equals("launcher") && (a.length == 1 || a[1].equals("status"))) return;  // a query
     if (a[0].equals("tile") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
     if ((a[0].equals("ambient") || a[0].equals("whs")) && a.length == 1) return;  // the status query
     if (a[0].equals("watch") && (a.length == 1 || a.length == 2 && a[1].equals("weather"))) return;  // the status query
@@ -809,7 +810,7 @@ final class FlightRecorder {
   /** From {@link #input}, before an event that begins a gesture or a key is recorded and dispatched. */
   private void beforeInput() {
     long now = System.currentTimeMillis();
-    if (checkpointEveryMs <= 0 || stack.isEmpty() || checkpoints.isEmpty() || now - lastCheckpointWall < checkpointEveryMs) return;
+    if (checkpointEveryMs <= 0 || stack.isEmpty() || controls.wearHomeShown() || checkpoints.isEmpty() || now - lastCheckpointWall < checkpointEveryMs) return;
     if (!atRest(now)) return;
     String r = checkpoint("before input");
     if (r.startsWith("error")) System.err.println("[apksim] rec: " + r);
@@ -826,7 +827,8 @@ final class FlightRecorder {
     long now = System.currentTimeMillis();
     sampleFrames(now, frames);
     moveCutoff(now);
-    if (!input || !firstFrameDrawn || stack.isEmpty()) return;
+    // Nor behind a watch's own screens: a replay starts with the app in front, and must go there by the recorded `home`.
+    if (!input || !firstFrameDrawn || stack.isEmpty() || controls.wearHomeShown()) return;
     boolean due = wantCheckpoint
         || (checkpointEveryMs > 0 && inputSinceCheckpoint > 0 && now - lastCheckpointWall >= checkpointEveryMs);
     if (!due) dueSince = 0;
@@ -868,6 +870,7 @@ final class FlightRecorder {
    */
   String checkpoint(String why) {
     if (stack.isEmpty()) return "error: no activity to checkpoint";
+    if (controls.wearHomeShown()) return "error: the app is behind the watch's own screens; `resume` brings it back";
     if (pointersDown > 0) return "error: a touch is down; try again after it";
     long t0 = System.nanoTime();
     long wall = System.currentTimeMillis();
@@ -897,7 +900,7 @@ final class FlightRecorder {
           for (int i = topFirst.size() - 1; i >= 0; i--) Host.moveTo(topFirst.get(i), before[i]);
           // Put the stack as a device has it after coming back (windows shown and touchable again, in order), or
           // touches may not reach the views once a checkpoint has run (issue 320). Backgrounded stays so.
-          Host.arrange(topFirst, controls.hidden());
+          Host.arrange(topFirst, controls.away());
         }
       });
       ActivityController<? extends Activity> top = stack.peek();
@@ -1534,6 +1537,7 @@ final class FlightRecorder {
     Map<String, Object> skinShape = Skinning.shape();
     if (skinShape != null) device.put("skin", skinShape);
     device.put("timezone", java.util.TimeZone.getDefault().getID());
+    if (DeviceControls.launcher()) device.put("launcher", true);
     // The wall clock the app sees (SimClock: --clock, `clock`), which the checkpoint's own wall time (real) is not.
     device.put("clock", SimClock.currentTimeMillis());
     device.put("animScale", android.animation.ValueAnimator.getDurationScale());

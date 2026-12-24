@@ -27,10 +27,13 @@ if [[ -d "$ROOT/experimental" ]]; then
   for dir in "$ROOT/experimental"/*; do
     [[ -d "$dir/src/main/java" ]] || continue
     name="$(basename "$dir")"
+    # What the Play services pilots share is compiled into each of their jars.
+    [[ "$name" != gms-common ]] || continue
+    common=""; [[ "$name" != gms-* ]] || common="$ROOT/experimental/gms-common/src/main/java"
     rm -rf "$ROOT/work/exp-classes-$name"
     mkdir -p "$ROOT/work/exp-classes-$name"
     "$JDK/bin/javac" -nowarn -Xlint:none --release 22 -cp "$ROOT/work/apksim.jar:$CP" \
-      -d "$ROOT/work/exp-classes-$name" $(find "$dir/src/main/java" -name "*.java")
+      -d "$ROOT/work/exp-classes-$name" $(find "$dir/src/main/java" $common -name "*.java")
     "$JDK/bin/jar" cf0 "$ROOT/work/experimental/$name.jar.new" -C "$ROOT/work/exp-classes-$name" .
     mv -f "$ROOT/work/experimental/$name.jar.new" "$ROOT/work/experimental/$name.jar"
   done

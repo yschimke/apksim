@@ -5,6 +5,8 @@ import static org.robolectric.Shadows.shadowOf;
 import android.app.Application;
 import android.location.Location;
 import android.location.LocationManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,8 +21,7 @@ import org.robolectric.shadows.ShadowLocationManager;
  * The device's location, as the iOS Simulator's Features > Location sets it: a fixed point, a moving route (run,
  * bicycle ride, freeway drive, or a GPX track), or none. Fixes go to the GPS, network and fused providers once a
  * second while moving. Apps that use Play Services' FusedLocationProviderClient are not covered by default (no Play
- * Services); an opt-in source-checkout pilot ({@code --experimental-gms-location}, #1011) observes fixes here for
- * {@code getLastLocation()}.
+ * Services); an opt-in source-checkout pilot ({@code --experimental-gms-location}, #1011) observes fixes here.
  */
 public final class LocationSim {
   /** Apple Park, as the Simulator's default custom location; routes loop around it. */
@@ -30,17 +31,58 @@ public final class LocationSim {
 
   private final LocationManager manager;
   private final ShadowLocationManager shadow;
-  private List<double[]> route;  // lat, lng, seconds from start
+  private List<double[]> route;  // lat, lng, seconds from start, altitude (NaN for none)
   private double[] fixed;  // a custom location, reported again every second like a stationary GPS
   private double routeSeconds;
   private long routeStart;
   private long lastFix;
+  private boolean ticking;  // a test run's next tick is posted
 
   LocationSim(Application app) {
     manager = app.getSystemService(LocationManager.class);
     shadow = shadowOf(manager);
     String start = System.getProperty("apksim.location");  // --location LAT,LNG
     if (start != null) run(("location " + start).split(" "));
+  }
+
+  /** The device's location in a test run, which has no Host to call {@link #tick}: from {@link #testRun} on. */
+  private static volatile LocationSim testRun;
+
+  /**
+   * `adb shell apksim location ...` in a test, until the next test's setup. Fixes come once a second from the main
+   * looper, as they do from Host's loop in a running instance.
+   */
+  static String testRunCommand(Application app, String[] a) {
+    LocationSim sim = testRun(app);
+    String answer = sim.run(a);
+    sim.tickLater();
+    return answer;
+  }
+
+  /** Started at --location, if any: by a test's first command, or as it is set up when the Play services pilot is on. */
+  static LocationSim testRun(Application app) {
+    LocationSim sim = testRun;
+    if (sim == null) {
+      testRun = sim = new LocationSim(app);
+      sim.tickLater();
+    }
+    return sim;
+  }
+
+  /** Fixes go on while there is a location. Until then no message waits, which runToEndOfTasks would run for ever. */
+  private void tickLater() {
+    if (ticking || route == null && fixed == null) return;
+    ticking = true;
+    new Handler(Looper.getMainLooper()).postDelayed(() -> {
+      ticking = false;
+      if (testRun != this) return;
+      tick();
+      tickLater();
+    }, 100);
+  }
+
+  static void reset() {
+    testRun = null;
   }
 
   void tick() {
@@ -63,6 +105,8 @@ public final class LocationSim {
       Location.distanceBetween(a[0], a[1], b[0], b[1], d);
       l.setSpeed((float) (d[0] / Math.max(0.001, b[2] - a[2])));
       l.setBearing(d[1] < 0 ? d[1] + 360 : d[1]);
+      double altitude = a[3] + (b[3] - a[3]) * f;
+      if (!Double.isNaN(altitude)) l.setAltitude(altitude);
       send(l);
       return;
     }
@@ -113,7 +157,7 @@ public final class LocationSim {
           double ang = 2 * Math.PI * i / 72;
           double lat = HOME_LAT + radius * Math.cos(ang) / 111_320.0;
           double lng = HOME_LNG + radius * Math.sin(ang) / (111_320.0 * Math.cos(Math.toRadians(HOME_LAT)));
-          points.add(new double[] {lat, lng, circumference * i / 72 / speed});
+          points.add(new double[] {lat, lng, circumference * i / 72 / speed, Double.NaN});
         }
         return start(points);
       }
@@ -176,25 +220,27 @@ public final class LocationSim {
     return l;
   }
 
-  /** Track points with their times (or 1 s apart when the file has none). */
+  /** Track points with their times (or 1 s apart when the file has none) and elevations. */
   private static List<double[]> readGpx(Path file) throws java.io.IOException {
     String xml = Files.readString(file);
     Matcher m = Pattern.compile("<trkpt[^>]*lat=\"([-0-9.]+)\"[^>]*lon=\"([-0-9.]+)\"[^>]*>(.*?)</trkpt>|<trkpt[^>]*lon=\"([-0-9.]+)\"[^>]*lat=\"([-0-9.]+)\"[^>]*>(.*?)</trkpt>", Pattern.DOTALL).matcher(xml);
     Pattern time = Pattern.compile("<time>([^<]+)</time>");
+    Pattern elevation = Pattern.compile("<ele>\\s*([-0-9.]+)\\s*</ele>");
     List<double[]> out = new ArrayList<>();
     Long t0 = null;
     while (m.find()) {
       boolean latFirst = m.group(1) != null;
       double lat = Double.parseDouble(latFirst ? m.group(1) : m.group(5));
       double lng = Double.parseDouble(latFirst ? m.group(2) : m.group(4));
-      Matcher tm = time.matcher(latFirst ? m.group(3) : m.group(6));
+      String point = latFirst ? m.group(3) : m.group(6);
+      Matcher tm = time.matcher(point), em = elevation.matcher(point);
       double seconds = out.size();
       if (tm.find()) {
         long ms = java.time.Instant.parse(tm.group(1)).toEpochMilli();
         if (t0 == null) t0 = ms;
         seconds = (ms - t0) / 1000.0;
       }
-      out.add(new double[] {lat, lng, seconds});
+      out.add(new double[] {lat, lng, seconds, em.find() ? Double.parseDouble(em.group(1)) : Double.NaN});
     }
     return out;
   }

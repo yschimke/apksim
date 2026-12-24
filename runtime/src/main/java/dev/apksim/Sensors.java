@@ -612,16 +612,22 @@ public final class Sensors {
     for (Reg r : REGS) if (r.spec == spec && r.active && spec.mode() != CONTINUOUS) r.post();
   }
 
-  /** Told when the heart rate (a reading that stops and a watch taken off included) or the step count changes: Health Services on a watch, else null. */
-  private static volatile Runnable onBody;
+  /** Health Services on a watch. */
+  public interface BodyListener {
+    /** The heart rate (a reading that stops and a watch taken off included) or the step count changed; by a reset, nobody walked the steps. */
+    void changed(boolean reset);
+  }
 
-  public static void onBody(Runnable listener) {
+  private static volatile BodyListener onBody;
+  private static volatile boolean resetting;
+
+  public static void onBody(BodyListener listener) {
     onBody = listener;
   }
 
   private static void bodyChanged() {
-    Runnable listener = onBody;
-    if (listener != null) listener.run();
+    BodyListener listener = onBody;
+    if (listener != null && !resetting) listener.changed(false);
   }
 
   /** Beats per minute, NaN while there is no reading, as on a watch nobody wears. */
@@ -973,15 +979,21 @@ public final class Sensors {
           }
         }
         case "reset" -> {
-          defaults();
-          synchronized (LOCK) {
-            REMOVED.clear();
+          resetting = true;  // the body changes once, below, not with each of the launch's values
+          try {
+            defaults();
+            synchronized (LOCK) {
+              REMOVED.clear();
+            }
+            rebuild();
+            syncRegs();
+            launchOptions();  // the launch's --sensor values again
+          } finally {
+            resetting = false;
           }
-          rebuild();
-          syncRegs();
-          launchOptions();  // the launch's --sensor values again
           for (Spec sp : specs()) if (sp.mode() == ON_CHANGE) changed(sp);  // on-change listeners hear their values back
-          bodyChanged();
+          BodyListener listener = onBody;
+          if (listener != null) listener.changed(true);
           refreshFeatures();
           return "sensors reset";
         }
