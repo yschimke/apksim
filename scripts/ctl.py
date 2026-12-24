@@ -137,10 +137,10 @@ def shown_command(cmd):
         return f"autofill fill ({len(stripped.split(None, 2)[2])} characters)"
     if verb == "notifications" and len(parts) > 3 and parts[1] == "reply":
         return f"notifications reply {parts[2]} ({len(stripped.split(None, 3)[3])} characters)"
-    if verb in ("db", "prefs"):
+    if verb in ("db", "prefs", "content"):
         # What an app keeps is its user's: neither a statement nor a value.
         known = {"set": 4, "get": len(parts), "remove": len(parts), "clear": len(parts)}
-        first = 2 if verb == "db" else known.get("".join(parts[1:2]), 2)
+        first = 2 if verb != "prefs" else known.get("".join(parts[1:2]), 2)
         if len(parts) > first:
             return f"{' '.join(parts[:first])} ({len(' '.join(parts[first:]))} characters)"
     if verb == "devpush" and len(parts) > 1:

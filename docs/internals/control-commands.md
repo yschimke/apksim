@@ -310,6 +310,10 @@ SharedPreferences, so its listeners hear of it; every %XX in a name, a key or a 
 files. Reading takes no lease; the log shows neither a statement nor a value. Not done: nothing tells Room of a `db ... write`,
 so its Flows run again only when the app writes next; DataStore is read only, because the app keeps
 its own copy in memory; a proto DataStore is not listed; replays do not repeat these; another process of the app (`--processes declared`) is not asked.
+`content query|insert|update|delete URI` (`ContentCommand`): any content provider the app can reach, asked by the app itself, so its own ones that are not exported too. `columns=A:B`, `where=`, `sort=`
+(%20 for a space), `args=` (Base64 of a JSON array of strings), `values=` (Base64 of a JSON object; `{"base64":...}` is a blob) and `limit=N` (200, `truncated` when there are more). A query answers `columns`, `rows` as `db` does, and `count`;
+the others `uri`, `updated` or `deleted`. A URI no provider answers is refused (Robolectric's resolver would make up a success), `content://settings` with it: `settings` is for that. It runs on a thread of its own, where a provider's calls from another process come. A query takes no lease, and the log shows neither the URI nor a value; replays do not repeat it.
+`adb shell content` is the device's tool, with its words and its text (adb.md).
 `data save DIR [replace]` (`SavedData`) writes the app's data folder, /sdcard, the Settings values and the granted runtime permissions into DIR (%20 for a space), which
 `--data-from DIR` starts a launch from (storage-and-device.md), and answers JSON: `path`, `package`, `versionCode`, `files`, `bytes`, `permissions`, `notes`. `data backup DIR [cloud|d2d] [replace]` (`Backups`) keeps only what Android's auto backup would take of
 it, for a launch that is the user's new phone; `rules` and `notTaken` (a count) are in the answer.

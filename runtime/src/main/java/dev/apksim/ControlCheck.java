@@ -52,7 +52,7 @@ final class ControlCheck {
         && logged("autofill fill a=b").equals("autofill fill (3 characters)") && logged("devpush p.k abc").equals("devpush p.k (3 characters)")
         && logged("system deliver p.k a=b").equals("system deliver p.k (3 characters)")
         && logged("notifications reply 1 a b").equals("notifications reply 1 (3 characters)")
-        && logged("db a.db SELECT 1").equals("db a.db (8 characters)") && logged("prefs set f k string v").equals("prefs set f k (8 characters)")
+        && logged("db a.db SELECT 1").equals("db a.db (8 characters)") && logged("content query content://a/b where=c").equals("content query (21 characters)") && logged("prefs set f k string v").equals("prefs set f k (8 characters)")
         && logged("prefs put f k v").equals("prefs put (5 characters)"));
     for (String sql : new String[] {"SELECT 1", "with x as (select 1) select * from x", "EXPLAIN QUERY PLAN SELECT 1", "PRAGMA user_version", "PRAGMA table_info('a')"}) {
       expect("db: reads: " + sql, AppData.Sql.reads(sql));
@@ -80,10 +80,10 @@ final class ControlCheck {
     WriteLease.Client reader = new WriteLease.Client();
     lease.admit(new WriteLease.Client(), new String[] {"claim"}, 0);
     expect("answers: a write lease's refusal has failed", Answers.isFailed(lease.admit(reader, new String[] {"tap"}, 1)));
-    for (String[] reads : new String[][] {{"db", "a.db", "SELECT", "1"}, {"prefs"}, {"prefs", "get", "f"}, {"datastore"}}) {
+    for (String[] reads : new String[][] {{"db", "a.db", "SELECT", "1"}, {"prefs"}, {"prefs", "get", "f"}, {"datastore"}, {"content", "query", "content://a/b"}}) {
       expect("lease: a read: " + String.join(" ", reads), lease.admit(reader, reads, 1) == null);
     }
-    for (String[] writes : new String[][] {{"db", "a.db", "write", "DELETE"}, {"prefs", "set", "f", "k", "int", "1"}, {"prefs", "clear", "f"}}) {
+    for (String[] writes : new String[][] {{"db", "a.db", "write", "DELETE"}, {"prefs", "set", "f", "k", "int", "1"}, {"prefs", "clear", "f"}, {"content", "delete", "content://a/b"}}) {
       expect("lease: a write: " + String.join(" ", writes), Answers.isFailed(lease.admit(reader, writes, 1)));
     }
     expect("answers: its state has not", !Answers.isFailed(lease.admit(reader, new String[] {"claim", "status"}, 1)));
