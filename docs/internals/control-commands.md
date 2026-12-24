@@ -546,6 +546,8 @@ watch face's slot asks; see wear-complications.md. `show` answers at once too; `
 `watchface [status|list|show COMPONENT|FACE.apk|set SLOT [SOURCE [TYPE]]|style [SETTING=OPTION]|remove]` (`WearWatchFaces`): a watch face of the app's, drawn as a
 watch does; see wear-watch-faces.md. `show` answers at once; `watchface` then says `loading`, `error: WHY`, or `shown` and each slot with where it is, the
 types it takes and what `complication` says of its source. SOURCE is one of the app's or `battery`, `date`, `time`, `day-of-week`, `day-and-date`, `world-clock`, `notifications`, `steps`, `heart-rate`. `set SLOT` alone empties the slot. `show FACE.apk`, a face in the Watch Face Format, needs a runtime for those as the app, or as a package that a plugin adds (wear-watch-faces.md). `style` alone lists the settings, the chosen option starred. With `--launcher`, `show` picks the face for the watch itself (wear-home.md).
+`car [status|info|list|show [SERVICE]|back|finish]` (`CarScreen`): the app's car screens (`androidx.car.app`), by a host of apksim's own; see car-apps.md.
+`show` answers at once, `car` then says `starting`, the template on the screen or `error: WHY`, and `info` is JSON.
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
 so apksim gives SystemUi a behaviour of its own (a proxy: bottom, or the side of a phone turned sideways), and
