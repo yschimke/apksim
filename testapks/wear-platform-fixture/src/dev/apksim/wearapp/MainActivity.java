@@ -2,15 +2,11 @@ package dev.apksim.wearapp;
 
 import android.app.Activity;
 import android.content.BroadcastReceiver;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
-import android.os.IBinder;
-import android.os.Parcel;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.InputDevice;
@@ -35,7 +31,6 @@ public class MainActivity extends Activity {
   private boolean lowBit;
   private int stemCount;
   private int rotaryCount;
-  private String weatherSummary = "none";
   private String lastWearableMsg = "none";
 
   private final AmbientManager.AmbientCallback modernAmbientCb = new AmbientManager.AmbientCallback() {
@@ -96,37 +91,7 @@ public class MainActivity extends Activity {
     registerReceiver(wearableReceiver, new IntentFilter("com.google.android.gms.wearable.MESSAGE_RECEIVED"),
         Context.RECEIVER_NOT_EXPORTED);
 
-    bindExternalServices();
     updateStatus();
-  }
-
-  private void bindExternalServices() {
-    // Bind Wear Weather Provider
-    Intent weather = new Intent("com.google.android.wearable.dwf.weather.BIND");
-    weather.setPackage("com.google.android.wearable.dwf.weather");
-    bindService(weather, new ServiceConnection() {
-      @Override
-      public void onServiceConnected(ComponentName name, IBinder service) {
-        Parcel d = Parcel.obtain();
-        Parcel r = Parcel.obtain();
-        try {
-          d.writeInterfaceToken("com.google.android.wearable.dwf.weather.IWeatherProviderService");
-          service.transact(IBinder.FIRST_CALL_TRANSACTION, d, r, 0);
-          r.readException();
-          if (r.readInt() != 0) {
-            Bundle b = Bundle.CREATOR.createFromParcel(r);
-            weatherSummary = b.getString("condition") + ":" + Math.round(b.getFloat("temp_c"));
-          }
-        } catch (Throwable t) {
-          Log.w(TAG, "weather transact failed", t);
-        } finally {
-          d.recycle();
-          r.recycle();
-        }
-        updateStatus();
-      }
-      @Override public void onServiceDisconnected(ComponentName name) {}
-    }, Context.BIND_AUTO_CREATE);
   }
 
   @Override
@@ -197,7 +162,6 @@ public class MainActivity extends Activity {
         + " scrollY=" + scroll.getScrollY()
         + " stem=" + stemCount
         + " ambient=" + ambientActive + "/" + burnIn + "/" + lowBit
-        + " weather=" + weatherSummary
         + " remote=" + remoteStatus
         + " msg=" + lastWearableMsg;
     status.setText(line);

@@ -2,7 +2,7 @@
 # End-to-end Wear OS Platform Compatibility verification (issue #1052):
 # 1. Phone isolation: zero dev.apksim.wear.* or com.google.wear.* classes loaded on ordinary phone launches.
 # 2. Watch platform parity: wear-sdk, unified ambient (burnin/lowbit), rotary scroll factor + InputDevice,
-#    stem keys, shot, watch Settings, declared properties, Weather Provider,
+#    stem keys, shot, watch Settings, declared properties,
 #    Tiles, Complications, Watch Face / DWF.
 # 3. Paired phone<->watch GMS Wearable Data Layer (--plugin gms-wearable).
 set -euo pipefail
@@ -61,9 +61,9 @@ data = open(sys.argv[1], "rb").read()
 assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
 PY
 
-WATCH_OUT="$(drive 'watch state offbody on unread 3' 'watch weather condition RAIN temp 14')"
-grep -q "offbody=true" <<<"$WATCH_OUT" || { echo "FAIL: watch state: $WATCH_OUT" >&2; exit 1; }
-grep -q "condition=RAIN" <<<"$WATCH_OUT" || { echo "FAIL: watch weather: $WATCH_OUT" >&2; exit 1; }
+WATCH_OUT="$(drive 'sensor worn no' watch 'watch weather rain temp 14')"
+grep -q "watch not worn" <<<"$WATCH_OUT" || { echo "FAIL: watch state: $WATCH_OUT" >&2; exit 1; }
+grep -q "now rain .* temp 14C" <<<"$WATCH_OUT" || { echo "FAIL: watch weather: $WATCH_OUT" >&2; exit 1; }
 
 # Drawing a tile is wear-tile-check.sh's; the fixture's service is no real one.
 TILE_OUT="$(drive 'tile list')"
@@ -84,7 +84,7 @@ wait "${PIDS[-1]}" || true
 
 STATUS_LINE="$(grep "WearApp.*STATUS " "$TMP/watch.log" | tail -1 || true)"
 echo "final wearapp status: $STATUS_LINE"
-for expected in "sdk=37" "dwf=2" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=256" "stem=1" "ambient=true/true/true" "weather=SUNNY:21"; do
+for expected in "sdk=37" "dwf=2" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=256" "stem=1" "ambient=true/true/true"; do
   grep -q "$expected" <<<"$STATUS_LINE" || { echo "FAIL: missing '$expected' in: $STATUS_LINE" >&2; exit 1; }
 done
 

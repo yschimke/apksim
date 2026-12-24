@@ -827,10 +827,14 @@ final class DeviceControls {
         }
         boolean[] told = new boolean[1];
         Crashes.app(() -> {
-          told[0] = dev.apksim.wear.WatchState.setAmbient(  // activities, and watch faces and callbacks
+          told[0] = dev.apksim.wear.WearServices.setAmbient(  // activities, and watch faces and callbacks
               on, flags.contains("burnin"), flags.contains("lowbit"));
         });
         return told[0] ? "ok" : "ok (no activity has ambient mode enabled)";
+      }
+      case "watch" -> {
+        // watch [step-goal N | weather ...]: what a watch knows of its wearer, and the weather (dev.apksim.wear.WatchState).
+        return dev.apksim.wear.WatchState.command(a);
       }
       case "tile" -> {
         // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
@@ -842,7 +846,7 @@ final class DeviceControls {
         }, a);
       }
       case "sensor" -> {
-        // sensor [list|accel X Y Z|gyro X Y Z|tilt P R|shake|light LUX|proximity near|far|steps N|heart-rate BPM|NAME off|on]: Sensors.
+        // sensor [list|accel X Y Z|gyro X Y Z|tilt P R|shake|light LUX|proximity near|far|steps N|heart-rate BPM|worn yes|no|NAME off|on]: Sensors.
         // Events are posted to each listener's own looper, so a listener's exception is that looper's, not this command's.
         return Sensors.command(a);
       }

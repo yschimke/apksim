@@ -15,8 +15,6 @@ import java.util.function.Function;
  * used, ensuring zero classloading or memory overhead on ordinary phone launches and standby JVMs.
  */
 public final class WearServices {
-  private static volatile boolean registered;
-
   /** The device commands (DeviceControls.run), which show a tile as {@code tile show} does; set by Host. */
   private static Function<String[], String> device;
 
@@ -31,13 +29,16 @@ public final class WearServices {
     return device == null ? Answers.failed("error: no window") : device.apply(new String[] {"tile", "show", component});
   }
 
-  /** Registers lazy Wear platform Binders (Weather) and configures DWF runtime if requested. */
+  /** Configures the DWF runtime if requested. */
   public static synchronized void install(Application app) {
-    if (!registered) {
-      registered = true;
-      WeatherProviderBinder.register();
-    }
     WatchFaceHost.configureDwfRuntime(app);
+  }
+
+  /** Ambient mode for the older shared library's activities and for the Wear SDK's AmbientManager: whether anything heard it. */
+  public static boolean setAmbient(boolean on, boolean burnIn, boolean lowBit) {
+    boolean legacyTold = com.google.android.wearable.compat.WearableActivityController.setAmbient(on, burnIn, lowBit);
+    boolean modernTold = com.google.wear.services.ambient.AmbientManager.dispatchAmbient(on, burnIn, lowBit);
+    return legacyTold || modernTold;
   }
 
   /** Starts opt-in headless Wear hosts requested at launch ({@code --tile}, {@code --watchface}). */
@@ -58,7 +59,6 @@ public final class WearServices {
   public static String command(Application app, String[] a) {
     if (a == null || a.length == 0) return null;
     return switch (a[0]) {
-      case "watch" -> WatchState.command(a);
       case "complication" -> WatchFaceHost.complicationCommand(app, a);
       case "watchface" -> WatchFaceHost.watchfaceCommand(app, a);
       default -> null;
@@ -67,8 +67,7 @@ public final class WearServices {
 
   /** Resets all Wear OS runtime state between {@code --instrument} tests. */
   public static void reset() {
-    registered = false;
-    WatchState.reset();
+    com.google.wear.services.ambient.AmbientManager.reset();
     device = null;
     WatchFaceHost.reset();
     com.google.wear.services.remoteinteractions.RemoteInteractionsManager.reset();

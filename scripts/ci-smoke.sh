@@ -621,7 +621,7 @@ echo "Sensors: $count; at rest$rest; light$light0 -> $light1; proximity$prox; ro
 # A screen that registers listeners but does not redraw settles (the sensors' ticks are not work that changes the screen).
 said="$(drive 'back' 'open apksim://sensors?redraw=0' 'wait 1500' 'settle 5000 300' | tail -1)"
 [[ "$said" == *'settled in'* ]] || { echo "a screen with sensor listeners never settled: $said; $(drive stack)" >&2; exit 1; }
-# Device kinds: what an emulator of each lists (a TV none, a watch adds heart rate, a desktop has no proximity or steps).
+# Device kinds: what an emulator of each lists (a TV none, a watch adds heart rate and off-body, a desktop has no proximity or steps).
 kinds=""
 drive 'sensor light on' >/dev/null
 for k in watch tv desktop phone; do
@@ -638,7 +638,7 @@ grep -Fq 'shot /work/phone.png -> ok' "$OUT/phone-shots.log"
 grep -Fq 'shot --raw /work/phone-raw.png -> ok' "$OUT/phone-shots.log"
 cmp "$OUT/phone.png" "$OUT/phone-raw.png"
 echo "Sensors by device:$kinds"
-[[ "$kinds" == " watch=18 tv=0 desktop=14 phone=20" ]] || { echo "a device kind did not list its sensors" >&2; exit 1; }
+[[ "$kinds" == " watch=19 tv=0 desktop=14 phone=20" ]] || { echo "a device kind did not list its sensors" >&2; exit 1; }
 drive 'sensor reset' 'back' 'wait 1000' >/dev/null
 session_gaps
 }
@@ -1083,6 +1083,7 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
   fi
   "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-home" "$IMAGE"
   "$ROOT/scripts/health-services-check.sh" "$wear" "$OUT/health-services" "$IMAGE"
+  "$ROOT/scripts/wear-weather-check.sh" "$wear" "$OUT/wear-weather" "$IMAGE"
   # CI's minified job puts the tile host beside the fixture; in a checkout it is where build-tile-host.sh left it.
   tiles="$ROOT/testapks/wearapp/build/outputs/apk/wear-tile-host.apk"
   [[ -f "$tiles" ]] || tiles="$ROOT/work/runtime/wear-tile-host.apk"

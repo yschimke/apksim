@@ -28,8 +28,8 @@ with zero startup or memory regression on ordinary phone launches and standby JV
 5. **Tiles:** wear-tiles.md. `--tile COMPONENT` runs `tile show` once the app is up.
 6. **Complications, Watch Faces & DWF (`dev.apksim.wear.watchface.WatchFaceHost`):**
    `--watchface COMPONENT`, `--dwf-runtime APK`, `complication list|request`, `watchface list|show|ambient|tap|dwf`.
-7. **Unified `WatchState` & Weather Provider (`dev.apksim.wear.WatchState`, `WeatherProviderBinder`):**
-   `com.google.android.wearable.libraries.weather.provider.IWeatherProviderService` Binder, `watch state|weather ...`.
+7. **Watch state and weather (`dev.apksim.wear.WatchState`, `Weather`):** `sensor worn`, `watch`, `watch step-goal N` and
+   `watch weather ...` (control-commands.md, wear-weather.md).
 8. **The watch's own screens behind an app (`WearHome`, `--launcher`):** wear-home.md.
 9. **Paired phone↔watch GMS Wearable Data Layer (`plugins/gms-wearable`):**
    `--plugin gms-wearable` implements real GMS `IGmsServiceBroker.getService` (tx 46) → `IWearableService`
