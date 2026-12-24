@@ -713,6 +713,10 @@ public final class TestActivities {
     /** The activity in startIntentSenderForResult: Robolectric's start of the PendingIntent does not name it. */
     static Activity sending;
 
+    /**
+     * With the sender's fill-in intent, which Robolectric keeps for a test to read and does not send: a widget's or a
+     * notification's list row says with it which row was tapped. As there, the flags to set and clear are not applied.
+     */
     @Implementation
     @Override
     public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int flagsMask,
@@ -720,7 +724,11 @@ public final class TestActivities {
       Activity before = sending;
       sending = realActivity;
       try {
-        super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+        if (fillIn == null || !(sender instanceof org.robolectric.fakes.RoboIntentSender robo)) {
+          super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+        } else {
+          sendFilledIn(robo, fillIn, requestCode, options);
+        }
       } finally {
         sending = before;
       }
@@ -839,21 +847,6 @@ public final class TestActivities {
       if (results == null) return;
       Activity a = realActivity;
       post(() -> permissionsResult(a, requestCode, permissions, results, deviceId));
-    }
-
-    /**
-     * With the sender's fill-in intent, which Robolectric keeps for a test to read and does not send: a widget's or a
-     * notification's list row says with it which row was tapped. As there, the flags to set and clear are not applied.
-     */
-    @Implementation
-    @Override
-    public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int flagsMask, int flagsValues,
-        int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
-      if (fillIn == null || !(sender instanceof org.robolectric.fakes.RoboIntentSender robo)) {
-        super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
-        return;
-      }
-      sendFilledIn(robo, fillIn, requestCode, options);
     }
 
     @org.robolectric.util.reflector.ForType(Activity.class)
