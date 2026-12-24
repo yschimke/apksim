@@ -978,6 +978,9 @@ through com.google.android.support:wearable's `RotaryEncoder`, the buttons after
 `scripts/wear-home-check.sh APK OUT [IMAGE]` starts the fixture with `--launcher` and goes through the watch's own screens (wear-home.md): the
 crown's button, the list, Back, the callbacks the app gets, and the last activity finishing. It is in part `wear` too.
 
+`scripts/notification-reply-check.sh APK OUT [IMAGE]` replies to the fixture's notifications and presses their actions, on a watch and on a
+phone. It is in part `wear` too, for the fixture.
+
 `scripts/build-tile-host.sh` builds the tile host APK (wear-tiles.md) and `scripts/wear-tile-check.sh APK OUT [IMAGE]` drives the
 fixture's tiles with it, the last check of part `wear`; `wear-tile-pixels.py` reads its screenshot. The `minified` job builds the
 APK with the fixture and puts it in the same cache entry and `wearapp` artifact, as the image does not ship it, and
