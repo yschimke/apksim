@@ -801,6 +801,11 @@ final class DeviceControls {
         // watch [step-goal N | weather ...]: what a watch knows of its wearer, and the weather (dev.apksim.wear.WatchState).
         return dev.apksim.wear.WatchState.command(a);
       }
+      // xr [space home|full|view YAW PITCH DISTANCE|...]: a headset's spaces, panels and room (XrScene.command).
+      case "xr" -> {
+        if (!Device.headset()) return Answers.failed("error: xr needs a headset: --device xr");
+        return dev.apksim.xr.XrScene.command(a);
+      }
       case "tile" -> {
         // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
         return WearTiles.command(app, this::startSystemScreen, a);
@@ -1504,6 +1509,7 @@ final class DeviceControls {
     // A folding device has a hinge-angle sensor: to or from one is another set of sensors and features too.
     if (!now.kind().equals(was.kind()) || Fold.spec(now) != Fold.spec(was)) SystemFeatures.deviceChanged(app, now);  // a TV has no touchscreen, has leanback...
     if (now.tv() != was.tv()) TouchMode.deviceChanged(now);
+    DeviceIdentity.deviceChanged(was, now);
     applySystemUi(now);
     android.util.DisplayMetrics m = app.getResources().getDisplayMetrics();
     w = m.widthPixels;
