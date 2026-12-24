@@ -387,7 +387,7 @@ step goal, and ambient or interactive. `sensor` and `ambient` set those; the ste
 (`dev.apksim.wear.Weather`): the weather a watch gives its watch faces, now or in so many hours or days; see wear-weather.md.
 `night`, `high` and `low` are a day's (`day 0` is today). Degrees are Celsius whatever `unit` the watch shows. Conditions are
 the Watch Face Format's, such as `partly-cloudy`; a wrong one is answered with the list. Alone it says what is set. An error on another device.
-`launcher [status|face|apps|notifications]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps or the notifications, in front of the
+`launcher [status|face|apps|notifications|tiles]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications or the tiles, in front of the
 stopped app; `launcher` answers `app` or one of them. See wear-home.md.
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
