@@ -74,6 +74,7 @@ final class ProcessDevice {
       case "fontscale" -> new String[] {"fontscale", String.valueOf(config.fontScale)};
       case "clock" -> new String[] {"clock", String.valueOf(SimClock.offset())};  // an instant would be a little later there
       case "bluetooth" -> new String[] {"bluetooth", r.contains("(on)") ? "on" : "off"};
+      case "battery" -> r.replaceAll("[:%,]", "").split(" ");  // the answer names all of it: "battery: 50%, ac, saver off"
       case "biometrics" -> a[1].equals("auto") ? a : a[1].matches("toggle|enroll|unenroll") ? new String[] {"biometrics", Biometrics.enrolled ? "enroll" : "unenroll"} : null;
       case "network" -> network(a);
       case "sensor" -> a.length > 2 && a[2].startsWith("+") ? r.split(" ")  // steps +N answers "steps TOTAL"

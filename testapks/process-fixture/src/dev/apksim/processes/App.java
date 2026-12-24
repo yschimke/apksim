@@ -48,6 +48,7 @@ public class App extends Application {
         + " anim=" + android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
         + " setting=" + android.provider.Settings.Global.getString(cr, "process_check")
         + " network=" + (network != null && network.isConnected() ? "on" : "off")
+        + " battery=" + c.getSystemService(android.os.BatteryManager.class).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
         + " year=" + java.time.Year.now();
   }
 
