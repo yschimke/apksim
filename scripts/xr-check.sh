@@ -72,6 +72,12 @@ expect 'one panel alone' '"focus":"Turned"' 'xr focus Turned' 'xr info'
 expect 'all of them' 'panels: ' 'xr focus none' xr
 expect 'an anchor' tapped 'tap-text Anchor'
 shown 'anchors: 1'
+expect 'half of the room' tapped 'tap-text Half'
+shown 'passthrough: 0.5'
+expect 'an activity started in Full Space' tapped 'tap-text Straight to panels'
+shown Orbiter
+expect 'and back from it' ok back
+shown 'XR fixture'
 expect 'Home Space again' tapped 'tap-text Home Space'
 shown 'spatial: false'
 

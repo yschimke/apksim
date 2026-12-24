@@ -114,6 +114,8 @@ public final class XrScene {
   private static final Map<Activity, Session> sessions = new WeakHashMap<>();
   private static final Map<Subscription, NodeTransform> subscriptions = new IdentityHashMap<>();
   private static volatile Activity front;
+  /** The class of an activity that is being started in Full Space ({@link #START_FULL_SPACE}). */
+  private static volatile String startingFull;
   /** Counts what changes the picture. */
   private static volatile int revision;
 
@@ -139,6 +141,8 @@ public final class XrScene {
       tellTransforms();
     }
     changed();
+    Activity a = front;
+    if (a != null) tellState(a);  // its passthrough is a node's
   }
 
   static void changed() {
@@ -149,9 +153,20 @@ public final class XrScene {
   private static synchronized Session session(Activity activity) {
     return sessions.computeIfAbsent(activity, a -> {
       Session s = new Session();
-      s.full = startsInFullSpace(a);
+      s.full = a.getClass().getName().equals(startingFull) || startsInFullSpace(a);
       return s;
     });
+  }
+
+  /** The next activity of that class starts in Full Space, until {@link #started}. */
+  public static void startFull(String activity) {
+    startingFull = activity;
+  }
+
+  /** It has started, and may not have asked for anything of its session yet. */
+  public static void started(Activity activity) {
+    if (activity != null) session(activity);
+    startingFull = null;
   }
 
   private static boolean startsInFullSpace(Activity a) {
@@ -233,7 +248,7 @@ public final class XrScene {
     }
     float ppm = pixelsPerMetre(activity);
     synchronized (XrScene.class) {
-      float asked = s.scene == null ? Float.NaN : s.scene.state.passthrough;
+      float asked = s.scene == null ? Float.NaN : s.scene.state.askedPassthrough();
       if (s.environment != null && !Float.isNaN(s.environment.state.passthrough)) asked = s.environment.state.passthrough;
       boolean app = s.full && !Float.isNaN(asked);
       float opacity = app ? asked : s.full && s.environment != null ? 0 : roomOpacity;
@@ -320,9 +335,9 @@ public final class XrScene {
       Subscription s = e.getKey();
       NodeTransform last = e.getValue();
       Mat4f at = new Mat4f(s.node.world());
-      boolean attached = s.node.parent != null;
-      if (last != null && last.getTransform().equals(at) && last.isAttached() == attached) continue;
-      NodeTransform now = new NodeTransform(at, SystemClock.uptimeNanos(), !Boolean.FALSE.equals(s.node.visible), attached);
+      boolean attached = s.node.parent != null, renderable = !Boolean.FALSE.equals(s.node.visible);
+      if (last != null && last.getTransform().equals(at) && last.isAttached() == attached && last.isRenderable() == renderable) continue;
+      NodeTransform now = new NodeTransform(at, SystemClock.uptimeNanos(), renderable, attached);
       e.setValue(now);
       s.executor.execute(() -> s.callback.accept(now));
     }

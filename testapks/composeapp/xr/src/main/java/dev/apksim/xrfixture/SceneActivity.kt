@@ -30,6 +30,7 @@ import androidx.xr.scenecore.MovableComponent
 import androidx.xr.scenecore.PanelEntity
 import androidx.xr.scenecore.ResizableComponent
 import androidx.xr.scenecore.SpatialCapability
+import androidx.xr.scenecore.createBundleForFullSpaceLaunch
 import androidx.xr.scenecore.scene
 import kotlinx.coroutines.launch
 
@@ -73,6 +74,7 @@ class SceneActivity : ComponentActivity() {
     }
     show()
     scene.addSpatialCapabilitiesChangedListener { show() }
+    scene.spatialEnvironment.addPassthroughOpacityChangedListener { status.text = "passthrough: $it" }
     if (configured !is SessionConfigureSuccess) {
       planes.text = "not configured: $configured"
       return
@@ -83,7 +85,10 @@ class SceneActivity : ComponentActivity() {
     val typed = EditText(this).apply { hint = "Type here" }
     PanelEntity.create(session, column(Color.rgb(220, 235, 255), pressed, button("Press") {
       pressed.text = "pressed ${++presses}"
-    }, typed), IntSize2d(640, 480), "Controls", Pose(Vector3(-0.95f, 0f, 0.1f)), space)
+    }, typed, button("Half") { scene.spatialEnvironment.preferredPassthroughOpacity = 0.5f },
+      button("Straight to panels") {
+        startActivity(Intent(this, ComposeActivity::class.java), createBundleForFullSpaceLaunch(session, Bundle()))
+      }), IntSize2d(640, 480), "Controls", Pose(Vector3(-0.95f, 0f, 0.1f)), space)
 
     val moved = text("not moved")
     val movable = PanelEntity.create(session, column(Color.rgb(255, 240, 210), text("Movable"), moved),

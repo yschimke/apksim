@@ -91,10 +91,17 @@ public final class SceneNode {
   boolean shownIn(SceneNode scene) {
     if (visible == null) return false;
     for (SceneNode n = this; n != null; n = n.parent) {
-      if (n == scene) return true;
       if (n.visible != null && !n.visible) return false;
+      if (n == scene) return true;
     }
     return false;
+  }
+
+  /** What it or a node under it asked for (SceneCore has a node for this alone), or NaN. */
+  float askedPassthrough() {
+    float asked = passthrough;
+    for (int i = 0; Float.isNaN(asked) && i < children.size(); i++) asked = children.get(i).askedPassthrough();
+    return asked;
   }
 
   boolean under(SceneNode scene) {
