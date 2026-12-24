@@ -17,6 +17,7 @@ import android.service.wallpaper.WallpaperService;
 import com.google.wear.services.complications.ComplicationsManager;
 import dev.apksim.ManifestProperties;
 import dev.apksim.wear.WatchState;
+import dev.apksim.wear.WearServices;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -195,7 +196,8 @@ public final class WatchFaceHost {
       case "ambient" -> {
         if (a.length < 3) yield "ambient=" + WatchState.ambient();
         boolean on = "on".equalsIgnoreCase(a[2]);
-        WatchState.setAmbient(on, WatchState.burnInProtection(), WatchState.lowBitAmbient());
+        String flags = com.google.android.wearable.compat.WearableActivityController.displayFlags();
+        WearServices.setAmbient(on, flags.contains("burnin"), flags.contains("lowbit"));
         yield "ok watchface ambient=" + on;
       }
       case "tap" -> {
