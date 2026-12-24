@@ -2471,7 +2471,12 @@ public class Host {
         if (Boolean.getBoolean("apksim.fastTransitions")) fastTransitionMs = 220;
       }
       case SimWindow.KEY -> {
-        if (!controls.systemKey((int) e.value())) sendKey((int) e.value(), (int) e.x(), now);
+        // The Back key goes by the window's callback, as ViewRootImpl sends it: the views no longer take it from there.
+        if (e.value() == KeyEvent.KEYCODE_BACK && e.x() == 0 && dispatchPredictiveBack()) {
+          // it did
+        } else if (!controls.systemKey((int) e.value())) {
+          sendKey((int) e.value(), (int) e.x(), now);
+        }
         if (gridHz() < 120) postInputFrames = 4;
         if (Boolean.getBoolean("apksim.fastTransitions")) fastTransitionMs = 220;
       }
@@ -2524,7 +2529,7 @@ public class Host {
         OnBackInvokedCallback top = topBackCallback();
         Activity act = stack.isEmpty() ? null : stack.peek().get();
         Object fallback = act == null ? null : ReflectionHelpers.getField(act, "mDefaultBackCallback");
-        Object androidx = top == null || top instanceof android.window.OnBackAnimationCallback ? null : androidxBackDispatcher(act);
+        Object androidx = top == null || !isCompatBackCallback(top) ? null : androidxBackDispatcher(act);
         boolean appTakes;
         if (top instanceof android.window.OnBackAnimationCallback c) {
           backGestureCallback = top;
@@ -2541,8 +2546,10 @@ public class Host {
           // Not opted in and no androidx callback: KEYCODE_BACK reaches Activity.onBackPressed, which moves a task's
           // last activity back (or finishes an activity under which another one waits), unless the app overrides it
           // (a confirm-to-exit) or a window over the activity (a dialog) takes Back.
-          appTakes = top != null && top != fallback && androidx == null && !isCompatBackCallback(top);
-          appTakes |= act != null && (overridesBack(act) || !isActivityWindowOnTop(act));
+          // Opted in: the app's own callback, or the activity's default, which asks no onBackPressed.
+          appTakes = top != null && top != fallback && !isCompatBackCallback(top);
+          boolean asked = act != null && !android.window.WindowOnBackInvokedDispatcher.isOnBackInvokedCallbackEnabled(act);
+          appTakes |= act != null && (asked && overridesBack(act) || !isActivityWindowOnTop(act));
         }
         if (backGestureCallback != null || backGestureDispatcher != null) postInputFrames = Math.max(postInputFrames, 4);
         String target = appTakes ? "app" : stack.size() <= 1 ? "home" : "activity";
