@@ -59,7 +59,44 @@ public final class ExternalBinders {
   /** Binds for those: the ones {@link #clear} cut off, and any made since. */
   private static volatile CopyOnWriteArrayList<Undelivered> cutOff;
 
+  /** Activities of other apps that an integration stands in for. */
+  public interface Activities {
+    /**
+     * The app starts {@code intent}, from {@code from} when an activity of its is there. False when it is not one of
+     * these; else {@code answer} is called once, now or later on the main thread.
+     */
+    boolean start(android.app.Activity from, Intent intent, Answer answer);
+  }
+
+  /** Where a result goes: to the activity that asked, or nowhere for a start without one. */
+  public interface Answer {
+    void result(int code, Intent data);
+  }
+
+  private static volatile CopyOnWriteArrayList<Activities> activities;
+
   private ExternalBinders() {}
+
+  /** Answers starts of activities outside the app, until {@link #clear}. */
+  public static void registerActivities(Activities stand) {
+    synchronized (LOCK) {
+      if (activities == null) activities = new CopyOnWriteArrayList<>();
+      activities.add(stand);
+    }
+  }
+
+  static boolean hasActivities() {
+    return activities != null;
+  }
+
+  static boolean startActivity(android.app.Activity from, Intent intent, Answer answer) {
+    CopyOnWriteArrayList<Activities> known = activities;
+    if (known == null) return false;
+    for (Activities a : known) {
+      if (a.start(from, intent, answer)) return true;
+    }
+    return false;
+  }
 
   private static CopyOnWriteArrayList<Entry> entriesForWrite() {
     CopyOnWriteArrayList<Entry> list = entries;
@@ -388,6 +425,7 @@ public final class ExternalBinders {
         activeBindings.clear();
         activeBindings = null;
       }
+      activities = null;
       hasEntries = false;
     }
   }

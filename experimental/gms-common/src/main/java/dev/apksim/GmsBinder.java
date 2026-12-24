@@ -20,7 +20,8 @@ import java.util.function.Consumer;
 /**
  * A Play services API as its client library binds it: the broker, which hands the client the service, and the service
  * itself, one Binder here. {@code features} are the names in the client's own list of features that the service
- * answers: the client takes an older call, or none, for one that is not listed.
+ * answers, each with a space and the version when the client asks for one above 2: it takes an older call, or none, for
+ * one that is not listed.
  */
 abstract class GmsBinder extends Binder {
   private static final String BROKER = "com.google.android.gms.common.internal.IGmsServiceBroker";
@@ -75,9 +76,11 @@ abstract class GmsBinder extends Binder {
         int info = beginSafeParcel(p);  // ConnectionInfo
         writeListField(p, 2, features, (out, name) -> {
           int feature = beginSafeParcel(out);
-          writeStringField(out, 1, name);
-          writeIntField(out, 2, 2);  // the version, as an int and a long
-          writeLongField(out, 3, 2);
+          String[] versioned = name.split(" ");
+          int version = versioned.length > 1 ? Integer.parseInt(versioned[1]) : 2;
+          writeStringField(out, 1, versioned[0]);
+          writeIntField(out, 2, version);  // as an int and a long
+          writeLongField(out, 3, version);
           finishSafeParcel(out, feature);
         });
         finishSafeParcel(p, info);
