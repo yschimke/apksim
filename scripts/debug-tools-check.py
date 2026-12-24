@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The debug tools an app needs nothing for: `strictmode` (StrictModeWatch.java), `leaks` (Leaks.java), `ui theme`
-(InspectTheme.java), and `persona` (Persona.java), on the test app and its
+(InspectTheme.java), `reads` (PersonalReads.java) and `persona` (Persona.java), on the test app and its
 apksim://debugtools screen: scripts/debug-tools-check.py [APK]
 
 A violation from before Application.onCreate and one of each kind the screen makes, none of apksim's own; a leaked
@@ -41,7 +41,7 @@ def main():
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     app = subprocess.Popen([str(ROOT / "apksim"), "--headless", "--fresh", "--data-slots", "debugtools", "--strict-mode",
-                            "--persona", str(persona),
+                            "--reads", "--persona", str(persona),
                             "--control", str(port), APK], stdout=open(log, "w"), stderr=subprocess.STDOUT)
     try:
         for _ in range(300):
@@ -161,6 +161,10 @@ def main():
             return dict(line.split("=", 1) for line in shown.replace("\\n", "\n").split("\n"))
 
         check("persona: as the file has it", said("persona") == PERSONA, said("persona"))
+        got = said("reads")
+        check("reads: on from launch, Application.onCreate included", got["on"] and any(
+            r["detail"] == "android_id" and "composeapp.ComposeApp.onCreate" in " ".join(r["stack"]) for r in got["reads"]), got)
+        said("reads clear")
         got = personal()
         check("persona: what needs no permission", (got["id"], got["accounts"], got["clip"]) == (PERSONA["androidId"], PERSONA["account"], "copied"), got)
         check("persona: the rest is guarded", all(got[k] == "SecurityException" for k in ("phone", "contacts", "phones", "filter", "caller", "me")), got)
@@ -170,7 +174,18 @@ def main():
         check("persona: number and contacts, in the app's order", (got["phone"], got["contacts"]) == ("+15550100", "bob first:1,Zoe Last:1"), got)
         check("persona: a selection, a filter and a missing column, a caller, the profile",
               (got["phones"], got["filter"], got["caller"], got["me"]) == ("Zoe Last:+1 555-0104", "bob@example.com:-", "bob first:2", "Ada Example"), got)
-        for command, why in (("persona load", "usage"), (f"persona load {folder}/none.json", "cannot read")):
+        reads = said("reads")["reads"]
+        got = {(r["api"], r["data"], r["count"]) for r in reads}
+        check("reads: each place once, with its count", {("TelephonyManager.getLine1Number", "phone number", 2), ("AccountManager.getAccounts", "accounts", 2),
+              ("ClipboardManager.getPrimaryClip", "clipboard", 2), ("ContentResolver.query", "contacts", 2),
+              ("ApplicationPackageManager.getInstalledPackages", "installed apps", 2), ("LocationManager.getLastKnownLocation", "location", 2)} <= got, got)
+        check("reads: where in the app", all(any(SCREEN in s for s in r["stack"]) for r in reads if r["data"] != "device id"), reads)
+        check("reads: no name or number that was asked for", "bob" not in json.dumps(reads) and "5550102" not in json.dumps(reads), reads)
+        check("reads off", said("reads off")["on"] is False and not said("reads clear")["reads"] and personal() and not said("reads")["reads"])
+        said("reads on")
+        personal()
+        check("reads on, in a running app", ("ContentResolver.query", "contacts") in {(r["api"], r["data"]) for r in said("reads")["reads"]})
+        for command, why in (("reads what", "usage"), ("persona load", "usage"), (f"persona load {folder}/none.json", "cannot read")):
             right, answer = send(command)
             check(f"refused: {command.replace(str(folder), 'DIR')}", not right and why in answer, answer)
         check("persona clear", said("persona clear") == {})

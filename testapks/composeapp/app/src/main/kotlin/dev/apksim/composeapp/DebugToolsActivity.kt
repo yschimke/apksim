@@ -21,11 +21,11 @@ import androidx.activity.ComponentActivity
 import java.io.File
 
 /**
- * apksim://debugtools?leak=1&strict=slow|context|unclosed|own&personal=1: what the `leaks` and `strictmode` commands find. `leak` keeps the activity in a
+ * apksim://debugtools?leak=1&strict=slow|context|unclosed|own&personal=1: what the `leaks`, `strictmode` and `reads` commands find. `leak` keeps the activity in a
  * static for good, so it is retained once it is closed. `slow` does a slow call on the main thread that says so
  * (StrictMode.noteSlowCall), as a library that annotates its own does, three times from one place; `context` asks the
  * Application for the WindowManager, which wants an activity; `unclosed` opens a file descriptor and a database query and
- * closes neither; `own` sets policies of the app's own. `personal` reads what the device says of its owner, and shows it.
+ * closes neither; `own` sets policies of the app's own. `personal` reads what a tracker would, and shows it.
  */
 class DebugToolsActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {

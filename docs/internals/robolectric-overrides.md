@@ -201,6 +201,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (stand-in); `CallSiteCheck` covers the counting, the three answerers, defaults and the rebind on `on`/`off`. Not done:
   a call a stand-in answers with a default by design is not told apart from one it answers by lack of work; a void
   method's answer is not judged.
+- What reads personal data (`PersonalReads`, `reads`, `--reads`): the same place, `InvokeDynamicSupport`, puts a note in front of the call sites of the methods in its table; arguments and answer pass through unchanged. Off, a site is bound without it, and turning it on binds the sites of those few classes again.
 - `Gaps`, `gaps-baseline.txt`: the gap tripwire, framework natives no shadow covers that were called (described under `InvokeDynamicSupport` below; `gaps` command, exit line).
 - `org.robolectric.shadows.ShadowContextWrapper` (apksim's copy of Robolectric 4.18.1's): `registerReceiver` remembers the
   Activity, Service or Application it was called on while the shared base context registers (`registering()`), for

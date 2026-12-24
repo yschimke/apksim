@@ -49,8 +49,8 @@ public class InvokeDynamicSupport {
    * Non-instrument app launches and standbys keep one immutable ShadowMap for the life of the process: non-manager
    * call sites never need rebinding, so they can bind to a {@link ConstantCallSite} without retaining a
    * {@link MethodCallSite}, original {@link MethodHandle}, or {@link #SITES} entry (~1-1.5 MB Tenured + C1 deps).
-   * Manager classes stay mutable in {@link #SITES} so {@code gaps services on|off} ({@link dev.apksim.ServiceReport})
-   * can still rebind them dynamically.
+   * Manager classes, and the few others that {@link dev.apksim.PersonalReads} watches, stay mutable in {@link #SITES}
+   * so {@code gaps services on|off} ({@link dev.apksim.ServiceReport}) and {@code reads on|off} can still rebind them.
    */
   private static final boolean SINGLE_SHADOW_MAP = Boolean.getBoolean("apksim.singleShadowMap");
 
@@ -81,9 +81,14 @@ public class InvokeDynamicSupport {
 
   public InvokeDynamicSupport() {}
 
+  /** Whether a running app's call sites of the class named [owner] may be bound again: `gaps services` and `reads`. */
+  private static boolean rebinds(String owner) {
+    return dev.apksim.ServiceReport.isManagerName(owner) || dev.apksim.PersonalReads.watches(owner);
+  }
+
   public static CallSite bootstrapInit(MethodHandles.Lookup caller, String name, MethodType type) {
     Class<?> owner = caller.lookupClass();
-    if (DIRECT && !CLEAN && SINGLE_SHADOW_MAP && !dev.apksim.ServiceReport.isManagerName(owner.getName())) {
+    if (DIRECT && !CLEAN && SINGLE_SHADOW_MAP && !rebinds(owner.getName())) {
       MethodHandle mh = RobolectricInternals.getShadowCreator(owner);
       return new ConstantCallSite(mh.asType(type));
     }
@@ -95,7 +100,7 @@ public class InvokeDynamicSupport {
   public static CallSite bootstrap(MethodHandles.Lookup caller, String name, MethodType type, MethodHandle original,
       int isNative) throws IllegalAccessException {
     Class<?> owner = caller.lookupClass();
-    if (DIRECT && !CLEAN && SINGLE_SHADOW_MAP && !dev.apksim.ServiceReport.isManagerName(owner.getName())) {
+    if (DIRECT && !CLEAN && SINGLE_SHADOW_MAP && !rebinds(owner.getName())) {
       return new ConstantCallSite(resolveDirect(owner, name, type, original, false, isNative == 1));
     }
     MethodCallSite site = new MethodCallSite(owner, type, name, original, MethodCallSite.Kind.REGULAR,
@@ -107,7 +112,7 @@ public class InvokeDynamicSupport {
   public static CallSite bootstrapStatic(MethodHandles.Lookup caller, String name, MethodType type, MethodHandle original,
       int isNative) throws IllegalAccessException {
     Class<?> owner = caller.lookupClass();
-    if (DIRECT && !CLEAN && SINGLE_SHADOW_MAP && !dev.apksim.ServiceReport.isManagerName(owner.getName())) {
+    if (DIRECT && !CLEAN && SINGLE_SHADOW_MAP && !rebinds(owner.getName())) {
       return new ConstantCallSite(resolveDirect(owner, name, type, original, true, isNative == 1));
     }
     MethodCallSite site = new MethodCallSite(owner, type, name, original, MethodCallSite.Kind.STATIC,
@@ -190,6 +195,8 @@ public class InvokeDynamicSupport {
     }
     // The service report (dev.apksim.ServiceReport), when asked for: a manager's calls and default answers, counted.
     mh = dev.apksim.ServiceReport.wrap(site.getTheClass(), site.getName(), site.type(), site.isStatic(), how, mh);
+    // Who reads personal data (dev.apksim.PersonalReads), when asked for.
+    mh = dev.apksim.PersonalReads.wrap(site.getTheClass(), site.getName(), site.type(), site.isStatic(), mh);
     try {
       return bind(site, CLEAN ? cleanStackTraces(mh) : mh, BIND_CALL_SITE, gen);
     } catch (Throwable t) {

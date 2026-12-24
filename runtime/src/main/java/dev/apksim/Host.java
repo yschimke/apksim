@@ -4060,6 +4060,9 @@ public class Host {
       case "persona" -> {
         return Persona.command(app, a);
       }
+      case "reads" -> {
+        return PersonalReads.command(a);
+      }
       case "strictmode" -> {
         return StrictModeWatch.command(a);
       }

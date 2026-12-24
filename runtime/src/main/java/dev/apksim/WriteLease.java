@@ -69,7 +69,7 @@ final class WriteLease {
       case "content" -> sub.equals("query");
       case "launcher" -> a.length == 1 || sub.equals("status") || sub.equals("list");
       case "device", "cutout", "window", "keyboard", "permission", "jobs", "rec", "skin", "audio",
-          "video", "maxfps", "touchmode", "gaps", "battery", "strictmode", "leaks", "persona" -> a.length == 1;
+          "video", "maxfps", "touchmode", "gaps", "battery", "strictmode", "leaks", "reads", "persona" -> a.length == 1;
       default -> false;
     };
   }

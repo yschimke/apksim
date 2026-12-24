@@ -98,6 +98,7 @@ option	value	cli	serve	beam	mcp	note
 --pooled	flag	yes	no: test runs only	no: test runs only	no: test runs only	
 --prepare	flag	yes	no: fills the caches, runs nothing	no: fills the caches, runs nothing	no: fills the caches, runs nothing	with --instrument, the pair's
 --precise-waits	value	yes	no: test runs only	no: test runs only	no: test runs only	
+--reads	flag	yes	no: a tab has no `reads` command to read it with	no: a tab has no `reads` command to read it with	no: no tool there reads what it finds	
 --realtime-clock	flag	yes	no: test runs only	no: test runs only	no: test runs only	
 --rec	value	yes	yes	yes	server-only	
 --rec-checkpoint	value	yes	no: undecided	no: undecided	no: undecided	
