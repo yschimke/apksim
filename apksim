@@ -278,7 +278,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --experimental-gms-location   opt-in source-checkout GMS Fused Location pilot (location, geofences, detected activity; #1011)
   --experimental-gms-messaging  opt-in source-checkout Firebase Cloud Messaging pilot: a token, and messages from `push`
   --experimental-gms-signin     opt-in source-checkout pilot of signing in with Google (GoogleSignIn, One Tap, Credential Manager)
-  --experimental-play-store     opt-in source-checkout pilot of the Play Store: Play Billing with made-up products and purchases
+  --experimental-play-store     opt-in source-checkout pilot of the Play Store: Play Billing, in-app updates and reviews, all made up
 
 Full reference: https://github.com/aglose/apksim#devices-and-launch-options
 EOF
@@ -867,7 +867,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
       EXP_JAR="$ROOT/work/experimental/gms-signin.jar"
       [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-signin: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
       EXTRA+=("-Dapksim.experimental.gmsSignin=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
-    # Opt-in Play Store pilot (billing): as the ones above.
+    # Opt-in Play Store pilot: as the ones above.
     --experimental-play-store)
       EXP_JAR="$ROOT/work/experimental/gms-play-store.jar"
       [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-play-store: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
