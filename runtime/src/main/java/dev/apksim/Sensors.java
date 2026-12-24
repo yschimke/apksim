@@ -624,14 +624,21 @@ public final class Sensors {
     if (listener != null) listener.run();
   }
 
-  /** The step counter's value. */
+  /** Beats per minute, NaN while there is no reading, as on a watch nobody wears. */
+  public static float heartRate() {
+    return worn ? heartRate : Float.NaN;
+  }
+
+  /** Since the launch, or as `sensor steps` set them. */
   public static float steps() {
     return steps;
   }
 
-  /** Beats per minute, NaN while there is no reading, as on a watch nobody wears. */
-  public static float heartRate() {
-    return worn ? heartRate : Float.NaN;
+  /** Told after each `sensor` command that may have changed something: a watch's state, else null. */
+  private static volatile Runnable onCommand;
+
+  public static void onCommand(Runnable listener) {
+    onCommand = listener;
   }
 
   /** Whether the watch is on a wrist (`sensor worn yes|no`). */
@@ -858,6 +865,13 @@ public final class Sensors {
    */
   public static String command(String[] a) {
     if (a.length < 2 || a[1].equals("list")) return describe();
+    String answer = set(a);
+    Runnable listener = onCommand;
+    if (listener != null && !answer.startsWith("error")) listener.run();
+    return answer;
+  }
+
+  private static String set(String[] a) {
     String cmd = a[1].toLowerCase(Locale.ROOT);
     String key = ALIASES.get(cmd);
     // A value for a sensor this kind of device never has reaches no app: say so. One taken away with `off` keeps the

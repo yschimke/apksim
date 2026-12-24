@@ -61,9 +61,9 @@ data = open(sys.argv[1], "rb").read()
 assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
 PY
 
-WATCH_OUT="$(drive 'watch state offbody on unread 3' 'watch weather condition RAIN temp 14')"
-grep -q "offbody=true" <<<"$WATCH_OUT" || { echo "FAIL: watch state: $WATCH_OUT" >&2; exit 1; }
-grep -q "condition=RAIN" <<<"$WATCH_OUT" || { echo "FAIL: watch weather: $WATCH_OUT" >&2; exit 1; }
+WATCH_OUT="$(drive 'sensor worn no' watch 'watch weather rain temp 14')"
+grep -q "watch not worn" <<<"$WATCH_OUT" || { echo "FAIL: watch state: $WATCH_OUT" >&2; exit 1; }
+grep -q "now rain .* temp 14C" <<<"$WATCH_OUT" || { echo "FAIL: watch weather: $WATCH_OUT" >&2; exit 1; }
 
 # Drawing a tile is wear-tile-check.sh's; the fixture's service is no real one.
 TILE_OUT="$(drive 'tile list')"

@@ -4022,7 +4022,7 @@ public class Host {
         for (View r : rootViews()) r.invalidate();
         controls.streamHidden();  // nothing draws in the background
       }
-      case "watch", "complication", "watchface", "launcher" -> {
+      case "complication", "watchface", "launcher" -> {
         dev.apksim.wear.WearServices.device(controls::run);
         return dev.apksim.wear.WearServices.command(app, a);
       }
