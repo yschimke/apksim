@@ -976,7 +976,7 @@ buttons (count, zone, label, one that is absent), `key STEM_PRIMARY` and `key ST
 through com.google.android.support:wearable's `RotaryEncoder`, the buttons after `size` and `rotate`, and none on a phone.
 
 `scripts/wear-complication-check.sh APK OUT [IMAGE]` asks the fixture's complications for their data (wear-complications.md), in part `wear`.
-`scripts/wear-watch-face-check.sh APK OUT [IMAGE]` shows its watch face (wear-watch-faces.md) after the tiles, with the same tile host;
+`scripts/wear-watch-face-check.sh APK FORMATFACE.apk OUT [IMAGE]` shows its watch face and one without code (wear-watch-faces.md) after the tiles, with the same tile host;
 `wear-watch-face-pixels.py` reads its screenshots.
 
 `scripts/build-tile-host.sh` builds the tile host APK (wear-tiles.md) and `scripts/wear-tile-check.sh APK OUT [IMAGE]` drives the
