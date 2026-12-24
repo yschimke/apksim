@@ -564,9 +564,17 @@ class LifecycleUpgradeTest {
     ActivityScenario.launch(TripChooserActivity::class.java).use { scenario ->
       val orientations = mutableListOf<Int>()
       scenario.onActivity { it.addOnConfigurationChangedListener { c -> orientations += c.orientation } }
+      val heard = Collections.synchronizedList(mutableListOf<Int>())
+      val callbacks = object : android.content.ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) { heard += newConfig.orientation }
+        @Deprecated("ComponentCallbacks") override fun onLowMemory() {}
+      }
+      app.registerComponentCallbacks(callbacks)
+      cleanup += { app.unregisterComponentCallbacks(callbacks) }
       device.setOrientationLeft()
       poll("the same instance in landscape") { instances.single().landscape() }
       assertEquals(listOf(Configuration.ORIENTATION_LANDSCAPE), orientations.distinct())
+      assertEquals("the Application's callbacks", listOf(Configuration.ORIENTATION_LANDSCAPE), heard.distinct())
       awaitText("Choose a trip")
     }
   }
