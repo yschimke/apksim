@@ -192,7 +192,7 @@ final class HwRenderer {
   /** Recordings of a window under way. */
   private int recording;
 
-  private RenderNode recordNow(View root) {
+  RenderNode recordNow(View root) {
     dev.apksim.gpu.TrackedRuntimeShader.recording();
     DrawingTime.stamp(root);  // legacy view Animations read AttachInfo.mDrawingTime
     recording++;
@@ -277,6 +277,12 @@ final class HwRenderer {
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  /** The window's own, at once: one of the glasses' display, which no frame of this renderer shows ({@link Glasses#drawn}). */
+  ArrayList<Runnable> commits(View root) {
+    captureCommits(root);
+    return recordedCommits.remove(root);
   }
 
   ArrayList<Runnable> takeCommits(List<View> roots) {

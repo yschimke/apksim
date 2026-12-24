@@ -251,7 +251,7 @@ Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, AP
        apksim inspect [optional|on|off]    allow a web app's network inspector, and restart the beam agent
 
 Common options (each is listed with its values in the README, "Devices and launch options"):
-  --device NAME|WxH[@density]   phone, foldable, tablet, desktop, tv, xr, pixel-10-pro-fold, galaxy-s25|-plus|-ultra,
+  --device NAME|WxH[@density]   phone, foldable, tablet, desktop, tv, xr, glasses, pixel-10-pro-fold, galaxy-s25|-plus|-ultra,
                                 galaxy-a56, galaxy-z-fold7|flip7|trifold, or a size in dp (density 0.75-4)
   --fold open|half|closed       a folding device's posture at launch (closed: its cover display)
   --skin NAME                   a stored device skin drawn around the screen, and its device (docs/skins.md)
@@ -259,6 +259,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --no-activity                 start the app with no activity: its process alone, as for a bind (docs/multi-app.md)
   --launcher                    on a watch: leaving the app shows a watch face and a list of its apps (a phone: no effect)
   --processes one|declared      declared: run the app's android:process components in processes of their own (one)
+  --glasses                     AI glasses connected to the phone, with a display of their own (docs/internals/glasses.md)
   --peer OTHER.apk              another app on the device, known from the app's first line (repeatable)
   --appearance dark|light, --locale xx-YY, --timezone ZONE, --font-scale N
   --engine apksim|droidsim      droidsim: run the app with your own Android CLI's preview simulator instead, for an app
@@ -1071,6 +1072,8 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     # Test runs: UiAutomator's waits decided by the engine (dev.apksim.Uia) or as before (classic, the default).
     --uia) case "$2" in engine|classic) EXTRA+=("-Dapksim.uia=$2") ;; *) echo "--uia engine|classic" >&2; exit 2 ;; esac
       shift 2 ;;
+    # AI glasses connected to the phone, with a display of their own (docs/internals/glasses.md).
+    --glasses) EXTRA+=("-Dapksim.glasses=true"); shift ;;
     --start-activities) EXTRA+=("-Dapksim.startActivities=true"); shift ;;
     --no-network) NO_NET=1; shift ;;
     # Record and replay the app's HTTP(S), and network conditions (docs/network.md).

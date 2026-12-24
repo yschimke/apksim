@@ -985,6 +985,12 @@ minutes or so with the APKs cached (an estimate), and for its turn in the queue:
 `scripts/xr-check.sh APK OUT [IMAGE]` goes through the headset fixture (`testapks/composeapp/xr`) with the `xr` command
 (xr.md), in `ci-smoke.sh`'s part `app` on its `minified` build, and against a checkout without IMAGE.
 
+## AI glasses checks
+
+`scripts/glasses-check.sh APK OUT [IMAGE]` goes through the glasses fixture (`testapks/composeapp/glasses`) with the
+`glasses` command (glasses.md), first with `--glasses`, then with `--device glasses`, in `ci-smoke.sh`'s part `app` on its
+`minified` build, and against a checkout without IMAGE.
+
 ## Wear activity checks
 
 `scripts/wear-check.sh APK OUT [IMAGE]` drives a round watch without plugins, checks the visible

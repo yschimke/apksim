@@ -96,7 +96,8 @@ shown 'Not the code'
 expect 'the menu' ok 'car back'
 
 expect 'an alert' tapped 'tap-text Alert'
-expect 'asking' tapped 'wait until text=Ask present 15000' 'tap-text Ask'
+shown Ask
+expect 'asking' tapped 'tap-text Ask'
 shown 'Traffic ahead'
 expect 'the alert as status' 'alert "Traffic ahead"' car "shot $shots/alert.png"
 expect 'its answer' tapped 'tap-text Take it'

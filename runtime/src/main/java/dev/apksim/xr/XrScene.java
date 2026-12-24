@@ -136,10 +136,12 @@ public final class XrScene {
   // ---------------------------------------------------------------- the library's side
 
   public static void edit(Runnable change) {
+    List<Runnable> told;
     synchronized (XrScene.class) {
       change.run();
-      tellTransforms();
+      told = tellTransforms();
     }
+    told.forEach(Runnable::run);
     changed();
     Activity a = front;
     if (a != null) tellState(a);  // its passthrough is a node's
@@ -318,10 +320,12 @@ public final class XrScene {
 
   public static Closeable subscribe(SceneNode node, Executor executor, Consumer<NodeTransform> callback) {
     Subscription s = new Subscription(node, executor, callback);
+    List<Runnable> told;
     synchronized (XrScene.class) {
       subscriptions.put(s, null);
-      tellTransforms();
+      told = tellTransforms();
     }
+    told.forEach(Runnable::run);
     return () -> {
       synchronized (XrScene.class) {
         subscriptions.remove(s);
@@ -329,8 +333,12 @@ public final class XrScene {
     };
   }
 
-  /** Under the lock: each subscriber hears of a node that is elsewhere than it last heard. */
-  private static void tellTransforms() {
+  /**
+   * Under the lock: each subscriber hears of a node that is elsewhere than it last heard, once what is returned is run,
+   * without the lock: an executor may call the subscriber at once, and that may end its subscription.
+   */
+  private static List<Runnable> tellTransforms() {
+    List<Runnable> told = new ArrayList<>();
     for (Map.Entry<Subscription, NodeTransform> e : subscriptions.entrySet()) {
       Subscription s = e.getKey();
       NodeTransform last = e.getValue();
@@ -339,8 +347,9 @@ public final class XrScene {
       if (last != null && last.getTransform().equals(at) && last.isAttached() == attached && last.isRenderable() == renderable) continue;
       NodeTransform now = new NodeTransform(at, SystemClock.uptimeNanos(), renderable, attached);
       e.setValue(now);
-      s.executor.execute(() -> s.callback.accept(now));
+      told.add(() -> s.executor.execute(() -> s.callback.accept(now)));
     }
+    return told;
   }
 
   public static void capture(SceneNode node, Executor executor, Consumer<Integer> callback) {
