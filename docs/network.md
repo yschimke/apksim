@@ -226,7 +226,8 @@ The recording is a standard HAR (Chrome DevTools, Charles and most proxies read 
 by hand. Per entry: `startedDateTime`, `time`, `request` (method, url, httpVersion, headers, queryString, `postData`
 with mimeType and text), `response` (status, statusText, headers, `content` with size, mimeType, text and
 `encoding: base64` for binary), `timings` (connect, send, wait, receive). Text bodies are stored as text; gzip bodies
-are stored decoded with `content._apksimGzip: true` and re-encoded on replay (only for a client that accepts gzip).
+are stored decoded with `content._apksimGzip: true` and re-encoded on replay (only for a client that accepts gzip). A browser's
+HAR has every body decoded under the `Content-Encoding` it came with, without that mark: it is replayed the same way.
 An exchange over HTTP/2 has `httpVersion: "HTTP/2"`, its URL and method from the pseudo-headers (which are not
 listed again as headers), and header names in lower case as they were sent. Each entry names its `connection` and
 `serverIPAddress`. Extensions (HAR allows `_` fields):
