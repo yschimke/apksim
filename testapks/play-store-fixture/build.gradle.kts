@@ -27,6 +27,7 @@ dependencies {
   implementation("com.android.billingclient:billing:$billing")
   implementation("com.google.android.play:app-update:2.1.0")
   implementation("com.google.android.play:review:2.0.2")
+  implementation("com.google.android.play:integrity:${providers.gradleProperty("integrity").getOrElse("1.7.0")}")
   androidTestImplementation("junit:junit:4.13.2")
   androidTestImplementation("androidx.test:runner:1.6.2")
   androidTestImplementation("androidx.test.ext:junit:1.2.1")

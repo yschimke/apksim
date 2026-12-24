@@ -7,7 +7,8 @@
 #      and products from a file.
 #   3. With it: an update found, still known after a relaunch, turned down, downloaded and completed, one made at once,
 #      and the review card.
-#   4. BillingTest and UpdateAndReviewTest under --instrument.
+#   4. With it: a Play Integrity token, and the screens that put right what it says.
+#   5. BillingTest, UpdateAndReviewTest and IntegrityTest under --instrument.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/jdk.sh"
@@ -140,6 +141,27 @@ SAID="$(drive review)"
 grep -q 'launched=1 submitted=1' <<<"$SAID" || fail "the review is not counted: $SAID"
 stop
 echo "OK: an update kept, turned down, downloaded and made at once, and the review card"
+
+start --experimental-play-store --fresh
+shows 'connected 0'
+drive 'tap-text Integrity' >/dev/null
+shows 'token apksim-test-integrity.'
+drive 'tap-text Put right' >/dev/null
+shows 'Fix a problem with this device.'
+drive 'tap-text NOT NOW' >/dev/null
+shows 'dialog 2'
+drive 'tap-text Integrity' >/dev/null
+shows 'token apksim-test-integrity.'
+drive 'tap-text Put right' >/dev/null
+shows 'Fix a problem with this device.'
+drive 'tap-text FIX' >/dev/null
+shows 'dialog 3'
+SAID="$(drive integrity)"
+grep -q 'device=strong app=recognized license=licensed' <<<"$SAID" || fail "the device is not put right: $SAID"
+drive 'integrity fail TOO_MANY_REQUESTS' 'tap-text Integrity' >/dev/null
+shows 'integrity -8'
+stop
+echo "OK: an integrity token, its screen turned down and accepted, and an error"
 
 "$ROOT/apksim" --instrument "$TEST_APK" --experimental-play-store --start-activities "$APK" >"$TMP/tests" 2>&1 || true
 grep -E '^OK \([0-9]+ tests\)' "$TMP/tests" || { sed -n '/^There w/,$p' "$TMP/tests"; fail "the fixture's tests"; }
