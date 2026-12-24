@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.Process;
 
 public class App extends Application {
+  static String notificationsAtStart;
   /** What each process has of its own: set by the default process's checks. */
   static volatile String mark = "unset";
   static volatile int created;
@@ -25,6 +26,7 @@ public class App extends Application {
 
   @Override
   public void onCreate() {
+    notificationsAtStart = RemoteService.notifications(this);
     super.onCreate();
     created++;
     // The other process's provider answers before this process has started: that process starts for it.
