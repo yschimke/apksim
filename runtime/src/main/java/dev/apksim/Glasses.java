@@ -133,6 +133,7 @@ final class Glasses {
     empty(results);
     if (screen != null) screen.close();
     screen = null;
+    for (int base : new int[] {TOUCHPAD_ID, DPAD_ID}) inputDevices().remove(base + display);
     on = false;
     display = -1;
     VirtualDeviceManager.VirtualDevice gone = device;
@@ -646,7 +647,13 @@ final class Glasses {
       b.setKeyboardType(InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
     }
     InputDevice made = b.build();
-    ReflectionHelpers.<android.util.SparseArray<InputDevice>>getField(android.hardware.input.InputManagerGlobal.getInstance(), "mInputDevices").put(id, made);
+    inputDevices().put(id, made);
     return made;
+  }
+
+  /** The input devices the framework knows, by id. */
+  private static android.util.SparseArray<InputDevice> inputDevices() {
+    InputDevice.getDeviceIds();  // makes the list
+    return ReflectionHelpers.getField(android.hardware.input.InputManagerGlobal.getInstance(), "mInputDevices");
   }
 }
