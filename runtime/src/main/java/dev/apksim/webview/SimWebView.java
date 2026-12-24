@@ -649,6 +649,7 @@ final class SimWebView {
    */
   private void load(String call, byte[] data, String mime, String base, String shownUrl, String dataUrl, boolean needsWeb, long form, long item) {
     overtake();
+    dialog = 0;  // Chromium cancels it with this load
     Set<String> handles = handles(base != null, data == null || item != 0 || call.equals("window.open"), shownUrl);
     if (page == null) {
       handled = handles;

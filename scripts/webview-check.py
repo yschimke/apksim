@@ -799,6 +799,10 @@ def tree(out, port):
         say("swipe 400 1500 400 900 300")
         say("settle 5000")
         check("the page's nodes move as it scrolls", bounds('id="said"')[1] < 1000 and "offscreen" in line('text="Sign in here"'), (before, line("Sign in here")))
+        ends = [urllib.parse.quote("data:text/html,<p>" + p, safe="") for p in ("before<script>setTimeout(() => alert(1), 300)</script>", "after it")]
+        say(f"open apksim://webview?url={ends[0]}&alert={ends[1]}")
+        got = say("wait until text=after it timeout=5000") if not MAC else "ok"  # a Mac has no such dialogs yet
+        check("a load ends a dialog the app has not answered, and its page can be read", got.startswith("ok"), (got, say("nodes")))
         say("open apksim://webview?url=" + urllib.parse.quote("data:text/html,<p>busy<script>setTimeout(() => { for (;;); }, 300)</script>", safe=""))
         time.sleep(1.5)
         at = time.monotonic()
