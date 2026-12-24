@@ -492,7 +492,7 @@ final class FlightRecorder {
   private static final Set<String> COMMANDS = Set.of("appearance", "locale", "fontscale", "device", "skin", "size", "fold", "window",
       "rotate", "animscale", "memory", "home", "resume", "lock", "unlock", "open", "push", "permission", "location",
       "biometrics", "recreate", "process-death", "keyboard", "clock", "timezone", "bluetooth", "notifications", "jobs",
-      "pick", "clipboard", "paste", "bars", "thermal", "restart", "network", "ambient", "camera", "sensor", "health", "screenreader", "tile");
+      "pick", "clipboard", "paste", "bars", "thermal", "restart", "network", "ambient", "camera", "sensor", "health", "screenreader", "tile", "complication");
 
   /** A control command (or menu item) about to run (main thread): kept if a replay must repeat it. */
   static void commandRan(String[] a) {
@@ -500,6 +500,7 @@ final class FlightRecorder {
     if (a[0].equals("network") && (a.length == 1 || a[1].equals("status") || a[1].equals("unmatched") || a[1].equals("save")
         || a[1].equals("failures"))) return;
     if (a[0].equals("sensor") && (a.length == 1 || a[1].equals("list"))) return;  // the status query
+    if (a[0].equals("complication") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
     if (a[0].equals("tile") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
     if (a[0].equals("ambient") && a.length == 1) return;  // the status query
     if ((a[0].equals("jobs") || a[0].equals("notifications")) && a.length == 1) return;  // listings

@@ -975,6 +975,8 @@ memory (main's run of #1195, and 3 of 3 clean builds on a 4-core Linux machine).
 buttons (count, zone, label, one that is absent), `key STEM_PRIMARY` and `key STEM_1` reaching the activity, `rotary`
 through com.google.android.support:wearable's `RotaryEncoder`, the buttons after `size` and `rotate`, and none on a phone.
 
+`scripts/wear-complication-check.sh APK OUT [IMAGE]` asks the fixture's complications for their data (wear-complications.md), in part `wear`.
+
 `scripts/build-tile-host.sh` builds the tile host APK (wear-tiles.md) and `scripts/wear-tile-check.sh APK OUT [IMAGE]` drives the
 fixture's tiles with it, the last check of part `wear`; `wear-tile-pixels.py` reads its screenshot. The `minified` job builds the
 APK with the fixture and puts it in the same cache entry and `wearapp` artifact, as the image does not ship it, and
