@@ -2704,11 +2704,13 @@ final class MethodTranslator implements Opcodes {
     }
     if (o >= 0x60 && o <= 0x66) {
       DexFile.FieldRef f = dex.field(rb);
-      if (("androidx/compose/foundation/lazy/layout/PrefetchScheduler_androidKt".equals(owner) || PluginPackages.has(owner))
+      if ("androidx/compose/foundation/lazy/layout/PrefetchScheduler_androidKt".equals(owner)
           && "android/os/Build".equals(f.ownerInternal()) && "FINGERPRINT".equals(f.name())) {
-        // Compose's lazy layouts never prefetch when this reads "robolectric" (TestActivities.prefetchFingerprint), and a
-        // library that a plugin answers for may take it for another device than the plugin's.
+        // Compose's lazy layouts never prefetch when this reads "robolectric" (TestActivities.prefetchFingerprint).
         mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/TestActivities", "prefetchFingerprint", "()Ljava/lang/String;", false);
+      } else if (owner.startsWith("androidx/xr/") && "android/os/Build".equals(f.ownerInternal()) && "FINGERPRINT".equals(f.name())) {
+        // Jetpack XR finds no headset when this reads "robolectric" (TestActivities.xrFingerprint).
+        mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/TestActivities", "xrFingerprint", "()Ljava/lang/String;", false);
       } else {
         mv.visitFieldInsn(GETSTATIC, f.ownerInternal(), f.name(), f.type());
       }
@@ -3467,9 +3469,10 @@ final class MethodTranslator implements Opcodes {
       // A path the host lacks, given contents with --sysfs / `sysfs` (dev.apksim.SysFiles): the path String is on top.
       mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/SysFiles", "map", "(Ljava/lang/String;)Ljava/lang/String;", false);
     }
-    if (PluginPackages.ON && opcode == INVOKESPECIAL && "java/lang/ref/WeakReference".equals(ownerName) && "<init>".equals(m.name())
+    if (opcode == INVOKESPECIAL && "java/lang/ref/WeakReference".equals(ownerName) && "<init>".equals(m.name())
         && "(Ljava/lang/Object;)V".equals(m.descriptor())) {
-      mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/PluginNatives", "weakly", "(Ljava/lang/Object;)Ljava/lang/Object;", false);
+      // Kept for a while on a headset. In every app: translated classes are shared, so what else an app has cannot decide.
+      mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/TestActivities", "weakly", "(Ljava/lang/Object;)Ljava/lang/Object;", false);
     }
     if (opcode == INVOKESPECIAL && "<init>".equals(m.name()) && SUBSTITUTES.containsKey(ownerName)) {
       mv.visitMethodInsn(opcode, instantiated(ownerName), m.name(), m.descriptor(), false);

@@ -45,10 +45,6 @@ cat > "$TMP/src/testplugin/DemoPlugin.java" <<'EOF'
 package testplugin;
 
 import android.app.Activity;
-import android.graphics.Canvas;
-import android.graphics.Rect;
-import android.view.View;
-import java.util.List;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -58,14 +54,12 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.widget.Button;
 import dev.apksim.plugin.ApksimPlugin;
-import dev.apksim.plugin.AppNatives;
 import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
-import dev.apksim.plugin.WindowScene;
-import java.lang.reflect.Method;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class DemoPlugin implements ApksimPlugin {
@@ -149,32 +143,6 @@ public final class DemoPlugin implements ApksimPlugin {
           + " connection=" + (ctx.openConnection(new URL("http://127.0.0.1:1/")) != null) + " testRun=" + ctx.testRun()
           + " credential=" + (android.os.ServiceManager.getService("credential") == demoBinder) + " places=" + places;
     });
-    ctx.addCommand("demoscene", args -> {
-      ctx.setWindowScene(args[1].equals("on") ? new HalfScene() : null);
-      return "ok " + (ctx.frontActivity() != null);
-    });
-    ctx.setAppNatives(new AppNatives() {
-      @Override
-      public boolean library(String name) {
-        return name.equals("androidx.graphics.path");
-      }
-
-      @Override
-      public Object call(Class<?> owner, String name, Class<?> type, Object[] args) {
-        return type == int.class ? args.length * 100 + (Integer) args[1] + Math.round((Float) args[3] * 1000) : null;
-      }
-    });
-    // The app's own class, whose method is `external fun internalConicToQuadratics(FloatArray, Int, FloatArray, Float, Float): Int`.
-    ctx.addCommand("demonatives", args -> {
-      Class<?> conics = ctx.application().getClassLoader().loadClass("androidx.graphics.path.ConicConverter");
-      Object converter = conics.getConstructor().newInstance();
-      for (Method m : conics.getDeclaredMethods()) {
-        if (!m.getName().equals("internalConicToQuadratics")) continue;
-        m.setAccessible(true);
-        return "ok natives=" + m.invoke(converter, new float[6], 7, new float[60], 2f, 0.25f) + " apkAot=" + Boolean.getBoolean("apksim.apkAot");
-      }
-      return "error: no such method";
-    });
     ctx.addCommand("demoscreen", new CommandHandler() {
       @Override
       public String handle(String[] args) {
@@ -228,59 +196,6 @@ public final class DemoPlugin implements ApksimPlugin {
     ctx.addCommand("ui find", args -> "in place of apksim's own");
   }
 
-  /** Every window at half its size, at 100,200: a touch and `nodes` have to go through the same place. */
-  private static final class HalfScene implements WindowScene {
-    private boolean drawn;
-
-    @Override
-    public boolean active() {
-      return true;
-    }
-
-    @Override
-    public boolean changed() {
-      return !drawn;
-    }
-
-    @Override
-    public List<View> windows(List<View> windows) {
-      return windows;
-    }
-
-    @Override
-    public Panel panel(View window) {
-      return new Panel() {
-        @Override
-        public View root() {
-          return window;
-        }
-
-        @Override
-        public float[] toPanel(float x, float y) {
-          return new float[] {(x - 100) * 2, (y - 200) * 2};
-        }
-
-        @Override
-        public void toScreen(Rect r) {
-          r.set(r.left / 2 + 100, r.top / 2 + 200, r.right / 2 + 100, r.bottom / 2 + 200);
-        }
-
-        @Override
-        public void enter(Canvas canvas, View drawing) {
-          canvas.translate(100, 200);
-          canvas.scale(0.5f, 0.5f);
-        }
-      };
-    }
-
-    @Override
-    public boolean drawBackground(Canvas canvas, int width, int height) {
-      drawn = true;
-      canvas.drawColor(0xff204060);
-      return true;
-    }
-  }
-
   /** The plugin's own screen, which the app's class loader does not have. */
   public static final class DemoScreen extends Activity {
     @Override
@@ -313,7 +228,6 @@ EOF
 cat > "$TMP/classes/META-INF/apksim-plugin.properties" <<'EOF'
 id=demo
 class=testplugin.DemoPlugin
-nativePackages=androidx.graphics.path
 calls=android.os.SystemProperties.native_get,android.app.ApplicationPackageManager.getInstalledPackages,android.provider.Settings$Secure.getString
 EOF
 CP="$CLASSPATH_ROOT/work/apksim.jar:$(ls "$CLASSPATH_ROOT"/work/runtime/lib/*.jar "$CLASSPATH_ROOT"/work/runtime/android-all-flat.jar 2>/dev/null | tr '\n' ':')"
@@ -397,9 +311,6 @@ HOOKS="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'location 12.5 1' 'location no
 # A screen of the plugin's own: shown over the app's, used, and gone with Back.
 SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 'settle 5000 300' activity 'tap-text Demo screen' \
   'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
-# The plugin places the windows: the button, which fills the screen, is pressed at its place on the panel and not beside it.
-SCENE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscene on' 'settle 5000 300' nodes 'tap 20 20' 'settle 5000 300' nodes \
-  'tap 200 400' 'settle 5000 300' nodes 'demoscene off' 'settle 5000 300' nodes)"
 # The calls it hears of. A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
 PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" democalls demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
 # In place of a command that only reads, a plugin's is still a write under a write lease.
@@ -409,8 +320,6 @@ wait "$SIM_PID" || true
 
 [[ "$(grep -c "testplugin.DemoPlugin.DemoScreen" <<<"$SCREEN")" == 2 ]] || { echo "FAIL: the plugin's screen did not open, close and open again: $SCREEN" >&2; exit 1; }
 grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plugin's screen: $SCREEN" >&2; exit 1; }
-[[ "$(grep -o 'text="Demo [a-z]*"' <<<"$SCENE" | tr '\n' ' ')" == 'text="Demo screen" text="Demo screen" text="Demo tapped" text="Demo tapped" ' ]] \
-  || { echo "FAIL: touches do not go through the scene's panel: $SCENE" >&2; exit 1; }
 grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
 echo "$LEASE"
 [ "$(grep -c "in place of apksim's own" <<<"$LEASE")" = 1 ] && grep -q 'ui find x -> error: write lease held' <<<"$LEASE" && grep -q 'ui stats -> {' <<<"$LEASE" || {
@@ -427,15 +336,7 @@ grep -q "resolved=yes" <<<"$OUT" || { echo "FAIL: external bound service not vis
 grep -q "sys=true" <<<"$OUT" || { echo "FAIL: lazy system service not resolved: $OUT" >&2; exit 1; }
 grep -q "\[demo-plugin\] shutdown ok" "$TMP/run.log" || { echo "FAIL: onShutdown not called" >&2; cat "$TMP/run.log" >&2; exit 1; }
 
-echo "==> 5. An app's native methods, and a plugin's screen alone"
-if holds "$APK" classes 'Landroidx/graphics/path/ConicConverter;'; then
-  # The classes of that cache were translated without the plugin, so a launch with it must not take them.
-  if [[ -f "$ROOT/work/app.aot" ]]; then JAVA_HOME="$JDK" "$ROOT/apksim" --build-apk-aot "$APK"; fi
-  launch natives.log
-  NATIVES="$(python3 "$ROOT/scripts/drive.py" "$PORT" demonatives quit)"
-  wait "$SIM_PID" || true
-  grep -q "natives=2507 apkAot=false" <<<"$NATIVES" || { echo "FAIL: the plugin did not answer the app's native method, or not in the plugin launch's own translation: $NATIVES" >&2; exit 1; }
-fi
+echo "==> 5. A plugin's screen alone"
 launch alone.log --no-activity
 ALONE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscreen show' 'settle 5000 300' 'rec checkpoint now' quit)"
 wait "$SIM_PID" || true

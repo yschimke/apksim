@@ -81,7 +81,6 @@ PROPERTIES = {
     "apksim.recordProfile": "MethodCounts.cacheKey",
     "apksim.instrument": "MethodCounts.cacheKey (no counters in a test run) and the -nokm suffix (a test process keeps"
                          " Kotlin's metadata)",
-    "apksim.nativePackages": "PluginPackages.cacheKey",
     "apksim.debugTypes": "nothing: it chooses only what the translator prints",
 }
 GETTERS = {("java/lang/System", "getProperty"), ("java/lang/System", "getenv"), ("java/lang/Boolean", "getBoolean"),

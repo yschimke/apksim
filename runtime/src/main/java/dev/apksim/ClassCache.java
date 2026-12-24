@@ -335,7 +335,6 @@ final class ClassCache {
     runtime += dev.apksim.dex.Probes.cacheKey();  // test-impact recording: probed classes
     runtime += dev.apksim.dex.Coverage.cacheKey();  // coverage: classes with counters
     runtime += dev.apksim.dex.MethodCounts.cacheKey(keys);  // --record-profile: methods with counters
-    runtime += dev.apksim.dex.PluginPackages.cacheKey();  // a plugin answers a library's native methods
     Path root = BeamSandbox.ON ? BeamSandbox.classCacheRoot() : Path.of(System.getProperty("apksim.cacheRoot"), "classes");
     Path seed = BeamSandbox.ON ? BeamSandbox.classCacheSeed() : null;
     List<Path> siblings = new java.util.ArrayList<>();

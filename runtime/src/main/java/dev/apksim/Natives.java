@@ -20,7 +20,7 @@ public final class Natives {
   static volatile boolean otherLoaders;
 
   public static void loadLibrary(String name) {
-    if (Plugins.ACTIVE && Plugins.answersLibrary(name)) return;
+    if (dev.apksim.xr.XrNatives.library(name)) return;  // Jetpack XR's: its natives are answered in Java
     if (name.toLowerCase(java.util.Locale.ROOT).contains("sqlite")) ownSqlite = true;
     ClassLoader caller = otherLoader();
     if (caller != null) {

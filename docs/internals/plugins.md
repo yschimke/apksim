@@ -49,15 +49,6 @@ startup time, or memory to ordinary launches or standby JVMs.
     widget home screen's is. The class comes from the plugin's loader (`Plugins.screen`, asked by `Host.start`), and it is
     given every configuration change itself. For a test run there is no such stack: it throws.
     A checkpoint and `kill-restore` leave it out, so a replay opens it again only from the recorded command, with `--plugin`
-  - `setWindowScene(scene)` — a `WindowScene` says where the app's windows are when they do not lie flat on the screen: which
-    windows there are, the `Panel` each is on (a matrix to and from the screen), and what is drawn behind them. `Panels`
-    answers `Host`, `HwRenderer`, `Nodes` and `AccessibleWindows` from it: a touch goes to the topmost window under it, at its
-    place on the panel, and gives that window the focus; `nodes` has bounds on the screen; a window covers only what is on
-    its own panel; Back on a panel that is no activity's window is the front activity's `onBackPressed`. `changed()` is
-    asked in each turn of the loop, and the rest while drawing. Without a plugin each site is one check of a constant
-  - `setAppNatives(natives)` — answers the native methods of a library the app brings, whose `.so` files need another device
-    (`nativePackages` below)
-  - `frontActivity()` — the activity in front
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`, and null when there is no location any more. In a test
     run too, where `--location` starts with the first observer
   - `callAs(packageName, action)` — a call to the app's service or callback as from a package the plugin added:
@@ -76,7 +67,6 @@ class=com.example.MyPlugin
 frameworkShadows=false
 shadows=android.foo.Bar=com.example.ShadowBar:0
 appPackages=com.example.sharedlib
-nativePackages=com.example.devicelib
 # Framework methods whose calls the plugin hears of:
 calls=android.telephony.TelephonyManager.getImei,android.provider.Settings$Secure.getString
 ```
@@ -86,19 +76,6 @@ When `frameworkShadows=true`, the launcher opts that launch out of `android-all-
 When `appPackages=...` is set, `AppClasses.open` serves matching `.class` bytes from the plugin's
 `URLClassLoader` to APK DEX code. They are then the only copy: list every package of the plugin's that they use, and give the
 plugin's own class (in `class=`) none of those packages, since it is loaded before.
-
-`nativePackages=...` names packages of the app's whose native methods the plugin answers (`setAppNatives`, in `onInstall`: what
-the app calls in `attachBaseContext` or a static initializer of its Application comes before). The launcher reads it with
-`sed`, so it is one line that starts with the key, and passes them on as `apksim.nativePackages`, which the translator reads (`dex/PluginPackages`):
-- their native methods get a Java body that asks the plugin (`PluginNatives`), so R8 may have renamed anything but the
-  classes, and `System.loadLibrary` loads nothing for a library the plugin says is its own;
-- they read `Build.FINGERPRINT` as `apksim/device` in a test run, where the field is Robolectric's; in a launch they read the
-  field;
-- what any of the app's code makes a WeakReference for in its first 5 seconds is held (`PluginNatives.weakly`): Jetpack XR's
-  owner of its lifecycle, which nothing else holds after R8, was collected before the message that resumes it.
-Translations made so have a key of their own in the class cache (`-nativesHASH`). An ordinary launch's have none of this.
-A launch with such a plugin does not use the per-APK AOT cache (launch.md), whose classes were translated without it, and which
-would come first on the class path.
 
 An app's other processes (app-processes.md) run without the plugins of the first.
 
@@ -111,10 +88,10 @@ has a shadow of: `android-all-flat.jar` calls the others directly. A name that m
 ## Who uses it
 
 android-simulator (`simulator/apksim-plugins/` there) builds plugins against this package and hands them to apksim with
-`--plugin`. Its car host and its XR headset were in the runtime here until they moved: the `car` and `xr` commands, their fixtures
-and their checks are there now. So are the stand-ins for Google Play services that were in `experimental/gms-*` and `plugins/` here,
+`--plugin`. So are the stand-ins for Google Play services that were in `experimental/gms-*` and `plugins/` here,
 as one plugin. Here are left aglose's own two pilots, for the location client and the Wearable Data Layer, and `plugins/gms-wearable`,
-which pairs a phone and a watch by itself (wear.md).
+which pairs a phone and a watch by itself (wear.md). Its car host was in the runtime here until it moved: the `car` command, its
+fixture and its check are there now.
 Its tools that look into an app are a plugin too: `strictmode`, `leaks` and `ui theme` were in the runtime here for a while.
 A hook goes in here when such a plugin needs it.
 
@@ -122,9 +99,8 @@ A hook goes in here when such a plugin needs it.
 
 ```bash
 scripts/plugin-check.sh                          # this checkout, with testapks/library-fixture
-scripts/plugin-check.sh APK                      # with the test app's APK also `setAppNatives`, for its androidx.graphics.path
+scripts/plugin-check.sh APK
 scripts/plugin-check.sh --image IMAGE APK        # the same in the Linux image (ci-smoke.sh's part `app`)
 ```
-It makes a small plugin and uses each hook: services, commands, a screen of the plugin's own, a scene that shows the windows at
-half their size, an app's native methods with and without a per-APK AOT cache of the app, and a plugin's screen with none of the
-app's behind it.
+It makes a small plugin and uses each hook: services, commands, a screen of the plugin's own, and that screen with none of
+the app's behind it.

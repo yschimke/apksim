@@ -375,8 +375,9 @@ public final class ClassTranslator implements Opcodes {
       int rawAccess = cur.uleb();
       int code = cur.uleb();
       int access = rawAccess & 0xffff;
-      boolean answered = PluginPackages.ON && (access & ACC_NATIVE) != 0 && PluginPackages.has(name);  // by a plugin
-      if (answered) access &= ~ACC_NATIVE;
+      // Jetpack XR's natives, whose libraries need a headset: answered in Java.
+      boolean xr = (access & ACC_NATIVE) != 0 && xrNatives(name);
+      if (xr) access &= ~ACC_NATIVE;
       DexFile.MethodRef m = dex.method(idx);
       String sig = null;
       String[] exceptions = null;
@@ -422,7 +423,7 @@ public final class ClassTranslator implements Opcodes {
           throw new IllegalStateException("translating " + name + "." + m.name() + m.descriptor(), e);
         }
       } else {
-        if (answered) pluginNative(mv, m, (access & ACC_STATIC) != 0);
+        if (xr) xrNative(mv, m, (access & ACC_STATIC) != 0);
         mv.visitEnd();
       }
       if (node != null) {
@@ -435,9 +436,22 @@ public final class ClassTranslator implements Opcodes {
     }
   }
 
-  /** The body {@code return PluginNatives.callX(ThisClass.class, "name", new Object[] {arguments})}. */
-  private void pluginNative(MethodVisitor mv, DexFile.MethodRef m, boolean isStatic) {
-    final String natives = "dev/apksim/PluginNatives";
+  /** Jetpack XR's classes whose native methods XrNatives answers: here, as the class cache's key covers this package. */
+  private static final String[] XR_NATIVES = {
+    "androidx/xr/runtime/openxr/", "androidx/xr/arcore/openxr/", "androidx/xr/scenecore/spatial/rendering/impress/",
+    "com/google/androidxr/splitengine/", "com/google/ar/imp/view/", "com/google/imp/splitengine/extensions/"};
+
+  private static boolean xrNatives(String className) {
+    if (!className.startsWith("androidx/xr/") && !className.startsWith("com/google/")) return false;
+    for (String p : XR_NATIVES) {
+      if (className.startsWith(p)) return true;
+    }
+    return false;
+  }
+
+  /** The body {@code return XrNatives.callX(ThisClass.class, "name", new Object[] {arguments})}. */
+  private void xrNative(MethodVisitor mv, DexFile.MethodRef m, boolean isStatic) {
+    final String natives = "dev/apksim/xr/XrNatives";
     mv.visitCode();
     mv.visitLdcInsn(org.objectweb.asm.Type.getObjectType(name));
     mv.visitLdcInsn(m.name());
