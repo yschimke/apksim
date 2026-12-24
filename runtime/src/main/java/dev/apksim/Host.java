@@ -1778,6 +1778,12 @@ public class Host {
     Path wiped = wipe == null ? null : Path.of(System.getProperty("apksim.cacheRoot"), "avd-wipes", pkg,
         System.getProperty("apksim.avdName", "avd") + "@" + data.getFileName());
     if (wiped != null && (!Files.exists(wiped) || !Files.readString(wiped).equals(wipe))) fresh = true;
+    // --data-from DIR: on a copy of what `data save` wrote, in place of what the slot had.
+    Path from = SavedData.from();
+    if (from != null) {
+      SavedData.check(from, data, app);
+      fresh = true;
+    }
     if (AppProcesses.other()) fresh = false;  // the app's default process is running on it
     if (fresh) Storage.clearDataDir(data);
     // The slot's /sdcard and Settings values (SlotDevice), before onCreate reads them, as a device has them at app start.

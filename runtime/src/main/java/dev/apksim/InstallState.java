@@ -358,6 +358,12 @@ final class InstallState {
         else if (change.startsWith("-")) permissions.remove(change.substring(1));
       }
     }
+    java.util.List<String> saved = SavedData.permissions();  // --data-from: those the app had, of the ones it asks for
+    if (!saved.isEmpty()) {
+      saved.retainAll(runtime(app));
+      saved.removeAll(permissions);
+      permissions.addAll(saved);
+    }
     org.robolectric.Shadows.shadowOf(app).grantPermissions(permissions.toArray(new String[0]));
     // Robolectric resets the telephony flags to granted between tests. Re-apply once a shadow has loaded; a no-op
     // before that, so an app that never touches telephony does not initialize those classes.
@@ -371,6 +377,13 @@ final class InstallState {
       if (eligible(app.getPackageManager(), app.getPackageName(), p, runtime)) grant.add(p);
     }
     return grant;
+  }
+
+  /** The permissions the app asks for that a person grants. */
+  static java.util.List<String> runtime(Application app) {
+    java.util.List<String> all = granted(app, true);
+    all.removeAll(granted(app, false));
+    return all;
   }
 
   private static java.util.List<String> requested(android.content.Context context) {

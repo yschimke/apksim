@@ -39,6 +39,7 @@ instrumentation, as on a device.
 | App data | The same data slot, with what the app just wrote. `--fresh` is not applied again. |
 | Device state kept with the slot | `/sdcard` and the Settings values, as the app left them: `--sdcard-file` and `--setting` seeds are not written again, and `--broadcast` is not sent again. |
 | `--data-file` | Written again, over what the app had there: it says how the app starts. Leave it out where the app's own change to that file must survive its restart. |
+| `--data-from` | Not copied in again. The runtime permissions saved there are granted again. |
 | Control port | The same number, also one `--control auto` picked. Connections end with the old process: connect again (`drive.py`, `ctl.py` and the MCP server do). The line `[apksim] control port N` is printed again for `auto`. |
 | adb port | The same number, also one `--adb auto` or `--adb emulator` picked. |
 | Build | The one that ran: also one `adb install` put in place ([adb device](../website/docs/adb-device.md)). |

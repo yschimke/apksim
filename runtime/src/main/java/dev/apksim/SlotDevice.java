@@ -70,6 +70,8 @@ final class SlotDevice {
   static synchronized void take(Path slot, boolean fresh, android.app.Application app) throws IOException {
     Path d = dirFor(slot);
     if (fresh && Files.isDirectory(d)) Storage.clearDataDir(d);
+    Path from = SavedData.from();
+    if (from != null) SavedData.copyInto(from, slot, d);
     Path sd = d.resolve("sdcard");
     Files.createDirectories(sd);
     // What the app is told: /storage/emulated/0, as on a device, while native/devicepaths.c sends file calls on it to sd

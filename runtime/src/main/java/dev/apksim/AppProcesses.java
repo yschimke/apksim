@@ -408,6 +408,11 @@ final class AppProcesses {
     return l;
   }
 
+  /** Whether another process of the app runs now (asked of the default one). */
+  static boolean anyOther() {
+    return !running("").isEmpty();
+  }
+
   /** ActivityManager.getRunningAppProcesses() in each process: the ones that run now. */
   private static void tellRunning() {
     synchronized (TELLING) {  // two at once would let the older list arrive last

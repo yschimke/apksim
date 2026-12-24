@@ -929,19 +929,7 @@ final class FlightRecorder {
       }
       Path data = Host.dataDir();
       if (data != null) {
-        // The databases are held in a read transaction while the folder is cloned, so each is cloned as of one
-        // commit even with a worker writing or checkpointing its WAL meanwhile (see holdDatabases).
-        SlotDevice.flush();  // Settings values changed in the last 250 ms (or by the lifecycle above) are on disk
-        List<Path> live = openDatabases(data);
-        Map<Path, android.database.sqlite.SQLiteDatabase> held = holdDatabases(data, live, notes);
-        try {
-          cloneTree(data, dir.resolve("slot"), live, notes);
-          Path device = data.resolveSibling(data.getFileName() + ".device");
-          if (Files.isDirectory(device)) cloneTree(device, dir.resolve("slot.device"), List.of(), notes);
-        } finally {
-          release(held.values());
-        }
-        dropLockFiles(data, dir.resolve("slot"), held.keySet());
+        cloneSlot(data, dir.resolve("slot"), dir.resolve("slot.device"), notes);
       } else {
         notes.add("no data folder");
       }
@@ -963,6 +951,28 @@ final class FlightRecorder {
       Storage.deleteTree(dir);
       return Answers.failed("error: checkpoint failed: " + e);
     }
+  }
+
+  /** In a note of cloneTree's: this file of an open database is not in the copy. */
+  static final String LEFT_OUT = " left out";
+
+  /**
+   * Clones the app's data folder and the slot's device folder beside it (a checkpoint, `data save`). The databases are
+   * held in a read transaction meanwhile, so each is cloned as of one commit even with a worker writing or checkpointing
+   * its WAL (see holdDatabases).
+   */
+  static void cloneSlot(Path data, Path to, Path toDevice, List<String> notes) throws IOException {
+    SlotDevice.flush();  // Settings values changed in the last 250 ms (or by a checkpoint's lifecycle) are on disk
+    List<Path> live = openDatabases(data);
+    Map<Path, android.database.sqlite.SQLiteDatabase> held = holdDatabases(data, live, notes);
+    try {
+      cloneTree(data, to, live, notes);
+      Path device = SlotDevice.dirFor(data);
+      if (Files.isDirectory(device)) cloneTree(device, toDevice, List.of(), notes);
+    } finally {
+      release(held.values());
+    }
+    dropLockFiles(data, to, held.keySet());
   }
 
   /**
@@ -1244,8 +1254,10 @@ final class FlightRecorder {
         if (Files.isSymbolicLink(p)) continue;
         if (Files.isDirectory(p)) {
           Files.createDirectories(q);
+        } else if (p.equals(from.resolve(".lock"))) {
+          continue;  // the slot's: closing a descriptor of it here would give up this process's claim on the slot
         } else if (!skip.isEmpty() && skip.contains(p.toRealPath().toString())) {
-          notes.add(from.relativize(p) + " left out (open, and no cp to copy it without dropping the app's locks)");
+          notes.add(from.relativize(p) + LEFT_OUT + " (open, and no cp to copy it without dropping the app's locks)");
         } else if (Files.isRegularFile(p)) {
           Files.copy(p, q, StandardCopyOption.REPLACE_EXISTING);
         }
