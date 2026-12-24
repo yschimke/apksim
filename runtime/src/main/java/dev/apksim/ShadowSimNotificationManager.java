@@ -1,6 +1,9 @@
 package dev.apksim;
 
 import android.app.Application;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
 import android.app.NotificationManager.Policy;
 import android.content.pm.PackageManager;
@@ -27,6 +30,57 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
   static void resetSim() {
     enabledSet = null;
     importanceSet = null;
+  }
+
+  // An app's other processes have the same notifications and channels (--processes declared).
+
+  @Implementation
+  @Override
+  protected void notify(String tag, int id, Notification notification) {
+    super.notify(tag, id, notification);
+    if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.POST, tag, id, notification);
+  }
+
+  @Implementation
+  @Override
+  protected void cancel(String tag, int id) {
+    super.cancel(tag, id);
+    if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.CANCEL, tag, id, null);
+  }
+
+  @Implementation
+  @Override
+  protected void cancelAll() {
+    super.cancelAll();
+    if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.CANCEL_ALL, null, 0, null);
+  }
+
+  @Implementation
+  @Override
+  protected void createNotificationChannel(NotificationChannel channel) {
+    super.createNotificationChannel(channel);
+    if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.CHANNEL, null, 0, channel);
+  }
+
+  @Implementation
+  @Override
+  protected void deleteNotificationChannel(String id) {
+    super.deleteNotificationChannel(id);
+    if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.NO_CHANNEL, id, 0, null);
+  }
+
+  @Implementation
+  @Override
+  protected void createNotificationChannelGroup(NotificationChannelGroup group) {
+    super.createNotificationChannelGroup(group);
+    if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.GROUP, null, 0, group);
+  }
+
+  @Implementation
+  @Override
+  protected void deleteNotificationChannelGroup(String id) {
+    super.deleteNotificationChannelGroup(id);
+    if (AppProcesses.on) ProcessNotifications.changed(ProcessNotifications.NO_GROUP, id, 0, null);
   }
 
   @Override
