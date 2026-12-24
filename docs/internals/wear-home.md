@@ -5,7 +5,7 @@ Behind an app on a watch are screens of the system: the watch face, and the list
 `--launcher` on a watch those screens are real ones. Issue 1052.
 
 ## What it does
-- `WearHome` (runtime): the watch face (time and date, no app's face) and the list of the app's launcher activities.
+- `WearHome` (runtime): the watch face (time and date, no app's face), the list of the app's launcher activities, and its notifications.
 - `DeviceControls.hide` shows it where `home` led to the still picture: `home`, Back on the last activity, KEYCODE_HOME.
 - The crown's button (`key STEM_PRIMARY`) goes to the face from an app and from the list, and to the list from the face, as
   the Pixel Watch guides describe it. The app no longer gets that key. Without the option it does, as before.
@@ -15,8 +15,19 @@ Behind an app on a watch are screens of the system: the watch face, and the list
   activities from one that was started as NEW_TASK with another affinity up to the next such one; they move to the top together.
 - The last activity finishing leaves the process running behind the face, where apksim ends without the option. So does
   `--no-activity`, which starts at the face.
-- `launcher` answers `app`, `face` or `apps` (`home` or `lock` when the still picture is up); `launcher face|apps` goes there.
+- `launcher` answers `app`, `face`, `apps` or `notifications` (`home` or `lock` when the still picture is up); `launcher face|apps|notifications` goes there.
 - `lock` still shows the still picture, over the face too, and `unlock` leads back. `device phone` brings the app back, as a phone has no such screens.
+
+## Notifications
+A swipe up on the face, or `launcher notifications`, leads to the list of what the app has posted (`WearNotifications`), and the face has
+a dot while there is any. A tap opens one: its whole text, messages and picture, then Open (its contentIntent), its actions and
+Dismiss. An action with a RemoteInput leads to a screen with its label, a field and its choices. Back goes up a level each time.
+
+- They are drawn from the notification's extras, as a watch does. RemoteViews an app made for a phone's shade are not used.
+- The actions are the WearableExtender's where it has any. A group's summary is left out when others of the group are there, and goes with the last of them.
+- What a tap does is `Notifications`' own, so the screen and the `notifications` command do the same.
+- The screens follow what the app posts and takes back (`WearHome.tick`, with `Notifications.tick`), not under a finger, and stay where they were scrolled to. An open one is drawn again only for itself. One a reply is being typed on stays as it is,
+  until its notification is gone. The manager is not loaded for an app that posts none.
 
 ## Why a window and not an activity
 It is a window over the stopped activities, of the application's WindowManager. An activity of apksim's in the app's stack would be in
@@ -39,13 +50,17 @@ the recorded `home`.
 ## Checked
 - `scripts/wear-home-check.sh APK OUT [IMAGE]` (`ci-smoke.sh`'s part `wear`), with the fixture's `LifeActivity`, which shows the
   callbacks it got, and `OtherActivity`, of another affinity.
+- `WEAR_NOTIFICATIONS=1 scripts/wear-home-check.sh`, with the fixture's `NotifyActivity`: replies typed and chosen, the actions, Open, Clear all.
 - Home Assistant's released Wear APK, signed out: the list shows its two launcher activities, and a tap returns to where it was.
 - `apksim replay` of a recording with `--launcher`: the frames of the face and of the list are the same.
 - No watch was compared. The crown's button follows Pixel Watch guides; other makers let the user assign it.
 
 ## Not done
 - Ambient on the face: `ambient on` reaches the app's activities only.
-- Notifications, ongoing activities, a tile carousel, the app's own watch face.
-- Swipes between the screens.
+- Ongoing activities, a tile carousel, the app's own watch face.
+- A notification that comes while the app or the face is in front is not shown over it, whatever its importance.
+- Other apps' notifications, and those a phone sends to its watch.
+- Voice and emoji for a reply.
+- Other swipes between the screens.
 - Recents: one stack holds every task, so an app started from the list is above the one it left, and Back from it leads there.
 - `serve`, `beam` and `mcp` do not take the option.

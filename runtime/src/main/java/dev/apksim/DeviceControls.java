@@ -177,7 +177,7 @@ final class DeviceControls {
 
   private String launcherCommand(String[] a) {
     String to = a.length > 1 ? a[1] : "status";
-    if (a.length > 2 || !java.util.List.of("status", WearHome.FACE, WearHome.APPS).contains(to)) return Answers.failed("usage: launcher [status|face|apps]");
+    if (a.length > 2 || !java.util.List.of("status", WearHome.FACE, WearHome.APPS, WearHome.NOTIFICATIONS).contains(to)) return Answers.failed("usage: launcher [status|face|apps|notifications]");
     if (!launcher()) return Answers.failed("error: no launcher (start a watch with --launcher)");
     if (to.equals("status")) return wearHome != null ? wearHome.screen() : hiddenBy != null ? hiddenBy : "app";
     if (hiddenBy == null) hide("home");
@@ -497,6 +497,7 @@ final class DeviceControls {
     slowTickNanos = now;
     if (location != null) location.tick();
     if (notifications != null || LazySystemServices.isLoaded("notification")) notifications().tick();
+    if (wearHome != null) wearHome.tick();
     if (BackgroundWork.used(app) || LazySystemServices.isLoaded("jobscheduler")) background().tick();
     if (SimWindow.isHeadless()) return;
     if (clipboard == null) {
@@ -674,7 +675,7 @@ final class DeviceControls {
         return show();
       }
       case "launcher" -> {
-        // launcher [status|face|apps]: the watch's own screens (WearHome, --launcher); status answers app, face or apps.
+        // launcher [status|face|apps|notifications]: the watch's own screens (WearHome, --launcher); status answers app or one of them.
         return launcherCommand(a);
       }
       case "sysbars" -> {
@@ -1168,7 +1169,7 @@ final class DeviceControls {
     hiddenBy = why;
     AgentEvents.note("screen", why);
     if (wear) {
-      wearHome = new WearHome(app, this::startFromLauncher);
+      wearHome = new WearHome(app, this::startFromLauncher, this::notifications);
       wearHome.show(WearHome.FACE);
       return "ok";
     }

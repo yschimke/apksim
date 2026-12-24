@@ -104,12 +104,7 @@ final class Notifications {
         List<Notification.Action> actions = actions(n.getNotification());
         int i = Integer.parseInt(a[3]) - 1;
         if (i < 0 || i >= actions.size() || actions.get(i).actionIntent == null) return Answers.failed("no such action");
-        try {
-          actions.get(i).actionIntent.send();
-        } catch (PendingIntent.CanceledException e) {
-          return Answers.failed("its intent was cancelled");
-        }
-        return "ok";
+        return press(actions.get(i));
       }
       case "actions" -> {
         // actions N|KEY|last: the buttons, numbered as `action` takes them, and what those that take a text offer.
@@ -141,17 +136,7 @@ final class Notifications {
         // dismiss KEY: swiped away in the shade (or "Clear all"): gone unless ongoing, and its deleteIntent sent.
         StatusBarNotification n = a.length > 2 ? at(all, a[2]) : null;
         if (n == null) return Answers.failed("no such notification");
-        Notification no = n.getNotification();
-        if ((no.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_NO_CLEAR)) != 0) return Answers.failed("ongoing");
-        manager.cancel(n.getTag(), n.getId());
-        if (no.deleteIntent != null) {
-          try {
-            no.deleteIntent.send();
-          } catch (PendingIntent.CanceledException e) {
-            // nothing to tell
-          }
-        }
-        return "ok";
+        return dismiss(n);
       }
       case "clear" -> {
         manager.cancelAll();
@@ -190,6 +175,59 @@ final class Notifications {
     List<StatusBarNotification> all = List.of(manager.getActiveNotifications());
     return all.stream().filter(s -> (s.getNotification().flags & Notification.FLAG_GROUP_SUMMARY) == 0 || all.stream().noneMatch(
         o -> o != s && s.getNotification().getGroup() != null && s.getNotification().getGroup().equals(o.getNotification().getGroup()))).toList();
+  }
+
+  /** The keys and post times of {@link #shown}, as one string: another one means something was posted, changed or taken back. */
+  String shownKeys() {
+    StringBuilder keys = new StringBuilder();
+    for (StatusBarNotification s : shown()) {
+      keys.append(s.getKey()).append('@').append(s.getPostTime()).append('/').append(System.identityHashCode(s.getNotification())).append(';');
+    }
+    return keys.toString();
+  }
+
+  static boolean clearable(StatusBarNotification sbn) {
+    return (sbn.getNotification().flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_NO_CLEAR)) == 0;
+  }
+
+  /** Swiped away in the shade: gone unless ongoing, and its deleteIntent sent. */
+  String dismiss(StatusBarNotification sbn) {
+    if (!clearable(sbn)) return Answers.failed("ongoing");
+    manager.cancel(sbn.getTag(), sbn.getId());
+    dropSummary(sbn);
+    PendingIntent told = sbn.getNotification().deleteIntent;
+    if (told != null) {
+      try {
+        told.send();
+      } catch (PendingIntent.CanceledException e) {
+        // nothing to tell
+      }
+    }
+    return "ok";
+  }
+
+  /** The user has taken away {@code gone}, the last of its group: the group's summary goes with it, as in a device's shade. */
+  private void dropSummary(StatusBarNotification gone) {
+    String group = gone.getNotification().getGroup();
+    if (group == null) return;
+    List<StatusBarNotification> left = java.util.Arrays.stream(manager.getActiveNotifications())
+        .filter(o -> group.equals(o.getNotification().getGroup()) && !o.getKey().equals(gone.getKey())).toList();
+    if (left.size() == 1 && (left.get(0).getNotification().flags & Notification.FLAG_GROUP_SUMMARY) != 0) dismiss(left.get(0));
+  }
+
+  static String press(Notification.Action action) {
+    if (action.actionIntent == null) return Answers.failed("no such action");
+    try {
+      action.actionIntent.send();
+    } catch (PendingIntent.CanceledException e) {
+      return Answers.failed("its intent was cancelled");
+    }
+    return "ok";
+  }
+
+  /** An icon of the notification's, from the app's resources. */
+  android.graphics.drawable.Drawable load(android.graphics.drawable.Icon icon) {
+    return icon.loadDrawable(app);
   }
 
   /** The actions the device offers: a watch has a notification's own for watches (WearableExtender) in place of the others. */
@@ -237,10 +275,13 @@ final class Notifications {
     return lastShown == null ? Answers.failed("no notification") : open(lastShown);
   }
 
-  private String open(StatusBarNotification sbn) {
+  String open(StatusBarNotification sbn) {
     SimWindow.hideBanner();
     Notification n = sbn.getNotification();
-    if ((n.flags & Notification.FLAG_AUTO_CANCEL) != 0) manager.cancel(sbn.getTag(), sbn.getId());
+    if ((n.flags & Notification.FLAG_AUTO_CANCEL) != 0) {
+      manager.cancel(sbn.getTag(), sbn.getId());
+      dropSummary(sbn);
+    }
     PendingIntent intent = n.contentIntent;
     if (intent == null) return Answers.failed("the notification has no action: " + title(n));
     try {
@@ -335,16 +376,16 @@ final class Notifications {
     }
   }
 
-  private String label() {
+  String label() {
     return String.valueOf(app.getApplicationInfo().loadLabel(app.getPackageManager()));
   }
 
-  private static String title(Notification n) {
+  static String title(Notification n) {
     CharSequence t = n.extras.getCharSequence(Notification.EXTRA_TITLE);
     return t == null ? "" : t.toString();
   }
 
-  private static String text(Notification n) {
+  static String text(Notification n) {
     CharSequence t = n.extras.getCharSequence(Notification.EXTRA_TEXT);
     return t == null ? "" : t.toString();
   }

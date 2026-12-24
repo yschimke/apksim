@@ -977,6 +977,7 @@ through com.google.android.support:wearable's `RotaryEncoder`, the buttons after
 
 `scripts/wear-home-check.sh APK OUT [IMAGE]` starts the fixture with `--launcher` and goes through the watch's own screens (wear-home.md): the
 crown's button, the list, Back, the callbacks the app gets, and the last activity finishing. It is in part `wear` too.
+`WEAR_NOTIFICATIONS=1` reads and answers the app's notifications there instead.
 
 `scripts/notification-reply-check.sh APK OUT [IMAGE]` replies to the fixture's notifications and presses their actions, on a watch and on a
 phone. It is in part `wear` too, for the fixture.
