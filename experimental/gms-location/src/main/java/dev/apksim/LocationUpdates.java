@@ -99,17 +99,13 @@ final class LocationUpdates {
   private volatile boolean asked;
   private volatile boolean available;
 
-  void onMain(Runnable r) {
-    new Handler(Looper.getMainLooper()).post(r);
-  }
-
   boolean available(Application app) {
     return asked && FusedLocationPilot.lastLocation(app) != null;
   }
 
   void add(Application app, Receiver receiver, Request request, Runnable added) {
     asked = true;
-    onMain(() -> {
+    FusedLocationPilot.onMain(() -> {
       updates.removeIf(u -> receiver.replaces(u.receiver));  // asked again: the new request takes the place of the old
       added.run();
       if (request.maxUpdates() <= 0 || request.duration() <= 0) return;
@@ -123,7 +119,7 @@ final class LocationUpdates {
   }
 
   void remove(Receiver receiver, Runnable removed) {
-    onMain(() -> {
+    FusedLocationPilot.onMain(() -> {
       updates.removeIf(u -> receiver.replaces(u.receiver));
       removed.run();
     });
@@ -134,7 +130,7 @@ final class LocationUpdates {
     asked = true;
     Current c = new Current(fix -> answer.accept(FusedLocationPilot.forApp(app, fix, coarse)));
     waiting.add(c);
-    onMain(() -> {
+    FusedLocationPilot.onMain(() -> {
       if (!waiting.contains(c)) return;  // cancelled meanwhile
       Location last = FusedLocationPilot.lastLocation(app);
       if (last != null && FusedLocationPilot.age(last) <= maxAge) {
@@ -210,11 +206,7 @@ final class LocationUpdates {
         writeResult(p, l);
       });
     } else if (r.intent() != null) {
-      try {
-        r.intent().send(app, 0, updateIntent(app, l));
-      } catch (PendingIntent.CanceledException cancelled) {
-        return false;
-      }
+      return FusedLocationPilot.send(app, r.intent(), updateIntent(app, l));
     }
     return true;
   }

@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 import org.robolectric.shadows.ShadowLocationManager;
 
 /**
- * The device's location, as the iOS Simulator's Features > Location sets it: a fixed point, a moving route (run,
+ * The device's location, as the iOS Simulator's Features > Location sets it: a fixed point, a moving route (walk, run,
  * bicycle ride, freeway drive, or a GPX track), or none. Fixes go to the GPS, network and fused providers once a
  * second while moving. Apps that use Play Services' FusedLocationProviderClient are not covered by default (no Play
  * Services); an opt-in source-checkout pilot ({@code --experimental-gms-location}, #1011) observes fixes here.
@@ -130,7 +130,7 @@ public final class LocationSim {
     if (fixes != null) fixes.accept(l);
   }
 
-  /** location LAT LNG | location run|bike|drive | location gpx FILE | location none | location (current). */
+  /** location LAT LNG | location walk|run|bike|drive | location gpx FILE | location none | location (current). */
   String run(String[] a) {
     String op = a.length > 1 ? a[1] : "";
     switch (op) {
@@ -145,9 +145,9 @@ public final class LocationSim {
         observed(null);
         return "ok";
       }
-      case "run", "bike", "drive" -> {
-        // A loop around Apple Park at running (3 m/s), cycling (6 m/s) or freeway (30 m/s) speed.
-        double speed = op.equals("run") ? 3 : op.equals("bike") ? 6 : 30;
+      case "walk", "run", "bike", "drive" -> {
+        // A loop around Apple Park at walking (1.4 m/s), running (3 m/s), cycling (6 m/s) or freeway (30 m/s) speed.
+        double speed = op.equals("walk") ? 1.4 : op.equals("run") ? 3 : op.equals("bike") ? 6 : 30;
         double radius = op.equals("drive") ? 4000 : 800;
         List<double[]> points = new ArrayList<>();
         double circumference = 2 * Math.PI * radius;
@@ -179,7 +179,7 @@ public final class LocationSim {
           tick();
           return "ok";
         } catch (RuntimeException e) {
-          return "usage: location LAT LNG | run | bike | drive | gpx FILE | none";
+          return "usage: location LAT LNG | walk | run | bike | drive | gpx FILE | none";
         }
       }
     }

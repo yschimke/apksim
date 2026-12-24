@@ -14,7 +14,7 @@
 #   7. Fresh enabled launch: FUSED#1 OK null avail=0 (no leaked fix across launches).
 #   8. Instrumentation journey (`--instrument --experimental-gms-location --location ...`):
 #      the last location (FusedLocationInstrumentTest), and updates, the current location, availability and the
-#      location settings (LocationUpdatesTest) pass under apksim --instrument.
+#      location settings (LocationUpdatesTest), GeofencesTest and ActivityRecognitionTest pass under apksim --instrument.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/jdk.sh"
