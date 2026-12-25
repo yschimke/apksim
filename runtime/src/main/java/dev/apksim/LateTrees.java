@@ -57,7 +57,7 @@ final class LateTrees {
   static boolean reads(String[] a) {
     return switch (a[0]) {
       case "nodes", "tap-text", "ui-tree", "wait-tree", "a11y" -> true;  // `wait until` asks as it waits: its screen may be still to come
-      case "screenreader" -> ScreenReader.on() && a.length > 1 && a[1].matches("next|previous|prev|first|last|focus|activate|traversal");
+      case "screenreader" -> ScreenReader.on() && a.length > 1 && a[1].matches("next|previous|prev|first|last|focus|activate|longclick|action|scroll|traversal");
       case "ui" -> a.length > 1 && a[1].matches("tree|at|find|node");
       case "autofill" -> a.length > 1 && a[1].equals("fill");
       default -> false;
