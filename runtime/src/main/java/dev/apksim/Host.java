@@ -2855,6 +2855,11 @@ public class Host {
     wake();
   }
 
+  /** Whether the view is on the display of AI glasses, which the phone's frames do not draw. */
+  public static boolean onGlasses(View view) {
+    return Glasses.on() && Glasses.owns(view.getRootView());
+  }
+
   /** {@link Device#headset}, for the headset's own classes. */
   public static boolean headset() {
     return Device.headset();

@@ -387,7 +387,8 @@ final class HwRenderer {
     // With new pictures and the windows as they were, the root is left as it is: HWUI then says whether anything else changed.
     boolean onlyPictures = pictures && panels == null && shows.equals(rootShows);
     if (!onlyPictures) recordRoot(shows, panels);
-    rootShows = shows;
+    // A headset's root holds its room, which no other device's windows are the same as.
+    rootShows = panels == null ? shows : null;
     RecordingCanvas m = mark.beginRecording(1, 1);
     m.drawColor(0);
     mark.endRecording();
