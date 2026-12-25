@@ -258,3 +258,5 @@ See the fixture README for commands.
 `WeatherActivity` shows a watch's weather (wear-weather.md).
 `CounterTile`, `ClockTile`, `BrokenTile` and `DeepTile` are its tiles (wear-tiles.md).
 `EagerTile` is one more, which asks for an update of itself in every request.
+`CounterWidget` is its Wear widget, whose texts say what container it was asked for and what events it got.
+`LateWidget` is another, without metadata, which answers only after the request was given up.
