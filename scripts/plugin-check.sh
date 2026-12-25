@@ -7,7 +7,6 @@
 #    runs lifecycle hooks (onInstall, onAppCreated, onCycle, onShutdown), dispatches control
 #    commands (addCommand), registers lazy system/bound services, and forces a cold launch.
 set -euo pipefail
-# 5. A checkpoint refused with only the plugin's screen open.
 #   plugin-check.sh [APK]                  this checkout
 #   plugin-check.sh --image IMAGE APK      the Linux image: the plugin is compiled here, all else runs in the image
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,15 +42,12 @@ mkdir -p "$TMP/src/testplugin" "$TMP/classes/META-INF"
 cat > "$TMP/src/testplugin/DemoPlugin.java" <<'EOF'
 package testplugin;
 
-import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.os.Binder;
-import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
-import android.widget.Button;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
@@ -142,10 +138,9 @@ public final class DemoPlugin implements ApksimPlugin {
           + " connection=" + (ctx.openConnection(new URL("http://127.0.0.1:1/")) != null) + " testRun=" + ctx.testRun()
           + " credential=" + (android.os.ServiceManager.getService("credential") == demoBinder) + " places=" + places;
     });
-    ctx.addCommand("demoscreen", new CommandHandler() {
+    ctx.addCommand("demochange", new CommandHandler() {
       @Override
       public String handle(String[] args) {
-        ctx.showScreen(DemoScreen.class);
         return "ok";
       }
 
@@ -193,19 +188,6 @@ public final class DemoPlugin implements ApksimPlugin {
     ctx.addCommand("ui broken", args -> "error: a part that fails");
     ctx.addCommand("ui demo", args -> "a part of ui, " + args.length + " words");
     ctx.addCommand("ui find", args -> "in place of apksim's own");
-  }
-
-  /** The plugin's own screen, which the app's class loader does not have. */
-  public static final class DemoScreen extends Activity {
-    @Override
-    protected void onCreate(Bundle state) {
-      super.onCreate(state);
-      Button button = new Button(this);
-      button.setText("Demo screen");
-      button.setAllCaps(false);
-      button.setOnClickListener(v -> button.setText("Demo tapped"));
-      setContentView(button);
-    }
   }
 
   @Override
@@ -307,9 +289,8 @@ launch run.log --plugin-opt demo.greeting=hi_plugin
 OUT="$(python3 "$ROOT/scripts/drive.py" "$PORT" demo)"
 echo "demo command output: $OUT"
 HOOKS="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'location 12.5 1' 'location none' 'wait 300' demohooks)"
-# A screen of the plugin's own: shown over the app's, used, and gone with Back.
-SCREEN="$(python3 "$ROOT/scripts/drive.py" "$PORT" activity 'demoscreen show' 'settle 5000 300' activity 'tap-text Demo screen' \
-  'settle 5000 300' nodes back 'settle 5000 300' activity demoscreen 'settle 5000 300' activity)"
+# A command whose changesApp throws without an argument runs all the same.
+CHANGE="$(python3 "$ROOT/scripts/drive.py" "$PORT" demochange 'demochange status' 'demochange now')"
 # The calls it hears of. A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
 PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" democalls demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
 # In place of a command that only reads, a plugin's is still a write under a write lease.
@@ -317,9 +298,8 @@ LEASE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' claim 2>&1; python
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
 
-[[ "$(grep -c "testplugin.DemoPlugin.DemoScreen" <<<"$SCREEN")" == 2 ]] || { echo "FAIL: the plugin's screen did not open, close and open again: $SCREEN" >&2; exit 1; }
-grep -q "Demo tapped" <<<"$SCREEN" || { echo "FAIL: a tap did not reach the plugin's screen: $SCREEN" >&2; exit 1; }
-grep -q "demoscreen: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
+[[ "$(grep -c "demochange.*ok" <<<"$CHANGE")" == 3 ]] || { echo "FAIL: demochange did not run: $CHANGE" >&2; exit 1; }
+grep -q "demochange: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
 echo "$LEASE"
 [ "$(grep -c "in place of apksim's own" <<<"$LEASE")" = 1 ] && grep -q 'ui find x -> error: write lease held' <<<"$LEASE" && grep -q 'ui stats -> {' <<<"$LEASE" || {
   echo "FAIL: a write lease let another client run a plugin's command" >&2; exit 1; }
@@ -334,11 +314,5 @@ grep -q "appCreated=true" <<<"$OUT" || { echo "FAIL: onAppCreated not called: $O
 grep -q "resolved=yes" <<<"$OUT" || { echo "FAIL: external bound service not visible to resolveService: $OUT" >&2; exit 1; }
 grep -q "sys=true" <<<"$OUT" || { echo "FAIL: lazy system service not resolved: $OUT" >&2; exit 1; }
 grep -q "\[demo-plugin\] shutdown ok" "$TMP/run.log" || { echo "FAIL: onShutdown not called" >&2; cat "$TMP/run.log" >&2; exit 1; }
-
-echo "==> 5. A plugin's screen alone"
-launch alone.log --no-activity
-ALONE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demoscreen show' 'settle 5000 300' 'rec checkpoint now' quit)"
-wait "$SIM_PID" || true
-grep -q "only a plugin's screen is open" <<<"$ALONE" || { echo "FAIL: a checkpoint of a plugin's screen alone: $ALONE" >&2; exit 1; }
 
 echo "plugin-check: ALL PASSED"

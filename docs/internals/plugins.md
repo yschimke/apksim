@@ -45,10 +45,6 @@ startup time, or memory to ordinary launches or standby JVMs.
     first, except what apksim answers before the command reaches `runCommand` (`ui rev|tree|at`, `db`, `content`,
     `settle`, `wait`). A name of one word never replaces a command of apksim's. Under a write lease (`claim`) a plugin's
     command counts as a write. A test run (`adb shell apksim`) has a plugin's commands of one word without a thread of their own
-  - `showScreen(activityClass)` — an activity of the plugin's own over the app's, on the app's stack as a tile's or the
-    widget home screen's is. The class comes from the plugin's loader (`Plugins.screen`, asked by `Host.start`), and it is
-    given every configuration change itself. For a test run there is no such stack: it throws.
-    A checkpoint and `kill-restore` leave it out, so a replay opens it again only from the recorded command, with `--plugin`
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`, and null when there is no location any more. In a test
     run too, where `--location` starts with the first observer
   - `callAs(packageName, action)` — a call to the app's service or callback as from a package the plugin added:
@@ -102,5 +98,4 @@ scripts/plugin-check.sh                          # this checkout, with testapks/
 scripts/plugin-check.sh APK
 scripts/plugin-check.sh --image IMAGE APK        # the same in the Linux image (ci-smoke.sh's part `app`)
 ```
-It makes a small plugin and uses each hook: services, commands, a screen of the plugin's own, and that screen with none of
-the app's behind it.
+It makes a small plugin and uses each hook, services and commands among them.

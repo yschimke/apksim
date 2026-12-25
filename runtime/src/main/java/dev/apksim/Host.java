@@ -1848,13 +1848,6 @@ public class Host {
     return intent.setComponent(new ComponentName(pkg, System.getProperty("apksim.startActivity")));
   }
 
-  /** Starts a screen of a plugin's own over the app's ({@link Plugins}). */
-  static void startSystemScreen(Intent intent) {
-    Host h = current;
-    if (h == null || h.controls == null) throw new IllegalStateException("no running app to show it over");
-    h.controls.startSystemScreen(intent);
-  }
-
   /**
    * Starts the app's activity component NAME (an alias makes its targetActivity, the intent keeps the alias). An
    * implicit intent gets the component it resolved to, on a copy, as a device's activity gets it (TestActivities.launch).
@@ -1865,9 +1858,7 @@ public class Host {
     String className = AppInfo.activityClass(name);
     boolean stopped = controls.leaveWearHome();
     Crashes.app(() -> {
-      Class<? extends Activity> screen = Plugins.ACTIVE ? Plugins.screen(className) : null;
-      Class<? extends Activity> cls = screen != null ? screen
-          : Class.forName(className, true, Host.class.getClassLoader()).asSubclass(Activity.class);
+      Class<? extends Activity> cls = Class.forName(className, true, Host.class.getClassLoader()).asSubclass(Activity.class);
       ActivityController<? extends Activity> top = stack.peek();
       if (top != null && !stopped) top.pause();
       ActivityController<? extends Activity> c = AppTasks.start(intent, () -> Robolectric.buildActivity(cls, started));
