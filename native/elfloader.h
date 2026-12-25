@@ -36,6 +36,7 @@ typedef struct Module {
   char *path;  // the path it was loaded from (alongside dev/ino, guards against concurrent cache re-extraction)
   uint64_t file_dev, file_ino;
   uintptr_t base;
+  size_t thunk_prefix;  // bytes owned before base, excluded from ELF-relative addresses
   size_t size;
   const void *symtab;
   const char *strtab;
@@ -86,6 +87,8 @@ Module *elf_load(const char *path, char *err, size_t errlen);
 // For a class loader of the app's own making (space, not 0): its libraries are told apart by file, not by name alone.
 Module *elf_load_for(uint64_t space, const char *path, char *err, size_t errlen);
 void elf_set_search_dir(const char *dir);
+void elf_set_syslib_dir(const char *dir);
+const char *elf_syslib_dir(void);
 #ifdef __APPLE__
 void elf_set_move_shared_data(int on);  // --move-shared-data
 #endif
@@ -112,7 +115,7 @@ int raw_ready(void);
 void raw_count(const uint8_t *code, size_t size, int *calls, int *reads, int *cache_types);
 void raw_patch_cache_type(uint8_t *code, size_t size);  // macOS
 size_t raw_thunks_size(int calls, int reads);
-int raw_patch(uint8_t *code, size_t size, uint32_t **thunks);
+int raw_patch(uint8_t *code, size_t size, uint32_t **thunks, uint32_t *limit);
 #endif
 
 // Whether a device has this library for every app: 0 no, else whether the shim has any of its functions.
@@ -265,7 +268,8 @@ void *alooper_lookup(const char *name);
 // atrace.c: libandroid's ATrace_*, through dev.apksim.NativeTrace -> PerfettoTracer.
 void atrace_init(void *env);
 void *atrace_lookup(const char *name);
-// sharedmem.c: libandroid's ASharedMemory_*, and what mmap asks of a descriptor: minus the errno (the host's) it fails
-// with, else what the map may ever do (PROT_*).
+// sharedmem.c: libandroid's ASharedMemory_*, what mmap asks of a descriptor (minus the host's errno it fails with, else
+// what the map may ever do: PROT_*), and what fcntl(F_GET_SEALS) answers for one.
 void *sharedmem_lookup(const char *name);
 int sharedmem_limit(int fd, size_t length, int prot);
+int sharedmem_seals(int fd);

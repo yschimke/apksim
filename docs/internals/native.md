@@ -14,6 +14,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   library is out, makes a later launch one stat (extracting cost the test app's cold launch 2-4 ms on the main thread);
   a library missing from a marked folder is extracted again, once a process. `System.mapLibraryName` in app code is
   `Natives.mapLibraryName`, `libNAME.so` as on Android (the JDK's gives `libNAME.dylib`; SoLoader looked for that).
+- The first relocation pass records whether the library has IRELATIVE entries. Their resolvers run after
+  executable pages have been patched and protected, before constructors. Only this second pass filters by type.
+  The first still calls `apply_rela` directly for packed, regular and PLT entries (checked in the Mac build).
+  On a Mac an IRELATIVE slot sharing a 16 KB page with code cannot be written at that point.
+  The loader refuses that layout. `scripts/native-irelative-check.sh` tests two resolvers, a packed build
+  and the refusal. The negative case builds at -O0 and checks the relocation with llvm-readelf.
+  NDK 29 at -O2 folded its call to a constant. Named IFUNC imports are outside this path.
 - **Where an import is looked up** (`import_scope`, `resolve` in `elfloader.c`): as bionic does it, in the global group (the libraries
   loaded so far that were linked with `-z global`, DF_1_GLOBAL, the oldest first; for a plugin's library the app's too, as bionic's `create_namespace` gives
   a new namespace its parent's `get_shared_group`), then in the local group of the library whose load brought this one (it and its DT_NEEDED
@@ -75,6 +82,24 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   counterpart and is still not found. `DescriptorOwnershipTest.nativeCodeReadsTheNumberFromTheField`.
 - `System.load(path)` from the app's own code loads the file there when it is a library of this machine's and not one of
   the extracted ones; anything else is looked up in the APK by its file name, as all paths were before.
+- A native library calling `load` or `loadLibrary` on System or Runtime, or `System.mapLibraryName`, through JNI uses the same `Natives` entry
+  points as translated Java. `jniload.h` and both JNI bridges cover the variadic, V and A forms, including tail calls
+  (on macOS via the entry trampoline return address `jt_return`, on Linux by recording ELF-registered `(weak class, name,
+  signature)` entries in `RegisterNatives`/`UnregisterNatives` without preparing or initializing the class and resolving
+  the topmost Java frame via JVMTI `GetStackTrace` only on the load/map fallback). Calls from the host keep the original
+  JNI functions. `NativeLoaderTest.javaSymbolsInDtNeededDependenciesAreBound` and `rebindingDependencyDoesNotOverwriteRegisterNatives`
+  check the Android .so name and repeat loads by name and extracted path, including tail calls from both exported `Java_*`
+  natives and a fresh class registered in `JNI_OnLoad`.
+- Android system library path (`ElfLoader.installSystemLibraryPath`): before `DexPathList` initializes, apksim prepends
+  `$cacheRoot/syslib-<abi>` (560-byte 64-bit `ET_DYN` ELF placeholders with zero `DT_NEEDED` entries for the NDK's
+  `is_system_lib` libraries) ahead of host entries on `java.library.path` (so Linux hosts' own `libz.so`/`libc.so` are
+  not found first) and strips HotSpot's trailing `.` so loaders walking `systemNativeLibraryDirectories` do not mistake
+  the working directory (`work/cache/<apk>/lib/`) for a system library folder. Both `ElfLoader` and `s_dlopen` resolve
+  paths inside that folder directly to `&system_library` without mapping stub code pages; `System.load` only uses the
+  system-library fallback for paths inside the placeholder or Android system library folders (missing or unusable files
+  in app directories still throw `UnsatisfiedLinkError`). Bare `dlopen` and `System.loadLibrary` probes for
+  unimplemented NDK libraries (`libvulkan.so`, `libaaudio.so`, etc.) still fail, though loading those libraries by their
+  placeholder path returns a handle with no functions (`NativeLoaderTest.systemLibrariesAreFoundOnClassLoaderPathAndLoadAsSystem`).
 - `JNI_OnLoad` runs at a library's first `System.load`/`loadLibrary`, even when it is already in the process as another
   library's DT_NEEDED (`Module.jni_onload`), as ART keeps its own list of libraries loaded from Java. Before it
   ran only for a library not loaded yet: libfbjni, which React Native's libreactnative needs and `HybridData` then loads,
@@ -215,7 +240,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `NativeLoaderTest.criticalNativesGetTheirArgumentsAlone`; `scripts/critical-thunk-check.sh` for both architectures of Linux.
   Not done: classes of an instrumentation installed over adb (`LiveInstrumentation`), and natives registered without a
   signature that matches the DEX file's, which fail anyway.
-- `ioctl` (Mac only; Linux has glibc's) translates Linux request numbers: FIONBIO, FIONREAD, FIOASYNC, and FIOCLEX/
+- `ioctl` (Mac only; Linux has glibc's) translates Linux request numbers: TIOCOUTQ/SIOCOUTQ
+  (0x5411, SO_NWRITE on sockets and host TIOCOUTQ on other descriptors, checked on TCP and a pseudo-terminal by `tiocoutq.c`), FIONBIO, FIONREAD, FIOASYNC, and FIOCLEX/
   FIONCLEX as `fcntl(F_SETFD)` without reading the third argument, which those two do not take (libuv's `uv__cloexec`
   leaves a stale value there: issue 829, a SIGSEGV in `net_ioctl`, which copied an interface name from it before even
   looking at the request). `net_ioctl` handles only SIOCGIFFLAGS, SIOCGIFINDEX and SIOCGIFMTU and answers ENOTTY for
@@ -232,7 +258,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `simwindow.m`: Cocoa window and IOSurface present, input queue, Cmd+V paste, `wshot` self-capture.
 - `threadqos.c`: the main, drawing and VM threads' priority, with a window or headless (`ThreadQos`, launch.md
   "Launches on a busy machine").
-- `hwuipatch.c`: two methods of the HWUI that Robolectric ships, replaced in their vtables (`HwuiPatch`, rendering.md
+- `hwuipatch.c`: methods of the HWUI that Robolectric ships, replaced in their vtables (`HwuiPatch`, rendering.md
   "What HWUI's CPU pipeline drew again").
 - `elfloader.c`, `bionic*.c`, `jnibridge.c`: the Android ELF loader, bionic→libSystem shim, and a JNI table wrapper
   for the AAPCS-vs-Apple varargs difference (chosen by caller address).
@@ -515,7 +541,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   the f and 64 forms (2168 against 120, from the host's statfs, so through `devicepaths.c`); `gettimeofday` and
   `getrusage` (macOS's tv_usec is an int, so the upper half of Android's was garbage; ru_maxrss in kB); `tcgetattr` and
   `tcsetattr` (ENOTTY, as for any descriptor of an app; Linux too); `getrlimit`, `setrlimit`, `prlimit` (resource
-  numbers, RLIM_INFINITY); `msync` (MS_SYNC is macOS's MS_KILLPAGES); the `*at` calls (AT_FDCWD, AT_REMOVEDIR and the
+  numbers, RLIM_INFINITY). The Mac copies limit pairs through the kernel so an inaccessible input or a read-only
+  output returns EFAULT instead of crashing the process. `limits.c` covers the plain and 64-bit entry points, including
+  buffers straddling a protected page. An invalid soft limit leaves even an aliased output untouched. Also supported are
+  `msync` (MS_SYNC is macOS's MS_KILLPAGES); the `*at` calls (AT_FDCWD, AT_REMOVEDIR and the
   other flags, UTIME_NOW and UTIME_OMIT); `sysconf`'s `_SC_PAGE_SIZE`, `_SC_OPEN_MAX`, `_SC_CHILD_MAX`. The multibyte functions (`mbrtowc` and the rest, also `<uchar.h>`) are apksim's own
   on both hosts, always UTF-8: macOS's mbstate_t is 128 bytes against 8, and both hosts convert by the process's locale.
   `kill`, `raise` and `pthread_kill` translate signal numbers (SIGUSR1 was SIGBUS); one the app has a handler for is
@@ -565,10 +594,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     call (clang keeps `__errno()`'s answer): `errno = 0; strtol(...); errno == ERANGE` in one function reads 0 on the Mac.
     These do reach it (`REPORTED` in `bionic_net.c`, `socketErrno` in `libcfixture.c`): `socket`, `socketpair`, `close`,
     `bind`, `connect`, `accept`, `accept4`, `getsockname`, `getpeername`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`,
-    `recvmsg`, `setsockopt`, `getsockopt`, `poll`, the interface `ioctl`s, `read` and `write`. BoringSSL clears errno before
+    `recvmsg`, `setsockopt`, `getsockopt`, `poll`, the interface `ioctl`s, `read` and `write`. Also `readv`, `writev`, `pread`, `pwrite`, `preadv`,
+    `pwritev` and the positional calls' 64-bit aliases (the cached pointer check in `ioerrno.c`). BoringSSL clears errno before
     every operation, so Cronet took EINPROGRESS for connected and EAGAIN for end of stream. Not done: the host's `listen`,
-    `shutdown`, `readv`, `writev` and `select`, and `inet_pton`, `inet_ntop`, `getifaddrs` and `getaddrinfo`, which set
+    `shutdown` and `select`, and `inet_pton`, `inet_ntop`, `getifaddrs` and `getaddrinfo`, which set
     errno for some failures.
+- A Mac stream receive can leave the source address untouched and give a length of zero. In that case
+  `received_address` returns length zero without reading the family from a previous datagram. `recvaddr.c` checks
+  both `recvfrom` and `recvmsg` after UDP, plus a datagram with space for one address byte.
 - Small imports the Expo report of issue 1058 named (`bionic_net.c`, `bionic_common.c`, `bionic_sys.c`), each a stub before:
   - `recvmmsg` and `sendmmsg` (QUIC: react-native-quick-crypto; Mac only), as the kernel's over the shim's `recvmsg` and
     `sendmsg`, so addresses, flags, timestamps and `network offline` are theirs, message by message. The answer is how many were done; an error
@@ -589,6 +622,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     limit of about 4 KB for a file's attributes, SELinux's own `security.selinux` (a device lists it).
   - `hostfixture.c` `messages` and `attributes`, `libcfixture.c` `signals` / `NativeLoaderTest.recvmmsgAndSendmmsgTakeSeveralDatagrams`,
     `extendedAttributesAreLinuxs`, `apksimsMarkOnAPushedFileIsNotTheApps`, `signalNumbersAreLinuxs`. Not compared with a device or an emulator.
+  - Character-device `poll` / `ppoll` (`bionic_net.c` `net_poll`, Mac only): macOS returns `POLLNVAL` on `/dev/null`,
+    `/dev/zero`, `/dev/random` and `/dev/urandom`, breaking callers such as OpenSSL's `RAND_poll`. When `poll` reports
+    `POLLNVAL`, `chrdev_ready_events` checks cached `st_rdev` values and synthesizes Linux's `DEFAULT_POLLMASK`
+    (`POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM`) for `/dev/null`, `/dev/zero` and `/dev/urandom`, and `random_poll`
+    (`POLLIN | POLLRDNORM`) for `/dev/random`; if every ready count came from unready character-device requests with a
+    non-zero timeout, `net_poll` retries the remaining descriptors with those entries masked to `-1`. Normal socket/pipe
+    polls take no `fstat` overhead. Checked by `hostfixture.c` `charDevices` /
+    `NativeLoaderTest.characterDevicesPollAsOnLinux` on Mac and Linux arm64.
 - `alooper.c` (Mac and Linux): the NDK's `ALooper_*` (prepare, forThread, acquire, release, addFd, removeFd,
   pollOnce, pollAll, wake), which native SDKs run their event loops on (issue 477: Mapbox's common library ended the
   app at `ALooper_prepare`). Watched fds are polled with poll(2), level-triggered as epoll is, with Android's
@@ -676,9 +717,19 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   - `mmap` asks `sharedmem_limit` for every map of a descriptor (one `fstat`; none for anonymous memory). On Linux `mmap`
     was the host's own and is a shim now. What a later `mprotect` may do: on the Mac the map's maximum protection
     (`mach_vm_protect`), on Linux a map of a region that lost PROT_WRITE is made from a descriptor open for reading only.
+  - `fcntl(F_GET_SEALS)` (1034; `sharedmem_seals`, `s_fcntl` on both hosts, `linux_syscall` on the Mac and `s_syscall` on
+    Linux, and Java's `OsFiles.fcntl` through `ShadowSimSharedMemory.seals`) answers `F_SEAL_SHRINK | F_SEAL_GROW` (0x06)
+    for a region and adds `F_SEAL_FUTURE_WRITE` (0x16) once PROT_WRITE is gone, as Android's memfd-backed regions do
+    (Chromium's `PlatformSharedMemoryRegion` checks the seals of every handle it creates or receives). On Linux `fcntl` was
+    `host-same` and is a shim now so regular-file regions answer before glibc's `fcntl` reaches the kernel (which still
+    answers for real memfds and fails with EINVAL/EBADF for other files); on the Mac another open descriptor fails with
+    EINVAL and a closed one with EBADF. Not done: `F_ADD_SEALS` on a region (callers use `ASharedMemory_setProt` or
+    `SharedMemory.setProtect`), and a raw `fcntl` system call (`svc`) on Linux.
   - The Mac's `mprotect` and `access` got shims for their errno alone: code built against bionic may ask `__errno` for its
     address before a call and read there after it (as "socketErrno" checks), which a host's own function does not write to.
-    That holds for the other `host-same` functions as well; these two have a test that saw it.
+    The same goes for `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink` and `readlink`. Their plain names now
+    report errors as their `*at` counterparts do. `patherrno.c` keeps one pointer across all seven and checks
+    ENOTEMPTY (66 on the Mac, 39 on Android). Other `host-same` calls can still leave that pointer stale.
   - Errors: size 0 is -22 (not -1 with an errno), `getSize` of anything else is 0, `dupFromJava` of NULL, another class or a closed
     one is -1. `setProt` of a descriptor that is no region is -1 with ENOTTY, where a device ends the process.
   - Not done: a PROT_EXEC map of a region on the Mac is separate memory (macOS refuses to run a shared file's pages; the
@@ -749,8 +800,11 @@ What was traced (wireguard and syncup of the corpus, at 94dcb265). WireGuard did
   and ended the process (syncup).
 
 How it works:
-- Each site becomes a branch to a thunk of its own (20 instructions) on pages after the image, so nothing is written
-  once it is executable. `mrs` gives this thread's block, made at its first use (`raw_first_use`), with the stack guard in
+- Each site becomes a branch to a thunk of its own (20 instructions). Small images keep these after the image.
+  From 128 MiB the first half uses space before the image and the second half uses space after it. Both
+  branches must still fit. Counting and patching use the same split inside a section. Nothing is written once
+  executable. `scripts/native-far-check.sh` calls sites more than 128 MiB apart and checks early signal registration and reset.
+  `elf_module_for` includes the front bank so a raw call through it can recover its owner. `mrs` gives this thread's block, made at its first use (`raw_first_use`), with the stack guard in
   its slot; the module's TLSDESC offsets count from it. The block is found through a pthread key on the Mac (its value is at
   the thread pointer; asked at start, not assumed) and through `librawslot.so` on Linux (`native/linux/rawslot.c`: one
   initial-exec pointer; in `libelfloader.so`, with its 9 KB of thread buffers, it kept that library from loading in some

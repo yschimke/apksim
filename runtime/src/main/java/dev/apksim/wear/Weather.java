@@ -1,10 +1,10 @@
 package dev.apksim.wear;
 
-import dev.apksim.Answers;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.os.IBinder;
+import dev.apksim.Answers;
 import dev.apksim.ExternalBinders;
 import java.util.List;
 import java.util.Locale;

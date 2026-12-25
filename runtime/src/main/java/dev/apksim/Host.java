@@ -248,6 +248,7 @@ public class Host {
     if (replay != null) cursor = true;
     Replay.HostSide replaySide = replay == null ? null : replaySide();
     try {
+      if (NativeUptime.enabled()) NativeUptime.catchUp(0);  // Application.onCreate and Host setup before broadcasts/first activity
       if (replay == null) {
         LaunchBroadcasts.send(app);  // --broadcast: after Application.onCreate, before the first activity
         if (System.getProperty("apksim.tile") != null || System.getProperty("apksim.watchface") != null) {
@@ -291,6 +292,8 @@ public class Host {
     ShadowLooper looper = shadowOf(Looper.getMainLooper());
     idleSleep = Boolean.parseBoolean(System.getProperty("apksim.idleSleep", "true"));
     wakeHandler = new android.os.Handler(Looper.getMainLooper());
+    boolean nativeUptime = NativeUptime.enabled();
+    if (nativeUptime) NativeUptime.catchUp(0);  // Application and first activity startup
     long lastInput = 0;
     long last = System.nanoTime();
     clockBaseMs = SystemClock.uptimeMillis();
@@ -308,6 +311,13 @@ public class Host {
         turnWakes = wakeCount.get();  // a wake from here on cuts this turn's idleWait short
         Watchdog.turn(firstFrame);  // the ANR watchdog: this thread answers (--anr-timeout)
         long framesAtTurnStart = frames;
+        // Native consumers age MotionEvents on their own monotonic clock. Skip just the time the
+        // loop cannot replay, leaving the normal catch-up interval for paced input and timers.
+        if (nativeUptime && NativeUptime.catchUp(lastIdleSleepMs + MAX_CATCH_UP_MS)) {
+          last = System.nanoTime() - (lastIdleSleepMs + MAX_CATCH_UP_MS) * 1_000_000L;
+          ShadowRealSleep.takeMainAdvancedMs();
+          FrameTimerClock.anchor(SystemClock.uptimeMillis(), last);
+        }
         if (lastIdleSleepMs > 0) {
           // Catch the simulated clock up to the time elapsed in idleWait before input, TimeTick or `stats` reads it.
           last += ShadowRealSleep.takeMainAdvancedMs() * 1_000_000L;
@@ -493,8 +503,11 @@ public class Host {
           else alignFrameDelay();
         }
         if (!boosting && availableMs > MAX_CATCH_UP_MS) {
-          // A long stall: time spent stalled is not replayed.
-          last += (availableMs - MAX_CATCH_UP_MS) * 1_000_000;
+          // Only leave stall debt for NativeUptime.catchUp when the native monotonic clock will actually absorb it;
+          // if uptime is already ahead (for example after a fast transition), drop the excess normally.
+          if (!nativeUptime || NativeUptime.lagMs() <= MAX_CATCH_UP_MS) {
+            last += (availableMs - MAX_CATCH_UP_MS) * 1_000_000;
+          }
           stepMs = Math.min(stepMs, MAX_CATCH_UP_MS);
         }
         // A worker can start a timer midway through idleFor or a draw. Its deadline must include
@@ -1810,11 +1823,18 @@ public class Host {
 
   /**
    * Swaps the temp "pkg-dataDir" Robolectric made for a link to a directory that outlives the process. Once: the
-   * first call is from just before Application.onCreate (ShadowSimInstrumentation.callApplicationOnCreate), so the
-   * slot's serial (DeviceIdentity) is known and what onCreate writes lands in the slot; run's is then a no-op.
+   * first call is before Application.attachBaseContext (ShadowSimApplication.callAttach), so files and directories made
+   * during attachBaseContext or onCreate land in the slot and the slot's serial is known; later calls finish the
+   * post-attach setup (AppOps, font scale) once the Application has its base context.
    */
-  static synchronized void usePersistentDataDir(android.app.Application app) throws Exception {
-    if (dataDir != null) return;
+  static synchronized void usePersistentDataDir(android.content.Context app) throws Exception {
+    if (dataDir != null) {
+      if (app instanceof android.app.Application a && a.getBaseContext() != null) {
+        SlotDevice.configureAppOps(a);
+        SlotDevice.applyFontScale();
+      }
+      return;
+    }
     String pkg = System.getProperty("apksim.package");
     Path data = Storage.dataDir(Path.of(System.getProperty("apksim.cacheRoot")), pkg);
     // --fresh: start as a just-installed app (as `ctl.py erase` would, but for the slot this instance holds).
@@ -2225,12 +2245,13 @@ public class Host {
       ActivityController<? extends Activity> asking = Glasses.on() ? Glasses.asking(next, onTop) : onTop;
       Activity requester = asking == null ? null : asking.get();
       boolean forResult = requester != null && start.requestCode >= 0;
+      ActivityResults.Request request = forResult ? new ActivityResults.Request(asking, start) : null;
       ComponentName c = next.getComponent();
       // Delivered by the system for another app (SystemLink): the token its result goes back under.
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
       if (token != 0) next.removeExtra(SystemLink.TOKEN_EXTRA);
       if (ExternalBinders.hasActivities() && ExternalBinders.startActivity(requester, next, (code, data) -> {
-        if (forResult) ActivityResults.answer(asking, next, code, data);
+        if (forResult) ActivityResults.answer(request, code, data);
       })) continue;
       if (c == null) {
         android.content.pm.ResolveInfo r = app.getPackageManager().resolveActivity(next, 0);
@@ -2241,7 +2262,7 @@ public class Host {
         }
         if (c == null) {
           if (forResult) {
-            results.outside(asking, next);  // a picker, or cancelled
+            results.outside(request);  // a picker, or cancelled
           } else if (android.provider.Settings.ACTION_SETTINGS.equals(next.getAction()) && next.getPackage() == null) {
             // Apps expect a system Settings activity. Give the user a way back when there is none.
             System.err.println("[apksim] Android Settings is unavailable. Use locale fr-FR or launch with --locale fr-FR.");
@@ -2263,9 +2284,9 @@ public class Host {
       if (!c.getPackageName().equals(System.getProperty("apksim.package"))) {
         if (SystemLink.startable(c)) {
           // Another app the system runs: it opens there, and a result comes back with `system result`.
-          SystemLink.start(forResult ? results.elsewhere(asking, next) : 0, next, c);
+          SystemLink.start(forResult ? results.elsewhere(request) : 0, next, c);
         } else if (forResult) {
-          results.outside(asking, next);
+          results.outside(request);
         } else if (!DeviceControls.openOnHost(next)) {
           System.err.println("[apksim] intent leaves the app, ignored: " + next);
         }
@@ -2273,7 +2294,7 @@ public class Host {
       }
       if (Glasses.on() && token == 0 && Glasses.takes(next, start.options)) {
         ActivityController<? extends Activity> made = Glasses.start(c.getClassName(), next, forResult);
-        if (forResult) results.started(made, asking, next);
+        if (forResult) results.started(made, request);
         continue;
       }
       // (One started for another app's result is a new activity: an onNewIntent would lose its token.)
@@ -2293,17 +2314,36 @@ public class Host {
         if (covered && !below.isFinishing()) below.finish();
         return null;
       });
-      if (forResult) results.started(stack.peek(), asking, next);
+      if (forResult) results.started(stack.peek(), request);
       if (token != 0) results.startedFor(stack.peek(), token);
     }
     while (!stack.isEmpty() && stack.peek().get().isFinishing()) {
       ActivityController<? extends Activity> done = stack.pop();
       lastFinished = done.get();
-      moveTo(done, 0);  // a clear-task start's old activities may be paused or stopped already
-      destroyActivity(done);
-      results.finished(done);  // its setResult, delivered before the requester resumes
       ActivityController<? extends Activity> below = stack.peek();
-      if (below != null) arrange(new ArrayList<>(stack), controls.away());
+      if (below != null && !controls.away() && results.returnsTo(done, below.get())) {
+        // Android delivers between the caller's onStart and onResume. Its result can depend on resources
+        // the child releases in onStop or onDestroy. A translucent child has left the caller started.
+        try {
+          Crashes.app(() -> {
+            if (done.get().isResumed()) done.pause();
+            if (isStopped(below.get())) below.restart();
+            results.finished(done);
+            // The caller can finish inside its callback. Let the next iteration deliver its
+            // own result before resuming the activity underneath it.
+            if (!below.get().isFinishing()) arrange(new ArrayList<>(stack), false);
+          });
+        } finally {
+          moveTo(done, 0);
+          destroyActivity(done);
+          if (!below.get().isFinishing()) ShadowSimWindowManagerImpl.focusTop();
+        }
+      } else {
+        moveTo(done, 0);  // a clear-task start's old activities may be paused or stopped already
+        destroyActivity(done);
+        results.finished(done);
+        if (below != null) arrange(new ArrayList<>(stack), controls.away());
+      }
     }
     // An activity below the top that finished (startActivity(next) then finish(), the usual hand-off) is destroyed
     // too, as the system server would. It stayed stopped instead, its window up and its ViewModels alive.
@@ -3450,7 +3490,7 @@ public class Host {
   }
 
   /** A view of this window lost its display list ({@link HwRenderer#lost}), perhaps since its traversal recorded it. */
-  static void displayListLost(View root) {
+  public static void displayListLost(View root) {
     Host h = current;
     if (h == null || h.hw == null || root == null || !Looper.getMainLooper().isCurrentThread()) return;
     h.hw.lost(root);

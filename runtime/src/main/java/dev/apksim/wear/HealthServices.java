@@ -169,7 +169,8 @@ public final class HealthServices {
 
   static int heartRateAvailability() {
     int set = heartRateSet;
-    return set != 0 ? set : !Sensors.worn() ? HealthData.OFF_BODY : Float.isNaN(Sensors.heartRate()) ? HealthData.ACQUIRING : HealthData.AVAILABLE;
+    if (set != 0) return set;
+    return !Sensors.worn() ? HealthData.OFF_BODY : Float.isNaN(Sensors.heartRate()) ? HealthData.ACQUIRING : HealthData.AVAILABLE;
   }
 
   /** The device's place, null while its GPS has none. */

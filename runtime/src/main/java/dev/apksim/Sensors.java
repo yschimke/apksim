@@ -32,7 +32,8 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
  *
  * <p>State is one physical pose: the gravity vector in the device's frame, which at rest follows the display rotation
  * (portrait upright: 0, 9.81, 0; `rotate right` turns it onto x, as turning a phone does), a rotation rate (gyroscope),
- * a shake in progress, and the ambient light, proximity, pressure, humidity, temperature, step count and heart rate.
+ * a shake in progress, and the ambient light, proximity, pressure, humidity, temperature, step count and heart rate,
+ * and whether a watch is worn.
  * Every sensor's values are computed from that, so the accelerometer, gravity, magnetometer, orientation and rotation
  * vectors agree with each other.
  *
@@ -40,7 +41,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
  * without a Handler, as SystemSensorManager does), re-posted after each event at the rate the app asked for
  * (SENSOR_DELAY_* or microseconds, clamped to the sensor's minimum and maximum delay). A continuous sensor delivers
  * once at registration and then every period; an on-change one (light, proximity, humidity, temperature,
- * step counter, heart rate) delivers its value at registration if it has one and again on each change. Timestamps are
+ * step counter, heart rate, off-body) delivers its value at registration if it has one and again on each change. Timestamps are
  * SystemClock.elapsedRealtimeNanos at delivery. Nothing is posted while nothing is registered, so there is no thread and
  * no idle cost, and nothing here moves the clock. In a running instance the looper's clock follows real time, so
  * events come at real rates; in a test run it is the simulated clock, which the test (idleFor, Espresso's idle waits,
@@ -866,14 +867,14 @@ public final class Sensors {
   /**
    * sensor [list]: the sensors, their values and listeners. Setters: accel X Y Z (m/s2, gravity included), gyro X Y Z
    * (rad/s), tilt PITCH ROLL (degrees; the device flat is 0 0, upright portrait -90 0), shake [MS], light LUX, proximity
-   * near|far|CM, pressure HPA, humidity PCT, temperature C, steps N|+N, heart-rate BPM|off, reset (at rest, from the
+   * near|far|CM, pressure HPA, humidity PCT, temperature C, steps N|+N, heart-rate BPM|off, worn yes|no (a watch), reset (at rest, from the
    * display rotation, the launch's values), NAME off|on (removes the sensor from the device).
    */
   public static String command(String[] a) {
     if (a.length < 2 || a[1].equals("list")) return describe();
     String answer = set(a);
     Runnable listener = onCommand;
-    if (listener != null && !answer.startsWith("error")) listener.run();
+    if (listener != null && !Answers.isFailed(answer)) listener.run();
     return answer;
   }
 
