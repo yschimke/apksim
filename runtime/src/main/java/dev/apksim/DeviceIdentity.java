@@ -49,15 +49,20 @@ final class DeviceIdentity {
     ReflectionHelpers.setStaticField(Build.class, "FINGERPRINT", to);
   }
 
+  /** Sets Build.TIME, --build fields and Build.SERIAL/Build.getSerial() (idempotent, safe before attachBaseContext). */
+  static void seedBuildAndSerial() {
+    ReflectionHelpers.setStaticField(Build.class, "TIME", BUILD_TIME);  // before --build TIME=...
+    // Before --build FINGERPRINT=...; a test run's stays Robolectric's (TestActivities.xrFingerprint).
+    if (Device.headset() && !TestActivities.testRun()) ReflectionHelpers.setStaticField(Build.class, "FINGERPRINT", TestActivities.HEADSET);
+    buildFields();
+    String serial = serial();
+    ShadowBuild.setSerial(serial);
+    ReflectionHelpers.setStaticField(Build.class, "SERIAL", serial);
+  }
+
   static void beforeApplicationOnCreate(Application app) {
     try {
-      ReflectionHelpers.setStaticField(Build.class, "TIME", BUILD_TIME);  // before --build TIME=...
-      // Before --build FINGERPRINT=...; a test run's stays Robolectric's (TestActivities.xrFingerprint).
-      if (Device.headset() && !TestActivities.testRun()) ReflectionHelpers.setStaticField(Build.class, "FINGERPRINT", TestActivities.HEADSET);
-      buildFields();
-      String serial = serial();
-      ShadowBuild.setSerial(serial);
-      ReflectionHelpers.setStaticField(Build.class, "SERIAL", serial);
+      seedBuildAndSerial();
       try {
         Sensors.beforeApplicationOnCreate(app);  // before SystemFeatures, which lists its features; a failure here skips only the sensors
       } catch (RuntimeException e) {

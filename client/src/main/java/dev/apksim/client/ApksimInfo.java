@@ -9,7 +9,7 @@ import java.util.Optional;
  * The device an app runs on and what it shows, as they are now: a rotation, a fold or a setting changes them.
  *
  * @param device the device's name, such as {@code phone}
- * @param kind phone, foldable, tablet, desktop, tv, watch or auto
+ * @param kind phone, foldable, tablet, desktop, tv, watch, auto, xr or glasses
  * @param width the display's width in pixels, as it is turned now
  * @param height its height in pixels
  * @param density pixels in a dp: 2 is 320 dpi

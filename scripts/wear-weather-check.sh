@@ -69,11 +69,16 @@ shows() {
     echo "$t"
   done
 }
-# refused COMMAND: answered with an error, and nothing changed.
+# refused COMMAND: answered with an error that `checked` marks, and nothing changed.
 refused() {
-  drive "$1" | grep -q -- '-> error: ' || fail "\"$1\" was not refused"
+  drive "checked $1" | grep -- '-> failed error: ' | grep -vq 'usage: checked' || fail "\"$1\" was not refused"
 }
 
+# A command's answer, checked: `watch` is one of these, though `netwatch` and its like are feeds.
+says() {
+  drive "$1" | grep -Fq -- "-> $2" || { drive "$1"; fail "\"$1\" does not answer \"$2\""; }
+}
+says 'checked watch weather' 'ok weather on now clear'
 shows 'now 1 Clear 21C precip 10 uv 3' 'hour 3 1 Clear 21C' 'day 0 Clear, Clear at night, 24 to 16C precip 10' 'day 2 Clear' 'from apksim, by day' 'updates 0'
 drive 'watch weather rain temp 8.4 precip 90 uv 1'
 shows 'now 6 Rain 8C precip 90 uv 1' 'hour 3 6 Rain 8C' 'day 0 Rain, Rain at night, 11 to 3C precip 90' 'updates 1'
@@ -94,17 +99,12 @@ drive 'watch weather reset'
 shows 'now 1 Clear 21C precip 10 uv 3' 'updates 6'
 drive 'watch weather day 0 high 10' 'watch weather day 2 low 30'  # the other follows
 shows 'day 0 Clear, Clear at night, 10 to 10C' 'day 2 Clear, Clear at night, 30 to 30C' 'updates 8'
-
-says() {
-  drive "$1" | grep -Fq -- "-> $2" || { drive "$1"; fail "\"$1\" does not answer \"$2\""; }
-}
-says watch 'watch worn, heart-rate none, steps 0 of 10000, interactive'
+says 'checked watch' 'ok watch worn, heart-rate none, steps 0 of 10000, interactive'
 drive 'sensor heart-rate 72' 'sensor steps 1200' 'watch step-goal 8000' 'ambient on'
 says watch 'watch worn, heart-rate 72, steps 1200 of 8000, ambient'
 drive 'ambient off' 'sensor worn no'
 says watch 'watch not worn, heart-rate none, steps 1200 of 8000, interactive'
 refused 'watch step-goal 0'
-says 'checked watch step-goal 9000' 'ok watch not worn'
 drive 'device phone'
 refused watch
 refused 'watch weather'

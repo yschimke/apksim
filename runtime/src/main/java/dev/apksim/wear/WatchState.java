@@ -1,7 +1,7 @@
 package dev.apksim.wear;
 
-import dev.apksim.Answers;
 import com.google.android.wearable.compat.WearableActivityController;
+import dev.apksim.Answers;
 import dev.apksim.Sensors;
 import java.util.List;
 import java.util.Locale;

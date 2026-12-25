@@ -241,7 +241,7 @@ final class SavedData {
   }
 
   /** Before the slot is emptied for it: another app's data ends the launch, another version's is what an update finds. */
-  static void check(Path from, Path slot, Application app) throws IOException {
+  static void check(Path from, Path slot, android.content.Context app) throws IOException {
     JSONObject about = about(from);
     Path real = from.toRealPath();
     if (real.startsWith(slot.toRealPath()) || real.startsWith(SlotDevice.dirFor(slot.toRealPath()))) {
