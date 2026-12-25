@@ -822,15 +822,10 @@ final class FlightRecorder {
   private static final long FIRST_WAIT_MS = 15_000;
   private long dueSince;
 
-  /** Whether nothing of the app's is open: a replay has no plugin to open the others. */
-  private boolean pluginScreensOnly() {
-    return Plugins.ACTIVE && stack.stream().allMatch(c -> Plugins.screen(c.get().getClass().getName()) != null);
-  }
-
   /** From {@link #input}, before an event that begins a gesture or a key is recorded and dispatched. */
   private void beforeInput() {
     long now = System.currentTimeMillis();
-    if (checkpointEveryMs <= 0 || stack.isEmpty() || controls.wearHomeShown() || pluginScreensOnly() || checkpoints.isEmpty() || now - lastCheckpointWall < checkpointEveryMs) return;
+    if (checkpointEveryMs <= 0 || stack.isEmpty() || controls.wearHomeShown() || checkpoints.isEmpty() || now - lastCheckpointWall < checkpointEveryMs) return;
     if (!atRest(now)) return;
     String r = checkpoint("before input");
     if (r.startsWith("error")) System.err.println("[apksim] rec: " + r);
@@ -848,7 +843,7 @@ final class FlightRecorder {
     sampleFrames(now, frames);
     moveCutoff(now);
     // Nor behind a watch's own screens: a replay starts with the app in front, and must go there by the recorded `home`.
-    if (!input || !firstFrameDrawn || stack.isEmpty() || controls.wearHomeShown() || pluginScreensOnly()) return;
+    if (!input || !firstFrameDrawn || stack.isEmpty() || controls.wearHomeShown()) return;
     boolean due = wantCheckpoint
         || (checkpointEveryMs > 0 && inputSinceCheckpoint > 0 && now - lastCheckpointWall >= checkpointEveryMs);
     if (!due) dueSince = 0;
@@ -890,7 +885,6 @@ final class FlightRecorder {
    */
   String checkpoint(String why) {
     if (stack.isEmpty()) return Answers.failed("error: no activity to checkpoint");
-    if (pluginScreensOnly()) return Answers.failed("error: only a plugin's screen is open");
     if (controls.wearHomeShown()) return Answers.failed("error: the app is behind the watch's own screens; `resume` brings it back");
     if (pointersDown > 0) return Answers.failed("error: a touch is down; try again after it");
     long t0 = System.nanoTime();
@@ -1183,8 +1177,6 @@ final class FlightRecorder {
       List<byte[]> intents, List<byte[]> states, List<String> notes) {
     for (ActivityController<? extends Activity> c : bottomFirst) {
       Activity act = c.get();
-      // A plugin's own screen is not the app's to restore, and a new process does not know its class (PluginContext.showScreen).
-      if (Plugins.ACTIVE && Plugins.screen(act.getClass().getName()) != null) continue;
       names.add(act.getClass().getName());
       intents.add(marshall(p -> act.getIntent().writeToParcel(p, 0), act.getClass().getName() + "'s intent", notes));
       Bundle b = new Bundle();
@@ -1211,7 +1203,6 @@ final class FlightRecorder {
     List<byte[]> intents = new ArrayList<>(), states = new ArrayList<>();
     Crashes.app(() -> saveActivities(bottomFirst, names, intents, states, notes));
     if (!notes.isEmpty()) throw new IOException(String.join("; ", notes));
-    if (names.isEmpty() && !bottomFirst.isEmpty()) throw new IOException("only a plugin's screen is open");
     try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(file))) {
       writeActivities(out, names, intents, states);
     }

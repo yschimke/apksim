@@ -155,7 +155,7 @@ final class DeviceControls {
   }
 
   /** A system screen that a command opens on the app's stack: a tile, a watch face, the home screen with widgets. */
-  void startSystemScreen(Intent intent) {
+  private void startSystemScreen(Intent intent) {
     if (hiddenBy != null) show();
     ActivityController<? extends Activity> top = stack.peek();
     if (top != null) top.get().startActivity(intent);
