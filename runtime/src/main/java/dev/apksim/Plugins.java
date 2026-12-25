@@ -526,7 +526,8 @@ public final class Plugins {
   private static PluginContext contextFor(LoadedPlugin p, Application app) {
     Map<String, String> opts = optionsFor(p.id);
     Path stateDir = stateDirFor(p.id);
-    return new PluginContext() {
+    // Held as an Object: the verifier would otherwise load PluginContext with this class, in launches without plugins too.
+    Object context = new PluginContext() {
       @Override
       public void addSystemService(String name, Supplier<IBinder> supplier) {
         if (name == null || supplier == null) throw new IllegalArgumentException("name and supplier required");
@@ -674,5 +675,6 @@ public final class Plugins {
         return SimClock.currentTimeMillis();
       }
     };
+    return (PluginContext) context;
   }
 }

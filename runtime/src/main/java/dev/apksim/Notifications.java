@@ -362,6 +362,8 @@ final class Notifications {
 
   /** An activity's, with what a reply adds to its intent ({@code filled}), or null. */
   private void send(PendingIntent intent, Intent filled) throws PendingIntent.CanceledException {
+    // Asked before the app comes to the front, which a cancelled intent does not do.
+    if (shadowOf(intent).isCanceled()) throw new PendingIntent.CanceledException();
     ResolveInfo to = app.getPackageManager().resolveActivity(shadowOf(intent).getSavedIntent(), 0);
     if (to != null && app.getPackageName().equals(to.activityInfo.packageName)) toFront.run();
     // As PendingIntent.send(), but for no result: Robolectric's own passes request code 0, which Host takes for a start
