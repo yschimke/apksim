@@ -273,13 +273,13 @@ listeners called; Robolectric's `ShadowAccessibilityManager`), so apps and Compo
 reader; `off` reverses it (not while a test's UiAutomation keeps accessibility on). `next`/`previous`/`first`/`last` move one
 focus through the topmost accessibility window's elements in tree order (visible, important for accessibility, not under
 noHideDescendants, labelled or actionable; a clickable element's labelled children merge into it: a view's, and a Compose button's,
-which publishes its text as a child node and its role as another) and reply `#index [l,t,r,b] "utterance"`; with `heading`, `next` and
+which publishes its text as a child node and its role as another; a filled field says its label after its text) and reply `#index [l,t,r,b] "utterance"`; with `heading`, `next` and
 `previous` stop at headings only; `focus N` goes to the traversal's Nth. `activate` performs ACTION_CLICK on the focus (a double
 tap), `longclick` ACTION_LONG_CLICK, `action LABEL` one of the actions the app named (Compose's `customActions`; any case) and `scroll forward|backward`
 scrolls what the focus is in, else the first thing that scrolls (the focus stays; it may be gone). `traversal` lists every stop, with `json` as
 `{"focus":N,"stops":[{id,bounds,label,says,unlabeled,heading,actions}]}` with each stop's `ui tree` id (a missing label shows as "Unlabeled", a wrong order as the sequence). An utterance reads
 as TalkBack's: label (content description, else text, else a field's hint, else merged children), role, state, then "double tap
-to activate". `log [N]` returns what was said and announced, each `#seq kind "text"` with kind focus, activate, announcement,
+to activate". `log [N]` returns what was said and announced, each `#seq kind "text"` with kind focus, activate, longclick, action (`LABEL on ...`), announcement,
 window (title change), toast or live (a live region changed: its event has no text, for a view as for a provider's node
 (Compose's), so the node is read once the call that sent the event is over; a view group with no label of its own says its
 views' labels, a provider's node only its own; a region hidden from accessibility says nothing, and one that says what it

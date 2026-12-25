@@ -45,8 +45,10 @@ final class ScreenReader {
   private ScreenReader() {}
 
   /** One element a screen reader can land on, with what it says. */
-  private record Stop(Nodes.Node node, Rect bounds, String label, String says) {}
+  private record Stop(Nodes.Node node, Rect bounds, String label, String says, boolean heading) {}
 
+  /** Compose gives the node with a node's role that node's id and this (SemanticsNode.roleFakeNodeId): an icon in a button is no role. */
+  private static final int COMPOSE_ROLE = 1_000_000_000;
   private static final String UNLABELED = "Unlabeled";  // TalkBack's word for a control it cannot name
   private static final String USAGE = "usage: screenreader [on|off|status|next [heading]|previous [heading]|first|last|focus [N]|activate|longclick"
       + "|action LABEL|scroll forward|backward|traversal [json]|log [N|clear]|outline on|off]";
@@ -118,7 +120,7 @@ final class ScreenReader {
           if (!a[2].equals("heading") || sub.equals("first") || sub.equals("last")) return Answers.failed(USAGE);
           int step = sub.equals("next") ? 1 : -1;
           int to = at < 0 && step < 0 ? stops.size() - 1 : at + step;
-          while (to >= 0 && to < stops.size() && !stops.get(to).node().info.isHeading()) to += step;
+          while (to >= 0 && to < stops.size() && !stops.get(to).heading()) to += step;
           return to < 0 || to >= stops.size()
               ? Answers.failed("error: no " + (step > 0 ? "next" : "previous") + " heading") : land(stops.get(to));
         }
@@ -150,6 +152,7 @@ final class ScreenReader {
         Stop s = stops.get(at);
         int action = sub.equals("activate") ? AccessibilityNodeInfo.ACTION_CLICK : AccessibilityNodeInfo.ACTION_LONG_CLICK;
         String what = sub.equals("activate") ? "a click" : "a long click";
+        String did = s.says();
         if (sub.equals("action")) {
           // One of the actions the app named (TalkBack's Actions menu), by its label: the rest of the line.
           String label = String.join(" ", Arrays.asList(a).subList(2, a.length));
@@ -161,9 +164,10 @@ final class ScreenReader {
           }
           if (found == null) return Answers.failed("error: " + s.says() + " has no action " + label + actionsOf(s.node()));
           action = found.getId();
+          did = found.getLabel() + " on " + did;
         }
         boolean done = s.node().perform(action, null);
-        record(sub, s.says() + (done ? "" : " (not actionable)"));
+        record(sub, did + (done ? "" : " (not actionable)"));
         return done ? "ok: " + s.says() : Answers.failed("error: " + s.says() + " does not handle " + what);
       }
       case "scroll" -> {
@@ -230,7 +234,7 @@ final class ScreenReader {
       Rect r = s.bounds();
       j.obj().kv("id", s.node().uiId()).ints("bounds", r.left, r.top, r.right, r.bottom).kv("label", s.label()).kv("says", s.says());
       if (s.label().equals(UNLABELED)) j.kv("unlabeled", true);
-      if (s.node().info.isHeading()) j.kv("heading", true);
+      if (s.heading()) j.kv("heading", true);
       List<String> named = named(s.node());
       if (!named.isEmpty()) {
         j.key("actions").arr();
@@ -462,9 +466,10 @@ final class ScreenReader {
       boolean acts = info.isClickable() || info.isLongClickable() || info.isCheckable() || info.isEditable();
       List<String> inner = new ArrayList<>();
       String innerRole = "";
+      boolean heading = info.isHeading();
       if (info.isClickable() || info.isScreenReaderFocusable()) {
         // A clickable view's labelled children are read with it, as a screen reader merges them. So are a Compose node's:
-        // it publishes a button's text as a child of the button, and its role as another that has nothing else.
+        // it publishes a button's text as a child of the button, and its role as another that has nothing else (COMPOSE_ROLE).
         for (int j = i + 1; j < nodes.size() && depths.get(j) > depth; j++) {
           Nodes.Node c = nodes.get(j);
           AccessibilityNodeInfo ci = c.info;
@@ -477,15 +482,17 @@ final class ScreenReader {
           mergedAway[j] = true;
           String t = label(c);
           if (!t.isEmpty() && ci.isVisibleToUser()) inner.add(t);
-          if (t.isEmpty() && innerRole.isEmpty() && c.virtualId != AccessibilityNodeProvider.HOST_VIEW_ID) innerRole = role(ci);
+          heading |= ci.isHeading() && ci.isVisibleToUser();
+          if (t.isEmpty() && c.host == n.host && c.virtualId == n.virtualId + COMPOSE_ROLE) innerRole = role(ci);
         }
       }
+      if (innerRole.isEmpty() && heading) innerRole = "heading";
       boolean labelled = !label(n).isEmpty() || !inner.isEmpty();
       if (!(labelled || acts || info.isScreenReaderFocusable())) continue;
       Rect r = new Rect();
       info.getBoundsInScreen(r);
       if (r.width() <= 0 || r.height() <= 0) continue;
-      out.add(new Stop(n, r, name(n, inner), says(n, inner, innerRole)));
+      out.add(new Stop(n, r, name(n, inner), says(n, inner, innerRole), heading));
     }
     return out;
   }
@@ -538,6 +545,8 @@ final class ScreenReader {
     if (range != null) parts.add(trim(range.getCurrent()));
     if (!i.isEnabled()) parts.add("disabled");
     if (i.isPassword()) parts.add("password");
+    // A filled field is called by its text: the label, supporting text and error that it merged come after.
+    if (i.isEditable() && !label(n).isEmpty()) for (String t : inner) parts.add(t.replace('\n', ' '));
     if (i.isEditable() && i.isFocusable() && !n.hint().isEmpty() && !n.text().isEmpty()) parts.add(n.hint());
     if (i.isEnabled() && i.isClickable()) parts.add("double tap to activate");
     else if (i.isEnabled() && i.isLongClickable()) parts.add("double tap and hold to long press");
