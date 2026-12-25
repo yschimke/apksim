@@ -116,6 +116,11 @@ public class RemoteService extends Service {
           case "registered": return registered;
           case "extra": return i.getStringExtra("text");
           case "camera": return String.valueOf(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED);
+          case "importance": {
+            var state = new android.app.ActivityManager.RunningAppProcessInfo();
+            android.app.ActivityManager.getMyMemoryState(state);
+            return String.valueOf(state.importance);
+          }
           case "local provider": return App.ask(RemoteService.this, "local", "pid");
           case "each provider": return App.ask(RemoteService.this, "each", "pid");
           case "prefs": return getSharedPreferences("shared", MODE_PRIVATE).getString("text", "none");

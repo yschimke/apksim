@@ -115,7 +115,7 @@ final class WearNotifications {
       int number = i;
       list.addView(button(String.valueOf(action.title), () -> {
         if (Notifications.input(action) != null) go(sbn.getKey(), number);
-        else Notifications.press(action);
+        else notifications.press(action);
       }), wide());
     }
     if (Notifications.clearable(sbn)) {
@@ -156,7 +156,7 @@ final class WearNotifications {
 
   private void send(Notification.Action action, String text, boolean choice) {
     if (text.isEmpty()) return;
-    String said = Notifications.reply(action, text, choice);
+    String said = notifications.reply(action, text, choice);
     if (!said.equals("ok")) System.err.println("[apksim] notification reply: " + said);
     go(open, -1);
   }

@@ -1,8 +1,5 @@
 package dev.apksim;
 
-import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED;
-import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
-import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_TOP_SLEEPING;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
@@ -48,7 +45,7 @@ final class DeviceControls {
   interface Resizer {
     void resize(int w, int h, boolean actualSize);
   }
-  private String hiddenBy;
+  private volatile String hiddenBy;  // read from any thread (Host.processState)
   /** The watch's own screens while they are in front of the app (--launcher), else null. */
   private WearHome wearHome;
   /** The tile the app in front was started from, which Back leads to, or null. */
@@ -188,7 +185,7 @@ final class DeviceControls {
     wearHome.leave();
     wearHome = null;
     hiddenBy = null;
-    ShadowSimActivityManager.importance(IMPORTANCE_FOREGROUND);
+    keyboard.covered(false);
     AgentEvents.note("screen", "resume");
     return true;
   }
@@ -306,7 +303,7 @@ final class DeviceControls {
   }
 
   private Notifications notifications() {
-    if (notifications == null) notifications = new Notifications(app);
+    if (notifications == null) notifications = new Notifications(app, this::show);
     return notifications;
   }
 
@@ -1255,7 +1252,7 @@ final class DeviceControls {
       if (why.equals("home")) for (ComponentCallbacks2 c : components(app)) c.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
     });
     hiddenBy = why;
-    ShadowSimActivityManager.importance(why.equals("home") ? IMPORTANCE_CACHED : IMPORTANCE_TOP_SLEEPING);
+    keyboard.covered(true);
     AgentEvents.note("screen", why);
     if (wear) {
       wearHome = new WearHome(app, this::startFromLauncher, this::notifications);
@@ -1296,7 +1293,7 @@ final class DeviceControls {
   String show() {
     if (hiddenBy == null) return "not hidden";
     if (stack.isEmpty() && launcher()) {
-      if (wearHome != null) return "no activity";
+      if (wearHome != null) return Answers.failed("no activity");
       hiddenBy = null;
       FrameStream.hidden(false);
       SharedFrames.hidden(false);
@@ -1306,7 +1303,7 @@ final class DeviceControls {
     if (wearHome != null) wearHome.leave();
     wearHome = null;
     hiddenBy = null;
-    ShadowSimActivityManager.importance(IMPORTANCE_FOREGROUND);
+    keyboard.covered(false);
     FrameStream.hidden(false);
     SharedFrames.hidden(false);
     AgentEvents.note("screen", "resume");
@@ -1788,9 +1785,17 @@ final class DeviceControls {
   /** "fr-FR" or "fr": sets the resource qualifier and the JVM default the app's formatting uses. */
   private static void applyLocale(String tag) {
     Locale locale = Locale.forLanguageTag(tag);
-    String q = locale.getLanguage() + (locale.getCountry().isEmpty() ? "" : "-r" + locale.getCountry());
-    overlayQualifiers("+" + q);
+    overlayQualifiers("+" + localeQualifier(locale));
     Locale.setDefault(locale);
+  }
+
+  /**
+   * The resource qualifier of a locale: "pt" or "pt-rBR". A numeric region ("es-419") has no qualifier: the parser
+   * takes only two-letter countries, so "es" stands for it.
+   */
+  static String localeQualifier(Locale locale) {
+    String country = locale.getCountry();
+    return locale.getLanguage() + (country.length() == 2 ? "-r" + country : "");
   }
 
   /**

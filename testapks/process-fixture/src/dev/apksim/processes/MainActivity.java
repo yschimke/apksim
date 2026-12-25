@@ -116,6 +116,14 @@ public class MainActivity extends Activity {
       same("the service and the provider share a process", remotePid, () -> App.ask(this, "remote", "pid"));
       same("the service's process name", pkg + ":remote", () -> remote.ask("process"));
       same("Process.myProcessName", pkg + ":remote", () -> remote.ask("myProcessName"));
+      same("its importance is a service's",
+          String.valueOf(android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE), () -> remote.ask("importance"));
+      same("the list of processes says so too", android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE, () -> {
+        for (var p : getSystemService(android.app.ActivityManager.class).getRunningAppProcesses()) {
+          if (String.valueOf(p.pid).equals(remotePid)) return p.importance;
+        }
+        return "not listed";
+      });
       same("the processes have the same splits", App.fact(this, "splits"), () -> remote.ask("splits"));
       same("the processes share a uid", uid, () -> remote.ask("uid"));
       same("Application.onCreate ran once there", "1", () -> remote.ask("created"));

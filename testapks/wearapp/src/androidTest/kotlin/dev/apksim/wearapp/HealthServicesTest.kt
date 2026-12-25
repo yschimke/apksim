@@ -157,6 +157,44 @@ class HealthServicesTest {
     hears("60 today", "110 today", "goal")
   }
 
+  @Test
+  fun losingPermissionEndsListeningBeforeTheExercise() {
+    client.passiveMonitoringClient.setPassiveListenerCallback(PassiveListenerConfig(emptySet(), true, emptySet(), emptySet()),
+      object : PassiveListenerCallback {
+        override fun onUserActivityInfoReceived(info: UserActivityInfo) {
+          heard += info.userActivityState.name.removePrefix("USER_ACTIVITY_")
+        }
+        override fun onPermissionLost() { heard += "lost" }
+      })
+    hears("PASSIVE")
+    done(client.exerciseClient.startExerciseAsync(ExerciseConfig(ExerciseType.WALKING, setOf(DataType.STEPS_TOTAL),
+      isAutoPauseAndResumeEnabled = false, isGpsEnabled = false)))
+    hears("PASSIVE", "EXERCISE")
+    instrumentation.uiAutomation.revokeRuntimePermission("dev.apksim.wearapp", "android.permission.ACTIVITY_RECOGNITION")
+    hears("PASSIVE", "EXERCISE", "lost")
+    tracked("3 UNKNOWN")
+  }
+
+  /** No simulated second passes here. GPS and speed updates must not count as extra heart beats. */
+  @Test
+  fun fixesDoNotWeightHeartRate() {
+    apksim("sensor heart-rate 60")
+    val exercise = client.exerciseClient
+    exercise.setUpdateCallback(listener { update ->
+      if (update.exerciseStateInfo.state == ExerciseState.USER_PAUSED) {
+        heard += "average " + update.latestMetrics.getData(DataType.HEART_RATE_BPM_STATS)?.average
+      }
+    })
+    done(exercise.startExerciseAsync(ExerciseConfig(ExerciseType.WALKING,
+      setOf(DataType.HEART_RATE_BPM, DataType.HEART_RATE_BPM_STATS), isAutoPauseAndResumeEnabled = false, isGpsEnabled = false)))
+    apksim("sensor heart-rate 120")
+    apksim("whs gps no-gnss")
+    apksim("whs gps tethered")
+    apksim("whs speed 2")
+    done(exercise.pauseExerciseAsync())
+    hears("average 90.0")
+  }
+
   /** An exercise is what the wearer is doing, awake or not. */
   @Test
   fun exerciseIsTheActivity() {

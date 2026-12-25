@@ -81,6 +81,14 @@ rather than registered, because a launch binds each method's call site for good 
 (`android.app.ApplicationPackageManager`, not `PackageManager`), and a method that is native or that Robolectric or apksim
 has a shadow of: `android-all-flat.jar` calls the others directly. A name that matches nothing is not reported.
 
+## Service plugins (`api=1`)
+
+A descriptor with an `api` line is a service plugin, the smaller kind that upstream has
+(external-binders.md "Local service plugins", `ServicePlugins`): of `PluginContext` it has `application()`,
+`addPackage(info, services)` and `addBoundService(component, matcher, handler)`, only during `onInstall`, and
+`testRun()`, `openConnection(url)` and `postOnMain(action)`; it gets a new instance for each test, closed after it. The launcher reads the line and hands the jar to the one loader or the other; the
+interfaces are the same ones, so a service plugin built against either runs on both. Both kinds can be in one launch.
+
 ## Who uses it
 
 android-simulator (`simulator/apksim-plugins/` there) builds plugins against this package and hands them to apksim with

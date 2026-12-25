@@ -22,13 +22,19 @@ import java.util.function.Supplier;
 
 /**
  * Platform and IPC registration hooks exposed to an {@link ApksimPlugin}.
+ *
+ * <p>A service plugin ({@code api=1}) has {@link #application}, {@link #addPackage(PackageInfo, List)} and
+ * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, only during {@code onInstall}, and
+ * {@link #testRun}, {@link #openConnection} and {@link #postOnMain}; the others throw UnsupportedOperationException there.
  */
 public interface PluginContext {
   /**
    * Registers a lazy system Binder service (resolved on demand via {@code ServiceManager.getService(name)}), in place of
    * one Robolectric has.
    */
-  void addSystemService(String name, Supplier<IBinder> supplier);
+  default void addSystemService(String name, Supplier<IBinder> supplier) {
+    throw new UnsupportedOperationException("addSystemService");
+  }
 
   /**
    * Registers a lazy external {@code bindService} handler.
@@ -36,7 +42,9 @@ public interface PluginContext {
    * <p>Use {@link #addPackage} or {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}
    * if client SDKs also probe {@code PackageManager.resolveService} / {@code queryIntentServices}.
    */
-  void addBoundService(Predicate<Intent> matcher, BoundServiceHandler handler);
+  default void addBoundService(Predicate<Intent> matcher, BoundServiceHandler handler) {
+    throw new UnsupportedOperationException("addBoundService");
+  }
 
   /**
    * Registers a lazy external {@code bindService} handler and makes {@code component} visible to
@@ -49,22 +57,37 @@ public interface PluginContext {
   }
 
   /** Registers a handler for external {@code startService} / {@code startForegroundService} intents. */
-  void addStartServiceHandler(Function<Intent, ComponentName> handler);
+  default void addStartServiceHandler(Function<Intent, ComponentName> handler) {
+    throw new UnsupportedOperationException("addStartServiceHandler");
+  }
 
   /** Registers a broadcast interceptor; returning {@code true} consumes the broadcast. */
-  void addBroadcastInterceptor(Predicate<Intent> interceptor);
+  default void addBroadcastInterceptor(Predicate<Intent> interceptor) {
+    throw new UnsupportedOperationException("addBroadcastInterceptor");
+  }
 
   /** Registers an external {@link ContentProvider} under {@code authority}. */
-  void addContentProvider(String authority, ContentProvider provider);
+  default void addContentProvider(String authority, ContentProvider provider) {
+    throw new UnsupportedOperationException("addContentProvider");
+  }
 
   /** Registers a handler for activities outside the app that it starts, for a result or not. */
-  void addActivityResultHandler(ActivityResultHandler handler);
+  default void addActivityResultHandler(ActivityResultHandler handler) {
+    throw new UnsupportedOperationException("addActivityResultHandler");
+  }
 
   /**
    * Registers synthetic package, activity, and service visibility in {@code PackageManager}. A package added again keeps
    * what it has, and gets the providers and the granted permissions that {@code info} names.
    */
-  void addPackage(PackageInfo info, List<ResolveInfo> activities, List<ResolveInfo> services);
+  default void addPackage(PackageInfo info, List<ResolveInfo> activities, List<ResolveInfo> services) {
+    throw new UnsupportedOperationException("addPackage");
+  }
+
+  /** Makes a simulated package and its services visible to {@code PackageManager}. */
+  default void addPackage(PackageInfo info, List<ResolveInfo> services) {
+    addPackage(info, List.of(), services);
+  }
 
   /**
    * Registers a text control command dispatched over the {@code --control} channel. A name of two words, such as
@@ -72,10 +95,14 @@ public interface PluginContext {
    * What apksim answers off the main thread stays its own: {@code ui rev}, {@code ui tree}, {@code ui at}, {@code db},
    * {@code content}, {@code settle} and {@code wait}.
    */
-  void addCommand(String name, CommandHandler handler);
+  default void addCommand(String name, CommandHandler handler) {
+    throw new UnsupportedOperationException("addCommand");
+  }
 
   /** Registers a system feature flag on {@code PackageManager} (e.g. automotive, XR, NFC HCE, Thread). */
-  default void addSystemFeature(String feature, int version) {}
+  default void addSystemFeature(String feature, int version) {
+    throw new UnsupportedOperationException("addSystemFeature");
+  }
 
   /** Posts {@code action} onto Android's main looper thread. */
   default void postOnMain(Runnable action) {
@@ -88,7 +115,9 @@ public interface PluginContext {
    * Registers an observer of the device's simulated location: each fix, and null when there is none any more. In a test
    * run too, where {@code --location} starts with the first observer.
    */
-  void addLocationObserver(Consumer<Location> observer);
+  default void addLocationObserver(Consumer<Location> observer) {
+    throw new UnsupportedOperationException("addLocationObserver");
+  }
 
   /**
    * Runs {@code action} as a call from {@code packageName}, which the plugin added: that is whom {@code Binder.getCallingUid}
@@ -114,20 +143,30 @@ public interface PluginContext {
   }
 
   /** Device role for this instance (e.g. {@code "phone"}, {@code "watch"}, or configured scene role). */
-  String deviceRole();
+  default String deviceRole() {
+    throw new UnsupportedOperationException("deviceRole");
+  }
 
   /** Path or endpoint of the multi-role scene peer socket if configured, or {@code null}. */
-  String scenePeerSocket();
+  default String scenePeerSocket() {
+    throw new UnsupportedOperationException("scenePeerSocket");
+  }
 
   /** The running Android {@link Application}. */
   Application application();
 
   /** Persistent state directory scoped to this plugin. */
-  Path stateDir();
+  default Path stateDir() {
+    throw new UnsupportedOperationException("stateDir");
+  }
 
   /** Options passed for this plugin via {@code --plugin-opt <id>.<key>=<value>}. */
-  Map<String, String> options();
+  default Map<String, String> options() {
+    throw new UnsupportedOperationException("options");
+  }
 
   /** Current simulated wall-clock time in milliseconds. */
-  long currentTimeMillis();
+  default long currentTimeMillis() {
+    throw new UnsupportedOperationException("currentTimeMillis");
+  }
 }

@@ -1,13 +1,20 @@
 package dev.apksim;
 
+import static org.robolectric.Shadows.shadowOf;
+import static org.robolectric.util.ReflectionHelpers.ClassParameter.from;
+
 import android.app.Application;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ResolveInfo;
+import android.os.Bundle;
+import android.os.Handler;
 import android.service.notification.StatusBarNotification;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -15,7 +22,8 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import org.robolectric.RuntimeEnvironment;
+import org.robolectric.shadows.ShadowPendingIntent;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Notifications the app posts. Robolectric keeps them in a list nobody looks at; here each new one shows as a
@@ -31,6 +39,8 @@ import org.robolectric.RuntimeEnvironment;
  */
 final class Notifications {
   private final Application app;
+  /** Brings the app back from the home or lock screen; nothing when it is in front (DeviceControls.show). */
+  private final Runnable toFront;
   private final NotificationManager manager;
   private final Map<Notification, Boolean> seen = new IdentityHashMap<>();
   private StatusBarNotification lastShown;
@@ -38,8 +48,9 @@ final class Notifications {
   private boolean watched;
   private String watchedSignature = "";
 
-  Notifications(Application app) {
+  Notifications(Application app, Runnable toFront) {
     this.app = app;
+    this.toFront = toFront;
     manager = app.getSystemService(NotificationManager.class);
   }
 
@@ -62,6 +73,8 @@ final class Notifications {
       if (seen.put(n, Boolean.TRUE) != null) continue;
       if (!allowed()) {
         System.err.println("[apksim] notification not shown, POST_NOTIFICATIONS is not granted: " + title(n));
+        // A device drops it, so the app does not find it among its active ones; a foreground service's stays.
+        if ((n.flags & Notification.FLAG_FOREGROUND_SERVICE) == 0) manager.cancel(sbn.getTag(), sbn.getId());
         continue;
       }
       System.err.println("[apksim] notification: " + title(n) + " — " + text(n));
@@ -190,10 +203,10 @@ final class Notifications {
     return WearOngoing.of(shown(), app.getClassLoader());
   }
 
-  static String touch(WearOngoing o) {
+  String touch(WearOngoing o) {
     if (o.touch == null) return Answers.failed("it has no touch intent");
     try {
-      o.touch.send();
+      send(o.touch);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
@@ -247,10 +260,10 @@ final class Notifications {
     if (left.size() == 1 && (left.get(0).getNotification().flags & Notification.FLAG_GROUP_SUMMARY) != 0) dismiss(left.get(0));
   }
 
-  static String press(Notification.Action action) {
+  String press(Notification.Action action) {
     if (action.actionIntent == null) return Answers.failed("no such action");
     try {
-      action.actionIntent.send();
+      send(action.actionIntent);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
@@ -278,7 +291,7 @@ final class Notifications {
   }
 
   /** {@link #reply(Notification.Action, String, boolean)} for a text of which nobody says which it was: one of the choices is taken for that. */
-  static String reply(Notification.Action action, String text) {
+  String reply(Notification.Action action, String text) {
     return reply(action, text, choices(action).contains(text));
   }
 
@@ -293,7 +306,7 @@ final class Notifications {
    * Sends {@code text} as the system UI does once it is typed, or picked from the choices ({@code choice}). The notification stays as it is
    * until the app posts it again.
    */
-  static String reply(Notification.Action action, String text, boolean choice) {
+  String reply(Notification.Action action, String text, boolean choice) {
     RemoteInput input = input(action);
     if (!choice && !input.getAllowFreeFormInput()) return Answers.failed("error: it takes only " + String.join(", ", choices(action)));
     if (action.actionIntent == null) return Answers.failed("no such action");
@@ -303,7 +316,8 @@ final class Notifications {
     RemoteInput.addResultsToIntent(action.getRemoteInputs(), filled, results);
     RemoteInput.setResultsSource(filled, choice ? RemoteInput.SOURCE_CHOICE : RemoteInput.SOURCE_FREE_FORM_INPUT);
     try {
-      action.actionIntent.send(RuntimeEnvironment.getApplication(), 0, filled);
+      if (!shadowOf(action.actionIntent).isActivity()) action.actionIntent.send(app, 0, filled);
+      else send(action.actionIntent, filled);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
@@ -326,11 +340,35 @@ final class Notifications {
     PendingIntent intent = n.contentIntent;
     if (intent == null) return Answers.failed("the notification has no action: " + title(n));
     try {
-      intent.send();
+      send(intent);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
     return "opened: " + title(n);
+  }
+
+  /**
+   * A tap's intent. One that starts an activity of the app brings it back from the home or lock screen, as the started
+   * activity's task comes to the front on a device; a broadcast's or a service's, or another app's activity (a web page
+   * in the browser), leaves the app where it is.
+   */
+  private void send(PendingIntent intent) throws PendingIntent.CanceledException {
+    if (!shadowOf(intent).isActivity()) {
+      intent.send();
+      return;
+    }
+    send(intent, null);
+  }
+
+  /** An activity's, with what a reply adds to its intent ({@code filled}), or null. */
+  private void send(PendingIntent intent, Intent filled) throws PendingIntent.CanceledException {
+    ResolveInfo to = app.getPackageManager().resolveActivity(shadowOf(intent).getSavedIntent(), 0);
+    if (to != null && app.getPackageName().equals(to.activityInfo.packageName)) toFront.run();
+    // As PendingIntent.send(), but for no result: Robolectric's own passes request code 0, which Host takes for a start
+    // for a result, and so made a second copy of a singleTask activity where the running one gets onNewIntent.
+    ReflectionHelpers.callInstanceMethod(ShadowPendingIntent.class, shadowOf(intent), "send",
+        from(Context.class, app), from(int.class, 0), from(Intent.class, filled), from(PendingIntent.OnFinished.class, null),
+        from(Handler.class, null), from(String.class, null), from(Bundle.class, null), from(int.class, -1));
   }
 
   /**
