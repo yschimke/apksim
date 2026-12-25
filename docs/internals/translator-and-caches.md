@@ -4,6 +4,11 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Code notes
+- `invoke-direct` can name a constructor whose forwarding body the optimizer removed. ART finds the same descriptor up
+  the superclass chain. HotSpot requires the declaring class at `invokespecial` (`MethodTranslator.constructorOwner`).
+  Follow known app classes, stopping at the first declaration or a Java or Android parent. A missing class outside
+  that chain leaves the call unchanged. No constructor is added for reflection. Checked on Android 13 and the JVM
+  with `elided-init.dex` (two missing levels, a declared overload, arguments and a platform parent).
 - DEX `const-class` for a primitive emits the wrapper's `TYPE` field. An `ldc` of the descriptor would make
   HotSpot look for a class named e.g. `I`. `primitive-class.dex` exercises a primitive literal passed to
   `Array.newInstance` to make a multidimensional array.
@@ -54,13 +59,22 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   volume repeat PIDs. `scripts/apk-cache-check.sh` checks it (CI: `ci-smoke.sh`).
 - `ClassCache`: translated classes kept between launches in `work/cache/classes/<runtime hash>/<dex crc>.pack`.
   An entry is used only while the "is X an interface?" answers it was translated with still hold, and the
-  hierarchy answers a retargeted super call used (the translator's only inputs from other classes; each kept as 14
+  hierarchy answers a retargeted super call or constructor used (the translator's only inputs from other classes; each kept as 14
   bits of a hash in two one-byte answers, so a changed hierarchy leaves a stale entry in use once in ~16,000).
   `<package>.classes` lists what the app loaded, so worker threads pre-translate the classes of changed DEX files once
   the app asks for its first class. `--jvm -Dapksim.classCache=false` turns it off.
   *A pack* ("AXC2", `ClassCache.Pack`) is mapped, not read: its classes one after another, then a table of name hashes
   and offsets sorted by hash, in which a class is found when it is asked for. The old format was read whole into a map
-  as the pack was opened, which a pack holding every class of its DEX file made dear for each test process.
+  as the pack was opened, which a pack holding every class of its DEX file made dear for each test process. `get()`
+  reads already-open packs without taking `ClassCache`'s monitor (`Pack.read` is a `ConcurrentHashMap`, `loaded[]` uses
+  release/acquire `VarHandle` accesses, `hits` is an `AtomicInteger`, and `loaded()` skips synchronizing for names
+  already in the immutable `previousSet`), so the `answer` callback must be thread-safe. Before that, `apksim-load-*`
+  workers contended on the single `ClassCache` monitor while holding `BuiltinClassLoader` locks and blocked the main
+  thread for 26–38 ms during warm startup (alongside `InstallState.seesBrowser()` re-parsing `AndroidManifest.xml`,
+  which now checks `AppInfo.manifestHasQueriesOrAll` first): fixing both brought warm first frame on the test app from
+  +23% down to +7.6% against v0.90.0 (blocked time 0 ms). `Pack.open` skips `setLastModifiedTime` when a pack was
+  touched within 5 minutes (`Pack.TOUCH_SKIP_MS`), and `capPacks` widens its 1-hour guard by that margin so a pack used
+  within the hour is never dropped.
   *Saves merge*: a save takes `save.lock` in the folder, reads the pack that is there then and adds its classes to it
   (raw copies of the entries), and renames the new file over it. Before, a process wrote what it had read at its start plus its own, so
   of the test processes that ended at the same moments the last to save lost the others' classes (the test app's packs
@@ -636,6 +650,11 @@ but `dalvik.system.DexFile`'s natives, where ART opens the files and defines a c
   Making it takes about 2 ms of a launch, less in a warm one (`AppLoader.warm` in a standby's warm-up). Its two natives
   about oat files (`isBackedByOatFile`, `verifyInBackgroundNative`), which every `PathClassLoader` calls, are answered:
   none, and nothing to verify.
+  `Class.getClassLoader()` in the APK's code answers it too for the app's own classes (`AppLoader.of`, a rewritten call),
+  as a device's does: SoLoader's `SysUtil.getClassLoaderLdLoadLibrary` threw for the JVM's, which ended a React Native app
+  in `Application.onCreate`. `Proxy.newProxyInstance` is rewritten with it, since the JVM takes an interface that is not
+  public only with the loader that defines it. Byte Buddy and Mockito are left the JVM's. Not done: reflection on
+  `getClassLoader` itself, and a class asked before anything asked the Context for its loader.
 - **Hot fixes at the next launch** (`ReplacedClasses`): load-ahead and the per-APK AOT cache give the JVM the classes
   an app used last time before the app's code runs, so a fix installed in `attachBaseContext` would come too late from
   the second launch on. The names a file ahead of the APK replaces are written to

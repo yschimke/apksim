@@ -39,7 +39,8 @@ import org.robolectric.util.ReflectionHelpers;
  * over the focused element (a ViewOverlay of the window's root view, so it shows in screenshots).
  *
  * <p>Simplified: the traversal is the tree's own order (a depth-first walk of what Nodes sees), not TalkBack's
- * top-to-bottom, left-to-right sort of siblings; a clickable element's children merge into it, a view's and Compose's alike.
+ * top-to-bottom, left-to-right sort of siblings. Which nodes are stops is TalkBack's rule ({@link ScreenReaderTree}); a
+ * stop is read with the labels, the heading and the role of what is below it and no stop of its own.
  */
 final class ScreenReader {
   private ScreenReader() {}
@@ -49,13 +50,13 @@ final class ScreenReader {
 
   /** Compose gives the node with a node's role that node's id and this (SemanticsNode.roleFakeNodeId): an icon in a button is no role. */
   private static final int COMPOSE_ROLE = 1_000_000_000;
-  private static final String UNLABELED = "Unlabeled";  // TalkBack's word for a control it cannot name
   private static final String USAGE = "usage: screenreader [on|off|status|next [heading]|previous [heading]|first|last|focus [N]|activate|longclick"
       + "|action LABEL|scroll forward|backward|traversal [json]|log [N|clear]|outline on|off]";
 
   private static final String SERVICE_PACKAGE = "dev.apksim.screenreader";
   private static final String SERVICE_CLASS = "dev.apksim.screenreader.ScreenReaderService";
   private static final String ROLE_KEY = "AccessibilityNodeInfo.roleDescription";
+  private static final String UNLABELED = "Unlabeled";  // TalkBack's word for a control it cannot name
   private static final int LOG_LIMIT = 500;
 
   private static volatile boolean on;
@@ -453,52 +454,36 @@ final class ScreenReader {
   /** The elements of the topmost accessibility window a screen reader stops on, in traversal order. */
   private static List<Stop> stops() {
     List<Stop> out = new ArrayList<>();
-    List<Nodes.Node> nodes = new ArrayList<>();
-    List<Integer> depths = new ArrayList<>();
-    topWindow(nodes, depths);
-    boolean[] mergedAway = new boolean[nodes.size()];
-    for (int i = 0; i < nodes.size(); i++) {
-      Nodes.Node n = nodes.get(i);
-      int depth = depths.get(i);
-      if (mergedAway[i]) continue;  // read with the stop above
-      AccessibilityNodeInfo info = n.info;
-      if (!info.isVisibleToUser() || !info.isImportantForAccessibility() || hidden(n.host)) continue;
-      boolean acts = info.isClickable() || info.isLongClickable() || info.isCheckable() || info.isEditable();
-      List<String> inner = new ArrayList<>();
+    List<View> reported = AccessibleWindows.reported(Host.rootViews());
+    if (reported.isEmpty()) return out;
+    ScreenReaderTree tree = new ScreenReaderTree(reported.get(reported.size() - 1));
+    int[] with = tree.readWith();
+    for (int i = 0; i < with.length; i++) {
+      if (with[i] != i) continue;
+      Nodes.Node n = tree.nodes.get(i);
+      Rect r = new Rect();
+      n.info.getBoundsInScreen(r);
+      if (r.width() <= 0 || r.height() <= 0) continue;
+      List<String> inner = new ArrayList<>();  // the labels below it that are no stops of their own
       String innerRole = "";
-      boolean heading = info.isHeading();
-      if (info.isClickable() || info.isScreenReaderFocusable()) {
-        // A clickable view's labelled children are read with it, as a screen reader merges them. So are a Compose node's:
-        // it publishes a button's text as a child of the button, and its role as another that has nothing else (COMPOSE_ROLE).
-        for (int j = i + 1; j < nodes.size() && depths.get(j) > depth; j++) {
-          Nodes.Node c = nodes.get(j);
-          AccessibilityNodeInfo ci = c.info;
-          if (ci.isClickable() || ci.isLongClickable() || ci.isCheckable() || ci.isEditable() || ci.isScreenReaderFocusable()) {
-            // its own stop, as on a device: not merged, and what is under it is its own
-            int cd = depths.get(j);
-            while (j + 1 < nodes.size() && depths.get(j + 1) > cd) j++;
-            continue;
-          }
-          mergedAway[j] = true;
-          String t = label(c);
-          if (!t.isEmpty() && ci.isVisibleToUser()) inner.add(t);
-          heading |= ci.isHeading() && ci.isVisibleToUser();
-          if (t.isEmpty() && c.host == n.host && c.virtualId == n.virtualId + COMPOSE_ROLE) innerRole = role(ci);
-        }
+      boolean heading = n.info.isHeading();
+      for (int j = i + 1; j < with.length; j++) {
+        if (with[j] != i) continue;
+        Nodes.Node c = tree.nodes.get(j);
+        String t = label(c);
+        if (!t.isEmpty()) inner.add(t);
+        heading |= c.info.isHeading();
+        if (t.isEmpty() && c.host == n.host && c.virtualId == n.virtualId + COMPOSE_ROLE) innerRole = role(c.info);
       }
       if (innerRole.isEmpty() && heading) innerRole = "heading";
-      boolean labelled = !label(n).isEmpty() || !inner.isEmpty();
-      if (!(labelled || acts || info.isScreenReaderFocusable())) continue;
-      Rect r = new Rect();
-      info.getBoundsInScreen(r);
-      if (r.width() <= 0 || r.height() <= 0) continue;
-      out.add(new Stop(n, r, name(n, inner), says(n, inner, innerRole), heading));
+      String name = name(n, inner), says = says(n, inner, innerRole);
+      out.add(new Stop(n, r, says.isEmpty() ? UNLABELED : name, says.isEmpty() ? UNLABELED : says, heading));
     }
     return out;
   }
 
   /** Whether a view or an ancestor hides its descendants from accessibility (importantForAccessibility noHideDescendants). */
-  private static boolean hidden(View host) {
+  static boolean hidden(View host) {
     for (Object p = host; p instanceof View v; p = v.getParent()) {
       if (v.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) return true;
     }

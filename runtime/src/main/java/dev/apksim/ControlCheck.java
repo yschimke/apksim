@@ -12,8 +12,8 @@ import java.nio.file.Path;
 /**
  * Checks who the control channel lets in (scripts/check-control-auth.sh, on a plain JVM): an HTTP request is never
  * read as commands, and with `--control-token-file` a connection must present the token first. Also what the log
- * shows of a command: typed text by its length, whichever command types it. Only the gate and the log line are exercised:
- * commands themselves need Host's loop.
+ * shows of a command: typed text by its length, whichever command types it, and the text of `clipboard set` and an `auth`
+ * token too. Only the gate and the log line are exercised: commands themselves need Host's loop.
  */
 final class ControlCheck {
   private static int failed;
@@ -61,6 +61,12 @@ final class ControlCheck {
         "EXPLAIN /**/ PRAGMA query_only", "PRAGMA user_version=2", "PRAGMA user_version(2)", "/* SELECT */ DROP TABLE a", "BEGIN", ""}) {
       expect("db: may write: " + sql, !AppData.Sql.reads(sql));
     }
+    expect("log: clipboard text is a length, all its words", logged("clipboard set hunter2").equals("clipboard set (7 characters)")
+        && logged("clipboard set a b c").equals("clipboard set (5 characters)") && logged("checked clipboard set hunter2").equals("checked clipboard set (7 characters)"));
+    expect("log: an auth token is a length", logged("auth 0123456789abcdef").equals("auth (16 characters)")
+        && logged("checked auth 0123456789abcdef").equals("checked auth (16 characters)"));
+    expect("log: reading the clipboard, and a command with nothing after the word, are as sent", logged("clipboard").equals("clipboard")
+        && logged("clipboard get").equals("clipboard get") && logged("clipboard set").equals("clipboard set") && logged("auth").equals("auth"));
     expect("log: the reply to an unknown key repeats a name, not a character", CommandLog.unknownKey("NO_SUCH_KEY").equals("unknown key: NO_SUCH_KEY")
         && CommandLog.unknownKey("!").startsWith("unknown key: ") && !CommandLog.unknownKey("!").contains("!")
         && !CommandLog.unknownKey("\u00df").contains("\u00df"));

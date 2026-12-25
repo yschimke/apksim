@@ -115,7 +115,7 @@ final class WearNotifications {
       int number = i;
       list.addView(button(String.valueOf(action.title), () -> {
         if (Notifications.input(action) != null) go(sbn.getKey(), number);
-        else Notifications.press(action);
+        else notifications.press(action);
       }), wide());
     }
     if (Notifications.clearable(sbn)) {

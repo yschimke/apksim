@@ -1512,7 +1512,7 @@ final class AppClasses {
   }
 
   int cached() {
-    return cache == null ? 0 : cache.hits;
+    return cache == null ? 0 : cache.hits();
   }
 
   private InputStream open(String path) throws IOException {

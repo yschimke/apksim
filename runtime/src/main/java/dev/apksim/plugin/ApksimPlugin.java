@@ -6,17 +6,23 @@ package dev.apksim.plugin;
  * <p>Implementations live in external plugin jars (outside {@code work/lib/}) with a
  * {@code META-INF/apksim-plugin.properties} descriptor and are loaded only when explicitly
  * activated via {@code --plugin <id|/path/to/plugin.jar>}.
+ *
+ * <p>A jar whose descriptor says {@code api=1} is a service plugin ({@code dev.apksim.ServicePlugins}, docs/internals/plugins.md):
+ * one instance per Application, a fresh one for each test, of which only {@link #onInstall} and {@link #close} are
+ * called. Any other has one instance for the whole run and hears of the rest.
  */
-public interface ApksimPlugin {
+public interface ApksimPlugin extends AutoCloseable {
   /** Unique plugin identifier (matches {@code id} in {@code META-INF/apksim-plugin.properties}). */
-  String id();
+  default String id() {
+    return getClass().getName();
+  }
 
   /** Ordering relative to other plugins; lower values install and run first. */
   default int order() {
     return 0;
   }
 
-  /** Called before manifest {@code ContentProvider}s and {@code Application.onCreate()}. */
+  /** Called before manifest {@code ContentProvider}s and {@code Application.onCreate()}, after {@code attachBaseContext}. */
   default void onInstall(PluginContext ctx) throws Exception {}
 
   /** Called after {@code Application.onCreate()} and before the first {@code Activity}. */
@@ -37,4 +43,8 @@ public interface ApksimPlugin {
 
   /** Called on clean process teardown. */
   default void onShutdown() {}
+
+  /** Of a service plugin: release resources on test teardown, failed install or normal exit. May run off the main thread. */
+  @Override
+  default void close() {}
 }

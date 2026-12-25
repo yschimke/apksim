@@ -333,7 +333,7 @@ final class WearHome {
       status.setMaxWidth(dp(96));
       status.setPadding(dp(6), 0, 0, 0);
       chip.addView(status);
-      chip.setOnClickListener(v -> Notifications.touch(first));
+      chip.setOnClickListener(v -> notifications.get().touch(first));
       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
       lp.topMargin = dp(8);
       lp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -433,7 +433,7 @@ final class WearHome {
     status.setGravity(Gravity.START);
     words.addView(status);
     row.addView(words);
-    row.setOnClickListener(v -> Notifications.touch(o));
+    row.setOnClickListener(v -> notifications.get().touch(o));
     return row;
   }
 
