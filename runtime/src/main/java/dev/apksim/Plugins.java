@@ -18,11 +18,9 @@ import android.os.Process;
 import android.os.UserHandle;
 import dev.apksim.plugin.ActivityResultHandler;
 import dev.apksim.plugin.ApksimPlugin;
-import dev.apksim.plugin.AppNatives;
 import dev.apksim.plugin.BoundServiceHandler;
 import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
-import dev.apksim.plugin.WindowScene;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -96,7 +94,6 @@ public final class Plugins {
   /** Plugins' own screens ({@link PluginContext#showScreen}), which the app's class loader does not have. */
   private static final Map<String, Class<? extends Activity>> SCREENS = new ConcurrentHashMap<>();
   private static final List<Consumer<Location>> LOCATION_OBSERVERS = new CopyOnWriteArrayList<>();
-  private static volatile WindowScene scene;
   /** By class and method, the plugins that hear of its calls. Filled once, by {@link #ensureLoaded}. */
   private static final Map<String, CopyOnWriteArrayList<ApksimPlugin>> CALLS = new ConcurrentHashMap<>();
   private static volatile boolean hasAppPackagePrefixes;
@@ -362,8 +359,6 @@ public final class Plugins {
     COMMANDS.clear();
     SCREENS.clear();
     LOCATION_OBSERVERS.clear();
-    scene = null;
-    PluginNatives.reset();
     currentApp = null;
   }
 
@@ -500,18 +495,6 @@ public final class Plugins {
     return ACTIVE ? SCREENS.get(className) : null;
   }
 
-  /** Who places the app's windows ({@link PluginContext#setWindowScene}), or null: they lie on the screen. */
-  static WindowScene scene() {
-    return ACTIVE ? scene : null;
-  }
-
-  /** Whether a plugin answers that library's native methods, so nothing is loaded. */
-  static boolean answersLibrary(String name) {
-    if (!ACTIVE) return false;
-    AppNatives natives = PluginNatives.natives;
-    return natives != null && natives.library(name);
-  }
-
   /** Notifies registered location observers when {@link LocationSim} emits a fix, or null for no location. */
   static void onLocation(Location location) {
     if (!ACTIVE || LOCATION_OBSERVERS.isEmpty()) return;
@@ -641,22 +624,6 @@ public final class Plugins {
         shadowOf(app.getPackageManager()).addOrUpdateActivity(info);
         SCREENS.put(info.name, screen);
         Host.startSystemScreen(new Intent().setClassName(info.packageName, info.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-      }
-
-      @Override
-      public void setWindowScene(WindowScene placing) {
-        scene = placing;
-        Panels.replaced();
-      }
-
-      @Override
-      public void setAppNatives(AppNatives natives) {
-        PluginNatives.natives = natives;
-      }
-
-      @Override
-      public Activity frontActivity() {
-        return Host.front();
       }
 
       @Override

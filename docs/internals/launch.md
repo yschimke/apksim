@@ -504,7 +504,7 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   `--skip-library` or `--move-shared-data` than the failed build had: a launch hands these on, as an app that needs one crashes in a
   recording without it. No `--gles` is a third state beside on and off, but in a test run the same as on; the 5 built last are kept) by the first eligible cold launch that finds none. Eligible: a cold launch (not a standby, so warm
   launches do not use it), not beam, `--jvm` (but for `-Dapksim.gapsAtExit`, which corpus-run.py adds; a test run: below), `--debug`, `--coverage`, `--ui-inspect`, `-Dapksim.deps`,
-  `-Dapksim.classCache=false`, a plugin with `nativePackages` (plugins.md), `APKSIM_AOT_RELOCATE=1` or `APKSIM_FLAT_FRAMEWORK=0`, with `app.aot` built for this
+  `-Dapksim.classCache=false`, `APKSIM_AOT_RELOCATE=1` or `APKSIM_FLAT_FRAMEWORK=0`, with `app.aot` built for this
   folder. Asked for by name it must be there at the end (issue 1176): `--build-apk-aot` without `--background` exits 0
   only with a current cache (the launcher looks at the stamp, not at `ApkAot`'s status), else 2 for a bad command line
   or 1, with a line saying why, and waits up to 15 minutes for another build; `train.sh` then exits 3, with the framework

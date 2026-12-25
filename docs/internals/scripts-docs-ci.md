@@ -980,6 +980,11 @@ minutes or so with the APKs cached (an estimate), and for its turn in the queue:
 `scripts/car-check.sh APK OUT [IMAGE]` goes through the templates of the car fixture (`testapks/composeapp/car`) with the
 `car` command (car-apps.md), in `ci-smoke.sh`'s part `app` on its `minified` build, and against a checkout without IMAGE.
 
+## Headset checks
+
+`scripts/xr-check.sh APK OUT [IMAGE]` goes through the headset fixture (`testapks/composeapp/xr`) with the `xr` command
+(xr.md), in `ci-smoke.sh`'s part `app` on its `minified` build, and against a checkout without IMAGE.
+
 ## AI glasses checks
 
 `scripts/glasses-check.sh APK OUT [IMAGE]` goes through the glasses fixture (`testapks/composeapp/glasses`) with the
