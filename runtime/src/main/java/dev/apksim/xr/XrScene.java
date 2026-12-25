@@ -235,7 +235,15 @@ public final class XrScene {
         System.err.println("[apksim] xr: the main panel cannot be " + width + "x" + height + " px: " + e.getMessage());
         result.accept(XrExtensionResult.XR_RESULT_ERROR_SYSTEM);
       }
-      tellState(activity);
+      View decor = decor(activity);
+      if (decor == null) return;
+      decor.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+        @Override
+        public void onGlobalLayout() {  // the state has the size the window is laid out at
+          decor.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+          tellState(activity);
+        }
+      });
     });
   }
 
