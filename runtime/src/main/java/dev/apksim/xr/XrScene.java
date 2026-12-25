@@ -242,6 +242,7 @@ public final class XrScene {
         public void onGlobalLayout() {  // the state has the size the window is laid out at
           decor.getViewTreeObserver().removeOnGlobalLayoutListener(this);
           tellState(activity);
+          tellVisibility(activity);  // its resolution is of that size
         }
       });
     });
