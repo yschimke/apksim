@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import org.robolectric.RuntimeEnvironment;
 import org.robolectric.shadows.ShadowPendingIntent;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -292,7 +291,7 @@ final class Notifications {
   }
 
   /** {@link #reply(Notification.Action, String, boolean)} for a text of which nobody says which it was: one of the choices is taken for that. */
-  static String reply(Notification.Action action, String text) {
+  String reply(Notification.Action action, String text) {
     return reply(action, text, choices(action).contains(text));
   }
 
@@ -307,7 +306,7 @@ final class Notifications {
    * Sends {@code text} as the system UI does once it is typed, or picked from the choices ({@code choice}). The notification stays as it is
    * until the app posts it again.
    */
-  static String reply(Notification.Action action, String text, boolean choice) {
+  String reply(Notification.Action action, String text, boolean choice) {
     RemoteInput input = input(action);
     if (!choice && !input.getAllowFreeFormInput()) return Answers.failed("error: it takes only " + String.join(", ", choices(action)));
     if (action.actionIntent == null) return Answers.failed("no such action");
@@ -317,7 +316,8 @@ final class Notifications {
     RemoteInput.addResultsToIntent(action.getRemoteInputs(), filled, results);
     RemoteInput.setResultsSource(filled, choice ? RemoteInput.SOURCE_CHOICE : RemoteInput.SOURCE_FREE_FORM_INPUT);
     try {
-      action.actionIntent.send(RuntimeEnvironment.getApplication(), 0, filled);
+      if (!shadowOf(action.actionIntent).isActivity()) action.actionIntent.send(app, 0, filled);
+      else send(action.actionIntent, filled);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
@@ -357,12 +357,17 @@ final class Notifications {
       intent.send();
       return;
     }
+    send(intent, null);
+  }
+
+  /** An activity's, with what a reply adds to its intent ({@code filled}), or null. */
+  private void send(PendingIntent intent, Intent filled) throws PendingIntent.CanceledException {
     ResolveInfo to = app.getPackageManager().resolveActivity(shadowOf(intent).getSavedIntent(), 0);
     if (to != null && app.getPackageName().equals(to.activityInfo.packageName)) toFront.run();
     // As PendingIntent.send(), but for no result: Robolectric's own passes request code 0, which Host takes for a start
     // for a result, and so made a second copy of a singleTask activity where the running one gets onNewIntent.
     ReflectionHelpers.callInstanceMethod(ShadowPendingIntent.class, shadowOf(intent), "send",
-        from(Context.class, app), from(int.class, 0), from(Intent.class, null), from(PendingIntent.OnFinished.class, null),
+        from(Context.class, app), from(int.class, 0), from(Intent.class, filled), from(PendingIntent.OnFinished.class, null),
         from(Handler.class, null), from(String.class, null), from(Bundle.class, null), from(int.class, -1));
   }
 

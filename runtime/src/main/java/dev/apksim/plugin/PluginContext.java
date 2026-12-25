@@ -24,8 +24,8 @@ import java.util.function.Supplier;
  * Platform and IPC registration hooks exposed to an {@link ApksimPlugin}.
  *
  * <p>A service plugin ({@code api=1}) has {@link #application}, {@link #addPackage(PackageInfo, List)} and
- * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, only during {@code onInstall}; the others throw
- * UnsupportedOperationException there.
+ * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, only during {@code onInstall}, and
+ * {@link #testRun}, {@link #openConnection} and {@link #postOnMain}; the others throw UnsupportedOperationException there.
  */
 public interface PluginContext {
   /**
@@ -100,7 +100,9 @@ public interface PluginContext {
   }
 
   /** Registers a system feature flag on {@code PackageManager} (e.g. automotive, XR, NFC HCE, Thread). */
-  default void addSystemFeature(String feature, int version) {}
+  default void addSystemFeature(String feature, int version) {
+    throw new UnsupportedOperationException("addSystemFeature");
+  }
 
   /** Posts {@code action} onto Android's main looper thread. */
   default void postOnMain(Runnable action) {

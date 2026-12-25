@@ -46,4 +46,5 @@ the JDK, Android and plugin API types. It does not add plugin classes to the APK
 Only use trusted local JARs. They execute inside the simulator process with its access
 to the app and host resources. Separate class loaders do not sandbox code. Keep the
 files unchanged for the duration of a run. A plugin launch starts cold. Omit the flag
-to return to ordinary launches. No registry, downloads or saved plugin settings are involved.
+to return to ordinary launches. No registry or downloads are involved, and only a
+`plugins = FILE.jar` line that you write in a config file loads one without the flag.

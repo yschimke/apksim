@@ -79,5 +79,5 @@ parent. Android and API types come from the runtime. `SimRunner.resetState` clea
 plugins and their loaders in reverse order. `Standby.onHalt` covers the process exit paths that skip JVM
 shutdown hooks. Trusted plugins must stop their own work and avoid putting state in shared classes.
 
-`scripts/build.sh` writes the three API interfaces to `work/plugin-api.jar` for plugin authors. See the
+`scripts/build.sh` writes the API's interfaces to `work/plugin-api.jar` for plugin authors. See the
 [example](../../examples/service-plugin/) for the format, build and `scripts/service-plugin-check.sh`.

@@ -156,7 +156,7 @@ final class WearNotifications {
 
   private void send(Notification.Action action, String text, boolean choice) {
     if (text.isEmpty()) return;
-    String said = Notifications.reply(action, text, choice);
+    String said = notifications.reply(action, text, choice);
     if (!said.equals("ok")) System.err.println("[apksim] notification reply: " + said);
     go(open, -1);
   }

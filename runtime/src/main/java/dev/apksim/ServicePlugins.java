@@ -11,6 +11,7 @@ import dev.apksim.plugin.PluginContext;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.net.URLConnection;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -126,6 +127,12 @@ final class ServicePlugins {
     }
 
     @Override public Application application() { return app; }
+
+    @Override public boolean testRun() { return TestActivities.testRun(); }
+
+    @Override public URLConnection openConnection(URL url) throws IOException {
+      return dev.apksim.net.Net.openConnection(url);
+    }
 
     private void checkInstall() {
       if (Thread.currentThread() != owner || !installing) {

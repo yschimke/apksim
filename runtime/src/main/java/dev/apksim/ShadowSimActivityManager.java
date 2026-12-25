@@ -94,6 +94,7 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
     for (ActivityManager.RunningAppProcessInfo p : all) {
       ActivityManager.RunningAppProcessInfo copy = new ActivityManager.RunningAppProcessInfo(p.processName, p.pid, p.pkgList);
       copy.uid = p.uid;
+      copy.importance = p.importance;
       if (p.pid == Process.myPid()) follow(copy);
       now.add(copy);
     }

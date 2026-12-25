@@ -2333,15 +2333,16 @@ public class Host {
   /**
    * The state a device's activity manager has this process in: TOP in front (being started for an activity, too),
    * TOP_SLEEPING behind the lock screen, CACHED_ACTIVITY behind the home screen and CACHED_EMPTY while it has no
-   * activity yet (--no-activity, after `am force-stop`). Any thread. Running services do not count (a foreground
-   * service's process is FOREGROUND_SERVICE on a device).
+   * activity yet (--no-activity, after `am force-stop`), SERVICE in another of the app's processes, as the default one
+   * lists it (AppProcesses.setRunning). Any thread. Running services do not count (a foreground service's process is
+   * FOREGROUND_SERVICE on a device).
    */
   static int processState() {
     String by = hiddenBy();
     if (by != null) return by.equals("lock") ? ActivityManager.PROCESS_STATE_TOP_SLEEPING : ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
     Host h = current;
-    return (h == null || h.stack.isEmpty()) && startsWithoutActivity()
-        ? ActivityManager.PROCESS_STATE_CACHED_EMPTY : ActivityManager.PROCESS_STATE_TOP;
+    if (h != null && !h.stack.isEmpty() || !startsWithoutActivity()) return ActivityManager.PROCESS_STATE_TOP;
+    return AppProcesses.other() ? ActivityManager.PROCESS_STATE_SERVICE : ActivityManager.PROCESS_STATE_CACHED_EMPTY;
   }
 
   /**
