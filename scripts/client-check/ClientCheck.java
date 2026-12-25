@@ -386,9 +386,11 @@ public class ClientCheck {
     check("a command after the end says how it ended", after.contains("exit 0"), after);
     app.close(); // twice is once
 
-    try (ApksimInstance timed = ApksimLaunch.of(launcher, apk).options("--headless", "--timeout", "8").start()) {
+    List<String> said = new CopyOnWriteArrayList<>();
+    try (ApksimInstance timed = ApksimLaunch.of(launcher, apk).options("--headless", "--timeout", "8", "--location", "99,5").output(said::add).start()) {
       ApksimExit end = timed.onExit().get(30, TimeUnit.SECONDS);
       check("an app that ends by itself tells the client", end.status() == 124 && !end.reason().isEmpty(), end);
+      check("a --location that is no place is refused aloud", said.stream().anyMatch(l -> l.startsWith("[apksim] --location 99,5: ")), said);
     }
 
     Path notAnApk = Files.writeString(Files.createTempFile("client-check", ".apk"), "not an APK");

@@ -407,10 +407,10 @@ stopped app; `launcher` answers `app`, `face` or `apps`. See wear-home.md.
 `watch [step-goal N]` (`dev.apksim.wear.WatchState`): on a watch, whether it is worn, the heart rate, the steps of the
 step goal, and ambient or interactive. `sensor` and `ambient` set those; the step goal, which nothing else has, is set here
 (10000 at launch and in each test). `WatchState` is for what the system draws from them, a watch face or a complication; the
-face of `--launcher` shows the time and date only, so nothing uses it or its `onChange`, which tells of a change, so far.
+face of `--launcher` shows the time and date only, so nothing uses it so far.
 `watch weather [[hour 1-23|day 0-6] [CONDITION] [night CONDITION] [temp C] [high C] [low C] [precip PCT] [uv N] | unit c|f | on | off | reset]`
 (`dev.apksim.wear.Weather`): the weather a watch gives its watch faces, now or in so many hours or days; see wear-weather.md.
-`night`, `high` and `low` are a day's (`day 0` is today). Degrees are Celsius whatever `unit` the watch shows. Conditions are
+`night`, `high` and `low` are a day's (`day 0` is today); a high below the day's low, given now or before, is refused. Degrees are Celsius whatever `unit` the watch shows. Conditions are
 the Watch Face Format's, such as `partly-cloudy`; a wrong one is answered with the list. Alone it says what is set. An error on another device.
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,

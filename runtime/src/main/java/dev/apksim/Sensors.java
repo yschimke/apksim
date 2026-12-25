@@ -641,13 +641,6 @@ public final class Sensors {
     return worn ? heartRate : Float.NaN;
   }
 
-  /** Told after each `sensor` command that may have changed something: a watch's state, else null. */
-  private static volatile Runnable onCommand;
-
-  public static void onCommand(Runnable listener) {
-    onCommand = listener;
-  }
-
   /** Whether the watch is on a wrist (`sensor worn yes|no`). */
   public static boolean worn() {
     return worn;
@@ -872,10 +865,7 @@ public final class Sensors {
    */
   public static String command(String[] a) {
     if (a.length < 2 || a[1].equals("list")) return describe();
-    String answer = set(a);
-    Runnable listener = onCommand;
-    if (listener != null && !Answers.isFailed(answer)) listener.run();
-    return answer;
+    return set(a);
   }
 
   private static String set(String[] a) {

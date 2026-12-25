@@ -316,15 +316,15 @@ class DescriptorOwnershipTest {
 
   @Test
   fun aDescriptorFromAParcelClosesUnused() {
-    val (reads, writes) = ParcelFileDescriptor.createPipe()
-    sent(writes).close()
-    writes.close()
-    assertEquals(-1, ParcelFileDescriptor.AutoCloseInputStream(reads).use { it.read() })
-    // Also the reading end's, or the writer would not learn that nobody reads.
+    // The reading end's first: the writer then learns that nobody reads, where a reader of an open pipe would wait for ever.
     val (unread, writer) = ParcelFileDescriptor.createPipe()
     sent(unread).close()
     unread.close()
     ParcelFileDescriptor.AutoCloseOutputStream(writer).use { out -> assertThrows(IOException::class.java) { out.write(1) } }
+    val (reads, writes) = ParcelFileDescriptor.createPipe()
+    sent(writes).close()
+    writes.close()
+    assertEquals(-1, ParcelFileDescriptor.AutoCloseInputStream(reads).use { it.read() })
   }
 
   /** The error itself does not reach the reader, but the end of the content does. */

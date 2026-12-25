@@ -91,6 +91,8 @@ refused 'watch weather temp warm'
 refused 'watch weather high 30'
 refused 'watch weather hour 24 rain'
 refused 'watch weather precip 101'
+refused 'watch weather day 0 high 5 low 10'
+refused 'watch weather day 2 low 13'  # its high is 12
 drive 'watch weather unit f'  # as it was: nobody is told
 shows 'updates 4'
 drive 'watch weather off'

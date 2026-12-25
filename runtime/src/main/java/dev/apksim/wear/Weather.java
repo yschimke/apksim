@@ -126,10 +126,7 @@ public final class Weather {
     synchronized (Weather.class) {
       s = service;
     }
-    if (!after.equals(before)) {
-      if (s != null) s.changed();
-      WatchState.changed();
-    }
+    if (s != null && !after.equals(before)) s.changed();
     return describe(after);
   }
 
@@ -153,7 +150,11 @@ public final class Weather {
     int n = Integer.parseInt(a[3]);
     if (n < (hour ? 1 : 0) || n >= (hour ? HOURS : DAYS)) throw new IllegalArgumentException(USAGE);
     Map<Integer, Forecast> all = new TreeMap<>(hour ? s.hours : s.days);
-    all.put(n, forecast(a, 4, day).or(all.getOrDefault(n, Forecast.NONE)));
+    Forecast f = forecast(a, 4, day).or(all.getOrDefault(n, Forecast.NONE));
+    if (f.high != null && f.low != null && f.high < f.low) {
+      throw new IllegalArgumentException("day " + n + "'s high of " + f.high + " is below its low of " + f.low);
+    }
+    all.put(n, f);
     return hour ? new State(true, s.fahrenheit, s.now, all, s.days) : new State(true, s.fahrenheit, s.now, s.hours, all);
   }
 
