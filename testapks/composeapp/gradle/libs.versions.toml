@@ -1,4 +1,5 @@
 [versions]
+carApp = "1.7.0"
 androidGradlePlugin = "9.1.1"
 androidxCore = "1.18.0"
 androidxLifecycle = "2.10.0"
@@ -39,6 +40,7 @@ xrProjected = "1.0.0-alpha16"
 xrGlimmer = "1.0.0-alpha22"
 
 [libraries]
+androidx-car-app = { module = "androidx.car.app:app", version.ref = "carApp" }
 androidx-xr-projected = { module = "androidx.xr.projected:projected", version.ref = "xrProjected" }
 androidx-xr-glimmer = { module = "androidx.xr.glimmer:glimmer", version.ref = "xrGlimmer" }
 androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
