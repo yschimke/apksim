@@ -145,7 +145,7 @@ def cost(out, port):
               and "Page untouched" in nodes and node in classes.read_text(), (state, read, nodes))
 
 
-def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},{TREE_TEST},dev.apksim.composeapp.WebViewProviderTest", least=119, skips=12, extras=(), app=APP, env=None):
+def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},{TREE_TEST},dev.apksim.composeapp.WebViewProviderTest", least=124, skips=12, extras=(), app=APP, env=None):
     if not MAC and INTERCEPT_TEST in tests.split(","):
         extras, least = (*extras, "-e", "notClass", INTERCEPT_TEST + "#anAnswerCanBeAStream"), least - 1  # Chromium's DevTools take an answer whole
     r = subprocess.run([str(ROOT / "apksim"), "--headless", *options, "--instrument", str(TEST), "-e", "class",
@@ -706,6 +706,16 @@ def input(out, port):
         check("wheel: up again", 0 <= got[3] < at, got)
         # A finger put down on a page that flings stops it: read before it is lifted.
         up, fling = f"swipe {x} {h - 1200} {x} {h - 200} 80", f"swipe {x} {h - 200} {x} {h - 600} 100"
+        do(up)
+        # During a 120 Hz swipe + fling, snapshots must keep updating before the fling settles.
+        _, _, pre_fling = shot("input-fling-before")
+        say(f"swipe {x} {h - 200} {x} {h - 1100} 200")
+        time.sleep(0.45)
+        _, _, mid_fling = shot("input-fling-mid")
+        check(f"swipe fling: shot updates mid-fling ({pre_fling(w - 10, y)[0]} to {mid_fling(w - 10, y)[0]})",
+              mid_fling(w - 10, y)[0] < pre_fling(w - 10, y)[0] - 20,
+              (pre_fling(w - 10, y)[:3], mid_fling(w - 10, y)[:3]))
+        say("settle 8000")
         do(up)
         free = do(fling)[3]
         do(up)

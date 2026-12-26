@@ -276,6 +276,8 @@ python3 "$ROOT/scripts/agent-controls-check.py" "$PORT"
 # The `ui` inspection (docs/ui-inspection.md): the tree of views and Compose layout nodes, XML provenance, ids, `since`,
 # the hit test, node details, composables' names and call sites, recomposition counts, on apksim://inspect.
 python3 "$ROOT/scripts/ui-inspect-check.py" "$PORT" --file /work/ui-tree.json "$OUT/ui-tree.json"
+bad_ids="$(docker logs "$NAME" 2>&1 | grep -E 'Invalid ID 0x|No package ID ff' | grep -v 'Invalid ID 0x00000000\.' || true)"
+[[ -z "$bad_ids" ]] || { echo "non-resource view ids logged resource lookup errors:" >&2; echo "$bad_ids" | head -10 >&2; exit 1; }
 drive 'settle 10000 100' >/dev/null
 
 trip() { drive nodes | grep -oE 'text="(Italian|Roman) vacation"' | head -1; }
@@ -770,6 +772,9 @@ f0="$(blinkframes)"; drive 'wait 2000' >/dev/null; f1="$(blinkframes)"
 echo "Caret blink: $((f1 - f0)) frames in 2 s"
 (( f1 - f0 >= 2 )) || { echo "a focused EditText's caret did not blink under -Dapksim.caretBlink=true" >&2; exit 1; }
 drive 'back' >/dev/null  # leave the screen: the checks below expect the one under it
+# A HandlerThread's 5 ms timer keeps its pace while the screen is still: Host's idle sleep looked at the main queue only.
+python3 "$ROOT/scripts/timer-check.py" "$PORT" --looper-only
+drive 'back' >/dev/null
 # An indeterminate ProgressBar turns for as long as it is shown (ShadowUiThreadVectorAnimations): settle must not
 # answer, and must name it. Its render-thread animator stopped after ~250 ms, and settle said settled.
 drive 'open apksim://idle-zoo?on=progress' 'wait 1500' 'settle 1500 300' | tail -1 | grep -q 'not settled.*spinning ProgressBar' \
@@ -1226,6 +1231,9 @@ exit_run() {  # exit_run KIND STATUS LINE [APKSIM_ARGS...]
   [[ "$code" == "$2" ]] && grep -qF "[apksim] exit $2: $3" "$OUT/exit-$1.log" \
     || { echo "ExitActivity $1 did not exit $2 saying '$3'" >&2; tail -40 "$OUT/exit-$1.log" >&2; exit 1; }
 }
+# Gson reads the private fields of JDK classes: a TimeZone (sun.util.calendar) and a ZoneId (java.time). On a JVM that
+# needs those packages open to the app, or the app crashes with JsonIOException (exit 10).
+exit_run gson 5 'the app called System.exit(5) on thread'
 exit_run affinity 0 'the last activity, dev.apksim.composeapp.ExitActivity, finished (Activity.finishAffinity() from dev.apksim.composeapp.ExitActivity'
 exit_run handoff 3 'the app called System.exit(3) on thread'
 exit_run halt 4 'the app called Runtime.halt(4) on thread'
@@ -1485,6 +1493,13 @@ device_notices() {
     [[ -z "$missing" ]] || { echo "no /usr/share/doc/PACKAGE/copyright for:$missing" >&2; exit 1; }
     echo "notices: $(wc -l <<<"$packages") Ubuntu packages and the Java runtime carry their licences"'
 }
+device_show_taps() {
+  # Show taps (`debug taps`, show_touches): off at a fresh launch, the command and --setting turn it on, no slot keeps it.
+  # The spots themselves are the Mac window's (--window there).
+  docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
+    /checks/show-taps-check.py app.apk --apksim apksim
+}
+device_notices_then_taps() { device_notices; device_show_taps; }
 device_standby_and_pressure() {
   # A pool of standbys: several apps launched together all launch warm, each in a JVM of its own (APKSIM_STANDBYS).
   # --init: a JVM a standby became is not the script's child, and only PID 1 can reap it.
@@ -1501,7 +1516,7 @@ device_standby_and_pressure() {
   docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint bash "$IMAGE" \
     /checks/check-memory-pressure.sh app.apk apksim
 }
-run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure" "notices::device_notices"
+run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure" "notices-taps::device_notices_then_taps"
 fi  # device
 
 if part replay; then

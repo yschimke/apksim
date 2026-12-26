@@ -31,7 +31,9 @@ status), as JUnit drops a failing listener. A suite whose every test is ignored 
 and listeners are not set up. Robolectric resets its providers before JUnit reports a test's end, so the Test Storage provider
 (`SimTestStorage`: test_outputfiles, test_runfiles, internal_use and testargs, files under `--test-outputs DIR`,
 default `cache/test-outputs` in the state folder) is registered again before each listener call. The test app's
-`HarnessRunner` adds `RecordingListener` (`RunnerListenersTest`).
+`HarnessRunner` adds `RecordingListener` (`RunnerListenersTest`). When `ApkAot` reruns a test to train a cache for the
+APK pair, `SimTestStorage` uses the recording's private slot directory before consulting either output property.
+This keeps the test and its listeners from overwriting the original reports, even with inherited JVM options.
 
 `Instrumentation.sendStatus` (issue 1271) writes the test's own blocks to the same stream, with the same formatting as
 an adb server's `am instrument -r` (`LiveInstrumentation.rawStatus`). The framework drops them without a watcher.
@@ -144,6 +146,11 @@ existing `capacity.Gate` is the shared budget, and `--suite-report FILE` (hidden
 tests, units and `Account.figures()` there instead of printing what bounded it; `Account.absorb` adds them up. The merged
 XML is put together as text (a failure's message may hold what a parser refuses), with bundle and recording paths made
 relative to the merged file. `prepare_reports` checks generated names and clears stale XML before starting children.
+`BundleIndex` locks the local bundle root before XML cleanup and checks just its own `index.html`. The HTML comment
+binds a digest of the page to the directory and file identities and file mode. The check catches edits and copies.
+It assumes cooperating writers. Publication rechecks the destination, then links an exclusive sibling into a free
+name or atomically replaces a verified page. A failure to publish fails the run. The suites index links a bundle
+page only for a suite that returned a report this time. A refused child can leave an older page on disk.
 Remembered times can order suites but may be partial, so only explicit timings can limit their width. `suites-check.py` checks it against instrument-check.py's stand-in.
 
 `scripts/flake-hunt.py` reruns chosen tests under shuffled order (`-e apksimOrder`), isolation, CPU load and
@@ -163,7 +170,8 @@ new process that adds no result (a crash at startup) ends the run, the rest repo
 starting or ending (stuck in teardown, or out of the watchdog's sight) gets a SIGQUIT (the JVM's thread dump: the
 stacks of the threads in JUnit code go in the failure) and then SIGKILL to its process group (each process gets a
 session of its own, so instrument.py forwards Ctrl-C/SIGTERM itself: a process starts and is noted for that under one
-lock, and none starts once a stop has begun), and with `--apksim "docker|podman run ..."` a `docker rm -f` (by a
+lock, and none starts once a stop has begun; `repeat_signals` sends a signal to the main thread again until its
+handler has run, as Python leaves one that comes just before a blocking wait until that wait ends, issue 1284), and with `--apksim "docker|podman run ..."` a `docker rm -f` (by a
 `--cidfile` instrument.py adds: SIGKILL to the client leaves the container running; the ID is read before the client is
 killed and the client killed before `rm -f`, and a client that dies of any signal has its container removed too; each
 process gets a cidfile of its own, as docker refuses one that exists, so a `--cidfile` in `--apksim` is taken out and
@@ -177,6 +185,10 @@ the process is the JVM itself (the launcher execs it), never a standby's client.
 the process, one ignores interrupts past its timeout, and the tests after each still pass; with `-e hangOnPurpose
 true` one more hangs with nothing to end it but `--test-timeout`. `instrument-check.py` covers both against a stand-in
 (hangs one process, sharded, isolated, through a stand-in docker, and Ctrl-C, also while a process starts).
+In `interrupt-pool` both slots stay occupied so one cannot use up the pool while the other hangs. The check sends
+one SIGINT once it sees both tests, the hung test's child, both replacements registered and a spare holding a
+shared lock while it reads stdin. It requires exit 130, no XML and every recorded process gone. If either test
+starts cold, readiness fails and cleanup includes its process group even though the pool never recorded it.
 **What bounded a run** (`scripts/accounting.py`, docs/parallel.md "What bounded a run"): `instrument.py` tells its
 `ACCOUNT` about each process started (`spawn`), each turn in a slot (`apksim()`, or `Worker.leave` in workers.py, with the tests' start and end marks it
 already had) and each reap (`wait_cpu`, the one place that waits for a process, the pool's leftovers and
@@ -273,7 +285,22 @@ stays headless). Checked: `scripts/observer-gate.py --window background` on the 
 two tests ending on different screens (Home, Trips) left different pictures and that most pictures differ (a frozen
 window fails), and that neither a saved `--window` nor one typed as an argument's value opens the window. Not done: a window in `instrument.py`'s shards (each shard would
 open one).
-`instrument.py` also writes `DIR/index.json` (`write_index_json`: keyed by test, shard label and attempt, file links, `partial`/`missing` for a process that died, messages redacted; `scripts/bundle-index.py` merges shards', docs/ci-bundles.md, `scripts/bundle-index-check.py`) and removes an earlier run's bundles from DIR first, adds `process.txt` for a test whose process died, links bundles from the XML (a property, and
+
+**Output reuse** (`instrument.py`, docs/ci-bundles.md). Before any process starts, `prepare_outputs` locks every
+local bundle, recording and coverage directory and checks all of them before clearing any. The JVM itself empties
+a test's old bundle, and an old movie or coverage file can enter the new reports even if nothing overwrites it.
+Use a dedicated empty directory or the unchanged output of a completed run. `finish_outputs` records a digest in
+`.apksim-instrument` of the directory identity, output types and generated entries (names, identity and mode, plus
+size and change and modification times for files, without reading movie bytes). Directory times and sizes can
+change when Finder writes `.DS_Store`. Leave single-link regular Finder files at root and class level, carrying
+verified class folder identities across filtered runs. Refuse them inside a bundle because the JVM empties it.
+Leave regular `CoverageDump.put` temporary files out of the inventory and the merge. No paths come from the receipt.
+Cleanup rechecks entries relative to open directories without
+following links. A missing or changed receipt, extra files or an interrupted run with partial output require a new
+directory. The lock is advisory and coordinates cooperating runners. `scripts/bundle-index-check.py` uses a stand-in to
+check reuse after failed and passing runs, mounted paths, interruption, links, a busy folder and unrelated files.
+
+`instrument.py` also writes `DIR/index.json` (`write_index_json`: keyed by test, shard label and attempt, file links, `partial`/`missing` for a process that died, messages redacted; `scripts/bundle-index.py` merges shards', docs/ci-bundles.md, `scripts/bundle-index-check.py`), adds `process.txt` for a test whose process died, links bundles from the XML (a property, and
 `[[ATTACHMENT|...]]` in `system-out`) and writes `DIR/index.html`; with `--apksim` it reads them from
 `--bundles-local`. The sandbox allows writes to DIR. As root (the image) the folders are made writable by everyone,
 for the host's `instrument.py`. `scripts/bundle-check.py` (CI) checks it with the test app's `FailureBundle*Test`

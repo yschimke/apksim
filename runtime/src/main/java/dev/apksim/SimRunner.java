@@ -523,6 +523,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.ShadowSimJobScheduler")) ShadowSimJobScheduler.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimCookieManager")) ShadowSimCookieManager.reset();
       if (isLoaded(loader, "dev.apksim.webview.Mac")) dev.apksim.webview.Mac.reset();
+      if (isLoaded(loader, "dev.apksim.webview.WebViewShadows")) dev.apksim.webview.WebViewShadows.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimParcel")) ShadowSimParcel.resetSim();
       if (isLoaded(loader, "dev.apksim.Sensors")) Sensors.reset();
       if (isLoaded(loader, "dev.apksim.LocationSim")) LocationSim.reset();
@@ -635,6 +636,8 @@ public class SimRunner extends RobolectricTestRunner {
     } else {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.webkit.WebView",
           "dev.apksim.ShadowKnownGaps$ShadowAnnouncedWebView", false);
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.webkit.WebViewFactory",
+          "dev.apksim.webview.WebViewShadows$ShadowStandInWebViewFactory", false);
     }
     boolean testRun = System.getProperty("apksim.instrument") != null;
     boolean realTimeClock = Boolean.getBoolean("apksim.realtimeClock");
@@ -656,6 +659,9 @@ public class SimRunner extends RobolectricTestRunner {
       // running instances: SystemClock.sleep takes real time, not simulated
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.SystemClock",
           "dev.apksim.ShadowRealSleep", false);
+      // running instances: other loopers' timers bound the loop's idle sleep
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.MessageQueue",
+          "dev.apksim.ShadowLooperTimers", false);
       // running instances: killing the app's own process ends it
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.os.Process",
           "dev.apksim.Exits$ShadowKillableProcess", false);

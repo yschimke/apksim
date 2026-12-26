@@ -74,7 +74,7 @@ final class SimWebView {
   private final WebView webView;
   private final WebView.PrivateAccess view;
   private final float density;
-  private final WebSettings settings = new RoboWebSettings();
+  private final WebSettings settings = new KeptWebSettings();
   final JsBridge bridge = new JsBridge();
   final Handler handler = new Handler(Looper.getMainLooper());
   private final PageInput input;
@@ -216,7 +216,7 @@ final class SimWebView {
     return null;
   }
 
-  private static void once(String line) {
+  static void once(String line) {
     if (SAID.add(line)) System.err.println("[apksim] webview: " + line);
   }
 
@@ -1018,6 +1018,7 @@ final class SimWebView {
       }
       case Mac.EV_STARTED -> {  // the app hears of it once the page is there, or has failed
         if (n[2] == 0 && n[3] != loads) return;  // another load since
+        if (n[2] > 0 && n[2] < comingAs) return;  // already allowed a later link: this one's error must leave it loading
         boolean first = !started;
         loading = undrawn = started = true;
         coming = s[0];

@@ -409,7 +409,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     launcher's list) after that.
   - *Functions added with it* (`bionic_libc.c`, both hosts; `hostfixture.c`): `strerror` and `strerror_r` (error numbers;
     glibc's symbol is the GNU one), `strtold`, `strtold_l`, `wcstold` (Android's long double is an IEEE quad in a vector
-    register, with a double's precision on the Mac), `ilogb`, `fegetround`/`fesetround`, `pathconf`, `localeconv`, `isatty` (never), regex, `fnmatch`,
+    register, with a double's precision on the Mac), `lroundl`/`llroundl`, `sqrtl` (bit-exact IEEE-754 binary128 in
+    integer arithmetic on the Mac, `sqrtf128` on x86_64 Linux, host `sqrtl` on arm64 Linux; needed by libraries such as
+    ML Kit's `libbarhopper_v3.so`), `ilogb`, `fegetround`/`fesetround`, `pathconf`, `localeconv`, `isatty` (never), regex, `fnmatch`,
     `basename`/`dirname` (Linux), `glob` (above; macOS's `gl_matchc` is an int), `nl_langinfo`
     (other item numbers; its stub's NULL crashed the usual `strcmp(nl_langinfo(CODESET), "UTF-8")`), `getpwuid`, `getgrgid`
     and their kin (the app's user and group, not the Mac's or the image's), `gethostname` (Mac: "localhost"), and every stdio function that
@@ -434,7 +436,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     `setitimer` (Luanti's Lua profiler: its signal would end the process, no handler being installed) and `__libc_init` (WireGuard's
     command-line programs). Each app's 12 s on the Mac ended as before.
   - *Not done*: `glob` with `GLOB_ALTDIRFUNC` on the Mac (the app's `readdir` gives Android's structs: it fails with ENOSYS); `%Lf` of an x86_64 app prints
-    the x87's number on Linux; the rest of the long double functions on the Mac (`sqrtl`, `fmodl`, ...) and x86_64 Linux are refused.
+    the x87's number on Linux; the rest of the long double functions on the Mac (`fmodl`, `sinl`, ...) and x86_64 Linux are refused.
 - **Flutter** (on an Apple Silicon Mac and in the Linux image: "On Linux" below; the figures are the Mac's): the engine in the APK runs, and draws with Impeller on GLES ("Native
   EGL" below), a plugin's textures and Android views among its own ("External textures"). The corpus's four (LocalSend, Trudido, TU Expense, Sossoldi) reach their first screen, and a tap changes it
   (screenshots looked at, 2026-12-21).
@@ -869,6 +871,28 @@ REQUEUE, CMP_REQUEUE and WAKE_OP; inotify, netlink (Go lists no network interfac
 later); a bad pointer is a crash where the kernel says EFAULT. `svc` with another number than 0, or in code made at run time, still ends with
 SIGSYS (host.md "Fatal signals"; `gaps-fixture`). A 4 KB-aligned library of this kind under `--move-shared-data` was not tried. On x86_64 Linux nothing is rewritten (next section).
 
+### Libraries that check their own code
+A library that compares its code in memory with a checksum from its build, or with its file, finds a difference (issue 1301) and may take it for tampering. Code that protects
+itself does this. On a device the linker writes relocations into data only; here, on arm64, the loader also changes these instructions in memory, never in the file:
+
+| In the library's code | becomes | in |
+|---|---|---|
+| `svc #0` | a branch to its thunk | a library that has one, both hosts (`raw_patch`) |
+| `mrs xN, tpidr_el0` | a branch to its thunk | a library with an `svc #0`, both hosts (`raw_patch`) |
+| `mrs xN, tpidr_el0` | an `adrp` of the module's page | every other library, both hosts (`patch_thread_pointer`) |
+| `mrs xN, ctr_el0` | a `mov` of the line sizes | every library, Mac (`raw_patch_cache_type`) |
+| the first 16 bytes of `__clear_cache` and `__aarch64_sync_cache_range` | a jump to `sys_icache_invalidate` | a library with these symbols, Mac (`patch_clear_cache`) |
+
+`--move-shared-data` (Mac, only when asked for) also changes the instructions that refer to the data it moves. On x86_64 Linux none of this is done.
+
+- *What it looks like*: whatever the library does about tampering. The issue's ends the process with a system call of its own, which on the Mac reads
+  `[apksim] exit 127: native code ended the process (the exit_group system call)`; the number is the library's. Another may crash on purpose or refuse to work, and nothing in the log names the check.
+- *Why the code is not left as it is*: the Mac has no Linux kernel to answer the call. macOS takes the number of an `svc` from x16, where Linux has it in x8, so the call either is another one of macOS's or ends in
+  SIGSYS: a SIGSYS handler would miss the first kind. The thread pointer has no trap to answer at all: the instruction reads the host's own (Linux) or not bionic's (Mac), and the stack guard would come from there.
+- *Checked* on a Mac and an API 37 emulator with two small libraries, with and without an `svc #0`, that print their own instructions: each row above changes here and none there (of the last row, `__clear_cache` alone was run).
+  The issue's app ends as quoted here and goes on there. arm64 Linux was read from the code, not run.
+- *Not done*: showing such a library its original bytes. A read of its own code is an ordinary load, which nothing here sees. For one app's library, compare its file with memory at the sites above before looking for another cause.
+
 ### Go on x86_64 Linux
 `bionic_is_go_asking` (`linux/bionic_linux.c`), for a library that defines runtime/cgo's `x_cgo_inittls`. Status (React Native, with a gomobile library) crashed at the library's first call, then hung.
 - *The slot*: Go takes TLS_SLOT_APP, `%fs:0x10`, if `dlsym` finds `android_get_device_api_level`; glibc has a pointer to the thread there. Told that the function is missing, Go makes a pthread key and looks for its value in the 384 words from `%fs:0`, as it does before Android 10. glibc has its first 32 keys there and the rest elsewhere, so
@@ -911,13 +935,14 @@ search goes on from there. One reference to the last exception of each thread is
 ### The rest of the unwinder
 Bionic's libc has all of `_Unwind_*`, and a Rust or C++ library linked without its own calls it to throw, to clean up or to walk its stack. They were missing imports. On x86_64 Linux they are libgcc's, whose structs and registers' numbers are the
 same. It finds a function's frame description only in libraries that glibc loaded, so each of the app's gives its `.eh_frame` to `__register_frame_info` before the first walk after it was loaded (`know_modules`; nothing at load, and nothing in a process that never walks).
+`know_modules` holds signals back on its thread while it has its lock, but for the faults the JVM needs: a handler that asks the unwinder there (only one set by a library's own `rt_sigaction`, as Go's are, ever runs) would wait for its own thread.
 `_Unwind_Resume` goes on with libgcc's for an exception that this unwinder raised, which a list of the last 16 on each thread tells, and as above for one of a library's own unwinder. The last also compares the exception's kind, as a caught one's memory may be another's by then.
 - *Other unwinders.* From the first walk on libgcc can read the app's frames in every unwind of the process. glibc's `pthread_exit` is one, which then ran C++ frames' handlers with a context they cannot read (SIGSEGV): so `pthread_exit` no longer unwinds (`leave_thread`, above).
   And the functions that ask about a frame (`_Unwind_GetIP` and the others) also get LLVM's contexts, from a C++ exception that passes a C function with a cleanup whose personality imports them: those are told by their first word, a table in one of the app's libraries, and answered with 0 as the missing
   import was, so that function's cleanup is passed over (it runs on a device), and so is a `catch` of a C++ library whose personality is its own but not its unwinder.
-- *Tests*: `unwinderfixture.c`, `unwindfixture.cpp` / `NativeLoaderTest.theUnwinderOfAndroidsLibcWalksAndCleansUp`: a walk that finds the function that asked for it, a function of a library loaded after that walk, a forced unwind whose cleanup starts another, an exception that nobody catches, then a thread that ends in C++ code and a C++ exception through C.
-- *Not done*: arm64, on both hosts; `_Unwind_Find_FDE` and `__register_frame`; an exception of this unwinder that passes a function of `libc++_shared.so`'s with a `catch` or a destructor, whose personality would read its context as LLVM's; a library whose frames' records do not end with an empty one, or whose table is not of the version every linker writes, is passed over, so a walk ends there. The first walk after a load takes a lock and memory, so one from a handler of a crash inside
-  `malloc` can hang.
+- *Tests*: `unwinderfixture.c`, `unwindfixture.cpp` / `NativeLoaderTest.theUnwinderOfAndroidsLibcWalksAndCleansUp`: a walk that finds the function that asked for it, a function of a library loaded after that walk, a forced unwind whose cleanup starts another, an exception that nobody catches, then a thread that ends in C++ code and a C++ exception through C. `aSignalHandlerMayAskTheUnwinderWhileItLearnsOfALibrary`: a thread sends signals during the first call after each of 20 loads; without the held signals it hung in 5 of 5 runs.
+- *Not done*: arm64, on both hosts; `_Unwind_Find_FDE` and `__register_frame`; an exception of this unwinder that passes a C++ function with a `catch` or a destructor whose personality has an unwinder of its own, which would read its context as LLVM's: `libc++_shared.so`'s functions, those of every library of the app that links it, and those of one with the NDK's C++ runtime linked in; a library whose frames' records do not end with an empty one, or whose table is not of the version every linker writes, is passed over, so a walk ends there. The first walk after a load takes memory, so one from a handler that interrupts
+  `malloc` can hang. So can a handler's walk that interrupts libgcc's own first look at a library, when it sorts that library's functions with a lock held.
 
 ## Native EGL
 `native/nativegl.c` and `NativeWindows` (Apple Silicon Macs): `libEGL.so`, `libGLESv2.so` and `libandroid.so`'s `ANativeWindow_*` for an APK's own

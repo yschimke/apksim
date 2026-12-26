@@ -205,6 +205,13 @@ it with SlotPack into `STATE/serve/kept/<HMAC of KEY under the token>/<package>/
 that key on the same package starts on it (`reopened`, or `copied` for another build with the same signer, `refused`
 for another signer), told to the tab as `d {"kept":...}`. One session per key (`busy`, or `keepBusy=refuse`: 409);
 `GET`/`DELETE /api/kept/KEY`. `scripts/kept-check.py URL --state DIR` checks it.
+Only absent `meta.properties` means no commit. `KeptStore` reads it once per package per sweep, validating the
+pack, build identity and both timestamps before removing stray files or expiring data. A failed read skips that
+package in the listing and sweep and blocks replacement. Even with a restored seed, `Session.prepareKept`
+checks the destination record before launch so it can report `failed` and disable saving without losing the seed.
+`SlotPack` propagates directory open failures except for a missing optional
+`.device` or a confirmed link below the slot or at the device path. `scripts/check-kept-store.sh` exercises
+failures, orphan cleanup and retention in temporary folders without a server.
 `scripts/serve-check.py URL [--token FILE]` drives it as a tab would and prints first-frame time, latency, fps and
 memory; `ci-smoke.sh` runs it against the image. Measured 2026-11-05 (test app): Mac first frame 0.26-0.45 s warm,
 tap to frame ~25 ms, Shader tab streamed at 120 fps (4 ms encode, ~100 KB a frame), 370-620 MB resident per session;
@@ -638,6 +645,12 @@ instance id reports exit 10 from the child process after it ends.
 `Server.finish_action` (#838) sends `wait until` in place of the final settle when asked, then updates refs and
 runs an optional `ui find` for `read`. `t_steps` calls only the five input tools, keeps the same instance and
 deadline and stops on the first error. The check counts taps across a timeout and stalls a fake instance in a wait.
+`t_tap` (#1419 A4) resolves a repeated point once, or validates a whole `sequence` and resolves each target
+just before its tap. It checks `left()` before each delay and calls `finish_action` once, so intermediate lookups
+leave the reference tree intact for the final diff. `tap` answers when its events are queued, so before a `ref` or
+`text` after the first tap `drawn` sends `settle 500 32 50 tree 100`: without it the lookup read the old screen, and a label
+that moves was tapped at its old place. `tree` ends the wait on a screen that keeps animating. A failed tap stops the
+loop and reports how many were confirmed.
 
 ## Code notes
 - **An app's restart in a session** (issue 658, docs/restart.md "In a browser tab"; the instance's side is host.md
@@ -700,6 +713,9 @@ deadline and stops on the first error. The check counts taps across a timeout an
   when a page asks, `--launchd` taking the socket on stdin; `SlotPack`: a session's data slot and `.device` folder
   zipped by the server (`handoff`) and unpacked by the agent into a `bm<12 hex>-0` slot, docs/beam.md phase 5; the page is
   `resources/dev/apksim/serve/serve.html`). Runs on a plain JVM with only apksim.jar: no Robolectric or Android there.
+- `BeamStore.sweep` (agent and `beam sweep`) expires saved sessions before `sweepBuilds` reads the remaining
+  holds. `beam forget --all --builds` calls `sweepBuilds` directly after the filtered pass. Calling the full sweep
+  here used to erase unrelated saves due for expiry even when the command reported zero matches.
 - **Hashing uploads** (2026-12-03): the agent hashes every build a page sends (SHA-256, as it is received:
   `Catalog.store`) and reads its v2/v3 signers, which digests the whole APK again (`ApkSigners`: SHA-256 of each 1 MB
   chunk, then of the chunks' digests), for the build's identity and its siblings' caches (`Serve.beamSiblings`). The
@@ -717,6 +733,10 @@ deadline and stops on the first error. The check counts taps across a timeout an
   app's second build 0.05 s (0.16). The bench's second build is the first with one asset added, its DEX files the
   same, so its classes come from the first build's packs by name: a rebuild after a code change looks them up by
   content (not timed). docs/beam.md "Measurements to keep" has the totals.
+- `BeamStore.scanSaved` lists readable saves even when it cannot list or read them all. Only `<12 lowercase hex>.json`
+  can be a save. Its id must match and its build hash must be usable, including for records predating signer
+  lists and labels. `savedBuilds` requires a complete scan before any build or cache removal. On failure the agent
+  logs the skipped sweep and retries as usual. The CLI exits 1. See `scripts/beam-retention-check.py`.
 - `FrameStream`: the screen as JPEG or H.264 frames for `apksim serve` (see "apksim serve"; H.264 is
   `video/H264Encoder`: VideoToolbox in `native/h264enc.m`, OpenH264 opened at run time in
   `native/linux/h264enc_linux.c`, `libh264enc`). On the Mac it opens a low-latency session, or an ordinary one when

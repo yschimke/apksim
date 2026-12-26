@@ -37,6 +37,7 @@ instrumentation, as on a device.
 | --- | --- |
 | Launch options | The same command line: device, locale, appearance, features, `--setting`, network options, and so on. |
 | App data | The same data slot, with what the app just wrote. `--fresh` is not applied again. |
+| Android Keystore | The new process reads the test keystore from the app's data folder on first use. If the file or any entry cannot be read, readable aliases remain available but changes fail until a new process can load the whole store. |
 | Device state kept with the slot | `/sdcard` and the Settings values, as the app left them: `--sdcard-file` and `--setting` seeds are not written again, and `--broadcast` is not sent again. |
 | `--data-file` | Written again, over what the app had there: it says how the app starts. Leave it out where the app's own change to that file must survive its restart. |
 | `--data-from` | Not copied in again. The runtime permissions saved there are granted again. |

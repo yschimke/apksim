@@ -346,7 +346,7 @@ public class Host {
             // of >40 ms made VelocityTracker see a stationary finger (#948). A drag holds on purpose.
             Drag swipe = replayed == null && drag != null && !drag.hold ? drag : null;
             lastInput = start;
-            if (scripted && cursorOn()) SimWindow.cursor(e);
+            if (scripted && cursorOn() && !TapSpots.on) SimWindow.cursor(e);  // show taps draws every finger itself
             if (e.type() == SimWindow.COMMAND) {
               menuCommand((int) e.x());
             } else if (e.type() == SimWindow.RESIZE) {
@@ -361,13 +361,13 @@ public class Host {
                   : scripted ? dispatch(e) : dispatch(e, windowAt, windowMissed);
               if (swipe != null && swipe.arrived && drag == swipe && !closed) {
                 SimWindow.Event up = nextInput(start, lastInput);
-                if (cursorOn()) SimWindow.cursor(up);
+                if (cursorOn() && !TapSpots.on) SimWindow.cursor(up);
                 closed = dispatch(up, swipe.at, List.of());
               }
-            } else if (e.type() == SimWindow.UP) {
-              controls.show();  // a click on the home or lock screen brings the app back
             } else {
-              closed = e.type() == SimWindow.CLOSE;
+              if (TapSpots.on) TapSpots.lift(e);  // of a touch the app had before it went away
+              if (e.type() == SimWindow.UP) controls.show();  // a click on the home or lock screen brings the app back
+              else closed = e.type() == SimWindow.CLOSE;
             }
           }
         }
@@ -972,10 +972,13 @@ public class Host {
     if (v instanceof android.widget.ProgressBar p && p.isIndeterminate()
         && p.getIndeterminateDrawable() instanceof android.graphics.drawable.Animatable a && a.isRunning()) {
       String id = "";
-      try {
-        if (p.getId() != View.NO_ID) id = "#" + p.getResources().getResourceEntryName(p.getId());
-      } catch (RuntimeException e) {
-        // an id with no name
+      int viewId = p.getId();
+      if (Nodes.isResourceId(viewId)) {
+        try {
+          id = "#" + p.getResources().getResourceEntryName(viewId);
+        } catch (RuntimeException e) {
+          // an id with no name
+        }
       }
       int[] at = new int[2];
       p.getLocationOnScreen(at);
@@ -1431,24 +1434,38 @@ public class Host {
     // ExoPlayer schedules work on its own looper. A still UI between pictures must not stall its clock.
     if (dev.apksim.video.VideoSurfaces.videoPlaying()) maxSleepMs = Math.min(maxSleepMs, 8L);
     long sleepMs = maxSleepMs - Math.max(0, elapsedMs);
+    ShadowLooperTimers.begin();  // before the next message is read: one posted after that is not in sleepMs
     Duration next = ((org.robolectric.shadows.ShadowPausedLooper) shadowOf(Looper.getMainLooper())).getNextScheduledTaskTime();
     if (!next.isZero()) sleepMs = Math.min(sleepMs, next.toMillis() - nowMs - elapsedMs);
     // A sensor listener on another looper runs when the clock reaches its tick, which only this loop moves.
     sleepMs = Math.min(sleepMs, Sensors.nextOtherLooperMs());
     if (waitUntil != null) sleepMs = Math.min(sleepMs, waitUntil.nextCheckMs());
     if (sleepMs < 3) return false;
+    // So does any other delayed message of another looper (ShadowLooperTimers); one posted from here on shortens the sleep.
+    long pollStart = System.nanoTime(), longestMs = sleepMs, latest = pollStart + sleepMs * 1_000_000L;
+    sleepMs = ShadowLooperTimers.sleepMs(latest);
+    if (sleepMs < 3) {
+      ShadowLooperTimers.awake();
+      return false;
+    }
     parked.set(true);
     // A wake that came after the loop's checks but before parked was set posted nothing: do not sleep through it.
-    if (wakeCount.get() != turnWakes) {
+    if (wakeCount.get() != turnWakes || ShadowLooperTimers.mainPosted()) {
       parked.set(false);
+      ShadowLooperTimers.awake();
       return true;
     }
-    FrameTimerClock.idle(sleepMs);
-    long pollStart = System.nanoTime();
+    FrameTimerClock.idle(longestMs);
     try {
-      ((org.robolectric.shadows.ShadowPausedLooper) shadowOf(Looper.getMainLooper())).poll(sleepMs);
+      var main = (org.robolectric.shadows.ShadowPausedLooper) shadowOf(Looper.getMainLooper());
+      // Shortened, it sleeps on rather than taking a turn: a turn moves the clock past the time of the message just posted.
+      // Not when anything else came too: a message for this queue, due or not, or a wake.
+      do main.poll(sleepMs);
+      while (ShadowLooperTimers.shortened() && !ShadowLooperTimers.mainPosted() && wakeCount.get() == turnWakes
+          && (sleepMs = ShadowLooperTimers.sleepMs(latest)) > 0);
     } finally {
       parked.set(false);
+      ShadowLooperTimers.awake();
       lastIdleSleepMs = Math.max(0L, (System.nanoTime() - pollStart) / 1_000_000L);
     }
     return true;
@@ -1458,7 +1475,10 @@ public class Host {
   static void wake() {
     wakeCount.incrementAndGet();
     android.os.Handler h = wakeHandler;
-    if (h != null && parked.compareAndSet(true, false)) h.post(NOTHING);
+    if (h != null && parked.compareAndSet(true, false)) {
+      h.post(NOTHING);
+      ShadowLooperTimers.endSleep();  // a sync barrier would hide NOTHING
+    }
     Thread t = mainThread;
     if (t != null) LockSupport.unpark(t);
   }
@@ -2018,8 +2038,11 @@ public class Host {
     lastRoots = new ArrayList<>(roots);
     for (View r : roots) {
       if (before.contains(r)) continue;
-      if (r.getParent() == null) {  // another thread is still adding it: the next turn looks again
+      // Another looper is still adding it: ViewRootImpl.setView asks for a frame, which wakes this loop, before the view
+      // has its parent. Nothing could be hidden yet, so it stays new, and this loop comes back for it soon.
+      if (r.getParent() == null) {
         lastRoots.remove(r);
+        new android.os.Handler(Looper.getMainLooper()).postDelayed(() -> {}, 1);
         continue;
       }
       Activity a = TestActivities.activityOf(r);
@@ -2628,6 +2651,8 @@ public class Host {
     settledTreeRev = -1;
     FlightRecorder.input(e, now, missed);
     if (Updates.stopAsked && !stack.isEmpty() && e.type() != SimWindow.MOVE && e.type() != SimWindow.UP) Updates.stopAsked = false;  // the app is in use again
+    // Show taps: drawn above the app, the event goes on unchanged. A move of a further finger that is not down goes nowhere (below).
+    if (TapSpots.on && (e.type() != SimWindow.SECOND_MOVE || fingers.containsKey(fingerId(e)))) TapSpots.event(e);
     switch (e.type()) {
       case SimWindow.DOWN, SimWindow.MOVE, SimWindow.UP, SimWindow.CANCEL -> {
         dispatchTouch(e, now, missed);
@@ -3150,6 +3175,7 @@ public class Host {
     }
     float x2 = secondX(x1);
     float y2 = secondY(y1);
+    if (TapSpots.on) TapSpots.two(e.type(), x1, y1, x2, y2);
     if (e.type() == SimWindow.TOUCH2_DOWN) {
       dispatchTouch(new SimWindow.Event(SimWindow.DOWN, x1, y1, 0), now, List.of());
       if (touchTarget != null) touchTarget.dispatchTouchEvent(twoFingersAt(MotionEvent.ACTION_POINTER_DOWN, now, x1, y1, x2, y2));

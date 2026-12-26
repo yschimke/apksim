@@ -130,7 +130,7 @@ public final class MediaStoreProvider extends ContentProvider {
   }
 
   /** A Uri taken apart: content://media/VOLUME/images/media/ID and its like. */
-  private record Target(String volume, Kind in, long id, boolean known) {
+  private record Target(String volume, Kind in, long id) {
     boolean item() {
       return id >= 0;
     }
@@ -365,7 +365,6 @@ public final class MediaStoreProvider extends ContentProvider {
   private static Target target(Uri uri) {
     List<String> s = uri.getPathSegments();
     String volume = s.isEmpty() ? "" : s.get(0);
-    long id = -1;
     if (s.size() >= 2) {
       Kind in = null;
       int idAt = 2;
@@ -381,18 +380,30 @@ public final class MediaStoreProvider extends ContentProvider {
           default -> null;
         };
       }
-      if (in != null && s.size() <= idAt + 1) {
-        if (s.size() == idAt + 1) {
-          try {
-            id = Long.parseLong(s.get(idAt));
-          } catch (NumberFormatException e) {
-            return new Target(volume, in, -1, false);
-          }
+      if (in != null && s.size() == idAt) return new Target(volume, in, -1);
+      if (in != null && s.size() == idAt + 1) {
+        String id = s.get(idAt);
+        for (int i = 0; i < id.length(); i++) {
+          if (id.charAt(i) < '0' || id.charAt(i) > '9') return new Target(volume, null, -1);
         }
-        return new Target(volume, in, id, true);
+        try {
+          return new Target(volume, in, Long.parseLong(id));
+        } catch (NumberFormatException tooLarge) {
+          // Unknown URI, as for a non-numeric ID.
+        }
       }
     }
-    return new Target(volume, null, -1, false);
+    return new Target(volume, null, -1);
+  }
+
+  /** Only update and delete can turn an empty item ID (dropped by getPathSegments) into a bulk change. */
+  private static Target mutationTarget(Uri uri) {
+    Target t = target(uri);
+    if (t.in == null || !t.item() && uri.getEncodedPath().endsWith("/")) {
+      throw new IllegalArgumentException("Unknown URL " + uri);
+    }
+    checkVolume(t);
+    return t;
   }
 
   private static void checkVolume(Target t) {
@@ -815,9 +826,7 @@ public final class MediaStoreProvider extends ContentProvider {
 
   @Override
   public int update(Uri uri, ContentValues initial, Bundle extras) {
-    Target t = target(uri);
-    if (t.in == null) throw new IllegalArgumentException("Unknown URL " + uri);
-    checkVolume(t);
+    Target t = mutationTarget(uri);
     Bundle args = extras == null ? Bundle.EMPTY : extras;
     StrictMode.ThreadPolicy policy = StrictMode.allowThreadDiskWrites();
     Set<Uri> changed = new LinkedHashSet<>();
@@ -911,9 +920,7 @@ public final class MediaStoreProvider extends ContentProvider {
 
   @Override
   public int delete(Uri uri, Bundle extras) {
-    Target t = target(uri);
-    if (t.in == null) throw new IllegalArgumentException("Unknown URL " + uri);
-    checkVolume(t);
+    Target t = mutationTarget(uri);
     StrictMode.ThreadPolicy policy = StrictMode.allowThreadDiskWrites();
     Set<Uri> changed = new LinkedHashSet<>();
     List<Long> ids;
@@ -944,7 +951,8 @@ public final class MediaStoreProvider extends ContentProvider {
         args.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS), null, null, null)) {
       while (c.moveToNext()) ids.add(c.getLong(0));
     }
-    if (ids.isEmpty() && t.item() && t.in.type != null && row(d, t.id) != null && !owned(d, t.id)) throw refused(d, uri, t);
+    if (ids.isEmpty() && t.item() && t.in.type != null && !t.volume.equals(MediaStore.VOLUME_INTERNAL)
+        && row(d, t.id) != null && !owned(d, t.id)) throw refused(d, uri, t);
     return ids;
   }
 
@@ -1273,7 +1281,9 @@ public final class MediaStoreProvider extends ContentProvider {
   @Override
   public ParcelFileDescriptor openFile(Uri uri, String mode, CancellationSignal signal) throws FileNotFoundException {
     Target t = target(uri);
-    if (t.in == null || !t.item()) throw new FileNotFoundException("No item at " + uri);
+    if (t.in == null || !t.item() || t.volume.equals(MediaStore.VOLUME_INTERNAL)) {
+      throw new FileNotFoundException("No item at " + uri);
+    }
     checkVolume(t);
     boolean write = mode.contains("w");
     StrictMode.ThreadPolicy policy = StrictMode.allowThreadDiskWrites();

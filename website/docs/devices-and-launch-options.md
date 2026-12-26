@@ -280,11 +280,17 @@ at all. The app runs and renders the same in each; click the Dock icon to bring 
 | `--status-bar on\|off`, `--nav-bar gesture\|buttons\|off` | Whether the device has a status bar and a navigation bar, gestures (a 24 dp bar with a handle) or three buttons (a 48 dp bar with Back, Home and Recents, which take the touches on it) (default: phone, foldable and tablet have both, with gestures; desktop and TV neither). A bar that is off is not drawn and gives the app no inset |
 | `--fresh` | Erase the app's data first, with the data slot's `/sdcard` and Settings values: a new device with the app just installed |
 | `--data-from DIR` | Start on a copy of the data that the command `data save DIR` saved, in place of what the app had (see [Debugging](debugging.md)) |
+| `--data-slots NAME` | Use the first free slot in a separate group (`NAME-0`, `NAME-1`, …). Use 1 to 16 lowercase ASCII letters or digits, starting with a letter. The name `instance` is reserved. |
 | `--setting NS:KEY=VALUE` | A `Settings.Global`, `Secure` or `System` value (`global:my_flag=1`) set before `Application.onCreate`, as `adb shell settings put` before a first launch would. Repeatable |
 | `--sdcard-file PATH=VALUE` | A file written to `/sdcard/PATH` in the data slot before the app starts. Repeatable |
 | `--data-file PATH=VALUE` | A file written into the app's own data folder (`files/`, `cache/`, `shared_prefs/`, `databases/`) before the app starts. Repeatable |
 | `--broadcast 'ACTION;es:K=V;ez:K=true'` | One broadcast to the app's own package, after `Application.onCreate` and before the first activity. Repeatable |
 | `--sysfs /sys/PATH=VALUE` | A hardware state file under `/sys` that the app reads itself (a camera privacy cover's state, say) answers with `VALUE`; the `sysfs` command changes it while the app runs. Repeatable |
+
+**If you used `--data-slots instance`**, choose a new name for future runs. Older versions could share
+`instance-1` and higher slots with ordinary launches of the same app. The old folders stay in place, including
+`instance-0` and each slot's `.device` folder. A new name starts a separate group. Back up any data you need
+before running concurrent ordinary launches with `--fresh`.
 
 **`--sdcard-file`** is for apps that read a config file once in `Application.onCreate`. It replaces any file the
 slot had. `VALUE` is `text:TEXT` or base64, never a host file, with at most 64 KB a file and 72 KB in all. It is
@@ -293,7 +299,10 @@ allowed in `serve` catalog lines and URL adds, and in beam.
 **MediaStore** lists what is in `/sdcard`, outside `Android/`: what the app saved or wrote itself, and files put there
 with `--sdcard-file` or `adb push`. Those count as another app's, as on a device: the app sees the images, videos and
 sounds among them once it holds `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO` or `READ_MEDIA_AUDIO` (`READ_EXTERNAL_STORAGE`
-below a target SDK of 33), and other files only with all-files access.
+below a target SDK of 33), and other files only with all-files access. Both `external` and `external_primary`
+refer to this storage. The `internal` volume is empty. Queries, inserts and MIME type lookups accept a trailing
+slash on a collection URI. For updates and deletes, use the collection URI as returned by MediaStore.
+An extra slash with no item ID or an invalid ID causes the operation to fail.
 
 **`--data-file`** is for apps that read their startup configuration from their own data, such as a debug build that
 picks its backend from a `SharedPreferences` file in `Application.onCreate`:
@@ -434,8 +443,9 @@ has checkpoints to start a replay from, and is saved as one shareable `.apkrec` 
 Replay, or by itself when the app crashes ([the flight recorder guide](flight-recorder.md)).
 
 `scripts/replay-adb.py FILE.apkrec -s SERIAL --yes` plays a recording on a device over adb, to tell an app bug
-from a simulator one. It replaces the app's data, `/sdcard` files and Settings values on that device, hence `--yes`,
-and backs the app's current data up first. Look at the plan with `--dry-run` before.
+from a simulator one. Preview the plan with `--dry-run` and use a disposable device for live replay.
+By default the script backs up the app's own data before replacing it. It can also overwrite shared files
+under `/sdcard` and change or delete Settings values. Neither is backed up or restored afterward.
 
 ### Testing
 

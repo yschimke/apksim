@@ -186,6 +186,17 @@ keeping a session to use later is the visitor's choice.
   as long as the session is saved (`keep-saved-days` days after its last use, default 7; `never` keeps it for good), so it can be
   recovered. A saved session whose build is gone anyway (deleted by hand, or the cache emptied) waits for that build:
   beaming it again (same hash) brings it back, and `run` says so meanwhile.
+  If Beam cannot list saved sessions or read a saved record's id and build hash, it skips build cleanup across
+  all sites. `beam sweep` and `beam forget --all --builds` report the problem and exit 1. Readable sessions can
+  still expire or be forgotten. Once the records are readable again, the next sweep resumes build cleanup.
+  - **If a record is unreadable**, `apksim beam saved` reports the path but omits the session from the list.
+    Neither expiry nor `forget` removes that session's data, even if `forget --all` succeeds.
+    With the agent stopped and the session closed, back up `STATE/beam/saved/<id>.json` and the matching
+    `k<id>-N` slots and their `.device` folders under `STATE/cache/data/<package>/`.
+    **Before restoring access or the record**, check `keep-saved-days` with `apksim beam config`.
+    An installed launchd job can expire an old session on its daily sweep even while the agent is stopped.
+    If needed, extend the retention period first. Then restore read access or restore the same session's
+    record from a known good backup. Do not guess the build hash. Verify the id and build with `apksim beam saved`.
 - **Recovering it locally**:
   - `apksim beam saved`: each saved session's id, app, site, when, size, and whether its build is still there.
   - `apksim beam run ID [launch options]`: opens it in apksim's own window as an ordinary local launch of the stored
@@ -194,8 +205,9 @@ keeping a session to use later is the visitor's choice.
   - `apksim beam forget ID`: erases its data; its build then gets the ordinary `keep-days` hold from now.
   - `apksim beam forget --all [--site ORIGIN] [--app PREFIX] [--builds]` (issue 382): every saved session, or those of
     one site, or whose app name starts with PREFIX. It prints what it erased; one a tab or `run` has open is skipped
-    (exit 1). The builds get the `keep-days` hold as with `forget ID`; `--builds` (only while no agent runs, which is
-    what knows the sessions' builds) also removes, now, every build no saved session keeps.
+    (exit 1). The builds get the `keep-days` hold as with `forget ID`. With the agent stopped, `--builds` also
+    removes unheld builds across **all sites**, even when no saved session matches. Saves outside the filters
+    keep their data and builds until forgotten or expired by the agent or `apksim beam sweep`.
   - From a page, a site's own saves only (issue 382): `DELETE /beam/saved/ID` erases one and `DELETE /beam/saved` all of
     them, answering `{"erased":[ids],"skipped":[{"id","why"}]}` (a session open in a tab is skipped; another site's id is
     404). Like a start, it asks on the Mac unless the site is trusted (a dialog with Delete / Don't Delete, no answer is

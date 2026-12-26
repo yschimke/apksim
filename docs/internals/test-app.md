@@ -27,6 +27,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 colour and tap count per level) over what is running, and its "Deeper" stacks another, for stack checks;
 `apksim-qa://home|item|late` opens it through the alias `.QaLinks`, whose filter has DEFAULT without BROWSABLE, `apksim-qa://web` with both,
 and `apksim-qa://nodefault` has neither, so nothing may open it (`adb-check.py`, issue 1046);
+`apksim://taps` (`TapsActivity`, plain views) counts taps and long presses on three buttons and shows Settings.System
+`show_touches` as an app reads it ("unset" until written), for Show taps (`debug taps`; `scripts/show-taps-check.py`);
 `apksim://floating` a dialog-themed `FloatingActivity`; `apksim://floating-tall[?bars=hide]` a floating, translucent,
 dimming WRAP_CONTENT window with a list taller than the display (`FloatingTallActivity`, issue 506; `ci-smoke.sh` checks its size);
 `apksim://bottomsheet?kind=material|compose|plain[&rows=N]` (`BottomSheetActivity`) a bottom sheet over a screen that counts taps
@@ -76,6 +78,10 @@ frame callback that posts itself again for as long as it lives, as performance S
 
 The `minified` build type (`:app:assembleMinified`, `app/minified-rules.pro`) is the release build through R8 with the
 debug signing key: the only build here whose Compose classes are renamed (`scripts/ui-inspect-check.py --minified`).
+
+`MediaStoreTest.selectionsSortOrdersAndLimits` skips the shared folder cleanup. It scopes Downloads queries and the
+collection delete to a fresh relative path and the IDs it inserted. The delete must leave both a text file in that
+folder and a one-byte `b2.bin` in another folder intact. The test cleans up by item URI even on failure.
 
 ## The WebView tests
 `WebViewPageTest`, `WebViewDialogsTest`, `WebViewFilesTest`, `WebViewInputTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`, `WebViewNavigationTest`, `WebViewTreeTest` and `WebViewNetworkTest` in `src/androidTest` skip themselves without the `-e` arguments
