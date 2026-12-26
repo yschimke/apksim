@@ -133,6 +133,14 @@ final class WearHome {
     else if (to < tiles.size()) show(tiles.get(to));
   }
 
+  /** From an open notification, or a reply to it, to the list of them. */
+  void list() {
+    if (stream.back()) {
+      while (stream.back()) {}
+      show(NOTIFICATIONS);
+    }
+  }
+
   /** The user picks one of the app's watch faces, or null for the clock. */
   void choose(WearWatchFaces.Face face) {
     if (live != null && !(live.face.equals(face) && !live.failed())) dropFace();
@@ -165,6 +173,7 @@ final class WearHome {
     WearWatchFaces.Shown old = live;
     live = null;
     if (old != null) old.close();
+    place = null;  // with the face's view and what was over it
   }
 
   void show(String which) {
@@ -596,9 +605,11 @@ final class WearHome {
         downY = e.getY();
         moved = false;
         if (screen.equals(FACE)) postDelayed(held, ViewConfiguration.getLongPressTimeout());
-      } else if (what != MotionEvent.ACTION_MOVE || Math.hypot(e.getX() - downX, e.getY() - downY) > ViewConfiguration.get(context).getScaledTouchSlop()) {
-        removeCallbacks(held);
-        if (what == MotionEvent.ACTION_MOVE && over != null && !moved) {
+      } else {
+        boolean far = Math.hypot(e.getX() - downX, e.getY() - downY) > ViewConfiguration.get(context).getScaledTouchSlop();
+        if (what != MotionEvent.ACTION_MOVE || far) removeCallbacks(held);
+        // Also where it goes up, which may be the first event since it came down.
+        if (far && over != null && !moved && (what == MotionEvent.ACTION_MOVE || what == MotionEvent.ACTION_UP)) {
           moved = true;
           cancel(e);
         }
