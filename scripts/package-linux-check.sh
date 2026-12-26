@@ -1,6 +1,6 @@
 #!/bin/bash
-# The Linux tarball (scripts/package-linux.sh) as another project would use it: unpacked into a read-only folder on a
-# host without Docker, a JDK of its own or a network, it runs an APK headless while a client that shares no code with
+# The Linux tarball (scripts/package-linux.sh) as another project would use it: unpacked into a folder it must not write
+# into, on a host without Docker, a JDK of its own or a network, it runs an APK headless while a client that shares no code with
 # apksim waits for it to be ready, captures a frame and shuts it down. Then the same client on the image the tarball
 # came from, whose frame must have the same size and the same pixels, with both runs' times printed.
 # Usage: scripts/package-linux-check.sh TARBALL APK OUT [IMAGE]

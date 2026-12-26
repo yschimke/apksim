@@ -1389,6 +1389,13 @@ if [[ ( -n "${APKSIM_BEAM_SANDBOX:-}" || -n "${APKSIM_COLD_WHY_LOG:-}" ) && -z "
   [[ -n "$COLD_WHY" ]] && printf '[apksim] cold launch: %s (standby name "%s")\n' "$COLD_WHY" "$FLAGS" >&2
 fi
 find_java
+# A packaged release on Linux may run on a desktop or a bare host, not in the image. WebView's windows go to an X server of
+# their own, as there: with a display set they would open, and take clicks, on the user's screen. And file names are UTF-8.
+if [[ "$OS" == Linux && -f "$ROOT/work/release" && -f "$ROOT/work/jdk.path" ]]; then
+  unset DISPLAY WAYLAND_DISPLAY
+  export GDK_BACKEND=x11
+  [[ -n "${LC_ALL:-}${LC_CTYPE:-}${LANG:-}" ]] || export LC_CTYPE=C.UTF-8
+fi
 if [[ -n "${SKIN:-}" ]]; then
   exec "$JAVA" -XX:+UseSerialGC -Xmx512m -XX:TieredStopAtLevel=1 -Djava.awt.headless=true -cp "$ROOT/work/apksim.jar" dev.apksim.skin.Skins "$@"
 fi
