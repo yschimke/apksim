@@ -23,6 +23,7 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 | Opening an activity on the paired phone or watch ([wearable.md](internals/wearable.md)) | aglose, ready |
 | Plugin hooks beyond aglose's service plugins: commands, activity results, `calls`, `appPackages` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. As one lands, the fork's own goes |
 | Smaller ones: `battery`, `cutout`, `network rule`, a frozen clock, `debug rtl`, screen reader headings and actions, fixes to the native loader | aglose, one small change each |
+| The runtime's libraries fetched from Google's copy of Maven Central first (`build.gradle.kts`) | aglose, ready |
 | WebView on a Chromium, on Linux ([webview.md](internals/webview.md)) | Not decided. aglose's WebKitGTK does the same and comes first here too |
 | The Linux build that android-simulator downloads (`linux-release.yml`) and the client's jar (`client-release.yml`) | Removed once aglose publishes the same |
 

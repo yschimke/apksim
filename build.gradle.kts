@@ -2,7 +2,9 @@ import java.nio.file.FileSystems
 import java.nio.file.Files as NioFiles
 
 plugins { java }
-repositories { mavenCentral(); google() }
+// Maven Central last: it answers 429 (Too Many Requests) to busy CI runners. Google's copy of it runs about a day behind,
+// and AndroidX is only in google().
+repositories { maven("https://maven-central.storage-download.googleapis.com/maven2/"); google(); mavenCentral() }
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 sourceSets { main { java.srcDirs("runtime/src/main/java") } }
 dependencies {
