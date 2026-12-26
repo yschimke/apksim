@@ -63,9 +63,11 @@ class CountComplication : ComplicationDataSourceService() {
 class CountReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     CountComplication.count++
-    val manager = context.getSystemService(NotificationManager::class.java)
-    manager.createNotificationChannel(NotificationChannel("count", "Count", NotificationManager.IMPORTANCE_DEFAULT))
-    manager.notify(1, Notification.Builder(context, "count").setSmallIcon(R.drawable.mark).setContentTitle("Count ${CountComplication.count}").build())
+    // For the watch's own complication that counts them. Without the permission, nothing.
+    context.getSystemService(NotificationManager::class.java).run {
+      createNotificationChannel(NotificationChannel("count", "Count", NotificationManager.IMPORTANCE_DEFAULT))
+      notify(1, Notification.Builder(context, "count").setSmallIcon(R.drawable.mark).setContentTitle("Count").build())
+    }
     // Both sources, and at most one of them is on the watch face.
     for (source in listOf(CountComplication::class.java, ClockComplication::class.java)) {
       requestUpdate(context, source)
