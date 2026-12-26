@@ -235,7 +235,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   registers natives of the class (`RegisterNatives` or an exported `Java_...` name): one upcall for each registration, which ends at a
   search of the DEX file's types when the app has no such method. Then the call goes through code that drops the two and moves the
   others down: on Linux a few instructions made for the method (a jump, or a small frame when arguments stay on the stack), on the Mac the
-  trampoline that rebuilds stack arguments. The calls are as quick as any other native method's, not quicker, as ART's are.
+  trampoline that rebuilds stack arguments. On ART these calls are the quickest there are; here they are
+  not. On Linux they cost those few instructions more than another native method's. On the Mac each takes the trampoline's longer path,
+  which saves and restores the argument registers, where a method whose arguments all fit in registers jumps straight to its function.
   A method ART would not allow (not static, or with an object) is called as it was. Tests: `criticalfixture.c` /
   `NativeLoaderTest.criticalNativesGetTheirArgumentsAlone`; `scripts/critical-thunk-check.sh` for both architectures of Linux.
   Not done: classes of an instrumentation installed over adb (`LiveInstrumentation`), and natives registered without a
