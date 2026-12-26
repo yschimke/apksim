@@ -574,9 +574,12 @@ elements without knowing of pages. It was one empty view before.
   A wrapper with no area takes the union of its visible children's clipped boxes. Otherwise the crawler would skip the
   whole subtree. Part `screen` checks nested wrappers, a link below the fold and that a paragraph there is not read with its visible group.
   UiAutomation still receives the node so it can scroll it into view.
+  What a view around the WebView cuts off (a page taller than the ScrollView it is in) is off the screen in the same way.
+  White space alone between two inline elements is a space in the words of what they are in. A control in the first legend of a disabled fieldset is enabled, as HTML has it.
 - *When*: nothing runs in a page until somebody reads the screen. After that the page says once that it has changed (a `MutationObserver`), and is walked again at the next reading.
   A control command waits (`LateTrees.waking`) for the page to have taken the input before it, then for a tree not older than 100 ms, 1 s at most. A test's reading does not
-  wait, as on a device: it gets the last tree and asks for the next.
+  wait, as on a device: it gets the last tree and asks for the next, also when nothing said that the page changed and the tree is older than 100 ms: a script that sets
+  a field's `value` or a box's `checked` causes no mutation and no event. `wait until ... present` takes no node of a page while such a wait is on, as it may be from before the tap.
 - *UiAutomator's waits*: the page is another process, and a test's clock jumps. A wait of 10 s passed in 0.3 s, before the first page of a run had
   loaded. While a page loads, draws, takes an input or tells its tree (`UiaWorkers.pageBusy`), the sleep between two looks therefore lasts in real time too, at most its own length,
   with `--uia classic` as well. A test's own loop with `SystemClock.sleep` has to give real time itself.
@@ -586,7 +589,7 @@ elements without knowing of pages. It was one empty view before.
 - One element that throws is left out and its children stay: a form's fields hide the form's own properties (a field named `title` is `form.title`), which took the tree of a
   whole site. `inside` uses the DOM getters directly so fields named `childNodes` or `shadowRoot` cannot break that fallback.
 - An `input` of type `password` is always a text field with bullets, even with `contenteditable` or an ARIA role that would
-  expose its value as text or a number. `WebViewTreeTest` (12 tests, only with `-e webview true`), in part `tests` of `webview-check.py`.
+  expose its value as text or a number. `WebViewTreeTest` (16 tests, only with `-e webview true`), in part `tests` of `webview-check.py`.
 - Autofill skips the WebView's provider and visits native children added by the app. `autofill fill` still waits for Flutter, but never for a page.
   Part `cost` checks that a native field inside the WebView is filled (`?login=child`) and the first `PageTree$Node` comes
   only with a later `nodes` command. Part `screen` checks that
