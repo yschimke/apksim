@@ -1,0 +1,1 @@
+Rebased on #1440. You read it right: `watchface style` or `set` in the moment after `remove` failed with a `NullPointerException`. Now nothing is shown as soon as a face is removed, and the check sends such a command: it fails without the fix. `watchface` is in both lists.
