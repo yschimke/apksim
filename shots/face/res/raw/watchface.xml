@@ -1,0 +1,36 @@
+<WatchFace width="450" height="450">
+  <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+  <Metadata key="PREVIEW_TIME" value="10:08:32" />
+  <Scene backgroundColor="#FF101830">
+    <PartDraw x="15" y="15" width="420" height="420">
+      <Arc centerX="210" centerY="210" width="410" height="410" startAngle="0" endAngle="360">
+        <Stroke color="#FF2F4A80" thickness="8" />
+      </Arc>
+    </PartDraw>
+    <DigitalClock x="25" y="125" width="400" height="130">
+      <TimeText format="hh:mm" hourFormat="24" align="CENTER" x="0" y="0" width="400" height="130">
+        <Font family="SYNC_TO_DEVICE" size="116" color="#FFFFFFFF" />
+      </TimeText>
+    </DigitalClock>
+    <PartText x="75" y="255" width="300" height="44">
+      <Text align="CENTER">
+        <Font family="SYNC_TO_DEVICE" size="32" color="#FF9EC8FF">
+          <Template>%s %s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /></Template>
+        </Font>
+      </Text>
+    </PartText>
+    <ComplicationSlot x="165" y="315" width="120" height="80" slotId="0" supportedTypes="SHORT_TEXT EMPTY">
+      <DefaultProviderPolicy defaultSystemProvider="WATCH_BATTERY" defaultSystemProviderType="SHORT_TEXT" />
+      <BoundingBox x="0" y="0" width="120" height="80" />
+      <Complication type="SHORT_TEXT">
+        <PartText x="0" y="20" width="120" height="44">
+          <Text align="CENTER">
+            <Font family="SYNC_TO_DEVICE" size="34" color="#FFFFC46B">
+              <Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template>
+            </Font>
+          </Text>
+        </PartText>
+      </Complication>
+    </ComplicationSlot>
+  </Scene>
+</WatchFace>
