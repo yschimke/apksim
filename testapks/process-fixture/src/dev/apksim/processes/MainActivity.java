@@ -279,12 +279,24 @@ public class MainActivity extends Activity {
       unbindService(link);
       Process.killProcess(newPid);
       becomes("killProcess ends another process of the app", false, () -> names().contains(pkg + ":remote"));
+      getFileStreamPath("early").createNewFile();
+      Link early = new Link();
+      bindService(new Intent(this, RemoteService.class), early, BIND_AUTO_CREATE);
+      becomes("a channel :remote makes before it is attached", "theirs", () -> App.channel(this));
+      IRemote starting = IRemote.Stub.asInterface((IBinder) early.next());
+      App.channel(this, "ours");
+      becomes("and what this process changes of it later, there", "ours", () -> starting.ask("channel"));
+      unbindService(early);
       job("ends after");
       becomes("a job that ends its process once it has finished", "[]", () -> jobs.getAllPendingJobs().toString());
+      getFileStreamPath("failed").delete();
+      job(7, "fails once");
+      becomes("a job that throws as it starts", true, () -> getFileStreamPath("failed").exists());
       job("ends its process");
       Thread.sleep(5000);
-      same("one that ends it before is still to be done", 1, () -> jobs.getAllPendingJobs().size());
-      becomes("and is after its backoff", "[]", () -> jobs.getAllPendingJobs().toString());
+      same("one that throws is still to be done", true, () -> jobs.getPendingJob(7) != null);
+      same("one that ends its process before it has finished too", true, () -> jobs.getPendingJob(5) != null);
+      becomes("and both are after their backoff", "[]", () -> jobs.getAllPendingJobs().toString());
       var extras = new android.os.PersistableBundle();
       extras.putString("text", "ends its process");
       jobs.schedule(new android.app.job.JobInfo.Builder(6, new ComponentName(this, RemoteJob.class)).setExtras(extras)
@@ -293,6 +305,18 @@ public class MainActivity extends Activity {
       Thread.sleep(5000);
       becomes("and runs again after its backoff, not a day later", false, () -> getFileStreamPath("ended").exists());
       jobs.cancel(6);
+      job(8, "ends its process");
+      becomes("a job that ends its process", true, () -> getFileStreamPath("ended").exists());
+      Thread.sleep(1500);  // until it waits for its backoff, 10 s
+      job(8, "another");
+      same("a new one with its number does not wait for that", true, () -> {
+        for (int i = 0; i < 120 && jobs.getPendingJob(8) != null; i++) Thread.sleep(50);
+        return jobs.getPendingJob(8) == null;
+      });
+      getFileStreamPath("ended").delete();
+      peer("exported", new Intent(this, PeerReceiver.class));
+      peer("package", new Intent("dev.apksim.processes.PING").setPackage(pkg));
+      peer("guarded", new Intent(this, GuardedReceiver.class));
     } catch (Throwable e) {
       total++;
       Log.i(TAG, "FAIL the checks ended", e);
@@ -329,11 +353,25 @@ public class MainActivity extends Activity {
     }
   }
 
+  /** Logs INTENT as another app's instance hands it to the system process (SystemLink), for the script to send back. */
+  private static void peer(String text, Intent intent) {
+    intent.putExtra("text", text).putExtra("dev.apksim.system.senderPackage", "dev.apksim.another")
+        .putExtra("dev.apksim.system.senderUid", 10_999);
+    android.os.Parcel p = android.os.Parcel.obtain();
+    intent.writeToParcel(p, 0);
+    Log.i(TAG, "PEER " + text + " " + java.util.Base64.getEncoder().encodeToString(p.marshall()));
+    p.recycle();
+  }
+
   /** Job 5, of another process's service, now. */
   private void job(String text) {
+    job(5, text);
+  }
+
+  private void job(int id, String text) {
     var extras = new android.os.PersistableBundle();
     extras.putString("text", text);
-    getSystemService(android.app.job.JobScheduler.class).schedule(new android.app.job.JobInfo.Builder(5, new ComponentName(this, RemoteJob.class))
+    getSystemService(android.app.job.JobScheduler.class).schedule(new android.app.job.JobInfo.Builder(id, new ComponentName(this, RemoteJob.class))
         .setExtras(extras).setMinimumLatency(1).setBackoffCriteria(10_000, android.app.job.JobInfo.BACKOFF_POLICY_LINEAR).build());
   }
 

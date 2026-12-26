@@ -1820,8 +1820,7 @@ final class AdbShell {
       }
       case "jobscheduler" -> {
         java.util.Set<Integer> running = new java.util.HashSet<>();
-        for (String j : control("jobs").split(" ; ")) {
-          if (j.startsWith("[")) continue;  // another process's
+        for (String j : onMain(() -> BackgroundWork.of(app()).runHere(new String[] {"jobs"})).split(" ; ")) {  // this process's alone
           java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+): .* running").matcher(j);
           if (m.find()) running.add(Integer.parseInt(m.group(1)));
         }

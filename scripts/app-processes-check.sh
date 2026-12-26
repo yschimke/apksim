@@ -78,6 +78,11 @@ answers() {  # NAME, COMMAND, what the answer must have
 }
 answers "the other process's jobs are listed" "jobs" "[:remote] 77: .RemoteJob"
 answers "one of its jobs runs when asked" "jobs run 77" "[:remote] ran job 77"
+peer() { sed -nE "s/.*Processes: PEER $1 ([A-Za-z0-9+/=]+)$/system broadcast \\1/p" "$LOG" | tail -1; }  # another app's, as `apksim os` hands it over
+answers "another app's broadcast to an exported receiver of the other process" "$(peer exported)" "ok 1"
+reaches "it" "ping" "remote PeerReceiver exported" "PEER in"
+answers "one to the package is not for its receiver that is not exported" "$(peer package)" "ok 0"
+answers "nor one without the permission for one that asks for it" "$(peer guarded)" "ok 0"
 # The end of airplane mode gives the conditions from before it back, and does nothing where it is not on: a process that
 # starts after either must find conditions, not `airplane-off`, which are none.
 AIRPLANE_OFF="tabshell full $(printf 'cmd connectivity airplane-mode disable' | base64)"

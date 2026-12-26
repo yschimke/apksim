@@ -13,6 +13,14 @@ public class RemoteJob extends JobService {
   public boolean onStartJob(JobParameters p) {
     String text = p.getExtras().getString("text");
     ran = App.getProcessName() + " " + text + " " + runs.incrementAndGet();
+    if ("fails once".equals(text) && !getFileStreamPath("failed").exists()) {
+      try {
+        getFileStreamPath("failed").createNewFile();
+      } catch (java.io.IOException e) {
+        ran = e.toString();
+      }
+      throw new IllegalStateException("as asked");
+    }
     if ("ends its process".equals(text)) {
       java.io.File before = getFileStreamPath("ended");
       try {
