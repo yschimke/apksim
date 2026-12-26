@@ -671,11 +671,12 @@ public class ClientCheck {
       for (int i = 0; i < 8; i++) busy.shell("log", "-t", tag, "x\n".repeat(4999) + "x");
       go.countDown();
       int all = 0;
-      for (int i = 0; i < 100 && all != 40_000; i++) {
+      for (int i = 0; i < 100 && all < 40_000; i++) {
         Thread.sleep(100);
         all = flood.get() + missed.stream().filter(m -> m.contains(" lines of the app's log missed")).mapToInt(m -> Integer.parseInt(m.split(" ")[0])).sum();
       }
-      check("a slow listener is told how many lines it missed", all == 40_000 && !missed.isEmpty(), flood + " read, " + missed);
+      // The count is of every line missed, so also of the few that others may have logged meanwhile.
+      check("a slow listener is told how many lines it missed", all >= 40_000 && all < 40_100 && !missed.isEmpty(), flood + " read, " + missed);
     }
 
     Path notAnApk = Files.writeString(Files.createTempFile("client-check", ".apk"), "not an APK");
