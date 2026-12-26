@@ -684,6 +684,9 @@ public class SimRunner extends RobolectricTestRunner {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.widget.Editor",
           "dev.apksim.Snapshot$ShadowSteadyCaret", false);
     }
+    // Before any framework code runs: a call site that is linked while the plugins load on another thread would not know
+    // that one of them listens to its method.
+    if (Plugins.ACTIVE) Plugins.ensureLoaded();
   }
 
   private static final String[][] BASE_SHADOWS = {
