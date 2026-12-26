@@ -1,11 +1,9 @@
 package dev.apksim.wearapp;
 
 import android.app.Activity;
-import android.content.BroadcastReceiver;
-import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.OutcomeReceiver;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.InputDevice;
@@ -19,6 +17,7 @@ import com.google.android.wearable.compat.WearableActivityController;
 import com.google.wear.Sdk;
 import com.google.wear.services.ambient.AmbientManager;
 import com.google.wear.services.remoteinteractions.RemoteInteractionsManager;
+import java.util.List;
 
 public class MainActivity extends Activity {
   private static final String TAG = "WearApp";
@@ -30,7 +29,6 @@ public class MainActivity extends Activity {
   private boolean lowBit;
   private int stemCount;
   private int rotaryCount;
-  private String lastWearableMsg = "none";
 
   private final AmbientManager.AmbientCallback modernAmbientCb = new AmbientManager.AmbientCallback() {
     @Override
@@ -44,17 +42,6 @@ public class MainActivity extends Activity {
     @Override
     public void onExitAmbient() {
       ambientActive = false;
-      updateStatus();
-    }
-  };
-
-  private final BroadcastReceiver wearableReceiver = new BroadcastReceiver() {
-    @Override
-    public void onReceive(Context context, Intent intent) {
-      String path = intent.getStringExtra("path");
-      String payload = intent.getStringExtra("payload");
-      lastWearableMsg = path + "=" + payload;
-      Log.i(TAG, "wearable-msg: " + lastWearableMsg);
       updateStatus();
     }
   };
@@ -87,9 +74,6 @@ public class MainActivity extends Activity {
     AmbientManager am = Sdk.getWearManager(this, AmbientManager.class);
     if (am != null) am.registerAmbientCallback(getMainExecutor(), modernAmbientCb);
 
-    registerReceiver(wearableReceiver, new IntentFilter("com.google.android.gms.wearable.MESSAGE_RECEIVED"),
-        Context.RECEIVER_NOT_EXPORTED);
-
     updateStatus();
   }
 
@@ -107,7 +91,6 @@ public class MainActivity extends Activity {
 
   @Override
   protected void onDestroy() {
-    unregisterReceiver(wearableReceiver);
     if (legacyAmbient != null) legacyAmbient.onDestroy();
     super.onDestroy();
   }
@@ -128,12 +111,24 @@ public class MainActivity extends Activity {
 
   @Override
   public boolean onKeyDown(int keyCode, KeyEvent event) {
-    if (keyCode == KeyEvent.KEYCODE_STEM_PRIMARY || keyCode == KeyEvent.KEYCODE_STEM_1) {
+    if (keyCode == KeyEvent.KEYCODE_STEM_1) {
+      openOnPhone();
+      return true;
+    }
+    if (keyCode == KeyEvent.KEYCODE_STEM_PRIMARY) {
       stemCount++;
       updateStatus();
       return true;
     }
     return super.onKeyDown(keyCode, event);
+  }
+
+  private void openOnPhone() {
+    Sdk.getWearManager(this, RemoteInteractionsManager.class).startRemoteActivity(
+        Uri.parse("https://example.com/from-watch"), List.of(), getMainExecutor(), new OutcomeReceiver<Void, Throwable>() {
+          @Override public void onResult(Void result) { Log.i(TAG, "PHONE opened"); }
+          @Override public void onError(Throwable error) { Log.i(TAG, "PHONE " + error.getMessage()); }
+        });
   }
 
   private void updateStatus() {
@@ -155,8 +150,7 @@ public class MainActivity extends Activity {
         + " scrollY=" + scroll.getScrollY()
         + " stem=" + stemCount
         + " ambient=" + ambientActive + "/" + burnIn + "/" + lowBit
-        + " remote=" + remoteStatus
-        + " msg=" + lastWearableMsg;
+        + " remote=" + remoteStatus;
     status.setText(line);
     Log.i(TAG, "STATUS " + line);
   }

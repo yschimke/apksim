@@ -123,7 +123,7 @@ public final class Sdk {
       return (T) AmbientManager.getInstance();
     }
     if (managerClass == RemoteInteractionsManager.class) {
-      return (T) RemoteInteractionsManager.forContext(context);
+      return (T) new RemoteInteractionsManager(context);
     }
     if (managerClass == ComplicationsManager.class) {
       return (T) ComplicationsManager.INSTANCE;

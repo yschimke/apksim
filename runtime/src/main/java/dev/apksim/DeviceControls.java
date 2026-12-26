@@ -1,6 +1,5 @@
 package dev.apksim;
 
-
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Application;
@@ -322,6 +321,54 @@ final class DeviceControls {
     } catch (android.content.pm.PackageManager.NameNotFoundException e) {
       return null;
     }
+  }
+
+  private String push(String spec) {
+    // Play Services hands a message to the app's FCM receiver (FirebaseInstanceIdReceiver) as this broadcast; FCM
+    // then queues it for the app's FirebaseMessagingService, which BackgroundWork starts.
+    Intent intent = new Intent("com.google.android.c2dm.intent.RECEIVE").setPackage(app.getPackageName());
+    java.util.Map<String, String> data = new java.util.LinkedHashMap<>();
+    try {
+      if (spec.trim().startsWith("{")) {
+        org.json.JSONObject json = new org.json.JSONObject(spec);
+        org.json.JSONObject d = json.optJSONObject("data");
+        org.json.JSONObject n = json.optJSONObject("notification");
+        if (d == null && n == null) d = json;
+        if (d != null) for (java.util.Iterator<String> k = d.keys(); k.hasNext(); ) {
+          String key = k.next();
+          data.put(key, d.getString(key));
+        }
+        if (n != null) {
+          // How FCM carries a notification message to the app.
+          intent.putExtra("gcm.n.e", "1");
+          for (java.util.Iterator<String> k = n.keys(); k.hasNext(); ) {
+            String key = k.next();
+            intent.putExtra("gcm.notification." + key, n.getString(key));
+          }
+        }
+      } else {
+        for (String pair : spec.trim().split("\\s+(?=[\\w.-]+=)")) {
+          int eq = pair.indexOf('=');
+          if (eq > 0) data.put(pair.substring(0, eq), pair.substring(eq + 1));
+        }
+      }
+    } catch (org.json.JSONException e) {
+      return Answers.failed("bad JSON: " + e.getMessage());
+    }
+    if (data.isEmpty() && !intent.hasExtra("gcm.n.e")) return Answers.failed("usage: push key=value... | push {json}");
+    data.forEach(intent::putExtra);
+    intent.putExtra("google.message_id", "apksim-" + System.nanoTime());
+    intent.putExtra("google.sent_time", System.currentTimeMillis());
+    intent.putExtra("from", "apksim");
+    List<android.content.pm.ResolveInfo> handlers = app.getPackageManager().queryBroadcastReceivers(intent, 0);
+    if (handlers.isEmpty()) return Answers.failed("the app has no FCM receiver (com.google.android.c2dm.intent.RECEIVE)");
+    intent.setClassName(app.getPackageName(), handlers.get(0).activityInfo.name);
+    // FCM passes the message on by binding to the app's messaging service with this intent.
+    Intent bind = new Intent("com.google.firebase.MESSAGING_EVENT").setPackage(app.getPackageName());
+    List<android.content.pm.ResolveInfo> service = app.getPackageManager().queryIntentServices(bind, 0);
+    if (!service.isEmpty()) background().bindable(bind, new android.content.ComponentName(app.getPackageName(), service.get(0).serviceInfo.name));
+    app.sendBroadcast(intent);
+    return "pushed through " + handlers.get(0).activityInfo.name + ": " + data;
   }
 
   private BackgroundWork background() {
@@ -806,9 +853,9 @@ final class DeviceControls {
         return clip == null || clip.getItemCount() == 0 ? "(empty)" : String.valueOf(clip.getItemAt(0).coerceToText(app));
       }
       case "push" -> {
-        // push key=value... | push {"data":{...},"notification":{"title":..,"body":..}} | push token: an FCM message, delivered to
+        // push key=value... | push {"data":{...},"notification":{"title":..,"body":..}}: an FCM message, delivered to
         // the app's FirebaseMessagingService as Play Services would (`simctl push` for Android).
-        return PushMessages.command(app, String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)));
+        return push(String.join(" ", java.util.Arrays.copyOfRange(a, 1, a.length)));
       }
       case "jobs", "services", "alarms" -> {
         // jobs [run ID] | services | alarms: background work the app scheduled (BackgroundWork).

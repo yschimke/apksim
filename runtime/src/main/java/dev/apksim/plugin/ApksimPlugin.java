@@ -5,7 +5,7 @@ package dev.apksim.plugin;
  *
  * <p>Implementations live in external plugin jars (outside {@code work/lib/}) with a
  * {@code META-INF/apksim-plugin.properties} descriptor and are loaded only when explicitly
- * activated via {@code --plugin <id|/path/to/plugin.jar>}.
+ * activated via {@code --plugin FILE.jar}.
  *
  * <p>A jar whose descriptor says {@code api=1} is a service plugin ({@code dev.apksim.ServicePlugins}, docs/internals/plugins.md):
  * one instance per Application, a fresh one for each test, of which only {@link #onInstall} and {@link #close} are
@@ -25,9 +25,6 @@ public interface ApksimPlugin extends AutoCloseable {
   /** Called before manifest {@code ContentProvider}s and {@code Application.onCreate()}, after {@code attachBaseContext}. */
   default void onInstall(PluginContext ctx) throws Exception {}
 
-  /** Called after {@code Application.onCreate()} and before the first {@code Activity}. */
-  default void onAppCreated(PluginContext ctx) throws Exception {}
-
   /**
    * Called before each call of a framework method that the descriptor's {@code calls} names, whoever makes it, on the
    * caller's thread: {@code args} are its arguments without the receiver. The call goes on as it was made, whatever this
@@ -35,14 +32,8 @@ public interface ApksimPlugin extends AutoCloseable {
    */
   default void onCall(String className, String method, Object[] args) {}
 
-  /** Called periodically from the main loop for timers (e.g. token or subscription expiry). */
-  default void onCycle(long wallNowMs, long elapsedNowMs) {}
-
   /** Called between {@code --instrument} tests to reset per-test state. */
   default void onReset() {}
-
-  /** Called on clean process teardown. */
-  default void onShutdown() {}
 
   /** Of a service plugin: release resources on test teardown, failed install or normal exit. May run off the main thread. */
   @Override

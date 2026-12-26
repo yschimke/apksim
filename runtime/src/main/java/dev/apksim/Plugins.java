@@ -7,7 +7,6 @@ import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
-import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.location.Location;
 import android.net.Uri;
@@ -46,8 +45,6 @@ import java.util.function.Supplier;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import org.robolectric.shadows.ShadowBinder;
-import org.robolectric.shadows.ShadowContentResolver;
-import org.robolectric.shadows.ShadowPackageManager;
 import org.robolectric.shadows.ShadowServiceManager;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -78,23 +75,17 @@ public final class Plugins {
       Path jar,
       URLClassLoader loader,
       ApksimPlugin instance,
-      boolean frameworkShadows,
-      List<String[]> shadows,
       List<String> appPackagePrefixes,
       List<String> calls) {}
 
   private static volatile boolean loaded;
   private static final List<LoadedPlugin> LOADED = new ArrayList<>();
   private static final Map<String, Supplier<IBinder>> SYSTEM_SERVICES = new ConcurrentHashMap<>();
-  private static final List<Function<Intent, ComponentName>> START_SERVICE_HANDLERS = new CopyOnWriteArrayList<>();
-  private static final List<Predicate<Intent>> BROADCAST_INTERCEPTORS = new CopyOnWriteArrayList<>();
   private static final Map<String, CommandHandler> COMMANDS = new ConcurrentHashMap<>();
   private static final List<Consumer<Location>> LOCATION_OBSERVERS = new CopyOnWriteArrayList<>();
   /** By class and method, the plugins that hear of its calls. Filled once, by {@link #ensureLoaded}. */
   private static final Map<String, CopyOnWriteArrayList<ApksimPlugin>> CALLS = new ConcurrentHashMap<>();
   private static volatile boolean hasAppPackagePrefixes;
-  private static volatile Application currentApp;
-  private static volatile boolean shutdownCalled;
 
   private Plugins() {}
 
@@ -150,8 +141,6 @@ public final class Plugins {
     if (id.isEmpty() || clsName.isEmpty()) {
       throw new IllegalStateException("Plugin descriptor must define 'id' and 'class': " + jar);
     }
-    boolean fwShadows = Boolean.parseBoolean(props.getProperty("frameworkShadows", "false").trim());
-    List<String[]> shadows = parseShadows(props.getProperty("shadows", ""));
     List<String> appPrefixes = parseAppPackages(props.getProperty("appPackages", ""));
     List<String> calls = java.util.Arrays.stream(props.getProperty("calls", "").split(",")).map(String::trim).filter(c -> !c.isEmpty()).toList();
 
@@ -178,30 +167,10 @@ public final class Plugins {
       if (!(inst instanceof ApksimPlugin plugin)) {
         throw new IllegalStateException("Plugin class " + clsName + " does not implement ApksimPlugin");
       }
-      return new LoadedPlugin(id, jar, cl, plugin, fwShadows, shadows, appPrefixes, calls);
+      return new LoadedPlugin(id, jar, cl, plugin, appPrefixes, calls);
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException("Failed to instantiate plugin " + id + " (" + clsName + ")", e);
     }
-  }
-
-  private static List<String[]> parseShadows(String raw) {
-    if (raw == null || raw.trim().isEmpty()) return List.of();
-    List<String[]> out = new ArrayList<>();
-    for (String item : raw.split(",")) {
-      String t = item.trim();
-      int eq = t.indexOf('=');
-      if (eq <= 0 || eq >= t.length() - 1) continue;
-      String target = t.substring(0, eq).trim();
-      String rhs = t.substring(eq + 1).trim();
-      String callNative = "0";
-      int colon = rhs.lastIndexOf(':');
-      if (colon > 0) {
-        callNative = rhs.substring(colon + 1).trim();
-        rhs = rhs.substring(0, colon).trim();
-      }
-      out.add(new String[] {target, rhs, callNative});
-    }
-    return List.copyOf(out);
   }
 
   private static List<String> parseAppPackages(String raw) {
@@ -214,18 +183,6 @@ public final class Plugins {
       out.add(t);
     }
     return List.copyOf(out);
-  }
-
-  /** Registers framework shadows declared by plugins with {@code frameworkShadows=true}. */
-  static void addFrameworkShadows(org.robolectric.internal.bytecode.ShadowMap.Builder builder) {
-    if (!ACTIVE) return;
-    ensureLoaded();
-    for (LoadedPlugin p : LOADED) {
-      if (!p.frameworkShadows) continue;
-      for (String[] s : p.shadows) {
-        org.robolectric.internal.bytecode.LazyShadows.add(builder, s[0], s[1], "1".equals(s[2]));
-      }
-    }
   }
 
   /**
@@ -304,37 +261,11 @@ public final class Plugins {
   static void onInstall(Application app) {
     if (!ACTIVE) return;
     ensureLoaded();
-    currentApp = app;
     for (LoadedPlugin p : LOADED) {
       try {
         p.instance.onInstall(contextFor(p, app));
       } catch (Exception e) {
         throw new IllegalStateException("Plugin " + p.id + " onInstall failed", e);
-      }
-    }
-  }
-
-  /** Called after {@code Application.onCreate()} and before the first {@code Activity}. */
-  static void onAppCreated(Application app) {
-    if (!ACTIVE) return;
-    currentApp = app;
-    for (LoadedPlugin p : LOADED) {
-      try {
-        p.instance.onAppCreated(contextFor(p, app));
-      } catch (Exception e) {
-        throw new IllegalStateException("Plugin " + p.id + " onAppCreated failed", e);
-      }
-    }
-  }
-
-  /** Called on each Host main-loop cycle. */
-  static void onCycle(long wallNowMs, long elapsedNowMs) {
-    if (!ACTIVE || LOADED.isEmpty()) return;
-    for (LoadedPlugin p : LOADED) {
-      try {
-        p.instance.onCycle(wallNowMs, elapsedNowMs);
-      } catch (RuntimeException e) {
-        System.err.println("[apksim] plugin " + p.id + " onCycle failed: " + e);
       }
     }
   }
@@ -350,25 +281,8 @@ public final class Plugins {
       }
     }
     SYSTEM_SERVICES.clear();
-    START_SERVICE_HANDLERS.clear();
-    BROADCAST_INTERCEPTORS.clear();
     COMMANDS.clear();
     LOCATION_OBSERVERS.clear();
-    currentApp = null;
-  }
-
-  /** Called on clean shutdown. */
-  static void onShutdown() {
-    if (!ACTIVE || shutdownCalled) return;
-    shutdownCalled = true;
-    for (int i = LOADED.size() - 1; i >= 0; i--) {
-      LoadedPlugin p = LOADED.get(i);
-      try {
-        p.instance.onShutdown();
-      } catch (RuntimeException e) {
-        System.err.println("[apksim] plugin " + p.id + " onShutdown failed: " + e);
-      }
-    }
   }
 
   /** Lazy system Binder lookup from {@link LazyBinderServices#onMiss(String)}. */
@@ -376,29 +290,6 @@ public final class Plugins {
     if (!ACTIVE || name == null) return null;
     Supplier<IBinder> s = SYSTEM_SERVICES.get(name);
     return s == null ? null : s.get();
-  }
-
-  /** External {@code startService} hook from {@link BackgroundWork}. */
-  static ComponentName startService(Intent intent) {
-    if (!ACTIVE || intent == null || START_SERVICE_HANDLERS.isEmpty()) return null;
-    for (Function<Intent, ComponentName> h : START_SERVICE_HANDLERS) {
-      ComponentName cn = h.apply(intent);
-      if (cn != null) return cn;
-    }
-    return null;
-  }
-
-  /** Broadcast interceptor hook; returns {@code true} if a plugin consumed the broadcast. */
-  static boolean interceptBroadcast(Intent intent) {
-    if (!ACTIVE || intent == null || BROADCAST_INTERCEPTORS.isEmpty()) return false;
-    for (Predicate<Intent> interceptor : BROADCAST_INTERCEPTORS) {
-      try {
-        if (interceptor.test(intent)) return true;
-      } catch (RuntimeException e) {
-        System.err.println("[apksim] plugin broadcast interceptor failed: " + e);
-      }
-    }
-    return false;
   }
 
   /** Dispatches a control command if a plugin registered {@code args[0]}; returns null otherwise. */
@@ -512,20 +403,8 @@ public final class Plugins {
     return Collections.unmodifiableMap(out);
   }
 
-  private static Path stateDirFor(String id) {
-    String state = System.getProperty("apksim.state");
-    if (state == null || state.isEmpty()) state = System.getProperty("apksim.cacheRoot", ".");
-    Path dir = Path.of(state, "plugin-state", id);
-    try {
-      Files.createDirectories(dir);
-    } catch (IOException ignored) {
-    }
-    return dir;
-  }
-
   private static PluginContext contextFor(LoadedPlugin p, Application app) {
     Map<String, String> opts = optionsFor(p.id);
-    Path stateDir = stateDirFor(p.id);
     // Held as an Object: the verifier would otherwise load PluginContext with this class, in launches without plugins too.
     Object context = new PluginContext() {
       @Override
@@ -549,29 +428,6 @@ public final class Plugins {
       }
 
       @Override
-      public void addStartServiceHandler(Function<Intent, ComponentName> handler) {
-        if (handler != null) START_SERVICE_HANDLERS.add(handler);
-      }
-
-      @Override
-      public void addBroadcastInterceptor(Predicate<Intent> interceptor) {
-        if (interceptor != null) BROADCAST_INTERCEPTORS.add(interceptor);
-      }
-
-      @Override
-      public void addContentProvider(String authority, ContentProvider provider) {
-        if (authority == null || provider == null) throw new IllegalArgumentException("authority and provider required");
-        ProviderInfo info = new ProviderInfo();
-        info.authority = authority;
-        info.name = provider.getClass().getName();
-        info.packageName = app.getPackageName();
-        info.exported = true;
-        info.enabled = true;
-        provider.attachInfo(app, info);
-        ShadowContentResolver.registerProviderInternal(authority, provider);
-      }
-
-      @Override
       public void addActivityResultHandler(ActivityResultHandler handler) {
         if (handler == null) return;
         ExternalBinders.registerActivities((from, intent, answer) -> {
@@ -587,13 +443,6 @@ public final class Plugins {
       @Override
       public void addPackage(PackageInfo info, List<ResolveInfo> activities, List<ResolveInfo> services) {
         ExternalBinders.registerPackage(app, info, activities, services);
-      }
-
-      @Override
-      public void addSystemFeature(String feature, int version) {
-        if (feature == null || feature.isEmpty()) return;
-        ShadowPackageManager spm = shadowOf(app.getPackageManager());
-        spm.setSystemFeature(feature, true);
       }
 
       @Override
@@ -640,29 +489,8 @@ public final class Plugins {
       }
 
       @Override
-      public String deviceRole() {
-        String role = System.getProperty("apksim.sceneRole");
-        if (role != null && !role.isEmpty()) return role;
-        try {
-          return Device.current().kind();
-        } catch (RuntimeException e) {
-          return "phone";
-        }
-      }
-
-      @Override
-      public String scenePeerSocket() {
-        return System.getProperty("apksim.scenePeerSocket");
-      }
-
-      @Override
       public Application application() {
         return app;
-      }
-
-      @Override
-      public Path stateDir() {
-        return stateDir;
       }
 
       @Override

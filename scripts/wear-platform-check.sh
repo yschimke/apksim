@@ -4,7 +4,7 @@
 # 2. Watch platform parity: wear-sdk, unified ambient (burnin/lowbit), rotary scroll factor + InputDevice,
 #    stem keys, shot, watch Settings,
 #    Tiles (complications and watch faces: wear-complication-check.sh, wear-watch-face-check.sh).
-# 3. Paired phone<->watch GMS Wearable Data Layer (--plugin gms-wearable).
+# 3. Opening a page on a paired phone through the Wear SDK (--experimental-gms-wearable; the Data Layer itself is wearable-pilot-check.sh's).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/jdk.sh"
@@ -27,9 +27,6 @@ if grep -qE "dev\.apksim\.wear\.|com\.google\.wear\." "$TMP/phone-classes.log"; 
   exit 1
 fi
 
-echo "==> 2. Build gms-wearable opt-in plugin"
-APKSIM_JDK="$JDK" "$ROOT/scripts/build-plugin.sh" gms-wearable
-
 wait_ping() {
   local port="$1"
   for _ in $(seq 1 120); do
@@ -41,7 +38,7 @@ wait_ping() {
   return 1
 }
 
-echo "==> 3. Launch wearapp on --device watch and verify all core Wear OS subsystems"
+echo "==> 2. Launch wearapp on --device watch and verify all core Wear OS subsystems"
 WPORT=17461
 JAVA_HOME="$JDK" APKSIM_LOGCAT=1 "$ROOT/apksim" --headless --device watch --control "$WPORT" \
   "$WEAR_APK" >"$TMP/watch.log" 2>&1 &
@@ -78,30 +75,26 @@ for expected in "sdk=37" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=25
   grep -q "$expected" <<<"$STATUS_LINE" || { echo "FAIL: missing '$expected' in: $STATUS_LINE" >&2; exit 1; }
 done
 
-echo "==> 4. Paired phone<->watch GMS Wearable Data Layer (--plugin gms-wearable)"
-BPORT=17470
+echo "==> 3. The phone opens what the watch asks for (RemoteInteractionsManager)"
 PWPORT=17471
 PPPORT=17472
-JAVA_HOME="$JDK" APKSIM_LOGCAT=1 "$ROOT/apksim" --headless --device watch --control "$PWPORT" \
-  --plugin gms-wearable --plugin-opt gms-wearable.role=watch --plugin-opt "gms-wearable.brokerListen=$BPORT" \
-  "$WEAR_APK" >"$TMP/paired-watch.log" 2>&1 &
+JAVA_HOME="$JDK" "$ROOT/apksim" --headless --device phone --control "$PPPORT" --experimental-gms-wearable \
+  --jvm "-Dapksim.experimental.wearablePeer=listen:$TMP/pair.sock" "$PHONE_APK" >"$TMP/paired-phone.log" 2>&1 &
 PIDS+=($!)
-wait_ping "$PWPORT" || { echo "FAIL: paired watch did not start" >&2; cat "$TMP/paired-watch.log" >&2; exit 1; }
-
-JAVA_HOME="$JDK" "$ROOT/apksim" --headless --device phone --control "$PPPORT" \
-  --plugin gms-wearable --plugin-opt gms-wearable.role=phone --plugin-opt "gms-wearable.broker=127.0.0.1:$BPORT" \
-  "$PHONE_APK" >"$TMP/paired-phone.log" 2>&1 &
+JAVA_HOME="$JDK" APKSIM_LOGCAT=1 "$ROOT/apksim" --headless --device watch --control "$PWPORT" --experimental-gms-wearable \
+  --jvm "-Dapksim.experimental.wearablePeer=connect:$TMP/pair.sock" "$WEAR_APK" >"$TMP/paired-watch.log" 2>&1 &
 PIDS+=($!)
 wait_ping "$PPPORT" || { echo "FAIL: paired phone did not start" >&2; cat "$TMP/paired-phone.log" >&2; exit 1; }
-
-sleep 0.5
-python3 "$ROOT/scripts/drive.py" "$PPPORT" 'wearable send /ping hello_wear' >/dev/null
-sleep 0.5
-INBOX="$(python3 "$ROOT/scripts/drive.py" "$PWPORT" 'wearable inbox')"
-echo "paired watch inbox: $INBOX"
+wait_ping "$PWPORT" || { echo "FAIL: paired watch did not start" >&2; cat "$TMP/paired-watch.log" >&2; exit 1; }
+python3 "$ROOT/scripts/drive.py" "$PWPORT" 'wait 1000' 'key STEM_PRIMARY' 'key STEM_1' 'wait 1000' >/dev/null
 python3 "$ROOT/scripts/drive.py" "$PPPORT" quit >/dev/null 2>&1 || true
-python3 "$ROOT/scripts/drive.py" "$PWPORT" quit >/dev/null 2>&1 || true
+python3 "$ROOT/scripts/drive.py" "$PWPORT" 'wait 1000' 'key STEM_PRIMARY' 'key STEM_1' 'wait 500' quit >/dev/null 2>&1 || true
 
-grep -q "/ping=hello_wear" <<<"$INBOX" || { echo "FAIL: watch did not receive paired message: $INBOX" >&2; exit 1; }
+# One of the phone: there while it runs, and gone once it has quit.
+grep "WearApp.*\(STATUS\|PHONE\)" "$TMP/paired-watch.log" | tail -4
+grep -q "STATUS .*remote=3" "$TMP/paired-watch.log" || { echo "FAIL: the watch does not say that its phone is there" >&2; exit 1; }
+grep -q "PHONE opened" "$TMP/paired-watch.log" || { echo "FAIL: the phone did not open the page" >&2; cat "$TMP/paired-phone.log" >&2; exit 1; }
+grep "WearApp.*STATUS " "$TMP/paired-watch.log" | tail -1 | grep -q "remote=1" || { echo "FAIL: the phone has quit, and the watch still has it" >&2; exit 1; }
+grep -q "PHONE no phone is connected" "$TMP/paired-watch.log" || { echo "FAIL: a page opened on no phone" >&2; exit 1; }
 
 echo "wear-platform-check: ALL PASSED"

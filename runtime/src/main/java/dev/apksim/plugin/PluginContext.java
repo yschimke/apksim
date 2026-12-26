@@ -2,7 +2,6 @@ package dev.apksim.plugin;
 
 import android.app.Application;
 import android.content.ComponentName;
-import android.content.ContentProvider;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
@@ -16,7 +15,6 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -56,21 +54,6 @@ public interface PluginContext {
     addBoundService(matcher, handler);
   }
 
-  /** Registers a handler for external {@code startService} / {@code startForegroundService} intents. */
-  default void addStartServiceHandler(Function<Intent, ComponentName> handler) {
-    throw new UnsupportedOperationException("addStartServiceHandler");
-  }
-
-  /** Registers a broadcast interceptor; returning {@code true} consumes the broadcast. */
-  default void addBroadcastInterceptor(Predicate<Intent> interceptor) {
-    throw new UnsupportedOperationException("addBroadcastInterceptor");
-  }
-
-  /** Registers an external {@link ContentProvider} under {@code authority}. */
-  default void addContentProvider(String authority, ContentProvider provider) {
-    throw new UnsupportedOperationException("addContentProvider");
-  }
-
   /** Registers a handler for activities outside the app that it starts, for a result or not. */
   default void addActivityResultHandler(ActivityResultHandler handler) {
     throw new UnsupportedOperationException("addActivityResultHandler");
@@ -97,11 +80,6 @@ public interface PluginContext {
    */
   default void addCommand(String name, CommandHandler handler) {
     throw new UnsupportedOperationException("addCommand");
-  }
-
-  /** Registers a system feature flag on {@code PackageManager} (e.g. automotive, XR, NFC HCE, Thread). */
-  default void addSystemFeature(String feature, int version) {
-    throw new UnsupportedOperationException("addSystemFeature");
   }
 
   /** Posts {@code action} onto Android's main looper thread. */
@@ -142,23 +120,8 @@ public interface PluginContext {
     return false;
   }
 
-  /** Device role for this instance (e.g. {@code "phone"}, {@code "watch"}, or configured scene role). */
-  default String deviceRole() {
-    throw new UnsupportedOperationException("deviceRole");
-  }
-
-  /** Path or endpoint of the multi-role scene peer socket if configured, or {@code null}. */
-  default String scenePeerSocket() {
-    throw new UnsupportedOperationException("scenePeerSocket");
-  }
-
   /** The running Android {@link Application}. */
   Application application();
-
-  /** Persistent state directory scoped to this plugin. */
-  default Path stateDir() {
-    throw new UnsupportedOperationException("stateDir");
-  }
 
   /** Options passed for this plugin via {@code --plugin-opt <id>.<key>=<value>}. */
   default Map<String, String> options() {
