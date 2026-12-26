@@ -5,9 +5,11 @@ import android.content.ContextWrapper;
 import android.content.res.ApkAssets;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
+import android.view.LayoutInflater;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -20,15 +22,10 @@ final class SystemApks {
   /** By real path: files an app can read and never write on a device, whatever their mode is here ({@link DexLoading}). */
   private static final Set<Path> FILES = ConcurrentHashMap.newKeySet();
 
-  /** Of the plugins' APKs: one each, as a native library can be loaded once and what was drawn before keeps its classes. */
-  private static final Map<Path, ClassLoader> LOADERS = new ConcurrentHashMap<>();
+  /** Of the plugins' APKs: one each until the process ends, also for the next test's plugins, as a native library can be loaded once. */
+  private static final Map<Path, ClassLoader> LOADERS = new HashMap<>();
 
   private SystemApks() {}
-
-  /** The next test's plugins are new ones. */
-  static void forget() {
-    LOADERS.clear();
-  }
 
   static ClassLoader loader(Path apk) throws IOException {
     FILES.add(apk.toRealPath());
@@ -50,9 +47,12 @@ final class SystemApks {
   static Context load(Context base, Path apk) throws IOException {
     if (!Files.isRegularFile(apk)) throw new java.io.FileNotFoundException(apk + ": no such file");
     Path real = apk.toRealPath();
-    ClassLoader loader = LOADERS.get(real);
-    if (loader == null) LOADERS.put(real, loader = loader(real));
-    return context(base, assets(real), loader);
+    AssetManager assets = assets(real);  // first: it throws for a file that is no APK, for which a loader would have no classes
+    synchronized (LOADERS) {
+      ClassLoader loader = LOADERS.get(real);
+      if (loader == null) LOADERS.put(real, loader = loader(real));
+      return context(base, assets, loader);
+    }
   }
 
   static Context context(Context base, AssetManager assets, ClassLoader loader) {
@@ -64,6 +64,7 @@ final class SystemApks {
     private final Resources resources;
     private final Resources.Theme theme;
     private final ClassLoader loader;
+    private LayoutInflater inflater;
 
     ApkContext(Context base, Resources resources, ClassLoader loader) {
       super(base);
@@ -86,6 +87,14 @@ final class SystemApks {
     @Override
     public Resources.Theme getTheme() {
       return theme;
+    }
+
+    /** Layouts are inflated with this context's resources and classes: the base's inflater has the app's. */
+    @Override
+    public Object getSystemService(String name) {
+      if (!LAYOUT_INFLATER_SERVICE.equals(name)) return super.getSystemService(name);
+      if (inflater == null) inflater = LayoutInflater.from(getBaseContext()).cloneInContext(this);
+      return inflater;
     }
 
     @Override

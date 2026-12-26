@@ -2,7 +2,6 @@ package dev.apksim.plugin;
 
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
 import android.os.IBinder;
 import android.view.View;
 
@@ -24,7 +23,10 @@ public interface TileRenderer {
 
   /** What is to be shown. */
   interface Request {
-    /** The screen's context: the app's own, with its resources. */
+    /**
+     * The screen's context, with the app's resources: the tile's activity, the watch's home screen (whose package name is the launcher's),
+     * or the application for a tile that is only removed. The app's package is {@link #service}'s.
+     */
     Context context();
 
     /** The app's TileService, or its widget's service. */
@@ -68,10 +70,10 @@ public interface TileRenderer {
     }
 
     /**
-     * The service that a widget's app binds, with {@code intent}, to send new content, or null for none. While nothing is shown the app
-     * gets the last one again, so it must live on after {@link #close} and may be sent what nobody sees.
+     * For a widget: the service that its app binds to send new content, or null for none. Asked for once, before {@link #bind}. The app
+     * gets it until another widget is shown, so it must live on after {@link #close} and may be sent what nobody sees.
      */
-    default IBinder widgetUpdates(Intent intent) throws Exception {
+    default IBinder widgetUpdates() throws Exception {
       return null;
     }
 

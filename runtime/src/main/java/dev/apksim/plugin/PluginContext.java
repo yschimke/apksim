@@ -23,8 +23,8 @@ import java.util.function.Supplier;
  * Platform and IPC registration hooks exposed to an {@link ApksimPlugin}.
  *
  * <p>A service plugin ({@code api=1}) has {@link #application}, {@link #addPackage(PackageInfo, List)} and
- * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, only during {@code onInstall}, and
- * {@link #testRun}, {@link #openConnection}, {@link #postOnMain}, {@link #addTileRenderer} and {@link #loadApk}; the others throw UnsupportedOperationException there.
+ * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)} and {@link #addTileRenderer}, only during {@code onInstall}, and
+ * {@link #testRun}, {@link #openConnection}, {@link #postOnMain} and {@link #loadApk}; the others throw UnsupportedOperationException there.
  */
 public interface PluginContext {
   /**
@@ -92,7 +92,7 @@ public interface PluginContext {
    * The code and resources of an APK of the plugin's, as the system loads a part of its own: a context like the application's but for its
    * resources, theme and {@code getClassLoader()}, whose classes see the platform and nothing of the app or the plugin. Its
    * native libraries are those for this computer's CPU. Nothing in it is started. Asked for again it has the same
-   * classes, and resources for the screen and language of now. A device calls the APK's file one of the system's,
+   * classes, in the next test too, and resources for the screen and language of now. A device calls the APK's file one of the system's,
    * so the app's target API does not matter if it is writable.
    */
   default Context loadApk(Path apk) throws IOException {

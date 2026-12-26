@@ -27,7 +27,7 @@ public final class Renderers implements ApksimPlugin {
   @Override public void onInstall(PluginContext context) throws Exception {
     context.addTileRenderer(request -> switch (request.service().getShortClassName()) {
       case ".ClockTile" -> new Own(request);
-      case ".BrokenTile" -> throw new IllegalStateException("no such luck");
+      case ".BrokenTile" -> throw new AssertionError("no such luck");
       default -> null;
     });
     String tiles = System.getProperty("check.tiles"), runtime = System.getProperty("check.runtime");
@@ -73,6 +73,7 @@ public final class Renderers implements ApksimPlugin {
     private boolean bound;
 
     FromApk(TileRenderer.Request r, Context apk) throws Exception {
+      if (android.view.LayoutInflater.from(apk).getContext() != apk) throw new IllegalStateException("the inflater is the app's");
       ClassLoader loader = apk.getClassLoader();
       Consumer<String> failed = why -> System.err.println("renderer: " + why);
       view = (View) (r.widget()
@@ -107,7 +108,7 @@ public final class Renderers implements ApksimPlugin {
     @Override public void update() throws Exception { call("update"); }
     @Override public void remove() throws Exception { call(bound ? "remove" : "removeUnseen"); }
     @Override public void close() throws Exception { call("close"); }
-    @Override public IBinder widgetUpdates(Intent intent) throws Exception {
+    @Override public IBinder widgetUpdates() throws Exception {
       return (IBinder) view.getClass().getClassLoader().loadClass("dev.apksim.tilehost.WidgetView").getMethod("updates").invoke(null);
     }
     @Override public String status() throws Exception { return "plugin " + call("status"); }

@@ -286,7 +286,6 @@ public final class Plugins {
     COMMANDS.clear();
     LOCATION_OBSERVERS.clear();
     TileRenderers.clear();
-    SystemApks.forget();
   }
 
   /** Lazy system Binder lookup from {@link LazyBinderServices#onMiss(String)}. */

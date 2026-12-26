@@ -75,7 +75,8 @@ public final class WearTiles {
   private static final Map<ComponentName, Integer> CONTAINERS = new ConcurrentHashMap<>();
   private static int nextId = 1;
   private static Binder updates;
-  private static IBinder widgetUpdates;
+  /** The service of the last widget's renderer for what its app sends, or null, as nobody answers. The app binds from any thread. */
+  private static volatile IBinder widgetUpdates;
   /** The tile shown, or null. */
   private static Shown current;
   /** The tiles the user has taken away: the carousel leaves them out ({@link #carousel}). */
@@ -186,7 +187,9 @@ public final class WearTiles {
     if (id == null || missing() != null) return;  // the app has not heard of it
     try {
       makeTile(app, tile, id, CONTAINERS.getOrDefault(tile, -1)).remove();
-    } catch (Exception | LinkageError e) {
+    } catch (VirtualMachineError e) {
+      throw e;
+    } catch (Throwable e) {
       System.err.println("[apksim] tile " + tile.flattenToShortString() + " was not told that it is removed: " + e);
     }
   }
@@ -260,19 +263,12 @@ public final class WearTiles {
     ComponentName service = new ComponentName("com.google.android.wearable.app", "dev.apksim.TileUpdates");
     ExternalBinders.register(service,
         i -> UPDATE_ACTION.equals(i.getAction()) || WIDGET_UPDATE_ACTION.equals(i.getAction()) || service.equals(i.getComponent()),
-        i -> WIDGET_UPDATE_ACTION.equals(i.getAction()) ? widgetUpdates(i) : updates);
+        i -> WIDGET_UPDATE_ACTION.equals(i.getAction()) ? widgetUpdates : updates);
     TilesManager.added(() -> {
       List<TileInstance> out = new ArrayList<>();
       ADDED.forEach((tile, id) -> out.add(new TileInstance(id, new TileProvider(tile, CONTAINERS.getOrDefault(tile, 0)))));
       return out;
     });
-  }
-
-  /** The renderer's own: what is sent holds the widget's document. The last one had it while nothing is shown; null, as nobody answers, before that. */
-  private static IBinder widgetUpdates(Intent intent) {
-    IBinder now = current == null ? null : (IBinder) current.call(t -> t.widgetUpdates(intent));
-    if (now != null) widgetUpdates = now;
-    return widgetUpdates;
   }
 
   /** androidx.wear.tiles.TileUpdateRequesterService, by its wire format: getApiVersion() and requestUpdate(tile, data). */
@@ -326,7 +322,13 @@ public final class WearTiles {
     Tile made = TileRenderers.open(activity, tile, id, widget, container);
     if (made == null) {
       if (!Files.isRegularFile(hostApk())) throw new NoHost();
-      made = new HostTile(activity, tile, id, widget, container);
+      try {
+        made = new HostTile(activity, tile, id, widget, container);
+      } catch (VirtualMachineError e) {
+        throw e;
+      } catch (Throwable e) {
+        throw new HostBroken(e);
+      }
     }
     if (widget) CONTAINERS.put(tile, made.container());
     return made;
@@ -336,6 +338,13 @@ public final class WearTiles {
   private static final class NoHost extends FileNotFoundException {
     NoHost() {
       super(noHost());
+    }
+  }
+
+  /** The tile host could not be loaded or made no view, as opposed to a plugin's renderer. */
+  private static final class HostBroken extends Exception {
+    HostBroken(Throwable why) {
+      super(why);
     }
   }
 
@@ -417,7 +426,7 @@ public final class WearTiles {
     }
 
     @Override
-    public IBinder widgetUpdates(Intent intent) throws Exception {
+    public IBinder widgetUpdates() throws Exception {
       return (IBinder) hostLoader.loadClass("dev.apksim.tilehost.WidgetView").getMethod("updates").invoke(null);
     }
 
@@ -473,14 +482,16 @@ public final class WearTiles {
       } catch (NoHost e) {
         failed(e.getMessage());
         return;
-      } catch (Exception | LinkageError e) {
+      } catch (VirtualMachineError e) {
+        throw e;
+      } catch (Throwable e) {
         broken(e);
         return;
       }
+      if (WearTiles.isWidget(context, tile)) widgetUpdates = (IBinder) call(Tile::widgetUpdates);
       run(t -> t.bind(first));
       if (shown == null) return;
       if (first) ADDED.put(tile, nextId++);
-      if (WearTiles.isWidget(context, tile)) widgetUpdates(new Intent(WIDGET_UPDATE_ACTION));
       if (inFront) enter();
     }
 
@@ -507,7 +518,8 @@ public final class WearTiles {
     private void broken(Throwable why) {
       Tile old = shown;
       shown = null;
-      boolean host = old == null ? TileRenderers.none() : old instanceof HostTile;
+      boolean host = why instanceof HostBroken || old instanceof HostTile;
+      if (why instanceof HostBroken) why = why.getCause();
       if (host) {
         hostLoader = null;
         hostAssets = null;
@@ -518,7 +530,9 @@ public final class WearTiles {
       if (old == null) return;
       try {
         old.close();  // unbinds the service, if it can
-      } catch (Exception | LinkageError e) {
+      } catch (VirtualMachineError e) {
+        throw e;
+      } catch (Throwable e) {
         // It is the one that does not work.
       }
     }
@@ -557,7 +571,9 @@ public final class WearTiles {
       if (shown == null) return null;
       try {
         return ask.of(shown);
-      } catch (Exception | LinkageError e) {
+      } catch (VirtualMachineError e) {
+        throw e;
+      } catch (Throwable e) {
         broken(e);
         return null;
       }

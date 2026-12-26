@@ -108,7 +108,6 @@ final class ServicePlugins {
 
   static synchronized void closeAll() {
     TileRenderers.clear();
-    SystemApks.forget();
     while (!active.isEmpty()) {
       try {
         active.removeLast().close();

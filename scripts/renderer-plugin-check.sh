@@ -65,7 +65,7 @@ expect() {
   local what=$1 text=$2 got
   shift 2
   got="$(drive "$@" | tee -a "$out/control.log")"
-  grep -Fq -- "$text" <<<"$got" || { printf 'renderer-plugin-check: %s: no "%s" in\n%s\n' "$what" "$text" "$got" >&2; exit 1; }
+  grep -Fq -- "$text" <<<"$got" || { printf 'renderer-plugin-check: %s: no "%s" in\n%s\n' "$what" "$text" "$got" >&2; tail -30 "$out/runtime.log" >&2; exit 1; }
 }
 shown() {
   expect "'$1' on the screen" '-> ok ' "wait until textContains=$1 present 15000"
@@ -84,9 +84,12 @@ expect 'a click' '-> tapped' 'tap-text Add'
 shown 'Count 1 on round'
 expect 'a renderer that throws' '-> ok' 'tile show BrokenTile'
 shown 'Tile error: its renderer failed'
-expect 'why' 'IllegalStateException: no such luck' tile
+expect 'why' 'AssertionError: no such luck' tile
 expect 'a tile it leaves to apksim' '-> ok' 'tile show DeepTile'
 shown 'Tile error: no tile host at'
+echo "not an APK" >"$out/host.apk"
+expect 'one that is no APK' '-> ok' 'tile show DeepTile'
+shown 'Tile error: the tile host does not work'
 cp "$host" "$out/host.apk"
 expect 'the same, drawn by apksim' '-> ok' 'tile show DeepTile'
 shown 'Layout depth exceeds maximum allowed depth'
@@ -104,5 +107,6 @@ for _ in $(seq 1 30); do
   sleep 0.5
 done
 [[ -n "$ok" ]] || { cat "$out/pixels.log" >&2; exit 1; }
+[[ -z "$image" ]] || rm -rf "$built"
 drive quit >/dev/null
 echo "A plugin's renderers drew the fixture's tiles, widget and face; what it left was apksim's"

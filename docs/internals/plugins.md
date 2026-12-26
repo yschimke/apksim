@@ -77,8 +77,8 @@ has a shadow of: `android-all-flat.jar` calls the others directly. A name that m
 
 A descriptor with an `api` line is a service plugin, the smaller kind that upstream has
 (external-binders.md "Local service plugins", `ServicePlugins`): of `PluginContext` it has `application()`,
-`addPackage(info, services)` and `addBoundService(component, matcher, handler)`, only during `onInstall`, and
-`testRun()`, `openConnection(url)`, `postOnMain(action)`, `addTileRenderer(renderer)` and `loadApk(file)`; it gets a new instance for each test, closed after it. The launcher reads the line and hands the jar to the one loader or the other; the
+`addPackage(info, services)`, `addBoundService(component, matcher, handler)` and `addTileRenderer(renderer)`, only during `onInstall`, and
+`testRun()`, `openConnection(url)`, `postOnMain(action)` and `loadApk(file)`; it gets a new instance for each test, closed after it. The launcher reads the line and hands the jar to the one loader or the other; the
 interfaces are the same ones, so a service plugin built against either runs on both. Both kinds can be in one launch.
 
 ## Renderers
