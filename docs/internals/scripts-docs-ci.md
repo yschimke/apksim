@@ -1170,6 +1170,9 @@ phone. A broadcast's reply leaves the app behind the home screen, an activity's 
 `scripts/wear-watch-face-check.sh APK FORMATFACE.apk OUT [IMAGE]` shows its watch face and one without code (wear-watch-faces.md) after the tiles, with the same tile host;
 `wear-watch-face-pixels.py` reads its screenshots. `WEAR_HOME=1` picks it on the watch itself (wear-home.md) instead.
 
+`scripts/wear-debug-surface-check.sh WEARAPP.apk WATCHFACE.apk OUT [IMAGE]` sends Wear OS's `DEBUG_SURFACE` and `DEBUG_SYSUI` broadcasts with
+adb (wear-home.md), last in part `wear`. It needs adb, which the arm64 job does not have, and is skipped there.
+
 `scripts/app-data-check.py [APK]` (by hand, test app, 15 s) writes a database, preferences and a DataStore before the launch and puts
 `db`, `prefs` and `datastore` through reads, refusals and changes, WorkManager's open database included, and looks for their text in the log.
 

@@ -98,7 +98,6 @@ public final class WidgetView extends ServiceView {
     }
     this.container = preferred;
     fault = wrong;
-    shown = this;
   }
 
   public int container() {
@@ -107,6 +106,7 @@ public final class WidgetView extends ServiceView {
 
   @Override
   public void bind() {
+    if (!removing) shown = this;
     if (fault == null) super.bind();
     else fail(fault);
   }
@@ -136,7 +136,7 @@ public final class WidgetView extends ServiceView {
   /** Unbound once the app is done with it: what a service's own scope still runs ends when it is destroyed. */
   @Override
   public void remove() {
-    shown = null;
+    if (shown == this) shown = null;
     if (provider == null) {
       close();
       return;
