@@ -59,8 +59,11 @@ Processes then call each other directly.
 guarantees across processes, with a third process of a full name, a kill, the device changed while they run and before one
 starts, and no process left behind.
 
-**Cost.** Another process is a JVM: about 430 ms to start on a Mac mini M4; 1 s and 190 MB resident in a 4-core x86-64 Linux container without a
-startup cache. The pages it shares with the first are counted in both.
+**Cost.** With the option off, 12 interleaved cold launches of the test app on Linux took as long as main's in the same
+259 MB, and on a Mac mini M4 warm launches took 256 ms as main's did. Its cold launches took about 5 ms more of 675 (48
+interleaved rounds, 95% interval 1 to 10 ms). Another process is a JVM: 400 to 490 ms to start on that Mac, about 70 ms
+from a standby; 1 s and 190 MB resident in a 4-core x86-64 Linux container without a startup cache. The pages it shares
+with the first are counted in both.
 
 **Not done.**
 - An activity declared in another process runs in the default one, and so does any that a service there starts. Its screen
