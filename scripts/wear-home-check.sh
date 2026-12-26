@@ -2,7 +2,7 @@
 # The watch's own screens behind the Wear fixture (--launcher, docs/internals/wear-home.md), against the local runtime or a
 # Linux image: wear-home-check.sh APK OUTPUT [IMAGE]
 # WEAR_ONGOING=1: what the app says goes on (OngoingTestActivity) instead, on the face and above the apps.
-# WEAR_TILES=1: the app's tiles beside the face instead. Needs scripts/build-tile-host.sh first, or WEAR_TILE_HOST=FILE.
+# WEAR_TILES=1: the app's tiles and widgets beside the face instead. Needs scripts/build-tile-host.sh first, or WEAR_TILE_HOST=FILE.
 # WEAR_NOTIFICATIONS=1: the notifications under the face instead (NotifyActivity), read, answered and dismissed there.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -107,14 +107,32 @@ if [[ -n "${WEAR_TILES:-}" ]]; then
   expect 'a tile again' '-> ok' 'tile show .CounterTile'
   tile 'a tile again' 'Count '
   expect 'Back after a restart there' 'launcher -> face' restart 'settle 10000 300' back 'settle 10000 300' launcher
+  # The app's widgets follow its tiles, each in the container it prefers. A swipe that starts on one's button is no click of it.
+  expect 'the last tile' '-> ok' 'tile show .EagerTile'
+  tile 'the last tile' 'Eager '
+  drive "$left" >/dev/null
+  tile 'a swipe on to a widget' 'Type 1 187x112'
+  spot="$(drive 'settle 10000 300' nodes | grep -o '\[[0-9,]*\] clickable text="Tap"' | tr -c '0-9\n' ' ')"
+  read -r x1 y1 x2 y2 <<<"$spot"
+  expect 'a swipe over its button' 'LateWidgetService ' "swipe $(((x1 + x2) / 2)) $(((y1 + y2) / 2)) 60 $(((y1 + y2) / 2))" 'wait 500' tile
+  drive "$right" >/dev/null
+  tile 'the widget again' 'Taps 0'
+  # Shown in a container of the caller's, it is in that one again after the activity it opened.
+  expect 'in the small container' '-> ok' 'tile show .CounterWidgetService small'
+  tile 'in the small container' 'Type 2 187x72'
+  expect 'its activity' '-> tapped' 'settle 10000 300' 'tap-text Rows'
+  shown 'Round row 0'
+  # The app's own activity is still there: the first Back leads to it, the second to the widget.
+  expect 'Back to the app' 'launcher -> app' back 'settle 10000 300' launcher
+  drive back 'settle 10000 300' >/dev/null
+  tile 'the widget after Back' 'Type 2 187x72'
+  for widget in CounterWidget LateWidget NewerWidget; do
+    expect "taking $widget away" 'launcher -> face' "tile show .${widget}Service" 'wait 500' 'tile remove' 'settle 10000 300' launcher
+  done
   # The last tile has none after it, and the face is before the first one.
   expect 'tile show' '-> ok' 'tile show .EagerTile'
   tile 'the last one' 'Eager '
-  # The app's widgets come after its tiles.
-  expect 'the first widget' '.CounterWidgetService shown' "$left" 'wait 2500' tile
-  expect 'the last' '.LateWidgetService' "$left" 'wait 1000' tile
-  expect 'nothing after it' '.LateWidgetService' "$left" 'wait 1000' tile
-  expect 'tile show, back at the tile' '-> ok' 'tile show .EagerTile' 'wait 1500'
+  expect 'nothing after it' 'EagerTile shown' "$left" 'wait 1000' tile
   # All of this tile is a button, and a swipe over it is none of its clicks.
   got="$(drive 'wait 1000' nodes | tee -a "$out/control.log")"
   [[ "$got" == *'text="Eager '* && "$got" != *clicked* ]] || { echo "wear-home-check: a swipe was a click too: $got" >&2; exit 1; }
@@ -208,6 +226,19 @@ if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   shown 'Reply to Ana'
   expect 'typing a choice' '-> tapped' 'type On my way' 'tap-text Send'
   shown 'typed: On my way'
+  # The Enter key sends it once, though it is pressed and released.
+  expect 'the reply with a keyboard' '-> tapped' 'tap-text Reply'
+  shown 'Reply to Ana'
+  expect 'Enter' 'key ENTER -> ok' 'type Seven' 'settle 10000 300' 'key ENTER'
+  shown 'typed: Seven'
+  # The command leads to the list, from an open one and from a reply to it.
+  expect 'the list by command' '3 of 4 checks passed' 'launcher notifications' 'settle 10000 300' nodes
+  expect 'the message again' '-> tapped' 'tap-text Ana'
+  expect 'a reply' '-> tapped' 'settle 10000 300' 'tap-text Reply'
+  shown 'Reply to Ana'
+  expect 'the list by command' '3 of 4 checks passed' 'launcher notifications' 'settle 10000 300' nodes
+  expect 'the message once more' '-> tapped' 'tap-text Ana'
+  shown 'Mark read'
   expect 'an action' '-> tapped' 'tap-text Mark read'
   shown 'pressed: Mark read'
   # Back leads to the list. The app takes back what is shown, and the screen follows.
@@ -220,7 +251,7 @@ if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   shown 'Day 4 of 14'
   expect 'the list once more' 'launcher -> notifications' back 'settle 10000 300' launcher
   # Its own action for a watch, and its contentIntent, which starts an activity and takes the notification away.
-  expect 'another one' '-> tapped' 'tap-text Build finished'
+  expect 'another one, the oldest' '-> tapped' 'rotary 12' 'settle 10000 300' 'tap-text Build finished'
   shown 'Run again'
   expect 'all of its text' 'ran out of memory after two minutes' nodes
   expect 'opening it' '-> tapped' 'tap-text Open'
@@ -228,7 +259,7 @@ if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   expect 'the app in front' 'launcher -> app' launcher
   # A reply whose PendingIntent starts an activity brings the app to the front too.
   drive 'launcher notifications' 'settle 10000 300' >/dev/null
-  expect 'one more' '-> tapped' 'tap-text Survey'
+  expect 'one more' '-> tapped' 'rotary 12' 'settle 10000 300' 'tap-text Survey'
   shown Answer
   expect 'its reply' '-> tapped' 'tap-text Answer'
   expect 'sending it' '-> tapped' 'settle 10000 300' 'tap-text Good'
@@ -239,7 +270,7 @@ if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   [[ "$got" == *'launcher -> app'* && "$got" == *'Round row 0'* ]] || { echo "wear-home-check: after the reply's activity: $got" >&2; exit 1; }
   # Dismiss takes one away and leads to the list.
   drive 'launcher notifications' 'settle 10000 300' >/dev/null
-  expect 'one to dismiss' '-> tapped' 'tap-text Survey'
+  expect 'one to dismiss' '-> tapped' 'rotary 12' 'settle 10000 300' 'tap-text Survey'
   shown Dismiss
   expect 'dismissing it' '-> tapped' 'tap-text Dismiss'
   got="$(drive 'settle 10000 300' 'rotary 12' 'settle 10000 300' nodes 'rotary -12' 'settle 10000 300' nodes | tee -a "$out/control.log")"

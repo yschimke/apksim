@@ -730,6 +730,13 @@ class NativeLoaderTest {
   // modes, regex_t, passwd, pathconf, sendfile, getnameinfo, the __sF streams (hostfixture.c).
   @Test fun numbersAndLongDoublesAreAndroids() = assertEquals("ok", libc("numbers"))
 
+  // Strict IEEE-754 binary128 exception flags and sub-half-ULP directed rounding for sqrtl (macOS shim and Linux glibc;
+  // bionic's compiler-rt soft-fp helpers leave FE_INVALID clear and ignore FE_TOWARDZERO in __divtf3).
+  @Test fun sqrtlRaisesInvalidAndRoundsStrictIeee() {
+    assumeTrue(System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") })
+    assertEquals("ok", libc("sqrtlIeee"))
+  }
+
   @Test fun textAndPathFunctionsAreAndroids() = assertEquals("ok", libc("text"))
 
   // Byte and wide character classes, order, dates and nl_langinfo: the "C" locale with UTF-8, whatever the host's is.
@@ -1214,6 +1221,16 @@ class NativeLoaderTest {
     // And leaves those that are not its own alone: a thread that ends in C++ code, and a C++ exception through a C function.
     val others = UnwindFixture.others()
     assertTrue(others, others == "arm64" || others == "left 0, caught 42")
+  }
+
+  // The first call after a library was loaded takes a lock, which a handler that calls too must not find held by its own thread.
+  @Test fun aSignalHandlerMayAskTheUnwinderWhileItLearnsOfALibrary() {
+    val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+    val dir = File(ctx.filesDir, "unwinder").apply { mkdirs() }
+    val library = File(ctx.applicationInfo.nativeLibraryDir, "libunwindruntime.so")
+    repeat(20) { library.copyTo(File(dir, "libcopy$it.so"), overwrite = true) }
+    val seen = UnwindFixture.handler(dir.path)
+    assertTrue(seen, seen == "arm64" || seen == "handled")
   }
 
   // Loaders walking BaseDexClassLoader's systemNativeLibraryDirectories / java.library.path find valid 64-bit ELF

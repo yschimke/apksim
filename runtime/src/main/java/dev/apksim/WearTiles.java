@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.robolectric.Shadows;
 
@@ -62,7 +63,7 @@ public final class WearTiles {
   private static final String WIDGET_UPDATE_ACTION = "androidx.glance.wear.action.BIND_UPDATE_REQUESTER";
   /** The containers a widget can be shown in, by TilesManager's numbers. */
   private static final List<String> CONTAINER_NAMES = List.of("tile", "large", "small");
-  private static final String TILE = "dev.apksim.tile";
+  private static final String TILE = "dev.apksim.tile", CONTAINER = "dev.apksim.container";
   /** The tile host's APK: read by DexLoading too, as one of the system's files. */
   private static final String HOST_APK = "apksim.tileHost";
 
@@ -71,8 +72,6 @@ public final class WearTiles {
   private static ClassLoader faceLoader;
   /** The ids of the tiles the user "has": the first `tile show` of one adds it, `tile remove` takes it away. */
   private static final Map<ComponentName, Integer> ADDED = new ConcurrentHashMap<>();
-  /** The container each widget is asked for in: `tile show` names it. */
-  private static final Map<ComponentName, Integer> ASKED = new ConcurrentHashMap<>();
   /** The container each widget was last shown in. */
   private static final Map<ComponentName, Integer> CONTAINERS = new ConcurrentHashMap<>();
   private static int nextId = 1;
@@ -84,8 +83,8 @@ public final class WearTiles {
 
   private WearTiles() {}
 
-  /** {@code start} puts a tile on the screen. */
-  static String command(Application app, Consumer<ComponentName> start, String[] a) {
+  /** {@code start} puts a tile on the screen; the number is the container of a widget, or -1 for the one it prefers. */
+  static String command(Application app, BiConsumer<ComponentName, Integer> start, String[] a) {
     String sub = a.length > 1 ? a[1] : "status";
     switch (sub) {
       case "list" -> {
@@ -113,10 +112,18 @@ public final class WearTiles {
         String missing = missing();
         if (missing != null) return Answers.failed("error: " + missing);
         if (container >= 0 && !isWidget(app, tile)) return Answers.failed("error: " + a[2] + " is a tile, which has no container");
-        if (container >= 0) ASKED.put(tile, container);
-        else ASKED.remove(tile);
-        start.accept(tile);
+        start.accept(tile, container);
         return "ok " + tile.flattenToShortString();
+      }
+      case "add" -> {
+        if (a.length != 3) return Answers.failed("usage: tile add COMPONENT");
+        try {
+          ComponentName tile = find(app, a[2]);
+          TAKEN.remove(tile);
+          return "ok " + tile.flattenToShortString();
+        } catch (IllegalArgumentException e) {
+          return Answers.failed("error: " + e.getMessage());
+        }
       }
       case "refresh" -> {
         if (current == null) return Answers.failed("error: no tile is shown (tile show COMPONENT)");
@@ -125,6 +132,15 @@ public final class WearTiles {
         return "ok";
       }
       case "remove" -> {
+        if (a.length > 3) return Answers.failed("usage: tile remove [COMPONENT]");
+        if (a.length == 3) {
+          try {
+            remove(app, find(app, a[2]));
+          } catch (IllegalArgumentException e) {
+            return Answers.failed("error: " + e.getMessage());
+          }
+          return "ok";
+        }
         if (current == null) return Answers.failed("error: no tile is shown (tile show COMPONENT)");
         current.takeAway();
         return "ok";
@@ -133,7 +149,7 @@ public final class WearTiles {
         return current == null ? "no tile" : current.tile.flattenToShortString() + " " + current.status();
       }
       default -> {
-        return Answers.failed("usage: tile [status | list | show COMPONENT [large | small | tile] | refresh | remove]");
+        return Answers.failed("usage: tile [status | list | show COMPONENT [large | small | tile] | refresh | add COMPONENT | remove [COMPONENT]]");
       }
     }
   }
@@ -145,33 +161,55 @@ public final class WearTiles {
         : "no tile host at " + host + ": tiles need a source checkout of apksim, where scripts/build-tile-host.sh builds it";
   }
 
-  /** The tiles beside the watch face, in the order of `tile list`: all of the app's, but those the user has taken away. */
+  /** The tiles beside the watch face, in the order of `tile list`: all of the app's, its widgets last, but those the user has taken away. */
   static List<ComponentName> carousel(Application app) {
     List<ComponentName> out = new ArrayList<>();
     for (ServiceInfo s : tiles(app)) if (!TAKEN.contains(name(s))) out.add(name(s));
     return out;
   }
 
+  /** The tile is beside the watch face again, if the user had taken it away. */
+  static void bringBack(ComponentName tile) {
+    TAKEN.remove(tile);
+  }
+
+  /** The user takes a tile away, on the screen or not. */
+  private static void remove(Application app, ComponentName tile) {
+    if (current != null && current.tile.equals(tile)) {
+      current.takeAway();
+      return;
+    }
+    Integer id = ADDED.remove(tile);
+    TAKEN.add(tile);
+    if (id == null || missing() != null) return;  // the app has not heard of it
+    try {
+      View gone = makeTile(app, tile, id, CONTAINERS.getOrDefault(tile, -1));
+      gone.getClass().getMethod("removeUnseen").invoke(gone);
+    } catch (ReflectiveOperationException | IOException | RuntimeException | LinkageError e) {
+      System.err.println("[apksim] tile " + tile.flattenToShortString() + " was not told that it is removed: " + e);
+    }
+  }
+
   /** The app's tiles, then its widgets. A widget's service is often a tile's too, for a watch that knows no widgets. */
   private static List<ServiceInfo> tiles(Application app) {
-    List<ServiceInfo> widgets = services(app, app.getPackageName(), WIDGET_ACTION), out = new ArrayList<>();
-    for (ServiceInfo s : services(app, app.getPackageName(), ACTION)) if (widgets.stream().noneMatch(w -> w.name.equals(s.name))) out.add(s);
+    List<ServiceInfo> widgets = services(app, WIDGET_ACTION, app.getPackageName()), out = new ArrayList<>();
+    for (ServiceInfo s : services(app, ACTION, app.getPackageName())) if (widgets.stream().noneMatch(w -> w.name.equals(s.name))) out.add(s);
     out.addAll(widgets);
     return out;
   }
 
-  private static List<ServiceInfo> services(Context context, String app, String action) {
+  private static List<ServiceInfo> services(Context app, String action, String pkg) {
     List<ServiceInfo> out = new ArrayList<>();
-    for (ResolveInfo r : context.getPackageManager().queryIntentServices(
-        new Intent(action).setPackage(app), PackageManager.GET_META_DATA)) {
+    for (ResolveInfo r : app.getPackageManager().queryIntentServices(
+        new Intent(action).setPackage(pkg), PackageManager.GET_META_DATA)) {
       out.add(r.serviceInfo);
     }
     return out;
   }
 
-  /** By the service's own package: the context can be the watch's ({@link WearHome}), not the app's. */
-  private static boolean isWidget(Context context, ComponentName service) {
-    return services(context, service.getPackageName(), WIDGET_ACTION).stream().anyMatch(s -> name(s).equals(service));
+  /** APP may be the context of the watch's own screens, which has another package's name. */
+  private static boolean isWidget(Context app, ComponentName service) {
+    return services(app, WIDGET_ACTION, service.getPackageName()).stream().anyMatch(s -> name(s).equals(service));
   }
 
   private static ComponentName name(ServiceInfo s) {
@@ -195,7 +233,7 @@ public final class WearTiles {
         : "no tile " + asked + (all.length() == 0 ? " (the app has none)" : "; the app has " + all));
   }
 
-  static Intent intent(Application app, ComponentName tile) {
+  static Intent intent(Application app, ComponentName tile, int container) {
     ActivityInfo info = new ActivityInfo();
     info.applicationInfo = app.getApplicationInfo();
     info.packageName = app.getPackageName();
@@ -205,7 +243,8 @@ public final class WearTiles {
     // Without it the window is a software one, which does not clip to outlines: every rounded button came out square.
     info.flags = ActivityInfo.FLAG_HARDWARE_ACCELERATED;
     Shadows.shadowOf(app.getPackageManager()).addOrUpdateActivity(info);
-    return new Intent().setClassName(info.packageName, info.name).putExtra(TILE, tile).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    return new Intent().setClassName(info.packageName, info.name).putExtra(TILE, tile).putExtra(CONTAINER, container)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
   }
 
   /**
@@ -281,9 +320,10 @@ public final class WearTiles {
   }
 
   private static View makeTile(Context activity, ComponentName tile, int id, int container) throws ReflectiveOperationException, IOException {
+    String apk = hostApk().toString();
     if (hostLoader == null) {
-      hostAssets = new AssetManager.Builder().addApkAssets(ApkAssets.loadFromPath(hostApk().toString())).build();
-      hostLoader = new dalvik.system.PathClassLoader(hostApk().toString(), SystemLoader.get());
+      hostAssets = new AssetManager.Builder().addApkAssets(ApkAssets.loadFromPath(apk)).build();
+      hostLoader = new dalvik.system.PathClassLoader(apk, SystemLoader.get());
     }
     Resources app = activity.getResources();
     Context renderer = new HostContext(activity, new Resources(hostAssets, app.getDisplayMetrics(), app.getConfiguration()));
@@ -336,6 +376,8 @@ public final class WearTiles {
   /** One tile on the screen: in an activity of its own ({@link TileActivity}), or on the watch's own screens ({@link WearHome}). */
   static final class Shown {
     final ComponentName tile;
+    /** For a widget: a number of {@link #CONTAINER_NAMES}, or -1 for the one it prefers. */
+    final int container;
     private final Context context;
     private final Consumer<View> screen;
     private final Runnable taken;
@@ -344,9 +386,10 @@ public final class WearTiles {
     private String error;
 
     /** {@code screen} puts a view on it, the tile or why there is none; {@code taken}: the user has taken the tile away. */
-    Shown(Context context, ComponentName tile, Consumer<View> screen, Runnable taken) {
+    Shown(Context context, ComponentName tile, int container, Consumer<View> screen, Runnable taken) {
       this.context = context;
       this.tile = tile;
+      this.container = container;
       this.screen = screen;
       this.taken = taken;
     }
@@ -361,7 +404,7 @@ public final class WearTiles {
       }
       boolean first = !ADDED.containsKey(tile);
       try {
-        view = makeTile(context, tile, first ? nextId : ADDED.get(tile), ASKED.getOrDefault(tile, -1));
+        view = makeTile(context, tile, first ? nextId : ADDED.get(tile), container);
       } catch (ReflectiveOperationException | IOException | RuntimeException | LinkageError e) {
         broken(e instanceof InvocationTargetException && e.getCause() != null ? e.getCause() : e);
         return;
@@ -471,7 +514,8 @@ public final class WearTiles {
     }
 
     private void open() {
-      shown = new Shown(this, getIntent().getParcelableExtra(TILE, ComponentName.class), this::setContentView, this::finish);
+      shown = new Shown(this, getIntent().getParcelableExtra(TILE, ComponentName.class), getIntent().getIntExtra(CONTAINER, -1),
+          this::setContentView, this::finish);
       shown.open(resumed);
     }
 

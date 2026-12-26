@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -189,12 +190,7 @@ final class Notifications {
   private StatusBarNotification find(List<StatusBarNotification> all, String which) {
     if (!which.equals("last")) return at(all, which);
     // The newest of those shown now: the banner's is a moment old, and may have been taken back.
-    StatusBarNotification last = null;
-    for (StatusBarNotification sbn : shown()) {
-      boolean banner = lastShown != null && sbn.getNotification() == lastShown.getNotification();
-      if (last == null || sbn.getPostTime() > last.getPostTime() || sbn.getPostTime() == last.getPostTime() && banner) last = sbn;
-    }
-    return last;
+    return shown().stream().max(Comparator.comparingLong(ShadowSimNotificationManager::order)).orElse(null);
   }
 
   /** The ongoing activities (androidx.wear.ongoing) among those shown, newest first. */
@@ -225,7 +221,7 @@ final class Notifications {
     StringBuilder keys = new StringBuilder();
     for (StatusBarNotification s : shown()) {
       if (ongoing && !WearOngoing.is(s.getNotification())) continue;
-      keys.append(s.getKey()).append('@').append(s.getPostTime()).append('/').append(System.identityHashCode(s.getNotification())).append(';');
+      keys.append(s.getKey()).append('@').append(ShadowSimNotificationManager.order(s)).append(';');
     }
     return keys.toString();
   }

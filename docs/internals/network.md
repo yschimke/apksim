@@ -44,6 +44,10 @@ its certificate). Any option turns it on; without one, the hooks cost one static
   changes the route of (`Net.rulesChanged`), as conditions do when they begin; `network reconnect` closes all.
   `rec on net` in a running app closes nothing: connections already open stay unread (HPACK needs a connection
   from its first block) and the answer says how many.
+- The tap emits a WebSocket upgrade once, at the 101. Its entry shares `TapWebSocket.messages` with the decoder.
+  After appending a complete message and trimming the list, `TapWebSocket.add` calls `Net.changed` in live mode.
+  Otherwise a message after the previous save could stay in memory even on exit. `TapCheck websocket-save`
+  reads the HAR after two automatic saves and the exit flush, with just that one request.
 - `network failures` counts a failed connect per request, not per address (`NetFailures.attempt`/`connected`/`failed`,
   issue 740: on a host with no IPv6 route every dual-stack request listed its AAAA address while IPv4 worked). The
   socket layer sees one connect per address, so a failure is held until nothing can take it back: another address of
@@ -53,6 +57,12 @@ its certificate). Any option turns it on; without one, the hooks cost one static
   fail and the ones through the engine are accounted alike. Two requests failing on different addresses of one host at
   once merge into one. The same address failing again, or a connect later than that, is a request of its own. Not done:
   inspector rows and recordings stay per connect, as they happened.
+- A reply can arrive between `Tap.unfinished` and the recording's copy of completed entries. The first unfinished
+  copy gives the exchange (`Tap.Ex`) a token shared with later copies and the final entry. Two requests decoded
+  from one chunk can share even their start time. `Recording.appendPending` indexes the pending tokens and drops
+  a copy only if this save or flight recording includes its final entry. With nothing pending it skips the scan.
+  Both tap waits stay outside the recording lock. `HarSnapshotCheck` in `scripts/check-net-tap.sh` queues a reply
+  in that gap for both exports, including identical requests, partial HTTP/2 bodies and a reset.
 - Where it hooks (measured: the owner's R8 build has no `okhttp3/OkHttpClient$Builder`, R8 renamed OkHttp): the
   translator sends app calls to JDK APIs, which R8 never renames, to `dev.apksim.net.Net` (`MethodTranslator.NET_HOOKS`):
   `Socket.connect`, `Socket.getInputStream`/`getOutputStream` (the tap's seam: the stream is wrapped, never the
@@ -154,6 +164,23 @@ its certificate). Any option turns it on; without one, the hooks cost one static
   failed for an unmatched request gets a failure bundle with `--bundles`, through `Bundles.listenerFailure`); a test
   changes conditions with `executeShellCommand("apksim network offline")`. Recording launches cold (its sandbox must
   allow writing the file and `FILE.apksim-tmp`, and only those, not the folder); replay and conditions launch warm.
+- **Saving a recording** (`Recording.save`, 300 ms after an exchange): the file is byte for byte
+  `Json.write(harRoot(...))` of all entries, but what the last save encoded is copied from the file it left, by the
+  range each entry stands at there, so a save costs the encoding of what is new and a bulk copy
+  (plain JVM, C1, five new exchanges of 50 KB: among 200, 96 ms before and 5 after; among 500, 222 and 10; among 2,000, 893 and 32, where the
+  JVM's heap also grew by 526 MB for a moment and now by 2).
+  A range is kept only for an entry that can no longer change: not one with WebSocket messages, which still come,
+  nor an unfinished one, which is made anew for each save. Nothing else of an entry may change once `add` has it. The
+  file is trusted only while its device, inode, size and both times are what they were after the rename, looked at
+  before the copy and after it: cut short, written over, replaced or deleted, everything is encoded again, as it is
+  when a copy fails. It is opened for the copy alone, so no descriptor stays open, and read rather than mapped
+  (`transferTo` maps on the Mac, where a file cut short meanwhile is a fault), and not through a `FileChannel`, which an
+  interrupted thread closes: an app that crashes on one still has its last exchanges saved. The recording's lock is held for the list
+  of entries and the parts around them, not for the encoding, so the tap's `add` does not wait for a save. In a folder
+  the sandbox lets no app read (Documents, Desktop) the file cannot be copied from, and each save encodes all of it. A
+  write of the same length within the file system's clock tick after a save (a few ms on Linux) would go unseen.
+  `scripts/check-har-save.sh` (`HarSaveCheck`, CI quick checks): random runs against the whole encoding, with the file
+  spoiled between saves and during them, and saves that fail.
 - `--network-unmatched fetch:OUT` (with `--network replay IN`; docs/network.md "Fetching what a recording lacks"): a
   request IN lacks is sent to the real server by the engine (`NetEngine.fetch`: its own connection, the system's DNS via
   `NetResolver.systemLookup`, `--network-host` honoured, the app's TLS factory), answered with `X-Apksim-Replay: fetched`
@@ -167,6 +194,11 @@ its certificate). Any option turns it on; without one, the hooks cost one static
   logged once per host, counted in the status line, `log._apksimNotKept` and crawl.json's `network.not_kept`). Before,
   a replayed login left the app without its cookie and the server's 401 to every later fetch was frozen.
   `scripts/check-net-fetch.sh` (`FetchCheck`, CI quick checks).
+- `network save` forces its own write under `Net.saveLock`. `Recording.save` returns the entry count from the snapshot
+  it renamed into place. Reading the live count afterwards could include newer exchanges and miss unfinished ones.
+  On a HAR write or rename failure, `Net.save` marks the reply failed and restores `dirty` for a retry. The optional
+  fetch sidecar still has its own warning. `NetSaveCheck` in `scripts/check-net-fetch.sh` covers both file modes,
+  failed writes and renames, retries and an entry added during encoding.
 - A connect that fails before any request (a mapped host nothing listens on, a host the sandbox refuses) is an entry:
   `CONNECT host:port` with `_apksimError: "connect failed: EXCEPTION"` (`Net.connectFailed`, from the engine's
   `connectUpstream` and the tap's `finish`); replaying, a connect to a host and port with such entries and no answer

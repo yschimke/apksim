@@ -127,7 +127,10 @@ consumes the file once and runs Replay.restoreStack in place of the launcher act
 on success. MCP reconnects and requires the same ID from `kill-restore status` before reporting success.
 A failed save or relaunch returns a previously visible task to the foreground. An exec can keep the PID. A failed launch before Host starts can leave the file until the slot is cleared.
 Other controls include `debug rtl on|off|toggle` (Force RTL: the `debug.force_rtl` property, so any language, a later `locale` too, lays out right to left; `restart` keeps it, a new launch does not) and `debug layout on|off|toggle` (Show layout bounds, Views and Compose; minified
-Compose apps need a `recreate`), `a11y [show]` (unlabeled controls, touch targets under 48 dp), `pick FILE...|cancel`
+Compose apps need a `recreate`), `debug taps [on|off|toggle]` (Show taps, `TapSpots`: writes Settings.System
+`show_touches` as the option does, and the instance follows that setting whoever writes it, checked in DeviceControls'
+300 ms tick; a LIVE key, never kept in a slot; spots per finger (pointer ids up to 9) on a layer of the Mac window, above the cursor, which
+yields to them; `shot`, recordings and dispatch unchanged; nothing headless; `apksim://taps` in the test app), `a11y [show]` (unlabeled controls, touch targets under 48 dp), `pick FILE...|cancel`
 (answers a document/photo picker). Activities started for a result now get one (`ActivityResults`): an in-app
 activity's setResult when it finishes (to the one that asked, also when either was recreated meanwhile: a request is kept by `ActivityController`, not by instance); OPEN_DOCUMENT/GET_CONTENT/PICK/PICK_IMAGES open the Mac file panel (sheet;
 headless: `pick`, or with `-Dapksim.picker=screen` a full-screen picker of the matching photos and files, `PickerScreen`:
@@ -231,6 +234,12 @@ Health permissions are runtime permissions (InstallState, `permission grant heal
 keeps the app's PackageInfo GRANTED flags for them in step with its grants, which AndroidX's getGrantedPermissions
 reads. `HealthConnectTest` (18; all but three apksim-only ones pass on an API 36 emulator), `apksim://health`
 (`HealthActivity`, ci-smoke.sh, with the week preset's stability across clocks).
+Only a ready store can queue a save. An empty `health add` does nothing, even before the first read. A failed
+read clears partial records and blocks access until `Health.reset`, so neither seed reconciliation nor a later
+write can replace the slot's file. A missing file or an incompatible version or framework still starts empty.
+`scripts/health-store-check.py` checks these cases, including a short change log and a relaunch after read access
+returns.
+
 `camera [pattern|image PATH|off]` (`Cameras`, see "Camera": what the simulated cameras see; alone, their state: source,
 open and streaming devices, frames, images, drops, outputs, then `manager: idLists N availabilityCallbacks N (registered N) announced N opens N open [...]`: what the app asked CameraManager, also logged as `[apksim] camera: ...` lines on stderr outside test runs).
 
@@ -412,11 +421,23 @@ connected, so no soft keyboard by default; with it on (Device > Software Keyboar
 text field raises a drawn keyboard and the app gets real IME insets (imePadding/adjustResize), Back closes it first.
 An explicit `keyboard show` holds only until the keyboard is up: the app's own hide, through either API, then takes it down
 for good (`scripts/check-soft-keyboard.py`, testapks/keyboard-fixture).
+While the keyboard is up the manager's visibility and the window's requested IME type are both set, however it was raised or
+brought back, so clearing either one dismisses it (issue 1269). The editor losing the focus does not, as on an Android 17 emulator
+(`clearFocus()`, or the focus on a label): an app that wants it gone asks, as React Native does on blur. A window that
+hides it and opens another in the same click does not get it back on return. A forced show works without an editor. Between
+two activities a turn can find no window laid out: `SoftKeyboard.holds` keeps the owner until there is one, or the new activity took over
+the manager's request and kept the keyboard (seen in CI and under `taskpolicy -b`). It also holds for an owner that sets
+`FLAG_ALT_FOCUSABLE_IM` with the keyboard up: on an Android 17 emulator it stays, the first Back hides it and the next one is
+the activity's. `dismiss` falls back to the owner, so a held keyboard can always be put away. Not done: a hide through one API and a show through the other between two ticks count as a hide whichever came last, and
+Robolectric's `hideSoftInputFromWindow` ignores the token, so a window underneath can hide the keyboard of the one in front.
 If a transparent editor opens while the keyboard is up, `SoftKeyboard.tick` removes the IME source from
 the previous window and installs it on the new one. Tick, show and hide use the same focusable window search as
 keys, skipping `FLAG_ALT_FOCUSABLE_IM` too. A plain confirmation alert takes keys but leaves the keyboard
 with the editor below it. When another window takes focus while it has the keyboard, it keeps a flag (`SoftKeyboard.hadKeyboard`, weak keys). A focused window with no editor that did not ask for the keyboard loses it, as a device does; `keyboard show` on such a window still raises it. When the window that had the keyboard has gone (a dialog closed), the window it returns to gets the keyboard back only if it asked for it or had the flag, so a keyboard the user hid before the dialog opened stays down. A rotation that recreates the owner's activity keeps the keyboard as the same window (`SoftKeyboard.recreatedOwner`: the old instance is flagged as changing configurations; `scripts/agent-controls-check.py` proves it). `dismiss` (Back, `keyboard hide`) clears the flag for its window. A resize updates both the IME frame and the keyboard drawn by the Mac window. On `apksim://dialogs?ime=1`, open the editor and check its visible frame, then press Back
 to hide the keyboard and again to close the editor. The visible frame underneath should return to its previous height.
+Changing bars replaces the insets state, so the keyboard puts back its IME source. `SystemBars.notifyWindows` gives the
+resize the display frame Robolectric kept separately, or the bottom would be zero less the insets. `agent-controls-check.py`
+checks both ways of showing and hiding it, that a field losing focus keeps it, the return from another activity and the change to buttons. In a window it clicks Back there.
 `rotary N [COUNT [INTERVAL_MS]]` (the crown, `SOURCE_ROTARY_ENCODER`/`AXIS_SCROLL`; the wheel sends it on a watch device).
 Each repeat is a separate event at display centre, at least 20 ms apart by default. The window's own input waits behind the
 turns, so a command whose turns take over two minutes is refused.
@@ -449,7 +470,7 @@ streamed frames and default `shot` / first-frame `--shot` captures (unless `shot
 `glasses [info|connect|disconnect|nodes|shot FILE.png|tap|swipe forward|backward|up|down|key up|down|left|right|center|back|camera|battery LEVEL [charging]|active on|off|visuals on|off|audio on|off]`
 (`Glasses`): AI glasses connected to the phone (`--glasses`, or `glasses connect`), or the only screen (`--device glasses`); see glasses.md.
 
-`tile [status|list|show COMPONENT [large|small|tile]|refresh|remove]` (`WearTiles`): a Wear OS tile or Wear widget of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
+`tile [status|list|show COMPONENT [large|small|tile]|refresh|add COMPONENT|remove [COMPONENT]]` (`WearTiles`): a Wear OS tile or Wear widget of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
 component as `--activity` does, for a widget also its container, and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
 `widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`): the
 app's home screen widgets, on a home screen that draws them; see app-widgets.md. PROVIDER is as `--activity`'s component, `add` answers the widget's id,
@@ -471,7 +492,7 @@ watch face's slot asks; see wear-complications.md. `show` answers at once too; `
 `shown requests=N answers=N` and the data in words: `text="..." title="..." description="..." value=N min=N max=N target=N icon small-image large-image tap`.
 `watchface [status|list|show COMPONENT|FACE.apk|set SLOT [SOURCE [TYPE]]|style [SETTING=OPTION]|remove]` (`WearWatchFaces`): a watch face of the app's, drawn as a
 watch does; see wear-watch-faces.md. `show` answers at once; `watchface` then says `loading`, `error: WHY`, or `shown` and each slot with where it is, the
-types it takes and what `complication` says of its source. SOURCE is one of the app's or `battery`, `date`, `time`, `day-of-week`, `day-and-date`, `world-clock`, `notifications`, `steps`, `heart-rate`. `set SLOT` alone empties the slot. `show FACE.apk`, a face in the Watch Face Format, needs Google's runtime for those as the app. `style` alone lists the settings, the chosen option starred. With `--launcher`, `show` picks the face for the watch itself (wear-home.md).
+types it takes and what `complication` says of its source. SOURCE is one of the app's or `battery`, `date`, `time`, `day-of-week`, `day-and-date`, `world-clock`, `notifications`, `steps`, `heart-rate`. `set SLOT` alone empties the slot. `show FACE.apk`, a face in the Watch Face Format, needs a runtime for those as the app (wear-watch-faces.md). `style` alone lists the settings, the chosen option starred. With `--launcher`, `show` picks the face for the watch itself (wear-home.md).
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
 so apksim gives SystemUi a behaviour of its own (a proxy: bottom, or the side of a phone turned sideways), and
@@ -499,7 +520,11 @@ The Android Keystore (`SimKeyStore`, provider "AndroidKeyStore": KeyStore includ
 `getEntry`/`setEntry`/`entryInstanceOf` without entry passwords, AES/HMAC KeyGenerator, EC/RSA
 KeyPairGenerator with KeyGenParameterSpec) is a test keystore: keys, their certificate chains and trusted certificates
 persist in the app's data folder in the clear and no use restriction is enforced (`scripts/check-simkeystore.sh`,
-`SimKeyStoreCheck`). A generated pair's certificate is a stand-in with only its public key. Its keys are ordinary
+`SimKeyStoreCheck`). Only a missing file starts a new store. A failed read or even one skipped entry leaves the
+store read-only for this process. Readable aliases still work, but saving the cached subset would replace the
+whole file. The plain JVM check covers failed reads, bad properties, damaged and unknown entries, deletion and
+explicit saves, then writes and reloads a healthy legacy store.
+A generated pair's certificate is a stand-in with only its public key. Its keys are ordinary
 JDK keys, so its second provider, "AndroidKeyStoreBCWorkaround" (`KeyStoreCiphers`: the ciphers, MACs and signatures that work on the store's
 keys, which some libraries name in `Cipher.getInstance`), passes each to the first of the other providers that takes the key
 (Bouncy Castle's AES takes a key that does not call itself AES, the JDK's does not). It serves only who names it: a request that names no provider
@@ -552,7 +577,11 @@ holds that an app without a view that answers null is not told. *Not done*: `apk
 `nodes` gives each node `role="..."` (`Nodes.Node.role`: the role description Compose sets for a Tab or Switch, else the
 class's simple name, so a Compose node without a role is `View`) and, when it has any, `actions="click,long-click,set-text,scroll"`
 (from its accessibility actions; any scroll direction is `scroll`), after the attributes it had (none renamed: readers
-that list the keys they know, as `mcp.py` did, add these two).
+that list the keys they know, as `mcp.py` did, add these two). Resource-name lookups (`Nodes`, `PageTree`, `ViewTree`,
+`InspectTree`, `Host.spinners`, `ResourceHits`) guard ids with `Nodes.isResourceId` (package byte `0x01..0xfe` and
+non-zero type byte) so dynamic non-resource view ids (`View.generateViewId()`, React Native Fabric view tags, `0`, `-1`,
+small negative ints) do not reach `CppAssetManager2.FindEntry` and spam stderr with `Invalid ID 0x...`
+(`scripts/check-resource-ids.sh`, `ui-inspect-check.py`).
 `ui find SELECTOR [limit=N]` (`Selector`, issue 836): the accessibility nodes of the windows `nodes` reads that meet every
 `KEY=VALUE` word, as `{"count":N,"nodes":[...]}`, the first N (20) in `nodes` order, each with its `ui tree` id (as
 `nodes tree ids`), `bounds`, `text`/`desc`/`hint`/`resId`/`testTag` when set, `role`, `actions`, `clickable`, `enabled`,
@@ -582,6 +611,9 @@ replaced`). Not in `--instrument` runs (no Host loop). `drive.py`/`ctl.py` sleep
 beside a spinning ProgressBar, a node after 1.5 s and a label going away (`apksim://faults?load=MS`), a timeout.
 `ctl.py apps|container PKG|erase PKG` lists, locates and deletes app data (erase refuses while an instance holds it),
 erase with each slot's `<slot>.device/` (its /sdcard and Settings values, `SlotDevice`).
+Before probing any slot lock, erase checks the package syntax and exact directory entry under `cache/data`
+(including case on a Mac) and refuses links along the path to the locks. `scripts/ctl-erase-check.py` (CI quick
+check) uses temporary slots and holds a lock across processes in checkout, installed and `APKSIM_HOME` layouts.
 `scripts/ctl.py list` / `ctl.py [@PID|@PORT|@APKNAME] CMD [ARGS] [';' CMD...]` finds running instances by themselves
 (each writes `work/tmp/<pid>/control.port`, and `launch.info` with APK, device and launch owner); `--control auto` takes a free port.
 `ctl.py` (for a chain of commands) and `drive.py` print the length instead of the text of `type`, `type64`, `autofill fill`,
@@ -678,6 +710,11 @@ of a view), `InspectCompose` (layout nodes by reflection, the accessibility stan
   request waiting. `rev` is frames drawn plus `Inspect.bump()`s (a window or activity change is a frame; counts and
   switches bump). Not a push channel: a poll of a still screen never reaches the main thread, a changed tree is
   cheaper to send whole than to diff (1 ms for 140 KB), and a client cannot miss an update.
+- **File exports.** `Inspect.Tree.reply` runs outside the JSON cache lock, on a connection or the main thread.
+  Each writer opens its own sibling with `CREATE_NEW` and `Storage.tmpTag()`, keeping ordinary file permissions.
+  A fixed `FILE.part` could truncate a neighbour or a link target even when the rename failed. Close before the
+  atomic move, fall back to replacement only when atomic moves are unsupported, and clean up on failure only
+  after the open succeeded. `ui-inspect-check.py --file` checks the sibling, a refused rename and four clients.
 - **Views** come from `Host.rootViews()` bottom to top, bounds from `getBoundsOnScreen`, ids from `WeakIds` (not the
   accessibility view id: every window's root has `ROOT_ITEM_ID`). A window that is not shown is listed without its
   views unless `all` (a stopped activity under the top one cost as much as the screen). The XML a view came from is

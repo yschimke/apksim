@@ -91,6 +91,10 @@ if [[ -n "${WEAR_HOME:-}" ]]; then
   # A swipe that leads nowhere is no tap for the face either.
   expect 'a swipe to the right' '-> ok' 'swipe 80 60 380 60 200' 'wait 500'
   looks swiped 400000 0000FF left bottom
+  # Nor is one of two events, down and up, with no move between them.
+  expect 'a finger down' '-> ok' 'touch down 150 120'
+  expect 'and up elsewhere' '-> ok' 'touch up 300 120' 'wait 500'
+  looks jumped 400000 0000FF left bottom
   # Covered by the watch's other screens, it stays as it is.
   expect 'a swipe up' 'launcher -> notifications' 'swipe 227 250 227 80 200' 'wait 500' launcher
   expect 'and back' 'launcher -> face' back 'wait 500' launcher
@@ -196,6 +200,17 @@ for own in time date day-of-week day-and-date world-clock; do
   expect "the $own" '-> ok' "watchface set 102 $own"
   until_it "its text" "$own SHORT_TEXT shown text=" watchface
 done
+# The user's 12 or 24 hours, changed while the slot shows the time: 1:05PM, 13:05.
+hours() { drive "tabshell full $(printf 'settings put system time_12_24 %s' "$1" | base64)"; }
+expect 'the time' '-> ok' 'watchface set 102 time'
+hours 24 >>"$out/control.log"
+for n in $(seq 1 61); do
+  drive watchface | tee -a "$out/control.log" | grep -Eq 'time SHORT_TEXT shown text="[0-9:]+"' && break
+  [[ $n -le 60 ]] || { echo "wear-watch-face-check: the time did not follow a change to 24 hours" >&2; exit 1; }
+  sleep 0.25
+done
+hours 12 >>"$out/control.log"
+until_it 'the time in 12 hours' 'M" title=' watchface
 looks both 004000 00FF00 left right bottom
 # A tap on a complication is what its source asked for, here one more on its count, which it then tells the watch, and a notification.
 expect 'a tap on it' '-> ok' 'watchface set 102 notifications' 'tap 150 340'
@@ -220,7 +235,21 @@ expect 'and back' '-> ok' 'ambient off'
 looks after 004000 004000 left right bottom
 expect 'an emptied slot' '-> ok' 'watchface set 101'
 looks emptied 004000 004000 left bottom
-expect 'taking it away' 'watchface -> no watch face' 'watchface remove' 'wait 500' watchface
+# A command that is handled in the same turn as `remove`, before the face's activity is destroyed: both wait behind the screenshots.
+# Seen with the first face that an instance takes away only. Should the style come first, on a busy machine, both are ok.
+got="$(python3 - "$port" "$shots/taken.png" <<'PY'
+import socket, sys, time
+commands = ["shot " + sys.argv[2]] * 5 + ["watchface remove", "watchface style color=green"]
+sent = [socket.create_connection(("127.0.0.1", int(sys.argv[1])), 30) for _ in commands]
+time.sleep(0.2)
+for s, command in zip(sent, commands):
+    s.sendall((command + "\n").encode())
+    time.sleep(0.002)
+for s in sent: print(s.makefile().readline().strip())
+PY
+)"
+[[ "$got" == *$'\nok\nerror: no watch face is shown'* || "$got" == *$'\nok\nok' ]] || { printf 'wear-watch-face-check: a style right after remove:\n%s\n' "$got" >&2; exit 1; }
+expect 'taking it away' 'watchface -> no watch face' 'wait 500' watchface
 expect 'a new one' '-> ok' 'watchface show .PlainFace'
 looks new 400000 400000 left bottom
 # A face without code, in an APK of its own, and the app's again.
@@ -234,6 +263,23 @@ expect 'ambient' '-> ok' 'ambient on'
 looks format-ambient 000000 00FFFF
 expect 'active' '-> ok' 'ambient off' recreate
 looks format-again 000040 00FFFF
+# Built again with another colour, and with the size and the time of the file before.
+python3 - "$out/format.apk" <<'PY'
+import os, struct, sys, zipfile, zlib
+apk = sys.argv[1]
+was = os.stat(apk)
+old = zipfile.ZipFile(apk).read("resources.arsc")  # stored, not compressed
+new = old.replace(struct.pack("<I", 0xFF00FFFF), struct.pack("<I", 0xFFFF8000))
+data = open(apk, "rb").read()
+crc = [struct.pack("<I", zlib.crc32(x)) for x in (old, new)]
+if new == old or data.count(old) != 1 or crc[0] not in data: sys.exit("the bar's colour is not where it was in " + apk)
+open(apk, "wb").write(data.replace(old, new).replace(*crc))
+os.utime(apk, ns=(was.st_atime_ns, was.st_mtime_ns))
+now = os.stat(apk)
+assert (was.st_size, was.st_mtime_ns) == (now.st_size, now.st_mtime_ns)
+PY
+expect 'the same file, other contents' '-> ok dev.apksim.formatface' "watchface show $shots/format.apk"
+looks format-rebuilt 000040 FF8000
 expect 'the other face' '-> ok' 'watchface show .PlainFace'
 looks last 400000 400000 left bottom
 drive quit >/dev/null

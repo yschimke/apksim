@@ -53,6 +53,7 @@ class NotifyActivity : Activity() {
       .build())
     group(5, "Lunch at noon?", false)
     group(6, "2 new messages", true)
+    // Last, though not by its number: the newest.
     trip = builder(this).setContentTitle("Trip").setOngoing(true)
       .addAction(action("Note", PendingIntent.FLAG_IMMUTABLE).addRemoteInput(RemoteInput.Builder("text").build()).build())
       .addAction(action("Next day", PendingIntent.FLAG_IMMUTABLE).build())
@@ -71,7 +72,10 @@ class NotifyReceiver : BroadcastReceiver() {
     if (intent.action == "Next day") return trip(context, 4)
     val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")
     val how = if (RemoteInput.getResultsSource(intent) == RemoteInput.SOURCE_CHOICE) "chosen" else "typed"
-    message(context, if (text != null) "$how: $text" else "pressed: ${intent.action}")
+    // One that comes twice is said to.
+    val again = if (text != null && "$how: $text" == replied) " twice" else ""
+    replied = "$how: $text"
+    message(context, if (text != null) "$how: $text$again" else "pressed: ${intent.action}")
   }
 }
 
@@ -79,6 +83,8 @@ class NotifyReceiver : BroadcastReceiver() {
 private var trip: Notification.Builder? = null
 
 private fun trip(c: Context, day: Int) = trip?.let { c.manager().notify(3, it.setContentText("Day $day of 14").build()) } ?: Unit
+
+private var replied = ""
 
 private const val CHANNEL = "test"
 

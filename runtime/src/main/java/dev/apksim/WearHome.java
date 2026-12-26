@@ -84,6 +84,8 @@ final class WearHome {
   private LinearLayout over;
   /** The statuses of ongoing activities on the screen, with what each is of. */
   private final Map<TextView, WearOngoing> counting = new HashMap<>();
+  /** Of {@link #lastTile}: the container a widget was asked for in, or -1 for the one it prefers. */
+  private int lastContainer = -1;
 
   /** {@code start}: what a tap on an app in the list does with its launcher intent. */
   WearHome(Application app, Consumer<Intent> start, Supplier<Notifications> notifications) {
@@ -115,13 +117,15 @@ final class WearHome {
   }
 
   /** The tile on the screen, or null. */
-  ComponentName tile() {
-    return tile == null ? null : tile.tile;
+  WearTiles.Shown tile() {
+    return tile;
   }
 
-  /** One of the app's tiles. */
-  void show(ComponentName which) {
+  /** One of the app's tiles, or a widget in CONTAINER, -1 for the one it prefers. */
+  void show(ComponentName which, int container) {
+    WearTiles.bringBack(which);
     lastTile = which;
+    lastContainer = container;
     show(TILES);
   }
 
@@ -130,7 +134,15 @@ final class WearHome {
     List<ComponentName> tiles = WearTiles.carousel(app);
     int to = (tile == null ? -1 : tiles.indexOf(tile.tile)) + by;
     if (to < 0) show(FACE);
-    else if (to < tiles.size()) show(tiles.get(to));
+    else if (to < tiles.size()) show(tiles.get(to), -1);
+  }
+
+  /** From an open notification, or a reply to it, to the list of them. */
+  void list() {
+    if (stream.back()) {
+      while (stream.back()) {}
+      show(NOTIFICATIONS);
+    }
   }
 
   /** The user picks one of the app's watch faces, or null for the clock. */
@@ -165,14 +177,17 @@ final class WearHome {
     WearWatchFaces.Shown old = live;
     live = null;
     if (old != null) old.close();
+    place = null;  // with the face's view and what was over it
   }
 
   void show(String which) {
     if (tile != null) tile.close();
     tile = null;
     List<ComponentName> tiles = which.equals(TILES) ? WearTiles.carousel(app) : List.of();
-    // `tile show` brings one back that was taken away.
-    if (which.equals(TILES) && lastTile == null) lastTile = tiles.isEmpty() ? null : tiles.get(0);
+    if (which.equals(TILES) && !tiles.contains(lastTile)) {
+      lastTile = tiles.isEmpty() ? null : tiles.get(0);
+      lastContainer = -1;
+    }
     if (which.equals(TILES) && lastTile == null) which = FACE;
     boolean own = which.equals(FACE) && picked != null;
     if (own && live != null && app.getResources().getConfiguration().diff(madeFor) != 0) dropFace();
@@ -201,11 +216,12 @@ final class WearHome {
     if (over != null) live.front();
     if (!which.equals(TILES)) return;
     FrameLayout place = (FrameLayout) ((Root) next).getChildAt(0);
-    tile = new WearTiles.Shown(context, lastTile, v -> {
+    tile = new WearTiles.Shown(context, lastTile, lastContainer, v -> {
       place.removeAllViews();
       place.addView(v);
     }, () -> {
       lastTile = null;
+      lastContainer = -1;
       show(FACE);
     });
     tile.open(true);
@@ -596,9 +612,11 @@ final class WearHome {
         downY = e.getY();
         moved = false;
         if (screen.equals(FACE)) postDelayed(held, ViewConfiguration.getLongPressTimeout());
-      } else if (what != MotionEvent.ACTION_MOVE || Math.hypot(e.getX() - downX, e.getY() - downY) > ViewConfiguration.get(context).getScaledTouchSlop()) {
-        removeCallbacks(held);
-        if (what == MotionEvent.ACTION_MOVE && over != null && !moved) {
+      } else {
+        boolean far = Math.hypot(e.getX() - downX, e.getY() - downY) > ViewConfiguration.get(context).getScaledTouchSlop();
+        if (what != MotionEvent.ACTION_MOVE || far) removeCallbacks(held);
+        // Also where it goes up, which may be the first event since it came down.
+        if (far && over != null && !moved && (what == MotionEvent.ACTION_MOVE || what == MotionEvent.ACTION_UP)) {
           moved = true;
           cancel(e);
         }

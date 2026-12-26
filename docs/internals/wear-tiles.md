@@ -49,7 +49,7 @@ for one of the system's files, so an app that targets API 34 does not stop it fo
   nothing to do, as `tile show` asks for it.
 - With `--launcher` a tile is on the watch's own screens instead, beside the watch face, and no activity (wear-home.md, "Tiles").
 - Showing another tile, or Back, sends leave and unbinds, no more: the user still has the tile, and an app may delete its
-  settings when one is removed. It keeps its id, and the add event is sent the first time only. `tile remove` is the user
+  settings when one is removed. It keeps its id, and the add event is sent the first time only. `tile remove [COMPONENT]` is the user
   taking it away.
 - **A failure is shown.** A tile's service that returns a failed future answers nothing (its library logs it, tag
   `TileService`; one that throws from `onTileRequest` itself crashes the app, as the library does not catch it). After 10 s the screen says "Tile error: no answer to the tile request...", `tile` answers it
@@ -70,19 +70,32 @@ every rounded button was square.
 - `tile show COMPONENT [large | small | tile]` picks the container (types 1, 2 and 0, as a tile's place). Without one it is the
   `preferredType` of the widget's metadata, and one whose metadata is missing or wrong is a "Tile error: its metadata names no
   container". The container is not checked against those the metadata lists.
-- **Sizes** are those android-simulator measured on Wear OS 7's emulator image, for screens 227 and 216 dp wide. As drawn, in dp:
+- **Sizes** are those of the watch's own renderer (1.6.1, from Wear OS 7.1's emulator image), measured to the pixel or two at
+  thirteen round screens of 180 to 240 dp. As drawn, in dp:
 
   | Container | Width | Height | Where |
   |---|---|---|---|
   | `large` | 0.896 of the screen | 128, or 112 on a screen below 225 | the middle |
   | `small` | 0.896 of the screen | 88 | the middle |
-  | `tile` | 0.8 of the screen | 0.47 of the screen + 23.5 | a sixth of the screen above its bottom |
+  | `tile` | 0.8 of the screen | 0.8264 of the screen - 57.5, or - 53.5 below 225 | 0.1736 of the screen above its bottom |
 
-  Between and beyond the two screens that is a guess: a line where the two differ, but for the step in `large`. The app is told
-  8 dp less on each side, the padding (large is 112 or 96 high to it), and corners of 26 dp. The document draws all of
-  that itself, as it does its background.
-- Renderer version: Glance's `SAFE_FALLBACK_VERSION`, 1.6.0, so the library writes only the operations every watch has, and an
-  app that uses a newer one sees what its library does about it on such a watch.
+  The app is told 8 dp less on each side, the padding (large is 112 or 96 high to it), and corners of 26 dp. The document draws
+  all of that itself, as it does its background.
+- Above one in a tile's place is its name, on one line that starts 31 dp down (29 below 225): the service's label, or the app's for
+  one without. Content may carry a `widget_title`, but the renderer does not read it.
+- Renderer version: the app is told Glance's `SAFE_FALLBACK_VERSION`, 1.6.0, with which the library writes only the 117
+  operations every watch has, and an app that uses a newer one sees what its library does about it on such a watch.
+- **Operations**: the player is given the 133 that the 1.6.1 renderer takes in a Glance Wear document (`WidgetView.WATCH_OPERATIONS`),
+  and a document with any other is a "Tile error" that gives its code (the names are in Remote Compose's `Operations`). That
+  renderer lists 138, but five only for documents of other profiles (`TEXT_SUBTEXT`, `MATRIX_FROM_PATH`, `BITMAP_TEXT_MEASURE` and two
+  that draw bitmap text), and with one of them it draws nothing. Left to itself, the player goes by the profiles a document names. It
+  does not know Glance Wear's, and so refused seven of the 133 (text on a circle, `CORE_TEXT`) and drew two that the renderer
+  lacks (`PATH_COMBINE`, `MODIFIER_GRAPHICS_LAYER`). It cannot read two more (`LOAD_BITMAP`, `MATRIX_SET`), which nothing in AndroidX
+  writes. A document whose header asks for the unified pointer input gets `MODIFIER_MULTI_CLICK` from the player whatever it is
+  given. A newer renderer has a few more operations, which are to be added when the emulator image has it.
+- **Numbers inside a click**: a document may declare the numbers its clicks send inside a click's own actions. A watch loads
+  them; the player loads only the texts there, and every click then sent the first `PendingIntent`. `clickNumbers` finds them and
+  adds them to the document's own operations, which are loaded.
 - Bind, `onAdded` the first time, then the widget request. A click whose action is a `PendingIntent` sends the one the content
   brought for it. Back or another tile unbinds; `tile remove` sends `onRemoved`
   and unbinds when the app has answered it, or after 10 s, as unbinding ends what the service still runs. A widget has no enter and leave events: its
@@ -99,10 +112,10 @@ every rounded button was square.
 ## Checked
 - `scripts/wear-tile-check.sh` on the fixture's `CounterTile`, `ClockTile`, `BrokenTile`, `DeepTile` and `EagerTile` (`testapks/wearapp`,
   built with an older tiles library than the host on purpose): events, both actions, the state, a text bound to it and one to the time, an image of the app's, round corners, a timeline's second entry, the failures.
-  And on its `CounterWidget`: the three containers' sizes, a click that opens an activity, one whose receiver updates the
+  And on its `CounterWidget`: the three containers' sizes, a click that opens an activity, one whose number is declared inside another click, one whose receiver updates the
   widget, added and removed, and from screenshots of the large container and
-  the one in a tile's place where it is, its corners and text. On its `LateWidget`: no metadata, no answer, and content sent
-  after that. In `ci-smoke.sh`'s part `wear` (the `linux-minified` job and the arm64 `app` leg).
+  the one in a tile's place where it is, its corners, text and name. On its `LateWidget`: no metadata, no answer, and content sent
+  after that. On its `NewerWidget`: an operation that a watch does not have. In `ci-smoke.sh`'s part `wear` (the `linux-minified` job and the arm64 `app` leg).
 - By hand, unmodified: Home Assistant's release APK for Wear OS (2026.12.3, R8), all five tiles, signed out: each draws, its
   button opens the app and Back returns.
 - By hand: a debug build of Google's `WearTilesKotlin` sample (Material 3 tiles), all 18 draw, with their images.
@@ -122,10 +135,8 @@ every rounded button was square.
   activity has the app's theme and the standard launch mode, as a new JVM has not registered it, and the state a click gave the
   tile is lost. The next `tile show` registers it.
 - Not tried: animations in a tile or a widget.
-- Widgets: visible events, live values from the watch (heart rate, steps), a renderer newer than 1.6.0, the app's name that a
-  watch shows above a widget, and a comparison of the drawing with a real watch.
-- Remote Compose's player does not load a number that a document declares inside a click's own actions, and
-  android-simulator met an app whose every button then sent the first `PendingIntent`. None of the apps above does that.
+- Widgets: visible events, live values from the watch (heart rate, steps), a renderer newer than 1.6.0, and a comparison
+  of the drawing with a real watch. When the player fails while it draws a document it shows a red triangle and prints why, and `tile` still says `shown`.
 - The tile's screen is an activity of the app's process here: its `ActivityLifecycleCallbacks` see it, and
   `ProcessLifecycleOwner` calls the app visible, which on a watch they do not. A state the tile was given by a click is lost
   when the activity is made again (a new locale, font scale).

@@ -6,8 +6,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcel;
@@ -15,12 +17,12 @@ import android.os.RemoteException;
 import android.os.ResultReceiver;
 import com.android.internal.os.IResultReceiver;
 import com.google.wear.services.remoteinteractions.RemoteInteractionsManager;
-import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 /**
  * Opens an activity on the other node, for {@code RemoteActivityHelper} of androidx.wear's remote-interactions. The
@@ -74,47 +76,73 @@ final class WearableActivities {
   private void send(Intent intent, String node, ResultReceiver receiver) {
     List<String> peers = pilot.peerIds();
     String target = node != null || peers.isEmpty() ? node : peers.get(0);
-    if (intent == null || target == null || !peers.contains(target)) {
+    if (intent == null || !allowed(intent) || target == null || !peers.contains(target)) {
       answer(receiver, FAILED);
       return;
     }
     String id = String.valueOf(nextId.getAndIncrement());
     waiting.put(id, new Request(target, receiver));
     boolean sent = pilot.sendToNode(target, "ACT " + target + " " + pilot.nodeId() + " " + id + " "
-        + WearablePilot.text(link(intent).toUri(Intent.URI_INTENT_SCHEME)));
+        + fields(intent));
     if (!sent || !pilot.peerIds().contains(target)) finish(id, target, FAILED);
   }
 
-  /** What crosses: the helper's documentation has the extras, the package and the component stripped. */
-  private static Intent link(Intent intent) {
-    Intent link = new Intent(intent.getAction(), intent.getData());
-    if (intent.getCategories() != null) intent.getCategories().forEach(link::addCategory);
-    return link;
+  /**
+   * What the helper asks of an intent before it sends one. Any app can send the broadcast, and any node the line, without
+   * the helper, so both ends ask again.
+   */
+  private static boolean allowed(Intent intent) {
+    return Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null
+        && intent.hasCategory(Intent.CATEGORY_BROWSABLE);
   }
 
-  /** ACT target source id intent, answered by OPENED target source id code. */
+  /**
+   * What crosses: the action, the link and the categories. The helper's documentation has the extras, the package and the
+   * component stripped. Not as an intent: URI, which cannot carry every scheme ({@code my_app:} arrives changed).
+   */
+  private static String fields(Intent intent) {
+    return WearablePilot.text(intent.getAction()) + " " + WearablePilot.text(intent.getDataString()) + " "
+        + intent.getCategories().stream().map(WearablePilot::text).collect(Collectors.joining(","));
+  }
+
+  private static Intent intent(String action, String link, String categories) {
+    Intent intent = new Intent(WearablePilot.untext(action), Uri.parse(WearablePilot.untext(link)));
+    for (String c : categories.split(",")) if (!c.isEmpty()) intent.addCategory(WearablePilot.untext(c));
+    return intent;
+  }
+
+  /** ACT target source id action link categories, answered by OPENED target source id code. */
   void received(String[] parts) {
     if (parts[0].equals("OPENED")) {
       finish(parts[3], parts[2], Integer.parseInt(parts[4]));
       return;
     }
-    String uri = WearablePilot.untext(parts[4]);
+    Intent intent = intent(parts[4], parts[5], parts[6]);
     new Handler(Looper.getMainLooper()).post(() ->
-        pilot.sendToNode(parts[2], "OPENED " + parts[2] + " " + pilot.nodeId() + " " + parts[3] + " " + open(uri)));
+        pilot.sendToNode(parts[2], "OPENED " + parts[2] + " " + pilot.nodeId() + " " + parts[3] + " " + open(intent)));
   }
 
-  private int open(String uri) {
+  /** The log has no link and no exception's message, which quotes it: a sign-in's callback may carry a credential. */
+  private int open(Intent intent) {
+    if (!allowed(intent)) {
+      System.err.println("[wearable-pilot] an activity was not opened: not a VIEW of a link with CATEGORY_BROWSABLE");
+      return FAILED;
+    }
     try {
-      Intent intent = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-      ResolveInfo found = app.getPackageManager().resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
-      String scheme = String.valueOf(intent.getScheme());
-      if (found == null ? !SYSTEM_SCHEMES.contains(scheme) : !found.activityInfo.exported) {
-        throw new ActivityNotFoundException("no activity that another app may start");
+      List<ResolveInfo> found = app.getPackageManager().queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY);
+      ActivityInfo activity = found.stream().map(r -> r.activityInfo).filter(a -> a.exported).findFirst().orElse(null);
+      if (activity != null) {
+        intent.setClassName(activity.packageName, activity.name);  // else the start could take one that is not exported
+      } else if (!SYSTEM_SCHEMES.contains(String.valueOf(intent.getScheme()))) {
+        System.err.println("[wearable-pilot] an activity was not opened: none here takes the link and is exported");
+        return FAILED;
+      } else if (!found.isEmpty()) {
+        return OK;  // the browser's: started here, it would be the app's own
       }
-      app.startActivity(intent);
+      app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       return OK;
-    } catch (ActivityNotFoundException | SecurityException | URISyntaxException e) {
-      System.err.println("[wearable-pilot] nothing here opens " + uri + ": " + e.getMessage());
+    } catch (ActivityNotFoundException | SecurityException e) {
+      System.err.println("[wearable-pilot] an activity was not opened: " + e.getClass().getSimpleName());
       return FAILED;
     }
   }

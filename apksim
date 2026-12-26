@@ -41,9 +41,21 @@ elif [[ -f "$ROOT/work/release" ]]; then
   SKINS_DEFAULT="$STATE/skins"
   [[ -n "${APKSIM_SKINS_DIR:-}" ]] || export APKSIM_SKINS_DIR="$SKINS_DEFAULT"
   if [[ -d "$HOME/.apksim" && ! -e "$STATE/.migrated" && -z "${APKSIM_SANDBOXED:-}" && -x "$ROOT/scripts/migrate-state.sh" ]]; then
-    "$ROOT/scripts/migrate-state.sh" "$HOME/.apksim" "$STATE" >&2 || true
+    # Starting the app after a failed move could create a new slot over the missing data.
+    "$ROOT/scripts/migrate-state.sh" "$HOME/.apksim" "$STATE" >&2 || exit 1
   fi
 else STATE="$ROOT/work"; fi
+# A packaged release on Linux may run on a desktop or a bare host, not in the image. WebView's windows go to an X server of
+# their own, as there: with a display set they would open, and take clicks, on the user's screen. And file names are UTF-8.
+# Here, so that `--train`, serve and the rest have it too.
+if [[ "$OS" == Linux && -f "$ROOT/work/release" && -f "$ROOT/work/jdk.path" ]]; then
+  unset DISPLAY WAYLAND_DISPLAY
+  export GDK_BACKEND=x11
+  export EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}"  # offscreen GLES without a display, as in the image
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}" in  # in C, Java cannot open a file whose name is not ASCII
+    C|POSIX) if [[ -n "${LC_ALL:-}" ]]; then export LC_ALL=C.UTF-8; else export LC_CTYPE=C.UTF-8; fi ;;
+  esac
+fi
 # has_script COMMAND SCRIPT, in front of a Mac-only command's script: the Linux image has only the scripts of commands that
 # work there (docker-build.sh; scripts/check-shipped-scripts.py finds a script this file runs that is in neither).
 has_script() {
@@ -241,7 +253,9 @@ Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, AP
        apksim rec secrets [on|off|list|forget ID|all]   passwords typed while recording kept apart, for replays
        apksim --prepare [--instrument TEST.apk] APP.apk   fill the APKs' caches and exit, running nothing (docs/parallel.md)
        apksim --version | --train | --stop-standbys
-       apksim config set|add|show|list|rm|path [NAME] [OPTION...]   saved launch options; apksim --config NAME, --no-defaults
+       apksim config set|add [NAME] OPTION...   save launch options for --config NAME or the defaults
+       apksim config show|rm|path [NAME]        omit NAME for the defaults (--no-defaults skips them)
+       apksim config list
        apksim finder install [--default]|remove|status   open .apk files from Finder (docs/saved-options.md)
        apksim avd install [--name N] [--device D] [--config C] APP.apk | uninstall N | list | status [N]
                                            an AVD Android Studio's Device Manager starts and stops (docs/adb-device.md)
@@ -415,6 +429,7 @@ EOF
     fi ;;
   # Its device has a state folder of its own, deleted at the end: the script links this install's startup cache into it.
   maestro) refuse_engine "$@"; shift; read_aot_root
+    set -- --state-folder "$STATE" "$@"  # the kept translated classes need no AOT cache
     if [[ "$AOT_ROOT" == "$ROOT" ]]; then set -- --startup-cache "$STATE" "$@"; fi
     exec python3 "$ROOT/scripts/maestro.py" "$@" ;;
   # An MCP server over stdio so AI agents can drive instances (docs/mcp.md): a stdlib Python script.
@@ -989,7 +1004,10 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --no-autofill) EXTRA+=("-Dapksim.noAutofill=true"); shift ;;
     --no-relaunch-on-exit) NO_RELAUNCH=1; shift ;;
     # App data in slots NAME-0, NAME-1... instead of default, instance-N (apksim serve: never the owner's own data).
-    --data-slots) EXTRA+=("-Dapksim.dataSlots=$2"); shift 2 ;;
+    --data-slots)
+      [[ "$2" != instance ]] || { echo "--data-slots: instance is reserved for ordinary launches" >&2; exit 2; }
+      [[ "$2" =~ ^[a-z][a-z0-9]{0,15}$ ]] || { echo "bad --data-slots name: $2" >&2; exit 2; }
+      EXTRA+=("-Dapksim.dataSlots=$2"); shift 2 ;;
     # Set by `apksim replay` (ReplayPlan): the unpacked bundle, and where its report goes.
     # The descriptor `apksim replay` left a pipe open on, with the passwords to type (read once; a cold launch, since a
     # standby gets only stdin, stdout and stderr).
@@ -1352,13 +1370,6 @@ if [[ ( -n "${APKSIM_BEAM_SANDBOX:-}" || -n "${APKSIM_COLD_WHY_LOG:-}" ) && -z "
   [[ -n "$COLD_WHY" ]] && printf '[apksim] cold launch: %s (standby name "%s")\n' "$COLD_WHY" "$FLAGS" >&2
 fi
 find_java
-# A packaged release on Linux may run on a desktop or a bare host, not in the image. WebView's windows go to an X server of
-# their own, as there: with a display set they would open, and take clicks, on the user's screen. And file names are UTF-8.
-if [[ "$OS" == Linux && -f "$ROOT/work/release" && -f "$ROOT/work/jdk.path" ]]; then
-  unset DISPLAY WAYLAND_DISPLAY
-  export GDK_BACKEND=x11
-  [[ -n "${LC_ALL:-}${LC_CTYPE:-}${LANG:-}" ]] || export LC_CTYPE=C.UTF-8
-fi
 if [[ -n "${SKIN:-}" ]]; then
   exec "$JAVA" -XX:+UseSerialGC -Xmx512m -XX:TieredStopAtLevel=1 -Djava.awt.headless=true -cp "$ROOT/work/apksim.jar" dev.apksim.skin.Skins "$@"
 fi
@@ -1491,6 +1502,37 @@ if [[ -n "${APKSIM_BEAM_SANDBOX:-}" && "${APKSIM_SANDBOXED:-}" == beam ]]; then
   mkdir -p "$STATE/beam" 2>/dev/null
   if ( : > "$STATE/beam/.sandbox-probe.$$" ) 2>/dev/null; then rm -f "$STATE/beam/.sandbox-probe.$$"; BEAM_INSIDE=""; fi
 fi
+# A maestro run's translated classes (scripts/maestro.py): the launcher's own cache/classes is only read (the seed), and the
+# run writes one folder of its own, cache/maestro-classes/<SHA-256 of the APK>/classes under the launcher's state folder
+# (kept between runs, pruned by scripts/maestro.py after 14 days unused). The sandbox allows that folder alone, and only when its path has that shape and no quote or backslash.
+MAESTRO_REAL="" MAESTRO_SEED=""
+if [[ "${APKSIM_MAESTRO_CLASSES:-}" == /* && -d "$APKSIM_MAESTRO_CLASSES" ]]; then
+  MAESTRO_REAL="$(cd "$APKSIM_MAESTRO_CLASSES" && pwd -P)"
+  MAESTRO_KEY="$(basename "$(dirname "$MAESTRO_REAL")")"
+  # The folder must be this APK's: its name is the APK's SHA-256. A link on the way is never followed (the app under test
+  # can replace its own folder with a link to another APK's, and the sandbox would allow the resolved one).
+  MAESTRO_LINK=""
+  for P in "$APKSIM_MAESTRO_CLASSES" "$(dirname "$APKSIM_MAESTRO_CLASSES")" "$(dirname "$(dirname "$APKSIM_MAESTRO_CLASSES")")"; do
+    [[ -L "$P" ]] && MAESTRO_LINK=1
+  done
+  if [[ -z "$MAESTRO_LINK" && -f "$APK" && "$(basename "$MAESTRO_REAL")" == classes \
+      && "$(basename "$(dirname "$(dirname "$MAESTRO_REAL")")")" == maestro-classes \
+      && ${#MAESTRO_KEY} == 64 && "$MAESTRO_KEY" != *[!0-9a-f]* && "$MAESTRO_REAL" != *[\"\\]* \
+      && "$MAESTRO_KEY" == "$({ shasum -a 256 "$APK" 2>/dev/null || sha256sum "$APK" 2>/dev/null; } | cut -c1-64)" ]]; then
+    EXTRA+=("-Dapksim.maestroClasses=$MAESTRO_REAL")
+  else
+    echo "[apksim] APKSIM_MAESTRO_CLASSES is not a maestro-classes/<sha256>/classes folder: the run translates its classes" >&2
+    MAESTRO_REAL=""
+  fi
+fi
+if [[ -n "$MAESTRO_REAL" && "${APKSIM_MAESTRO_SEED:-}" == /* && -d "$APKSIM_MAESTRO_SEED" ]]; then
+  MAESTRO_SEED="$(cd "$APKSIM_MAESTRO_SEED" && pwd -P)"
+  if [[ "$MAESTRO_SEED" == */cache/classes && "$MAESTRO_SEED" != *[\"\\]* ]]; then
+    EXTRA+=("-Dapksim.maestroSeed=$MAESTRO_SEED")
+  else
+    MAESTRO_SEED=""
+  fi
+fi
 WAS_SANDBOXED="${APKSIM_SANDBOXED:-}"
 if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}" && -z "$BEAM_INSIDE" \
       || -z "${APKSIM_BEAM_SANDBOX:-}" && -z "${APKSIM_NOCACHE:-}" && -z "${APKSIM_SANDBOXED:-}" ) ]]; then
@@ -1534,9 +1576,10 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
 (allow file-write* (literal \"$PROFILE_STARTUP_FILE\") (literal \"$PROFILE_STARTUP_FILE.apksim-tmp\"))}${NET_FETCH_FILE:+
 (allow file-write* (literal \"$NET_FETCH_FILE\") (literal \"$NET_FETCH_FILE.apksim-tmp\") (literal \"$NET_FETCH_FILE.secrets\") (literal \"$NET_FETCH_FILE.secrets.apksim-tmp\"))}${TEST_OUTPUTS:+
 (allow file-write* (subpath \"$TEST_OUTPUTS\"))}
-(deny file-write* (regex #\"^$RTQ/apksim-(rt-)?$X12\$\") (regex #\"^$RSQ/(app\\.aot|testapp[-.]|train[-.]|cache/cds(/|\$))\")
+(deny file-write* (regex #\"^$RTQ/apksim-(rt-)?$X12\$\") (regex #\"^$RSQ/(app\\.aot|testapp[-.]|train[-.]|cache/cds(/|\$)|cache/maestro-classes(/|\$))\")
   (regex #\"^$RRQ/work/(apksim\\.jar|lib|runtime|jre|jdk|site-venv|release|testapp|experimental)\")
-  (subpath \"$RR/apksim\") (subpath \"$RR/scripts\"))
+  (subpath \"$RR/apksim\") (subpath \"$RR/scripts\"))${MAESTRO_REAL:+
+(allow file-write* (subpath \"$MAESTRO_REAL\"))}
 (deny file-read*$NO_READ)"
   # The control token may be kept in one of those folders (~/.config): that one file is readable. A warm launch's
   # standby has the profile it was started with, so there such a file stops the launch with a line saying so.
@@ -1960,6 +2003,7 @@ exec "${SANDBOX[@]+"${SANDBOX[@]}"}" "${ENVP[@]+"${ENVP[@]}"}" "$JAVA" "${NOCORE
   --add-exports=java.base/jdk.internal.access=ALL-UNNAMED --add-opens=java.base/jdk.internal.access=ALL-UNNAMED \
   --add-opens=java.base/jdk.internal.loader=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
   --add-opens=java.base/sun.net.www.protocol.jar=ALL-UNNAMED --add-exports=java.base/sun.nio=ALL-UNNAMED \
+  --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.base/java.time=ALL-UNNAMED \
   --enable-native-access=ALL-UNNAMED \
   -Drobolectric.offline=true -Drobolectric.dependency.dir="$LIBS" -Drobolectric.enabledSdks=37 -Drobolectric.pixelCopyRenderMode=hardware \
   -Djava.io.tmpdir="$STATE/tmp/$$" -Dapksim.root="$ROOT" -Dapksim.cacheRoot="$STATE/cache" -Dapksim.runtime="$ROOT/work/runtime" "${AOT[@]+"${AOT[@]}"}" "${JIT[@]+"${JIT[@]}"}" \

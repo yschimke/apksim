@@ -23,7 +23,7 @@ if pixel(left, top) == colors["button"] or pixel(right, top) == colors["button"]
 print(f"tile screenshot: {w}x{h}, the app's image and round buttons")
 
 # Left, top, right and bottom at a density of 2 on a screen of 227 dp, each to the pixel or two it is rounded to.
-places = {"large": (23, 99, 429, 354), "tile": (45, 118, 408, 378)}
+places = {"large": (23, 99, 429, 354), "tile": (45, 115, 407, 374)}
 for (name, place), file in zip(places.items(), sys.argv[2:]):
     w, h, pixel = read_png(file)
     background = [(x, y) for y in range(h) for x in range(w) if pixel(x, y) == (0, 0x60, 0, 255)]
@@ -38,4 +38,9 @@ for (name, place), file in zip(places.items(), sys.argv[2:]):
         sys.exit(f"the {name} widget's corners are square")
     if not any(pixel(x, y) == (255, 255, 255, 255) for y in range(top, bottom) for x in range(left, right)):
         sys.exit(f"the {name} widget has no white text")
+    if name == "tile":
+        # The name: on one line, in the middle of the screen, 6 dp and more above the widget.
+        name_at = [(x, y) for y in range(top - 12) for x in range(w) if pixel(x, y) == (255, 255, 255, 255)]
+        if not name_at or min(y for _, y in name_at) < 62 or abs(min(x for x, _ in name_at) + max(x for x, _ in name_at) - w) > 6:
+            sys.exit("the name is not where a watch has it above a widget in a tile's place")
     print(f"{name} widget screenshot: in its place, with round corners and text")

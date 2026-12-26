@@ -42,9 +42,17 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   with single quotes (it runs under `sh -c`; paths with other odd characters still get no hook). The launch that finds
   `~/.apksim` and no `STATE/.migrated` runs `scripts/migrate-state.sh` once (one fork: the hot path
   has only the two `[[ ]]` tests, and none of them forks once `~/.apksim` is gone or marked): it renames every apksim
-  entry of `~/.apksim` into `STATE` (a name already there wins and the old one stays; `tmp/`'s folders of live PIDs stay,
-  the dead ones' go), leaves droidsim's `run/` and `cache/webview/`, removes `~/.apksim` when nothing is left in it, and
-  writes the mark last (`.migrating` is its lock; another launch waits up to 60 s). A migration killed half way leaves its lock: the next launch waits, then takes it and moves the rest. It can move files from under an older instance still running (only `tmp/PID` of live ones is spared), so upgrade with none open. Never inside a sandbox
+  entry of `~/.apksim` into `STATE` (a name already there wins and the old one stays), leaves droidsim's `run/` and
+  `cache/webview/`, and cleans stale scratch only in a real `tmp/` directory, skipping links at `tmp` and live PIDs.
+  Before each move it creates an empty directory named for that entry under `STATE/.migration-pending`, removed
+  on success. A failed move stops the launcher before an app can open a fresh slot. The next attempt retries missing
+  destinations. If a pending entry now exists on both sides (including a partial copy), it stops and names both paths.
+  It never merges slot contents. After the transfers it writes the mark and removes an empty `~/.apksim`.
+  Concurrent launches lock the state directory with flock (system Perl on a Mac as in `avd.sh`, the flock command
+  on Linux). A waiter rechecks the mark under the lock. The kernel releases the lock on exit, even after a crash.
+  A 60 s lock timeout stops the launch. The script also waits up to 60 s for an earlier release's `.migrating`
+  directory and leaves it alone if it persists. Quit older instances before upgrading since only live scratch
+  directories are spared. Never inside a sandbox
   (`APKSIM_SANDBOXED`) or for a link. A pinned older release (`apksim use`) still uses `~/.apksim`, so it starts with an empty cache
   and keeps its own files there. The sandbox no longer lets an app write `~/.apksim` (droidsim's folder). The skin store
   follows: `STATE/skins` for an installed release (the launcher exports `APKSIM_SKINS_DIR` when unset, so `apksim skin`, serve and instances agree; checked by `check-state-folders.sh`), `~/.apksim/skins` otherwise.
@@ -483,6 +491,12 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   `SimRunner$FlatLoader` also delegates `getResource`/`getResources`/`getResourceAsStream` to the system class loader
   and closes its inherited `URLClassLoader` so context-classloader resource lookups never reopen a second copy of the
   36 jars.
+- `--add-opens` for the app: the launcher opens the `java.base` packages whose private fields app code reads by reflection.
+  Gson on a `TimeZone` (`sun.util.calendar.ZoneInfo#rawOffset`) or on any `java.time` class
+  (`Instant#seconds`, `LocalDate#year`, `ZoneRegion#id`, ...) fails with `JsonIOException: Failed making field ... accessible`
+  without `sun.util.calendar` and `java.time`; an app that catches it gets its fallback value and no error. `ci-smoke.sh`'s
+  `gson` kind (`ExitActivity`) serializes a `TimeZone` and a `ZoneId` and exits 5. Packages not opened (for example
+  `java.util.concurrent.atomic` or `java.util.regex`) fail the same way.
 - Track A4 footprint results (2026-12-13, packaged release against `v0.88.0` on `apksim-testapp-0.88.0.apk`, 8
   interleaved rounds of `footprint-gate.json` + 10 rounds of `startup-gate.json`, 0 memory pressure events): standby
   147 → 100 MB (-32.0%), idle instance 207 → 130 MB (-37.2%), **with standby 354 → 230 MB (-35.0%, 16 MB under the
@@ -505,7 +519,15 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   translated classes from the class cache, adds referenced APK classes one hop out with their supertypes, recomputes
   stack map frames offline (ASM `COMPUTE_FRAMES` over APK, framework and JDK), writes an uncompressed jar, then runs
   `-XX:AOTMode=record` in the normal sandbox (`--no-network --fresh --no-autofill`, a temporary data slot) and
-  `-XX:AOTMode=create` (runs no app code). A cold launch with a current stamp puts that jar on the class path and that
+  `-XX:AOTMode=create` (runs no app code). Prewarm, recording and each test recording attempt get their own
+  slot directory under a newly created `STATE/tmp/apkaot-*`. `ApkAot` sets `APKSIM_APK_AOT_SLOTS` only in the
+  cold child's environment. `Storage` uses it for both slot lookup and allocation, including after a restart.
+  This leaves the normal APK and framework caches, class hints and hot-fix markers in place. A JVM property
+  alone would let `_JAVA_OPTIONS` redirect `--fresh` to saved slots. Cleanup removes just the build's scratch
+  tree without following links. Killing the builder itself can leave the tree behind. A linked `STATE/tmp`
+  stops training and leaves the failure marker below. `scripts/check-apk-training.py` runs the builder with
+  a stand-in launcher and exercises the real slot selection, including interrupted and overlapping builds.
+  A cold launch with a current stamp puts that jar on the class path and that
   cache in place of `app.aot` (`-Dapksim.apkAot=true`), so the APK's startup classes and Compose/Kotlin lambdas come
   from clean shared file pages rather than private Metaspace (the launcher's comment: ~9 MB less idle, a faster cold
   first frame). Built in the background (`apksim-client detach`, `taskpolicy -c utility` / `nice`, log in
@@ -633,7 +655,10 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
 ## Saved launch options and the Finder opener (issue 802)
 The launcher reads `defaults.conf` and `--config NAME` files from `~/.config/apksim` in a pre-pass (before the device
 profile) and puts their lines in front of the command line: later options win, so typed ones override. `--config` and
-`--no-defaults` are consumed there, so they have no row in `launch-options.tsv`. `apksim config` is `scripts/launch-config.sh`;
+`--no-defaults` are consumed there, so they have no row in `launch-options.tsv`. In `scripts/launch-config.sh`, only
+`config set` and `add` parse options. They reject `--help` before writing. `rm`, `show` and `path` take just an
+optional name. An omitted name selects the defaults. An empty name is an error. The option parser once took
+`rm --help` for a request to remove the defaults. `scripts/check-launch-config.sh` (CI) runs the real loader text and
+checks that malformed requests leave both the defaults and a named file intact.
 `apksim finder` is `scripts/finder.sh` (an osacompile'd applet with a `.apk` document type at Alternate rank; `--default`
-uses `duti`). `scripts/check-launch-config.sh` (CI) runs the real loader text. The Finder part was written without a
-Mac and is not run by CI. User page: docs/saved-options.md.
+uses `duti`). The Finder part was written without a Mac and is not run by CI. User page: docs/saved-options.md.

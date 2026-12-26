@@ -13,14 +13,14 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 
 | Part | Where it goes |
 | --- | --- |
-| Home screen for widgets: the `widget` command ([app-widgets.md](internals/app-widgets.md)) | aglose, after the widget service that is open there |
+| Home screen for widgets: the `widget` command ([app-widgets.md](internals/app-widgets.md)) | aglose, next: the widget service it needs has landed there |
 | Headset: `--device xr`, `xr` ([xr.md](internals/xr.md)) | aglose |
 | Car apps: `car` ([car-apps.md](internals/car-apps.md)) | aglose |
 | AI glasses: `--glasses`, `glasses` ([glasses.md](internals/glasses.md)) | aglose, after the headset |
 | App data: `db`, `prefs`, `datastore`, `content`, `data`, `--data-from` ([storage-and-device.md](internals/storage-and-device.md)) | aglose, as two or three changes |
 | `apksim os --headless` and the client's `ApksimApp` ([multi-app.md](multi-app.md)) | aglose |
 | Wear SDK: versions, `RemoteInteractionsManager`, `WearSettings`, `WatchFacePushManager` ([wear.md](internals/wear.md)) | aglose, once the watch's own screens are in |
-| Opening an activity on the paired phone or watch ([wearable.md](internals/wearable.md)) | aglose, ready |
+| Opening an activity on the paired phone or watch ([wearable.md](internals/wearable.md)) | aglose, open there as #1526 |
 | Plugin hooks beyond aglose's service plugins: commands, activity results, `calls`, `appPackages` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. As one lands, the fork's own goes |
 | Smaller ones: `battery`, `cutout`, `network rule`, a frozen clock, `debug rtl`, screen reader headings and actions, fixes to the native loader | aglose, one small change each |
 | The runtime's libraries fetched from Google's copy of Maven Central first (`build.gradle.kts`) | aglose, ready |

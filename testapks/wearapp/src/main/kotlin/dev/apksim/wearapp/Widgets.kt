@@ -1,9 +1,17 @@
 package dev.apksim.wearapp
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.compose.remote.core.Operation
+import androidx.compose.remote.core.RemoteComposeBuffer
+import androidx.compose.remote.core.operations.DrawTextOnCircle
+import androidx.compose.remote.core.operations.PathCombine
+import androidx.compose.remote.core.operations.TextData
+import androidx.compose.remote.core.operations.layout.ClickModifierOperation
+import androidx.compose.remote.core.types.IntegerConstant
 import androidx.compose.remote.creation.compose.action.rememberPendingIntentAction
 import androidx.compose.remote.creation.compose.layout.RemoteAlignment
 import androidx.compose.remote.creation.compose.layout.RemoteBox
@@ -25,7 +33,9 @@ import androidx.glance.wear.GlanceWearWidgetService
 import androidx.glance.wear.WearWidgetData
 import androidx.glance.wear.WearWidgetDocument
 import androidx.glance.wear.core.ActiveWearWidgetHandle
+import androidx.glance.wear.core.ContainerInfo
 import androidx.glance.wear.core.WearWidgetParams
+import androidx.glance.wear.core.WearWidgetRawContent
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -70,7 +80,7 @@ class CounterWidget : GlanceWearWidget() {
     val size = "Type ${params.containerType} ${params.widthDp.toInt()}x${params.heightDp.toInt()}"
     val told = "Widget events $events"
     val counted = "Taps $count"
-    return WearWidgetDocument(background = green) {
+    val document = WearWidgetDocument(background = green) {
       RemoteColumn(RemoteModifier.fillMaxSize(), horizontalAlignment = RemoteAlignment.CenterHorizontally) {
         Line(counted)
         Line(size)
@@ -83,11 +93,47 @@ class CounterWidget : GlanceWearWidget() {
         }))
       }
     }
+    if (params.containerType == ContainerInfo.CONTAINER_TYPE_LARGE) return document
+    // As some apps write one: the numbers its clicks send are all inside the first click. And with an operation that a watch
+    // has, though not every player of Remote Compose documents does.
+    return Rewritten(document) { operations ->
+      val numbers = operations.filterIsInstance<IntegerConstant>()
+      operations.removeAll(numbers)
+      operations.addAll(operations.indexOfFirst { it is ClickModifierOperation } + 1, numbers)
+      val text = operations.filterIsInstance<TextData>().first().mTextId
+      operations += DrawTextOnCircle(
+        text, 0f, 0f, 1f, 0f, 0f, DrawTextOnCircle.Alignment.CENTER, DrawTextOnCircle.Placement.OUTSIDE)
+    }
   }
 
   companion object {
     @Volatile var count = 0
     @Volatile var events = ""
+  }
+}
+
+/** Its document has an operation that no watch had when this was written. */
+class NewerWidget : GlanceWearWidget() {
+  override suspend fun provideWidgetData(context: Context, params: WearWidgetParams): WearWidgetData =
+    Rewritten(WearWidgetDocument(background = green) { Line("Newer") }) { it += PathCombine(1000, 1001, 1002, 0) }
+}
+
+@AssociateWithGlanceWearWidget(NewerWidget::class)
+class NewerWidgetService : GlanceWearWidgetService() {
+  override val widget: GlanceWearWidget = NewerWidget()
+}
+
+/** What Glance has no way to write: [data]'s document after [edit] has changed its operations. */
+@SuppressLint("RestrictedApi")
+private class Rewritten(val data: WearWidgetData, val edit: (MutableList<Operation>) -> Unit) : WearWidgetData {
+  override suspend fun captureRawContent(context: Context, params: WearWidgetParams, isInspectionMode: Boolean): WearWidgetRawContent {
+    val content = data.captureRawContent(context, params, isInspectionMode)
+    val operations = ArrayList<Operation>()
+    RemoteComposeBuffer.fromInputStream(content.rcDocument.inputStream()).inflateFromBuffer(operations)
+    edit(operations)
+    val written = RemoteComposeBuffer().buffer
+    operations.forEach { it.write(written) }
+    return WearWidgetRawContent(written.buffer.copyOf(written.size), content.extras)
   }
 }
 

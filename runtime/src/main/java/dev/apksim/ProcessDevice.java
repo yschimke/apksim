@@ -79,7 +79,7 @@ final class ProcessDevice {
       case "bluetooth" -> new String[] {"bluetooth", r.contains("(on)") ? "on" : "off"};
       case "battery" -> r.replaceAll("[:%,]", "").split(" ");  // the answer names all of it: "battery: 50%, ac, saver off"
       case "biometrics" -> a[1].equals("auto") ? a : a[1].matches("toggle|enroll|unenroll") ? new String[] {"biometrics", Biometrics.enrolled ? "enroll" : "unenroll"} : null;
-      case "network" -> network(a);
+      case "network" -> network(a, r);
       case "sensor" -> a.length > 2 && a[1].matches("steps|step-counter") && a[2].startsWith("+") ? ("sensor " + r).split(" ")  // steps +N answers "steps TOTAL"
           : a.length > 2 || a[1].matches("shake|reset") ? a : null;
       case "sysfs" -> a.length > 2 ? a : null;
@@ -98,12 +98,14 @@ final class ProcessDevice {
     return String.join(" ", Arrays.asList(a).subList(from, a.length));
   }
 
-  private static String[] network(String[] a) {
+  private static String[] network(String[] a, String r) {
     return switch (a[1]) {
       case "wifi" -> a.length < 3 ? null
           : a[2].matches("on|off|toggle") ? new String[] {"network", "wifi", Radios.wifi ? "on" : "off"}
           : a.length > 3 ? new String[] {"network", "wifi", "signal", String.valueOf(Radios.rssi)} : null;
       case "cellular", "mobile", "data" -> a.length < 3 ? null : new String[] {"network", "cellular", Radios.cellular ? "on" : "off"};
+      // It answers a bare "ok" when airplane mode was not on. The others get the conditions it restored, by name.
+      case "airplane-off" -> r.equals("ok") ? null : ("network " + dev.apksim.net.Net.conditionsName()).split(" ");
       case "status", "failures", "unmatched", "rule", "detail", "save" -> null;
       default -> a;  // the conditions, or `reconnect`
     };

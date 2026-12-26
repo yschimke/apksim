@@ -321,11 +321,11 @@ paired() {
   wait_up paired-phone
   local run tests start
   # Tests of one run share the service and its connection to the phone.
-  for run in servicesAreWoken activitiesOnThePeer "channelsToThePeer dataItemsGoBothWays capabilitiesOfThePeer" again; do
-    # This test has an activity opened here too. Not on a watch: with the Wear SDK of 37 the helper leaves the start to
+  for run in servicesAreWoken "activitiesOnThePeer activitiesTheHelperRefuses" "channelsToThePeer dataItemsGoBothWays capabilitiesOfThePeer" again; do
+    # The first of these has an activity opened here too. Not on a watch: with the Wear SDK of 37 the helper leaves the start to
     # it, and does not give it the node. scripts/wear-platform-check.sh has that way.
     start=()
-    [[ "$run" != activitiesOnThePeer ]] || start=(--start-activities)
+    [[ "$run" != activitiesOnThePeer* ]] || start=(--start-activities)
     tests="$(printf ',dev.apksim.wearablefixture.PairedTest#%s' $run)"
     "$ROOT/apksim" --instrument "$3" -e class "${tests#,}" -e peer phone-1 \
       ${start[@]+"${start[@]}"} --experimental-gms-wearable --jvm "-Dapksim.experimental.wearablePeer=connect:$SOCK_P" "$2" >"$TMP/paired.log" 2>&1 || true
@@ -333,6 +333,9 @@ paired() {
       || { cat "$TMP/paired.log" "$TMP/paired-phone.log"; echo "FAIL: $1: $run" >&2; exit 1; }
     echo "OK: $1: $run"
   done
+  # A link that failed may carry a credential (activitiesOnThePeer): the log says that it failed, and not what it was.
+  grep -q 'an activity was not opened' "$TMP/paired-phone.log"
+  if grep -h 'not-for-the-log' "$TMP/paired-phone.log"; then echo "FAIL: $1: a link that failed is in the phone's log" >&2; exit 1; fi
 }
 paired "$NEWER" "$NEWER_APK" "$NEWER_TEST_APK"
 stop_all
