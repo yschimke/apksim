@@ -1169,6 +1169,8 @@ phone. A broadcast's reply leaves the app behind the home screen, an activity's 
 `scripts/wear-complication-check.sh APK OUT [IMAGE]` asks the fixture's complications for their data (wear-complications.md), in part `wear`.
 `scripts/wear-watch-face-check.sh APK FORMATFACE.apk OUT [IMAGE]` shows its watch face and one without code (wear-watch-faces.md) after the tiles, with the same tile host;
 `wear-watch-face-pixels.py` reads its screenshots. `WEAR_HOME=1` picks it on the watch itself (wear-home.md) instead.
+`scripts/renderer-plugin-check.sh WEARAPP.apk WATCHFACE.apk FORMATFACE.apk OUT [IMAGE]` (part `wear`, 10 s) has a plugin draw the fixture's tiles, widget and
+Watch Face Format face (plugins.md "Renderers"). It compiles `scripts/renderer-plugin/` first, so it needs a JDK.
 
 `scripts/wear-debug-surface-check.sh WEARAPP.apk WATCHFACE.apk OUT [IMAGE]` sends Wear OS's `DEBUG_SURFACE` and `DEBUG_SYSUI` broadcasts with
 adb (wear-home.md), last in part `wear`. It needs adb, which the arm64 job does not have, and is skipped there.

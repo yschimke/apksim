@@ -2,6 +2,7 @@ package dev.apksim.plugin;
 
 import android.app.Application;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
@@ -23,7 +24,7 @@ import java.util.function.Supplier;
  *
  * <p>A service plugin ({@code api=1}) has {@link #application}, {@link #addPackage(PackageInfo, List)} and
  * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, only during {@code onInstall}, and
- * {@link #testRun}, {@link #openConnection} and {@link #postOnMain}; the others throw UnsupportedOperationException there.
+ * {@link #testRun}, {@link #openConnection}, {@link #postOnMain}, {@link #addTileRenderer} and {@link #loadApk}; the others throw UnsupportedOperationException there.
  */
 public interface PluginContext {
   /**
@@ -80,6 +81,22 @@ public interface PluginContext {
    */
   default void addCommand(String name, CommandHandler handler) {
     throw new UnsupportedOperationException("addCommand");
+  }
+
+  /** Has {@code renderer} asked for the app's tiles and Wear widgets before apksim's own, after those registered earlier. */
+  default void addTileRenderer(TileRenderer renderer) {
+    throw new UnsupportedOperationException("addTileRenderer");
+  }
+
+  /**
+   * The code and resources of an APK of the plugin's, as the system loads a part of its own: a context like the application's but for its
+   * resources, theme and {@code getClassLoader()}, whose classes see the platform and nothing of the app or the plugin. Its
+   * native libraries are those for this computer's CPU. Nothing in it is started. Asked for again it has the same
+   * classes, and resources for the screen and language of now. A device calls the APK's file one of the system's,
+   * so the app's target API does not matter if it is writable.
+   */
+  default Context loadApk(Path apk) throws IOException {
+    throw new UnsupportedOperationException("loadApk");
   }
 
   /** Posts {@code action} onto Android's main looper thread. */

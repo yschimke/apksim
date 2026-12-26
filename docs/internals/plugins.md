@@ -40,6 +40,9 @@ startup time, or memory to ordinary launches or standby JVMs.
     command counts as a write. A test run (`adb shell apksim`) has a plugin's commands of one word without a thread of their own
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`, and null when there is no location any more. In a test
     run too, where `--location` starts with the first observer
+  - `addTileRenderer(renderer)`: who draws the app's tiles and Wear widgets ("Renderers" below)
+  - `loadApk(file)`: a context with the code, native libraries and resources of an APK of the plugin's, which sees nothing of the app or
+    the plugin (`SystemApks`; the way apksim loads its own tile host, wear-tiles.md "Why an APK of its own")
   - `callAs(packageName, action)` — a call to the app's service or callback as from a package the plugin added:
     `Binder.getCallingUid` names that one meanwhile
   - `share(file)` — a `content://` address by which the app reads a file of the host's (`PickedFiles`)
@@ -75,8 +78,33 @@ has a shadow of: `android-all-flat.jar` calls the others directly. A name that m
 A descriptor with an `api` line is a service plugin, the smaller kind that upstream has
 (external-binders.md "Local service plugins", `ServicePlugins`): of `PluginContext` it has `application()`,
 `addPackage(info, services)` and `addBoundService(component, matcher, handler)`, only during `onInstall`, and
-`testRun()`, `openConnection(url)` and `postOnMain(action)`; it gets a new instance for each test, closed after it. The launcher reads the line and hands the jar to the one loader or the other; the
+`testRun()`, `openConnection(url)`, `postOnMain(action)`, `addTileRenderer(renderer)` and `loadApk(file)`; it gets a new instance for each test, closed after it. The launcher reads the line and hands the jar to the one loader or the other; the
 interfaces are the same ones, so a service plugin built against either runs on both. Both kinds can be in one launch.
+
+## Renderers
+What draws a tile, a Wear widget or a face in the Watch Face Format can be a plugin's. Either kind of plugin can bring one.
+
+**Tiles and widgets:** `PluginContext.addTileRenderer(TileRenderer)`. Renderers are asked in the order they were added each time a tile or
+widget is put on the screen, by the `tile` command, by a tap beside the watch face or by adb. The first that returns a `Tile` has it; null leaves it to the next one, and in
+the end to the tile host. The renderer gets the screen's context, the service, the tile's id, whether it is a widget and the container
+asked for. It returns a view, and does what the system UI does on a watch: it binds the service, asks for the content, draws it and asks again when that is out of
+date. The hook is there and not at "draw this layout" because the renderers there are (AndroidX's `TileUiClient`, for one) do the asking themselves.
+apksim keeps which tile is shown, the `tile` command, input, screenshots, and the requests for an update, which it passes on.
+- With a renderer that takes every tile, the tile host APK is not needed. For one it leaves, it is.
+- What a renderer throws is in `tile`'s answer and in the tile's place on the screen, and the app goes on.
+- A renderer that must not see the app's classes, or has resources of its own, is best an APK: `loadApk` and a view from its class loader.
+- `widgetUpdates` is the service a widget's app binds to push new content. The app keeps it when the widget is off the screen, so it outlives the `Tile`.
+
+**Faces in the Watch Face Format:** no interface of apksim's, as Android has one already. A runtime is a package with a wallpaper service of the category
+`com.google.android.wearable.watchface.category.RUNTIME_WATCH_FACE_SERVICE` and androidx's `WatchFaceControlService`; androidx's
+`WatchFaceRuntimeService` is the class to extend. A plugin adds both with `addPackage` and `addBoundService(component, matcher, handler)`, whose matcher
+has to look at the intent's package as Android does. `watchface show FACE.apk` takes the app's own runtime if it is one, else that of
+any other package (wear-watch-faces.md). The tile host's client talks to it as to any face, so this needs the tile host.
+A plugin whose service comes from `loadApk` creates it itself: `attach`, `onCreate`, then `onBind`, as the check's plugin does.
+
+`scripts/renderer-plugin/Renderers.java` is a small plugin with each of these, made of nothing but this repository's own parts. `scripts/renderer-plugin-check.sh` runs it.
+
+Not done: a renderer in the app's other processes, `loadApk` with split APKs, and a runtime whose service starts others of its own package.
 
 ## Who uses it
 
