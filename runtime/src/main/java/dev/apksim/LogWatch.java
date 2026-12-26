@@ -13,7 +13,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * line breaks escaped. It starts with what is already kept (AdbLog), which begins with the first watcher, or before it with
  * the adb port or `logcat`: one that connects as the control port is announced is normally there before the app starts.
  *
- * <p>The app never waits for a watcher: one that falls more than the log's 20,000 lines behind misses the oldest.
+ * <p>The app never waits for a watcher: one that falls more than the log's 20,000 lines behind misses the oldest, and gets a
+ * warning tagged `apksim` in their place that says how many.
  */
 final class LogWatch {
   private final PrintWriter out;
@@ -62,6 +63,10 @@ final class LogWatch {
         if (batch.lines().isEmpty()) {
           sent = batch.next();  // past lines that `logcat -c` threw away
           continue;
+        }
+        if (batch.missed() > 0) {
+          AdbLog.Line first = batch.lines().getFirst();
+          b.append("W ").append(first.epochNanos()).append(" 0 apksim\t").append(batch.missed()).append(" lines of the app's log missed: they were read too late\n");
         }
         for (AdbLog.Line l : batch.lines()) line(b, l);
         out.print(b);

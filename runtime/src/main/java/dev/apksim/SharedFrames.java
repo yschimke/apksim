@@ -169,8 +169,8 @@ final class SharedFrames {
     }, "apksim-framewatch");
     writer.setDaemon(true);
     writer.start();
-    Control.submit(new Control.Pending(new String[] {"redraw"}));  // the current screen, even if nothing changes
     try {
+      Control.submit(new Control.Pending(new String[] {"redraw"}));  // the current screen, even if nothing changes
       for (String line; (line = in.readLine()) != null; ) {
         String[] w = line.trim().split("\\s+");
         for (int i = 1; w[0].equals("r") && i < w.length; i++) watch.released(Long.parseLong(w[i]));

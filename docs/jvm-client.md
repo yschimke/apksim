@@ -34,7 +34,8 @@ try (ApksimInstance app = ApksimLaunch.of(Path.of("/opt/apksim/apksim"), Path.of
   The result has the output as bytes, `text()` as text, and `truncated()` when the command printed more than the 256 KB that arrive.
 - **The app's log.** `ApksimLaunch.log(line -> ...)` gets each line of the app's log, with its level, time, thread, tag and message, as
   `adb logcat` would show it. `output` gets what the launcher and the app print, which is mostly the launcher's own. A crash's stack trace has arrived when `onExit()`
-  completes. It starts as soon as the control port is open, a moment before the app; on a slow computer the first lines can be missing. A restarted app's log follows. Without `log` the app keeps no log for the client.
+  completes. It starts as soon as the control port is open, a moment before the app; on a slow computer the first lines can be missing. A restarted app's log follows.
+  The app does not wait for a slow reader: some 20,000 lines behind, the oldest are gone, and a warning tagged `apksim` says how many. Without `log` the app keeps no log for the client.
 - **The end.** `onExit()` completes with the launcher's status and its reason, such as `exit 10` for a crash or
   `exit 124` for `--timeout` ([exit statuses](exit-statuses.md)). A command in flight at that moment, or sent later, fails and says the same. A launch
   that ends before it is ready fails with the reason and the last lines it printed. End the app with
