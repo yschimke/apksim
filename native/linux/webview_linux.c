@@ -601,6 +601,15 @@ static void map_error(GError *err, const char **out_domain, int64_t *out_code) {
 
 // ---------------------------------------------------------------- snapshot / picture
 
+/**
+ * A page longer than the view that asks it for its height (there is no more room), or than a picture can be: it is laid out for
+ * the view's height and scrolls in it, and a picture is of what it has scrolled to.
+ */
+static gboolean view_is_giant(SimView *v) {
+  double h = v->content_h * (double)(v->density > 0 ? v->density : 1.0f);
+  return v->open_height && (h > 16000.0 || (v->height_px > 0 && h >= v->height_px + 1.0));
+}
+
 static gboolean snapshot_timer_cb(gpointer data);
 static gboolean still_timer_cb(gpointer data);
 
@@ -749,7 +758,7 @@ static gboolean snapshot_timer_cb(gpointer data) {
   ctx->force = v->force_frame;
   v->force_frame = FALSE;
   ctx->input = v->input_done;
-  WebKitSnapshotRegion region = (v->open_height && v->content_h * v->density <= 16000.0)
+  WebKitSnapshotRegion region = (v->open_height && !view_is_giant(v))
       ? WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT : WEBKIT_SNAPSHOT_REGION_VISIBLE;
   webkit_web_view_get_snapshot(v->web, region, WEBKIT_SNAPSHOT_OPTIONS_NONE,
                                NULL, on_snapshot_ready, ctx);
@@ -829,10 +838,10 @@ static void measure_cb(SimView *v, const char *title, int64_t cw, int64_t ch, vo
   (void)title;
   (void)arg;
   if (cw == v->content_w && ch == v->content_h) return;
-  gboolean was_giant = v->open_height && v->content_h * v->density > 16000.0;
+  gboolean was_giant = view_is_giant(v);
   v->content_w = cw;
   v->content_h = ch;
-  gboolean is_giant = v->open_height && v->content_h * v->density > 16000.0;
+  gboolean is_giant = view_is_giant(v);
   if (was_giant != is_giant) {
     float d = v->density > 0 ? v->density : 1.0f;
     int w = v->open_width > 0 ? v->open_width : (v->width_px > 0 ? v->width_px : 1);
@@ -2807,8 +2816,8 @@ static void apply_size(SimView *v) {
   int w = v->open_width > 0 ? v->open_width : (v->width_px > 0 ? v->width_px : 1);
   // For wrap_content / open_height views, keep the layout viewport at 1 CSS px tall (as Chromium and macOS's
   // _setFixedLayoutSize do) so 100vh / height:100% pages never grow in a feedback loop; snapshots use FULL_DOCUMENT
-  // unless the document exceeds 16000 device px, where we size to the clamped viewport and capture VISIBLE.
-  gboolean giant = v->open_height && v->content_h * d > 16000.0;
+  // unless the document is longer than the view or 16000 device px (view_is_giant): then the viewport is the view, and VISIBLE.
+  gboolean giant = view_is_giant(v);
   int h = (v->open_height && !giant) ? (int)ceilf(d) : (v->height_px > 0 ? v->height_px : 1);
   if (w > 4096) w = 4096;
   if (h > 4096) h = 4096;
