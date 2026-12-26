@@ -1,0 +1,27 @@
+[
+ [
+  "wear-notifications-1052",
+  "3014f40fa1105c22093d7c194384443f41035d60",
+  "The app's notifications and ongoing activities on the watch's own screens (--launcher, #1052)"
+ ],
+ [
+  "wear-watch-faces-1052",
+  "c92214d2d39676d4f1dd917aa8d79a75dd71fd03",
+  "Wear OS: show a watch face with the watchface command"
+ ],
+ [
+  "wear-watch-face-format-1052",
+  "a3f65a30bf46799167b681fc24ac9d40a2ea1a8c",
+  "Wear OS: watch faces in the Watch Face Format, and the watch's own values in their slots"
+ ],
+ [
+  "wear-face-picker-1052",
+  "45dd5f96891f33b6951238583770db479196ea3d",
+  "The app's watch face as the watch's own (--launcher, #1052)"
+ ],
+ [
+  "wear-widgets-1052",
+  "e679c28134243424820f9760120cb9cb3dcde2d0",
+  "Show an app's Wear widgets with the tile command (#1052)"
+ ]
+]
