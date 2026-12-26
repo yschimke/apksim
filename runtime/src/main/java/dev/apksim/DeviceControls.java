@@ -960,7 +960,7 @@ final class DeviceControls {
         return dev.apksim.wear.WatchState.command(a);
       }
       case "tile" -> {
-        // tile [status | list | show COMPONENT [CONTAINER] | refresh | remove]: a Wear OS tile or widget of the app's, drawn as a watch draws it (WearTiles).
+        // tile [status | list | show COMPONENT [CONTAINER] | refresh | add COMPONENT | remove [COMPONENT]]: a Wear OS tile or widget of the app's, drawn as a watch draws it (WearTiles).
         // With --launcher it is beside the watch face; behind the lock screen, and without, an activity of its own.
         return WearTiles.command(app, (tile, container) -> {
           if (launcher() && (hiddenBy == null || wearHome != null)) {
@@ -1316,7 +1316,7 @@ final class DeviceControls {
     AgentEvents.note("screen", why);
     if (wear) {
       wearHome = new WearHome(app, this::startFromLauncher, this::notifications);
-      if (startedFrom != null && !leaving) wearHome.show(startedFrom.tile(), startedFrom.container());
+      if (startedFrom != null && !leaving && WearTiles.carousel(app).contains(startedFrom.tile())) wearHome.show(startedFrom.tile(), startedFrom.container());
       else wearHome.show(WearHome.FACE);
       startedFrom = null;
       return "ok";
