@@ -55,7 +55,7 @@ cat > probe.c <<'C'
 JNIEXPORT jint JNICALL Java_test_audio_Probe_probe(JNIEnv *env, jclass cls) {
   char sdk[PROP_VALUE_MAX] = {0};
   int length = __system_property_get("ro.build.version.sdk", sdk);
-  int bits = length == 2 && !strcmp(sdk, "37") ? 1 : -8;
+  int bits = length == 2 && !strcmp(sdk, "37") ? 1 : -8;  // with AAudio or without
   void *handle = dlopen("libaaudio.so", RTLD_NOW);
   if (handle) {
     bits |= 2;
