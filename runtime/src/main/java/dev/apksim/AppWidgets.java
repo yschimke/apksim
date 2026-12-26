@@ -47,6 +47,7 @@ import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowViewGroup;
+import org.robolectric.util.ReflectionHelpers;
 import org.robolectric.util.ReflectionHelpers.ClassParameter;
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
@@ -123,6 +124,7 @@ final class AppWidgets extends IAppWidgetService.Default {
     synchronized (SERVICE) {
       SERVICE.widgets.clear();
       SERVICE.hosts.clear();
+      for (Changed c : SERVICE.changed.values()) c.tick = null;
       SERVICE.changed.clear();
       SERVICE.lastId = 0;
     }
@@ -306,7 +308,6 @@ final class AppWidgets extends IAppWidgetService.Default {
     Listener host = hosts.get(hostId);
     if (host == null) return;
     host.callbacks = null;
-    host.heard = lastNews;
   }
 
   @Override
@@ -385,6 +386,14 @@ final class AppWidgets extends IAppWidgetService.Default {
   public synchronized void deleteAppWidgetId(String caller, int id) {
     Widget w = widgets.remove(id);
     if (w == null || w.info == null) return;
+    Listener host = hosts.get(w.hostId);
+    if (host != null && host.callbacks != null) {
+      try {
+        host.callbacks.appWidgetRemoved(id);
+      } catch (RemoteException e) {
+        host.callbacks = null;
+      }
+    }
     ComponentName provider = w.info.provider;
     send(new Intent(AppWidgetManager.ACTION_APPWIDGET_DELETED).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id), provider);
     if (of(provider).isEmpty()) {
@@ -437,6 +446,11 @@ final class AppWidgets extends IAppWidgetService.Default {
   public synchronized boolean isFirstConfigActivityPending(String caller, int id) {
     Widget w = widgets.get(id);
     return w != null && w.configuring;
+  }
+
+  /** A widget's settings, opened with {@code intent}, were left with OK. On a device the system's activity between them and the host hears it. */
+  static void configured(Intent intent) {
+    SERVICE.setConfigActivityComplete(intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID));
   }
 
   @Override
@@ -627,6 +641,7 @@ final class AppWidgets extends IAppWidgetService.Default {
     @Implementation
     protected void __constructor__(Context context, int hostId, RemoteViews.InteractionHandler handler, Looper looper,
         Function<Context, IAppWidgetService> service) {
+      ReflectionHelpers.setStaticField(AppWidgetHost.class, "sService", SERVICE);  // for deleteAllHosts, which is static
       Shadow.invokeConstructor(AppWidgetHost.class, real, ClassParameter.from(Context.class, context),
           ClassParameter.from(int.class, hostId), ClassParameter.from(RemoteViews.InteractionHandler.class, handler),
           ClassParameter.from(Looper.class, looper), ClassParameter.from(Function.class, (Function<Context, IAppWidgetService>) c -> SERVICE));

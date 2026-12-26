@@ -18,8 +18,10 @@ service in; the third class gets the plain ViewGroup shadow in place of Robolect
   of screen. A host that is not listening is told of what it missed when it starts.
 - **Lists** need nothing here: Android 17's `AppWidgetManager` binds the app's `RemoteViewsService` itself and sends the
   rows along with the views.
+- **Settings**: a widget with a configure activity waits for it, and the framework sends no rows until then. It is over when
+  the activity finishes with RESULT_OK (`TestActivities.finish`), and the widget gets a second UPDATE.
 - Binding needs no permission: the user's "always allow" is taken as given.
-- Test runs have the service too (`AppWidgetTest`), and it is empty again before each test (`reset`).
+- Test runs have the service too, and it is empty again before each test (`reset`, `LeftWidgetTest`).
 
 ## The home screen (`WidgetScreen`)
 `widget add` binds a widget and shows it on `WidgetScreen.HomeActivity`, an activity on the app's own stack, as a tile's
@@ -38,11 +40,15 @@ screen goes.
 activity, features) and each widget placed (id, cells, size, updates, layout, bounds on the screen).
 
 ## What was checked
-`AppWidgetTest` (a host of the test's own: the manifest's providers, update, click, options, delete, a list from a
-`RemoteViewsService` and its change) and `scripts/widget-check.sh APK OUT [IMAGE]` (the command, with the test app's
-`CounterWidget` and `ListWidget`: `Widgets.kt`), part `app` of `ci-smoke.sh`.
+`AppWidgetTest`: a host of the test's own, the manifest's providers, update, click, options, delete, news missed while the
+host does not listen, the settings, a list from a `RemoteViewsService` and its change, the bitmap limit, a provider disabled and
+enabled, `updateAppWidgetProviderInfo`, previews. `LeftWidgetTest`: a widget one test leaves is gone in the next.
+`scripts/widget-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`: the command. Test app: `CounterWidget` and `ListWidget`
+(`Widgets.kt`). By hand in a live launch, with an activity that hosts both: they are drawn, the settings open from the host and
+answer it, the button counts.
 
 ## Not done
 Widgets are gone when the process ends. No picker, no previews on screen (an app's `setWidgetPreview` is kept and given
 back). No bind dialog (`ACTION_APPWIDGET_BIND`). The home screen is in the app's task, so `getAppTasks` lists it. A
-widget's views see the home screen's configuration, which is the app's.
+widget's views see the home screen's configuration, which is the app's. A provider the app disables keeps the widgets bound
+to it. No test waits for a periodic update. Nothing was compared with an emulator.
