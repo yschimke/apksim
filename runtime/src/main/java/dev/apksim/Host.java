@@ -2023,6 +2023,10 @@ public class Host {
     lastRoots = new ArrayList<>(roots);
     for (View r : roots) {
       if (before.contains(r)) continue;
+      if (r.getParent() == null) {  // another thread is still adding it: the next turn looks again
+        lastRoots.remove(r);
+        continue;
+      }
       Activity a = TestActivities.activityOf(r);
       if (a == null || !isStopped(a) || a.getWindow() == null || a.getWindow().peekDecorView() == r) continue;
       if (r.getLayoutParams() instanceof WindowManager.LayoutParams lp && lp.type == 2005) continue;  // TYPE_TOAST (deprecated name)

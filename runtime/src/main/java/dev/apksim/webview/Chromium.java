@@ -2122,11 +2122,7 @@ final class Chromium implements Engine {
       standing = true;
       metrics(css(height));
       run(done -> go.accept(answer -> {
-        if (looking == mine) {
-          standing = false;
-          metrics(openHeight && !tall ? 1 : css(height));
-          looked();
-        }
+        if (looking == mine) looked();
         done.accept(answer);
       }), token);
     }
@@ -2266,6 +2262,10 @@ final class Chromium implements Engine {
     /** No look is on its way any more: what waited for that goes on. */
     private void looked() {
       looking = 0;
+      if (standing) {  // before the input's answer too: a tap may take the page to another
+        standing = false;
+        metrics(openHeight && !tall ? 1 : css(height));
+      }
       List<Runnable> now = new ArrayList<>(afterLook);
       afterLook.clear();
       now.forEach(Runnable::run);
