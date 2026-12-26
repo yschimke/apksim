@@ -84,6 +84,22 @@ answers() {  # NAME, COMMAND, what the answer must have
 }
 answers "the other process's jobs are listed" "jobs" "[:remote] 77: .RemoteJob"
 answers "one of its jobs runs when asked" "jobs run 77" "[:remote] ran job 77"
+# The end of airplane mode gives the conditions from before it back, and does nothing where it is not on: a process that
+# starts after either must find conditions, not `airplane-off`, which are none.
+AIRPLANE_OFF="tabshell full $(printf 'cmd connectivity airplane-mode disable' | base64)"
+python3 "$HERE/drive.py" "$PORT" "network 3g" "network offline" "$AIRPLANE_OFF" "$AIRPLANE_OFF" > /dev/null
+reaches "the end of airplane mode" "ping" " network=on " "$DEVICE"
+STARTS="$(grep -c "DEVICE at start" "$LOG")"
+kill -9 "$(sed -nE 's/^\[apksim\] process [^ ]*:remote started, pid ([0-9]+),.*/\1/p' "$LOG" | tail -1)"
+for _ in $(seq 1 240); do
+  [[ "$(grep -c "DEVICE at start" "$LOG")" -gt "$STARTS" ]] && break
+  sleep 0.25
+done
+LAST="$(grep "DEVICE at start" "$LOG" | tail -1)"
+if [[ "$(grep -c "DEVICE at start" "$LOG")" -gt "$STARTS" && "$LAST" == *" network=on "* ]]; then echo "PASS a process starts after airplane mode was turned off"
+else FAILED=1; echo "FAIL no process starts after airplane mode was turned off: $LAST"; grep "unknown network profile" "$LOG" | tail -1; fi
+if [[ "$(grep -c "remote\] .*control .*network 3g$" "$LOG")" -ge 2 ]]; then echo "PASS the conditions from before airplane mode reach the other process"
+else FAILED=1; echo "FAIL conditions after airplane mode: $(grep "remote\] .*control .*network" "$LOG" | tail -5)"; fi
 if grep -q "SHELL in dev.apksim.processes:remote sent" "$LOG"; then echo "PASS --broadcast reaches the other process"
 else FAILED=1; echo "FAIL --broadcast did not reach the other process"; fi
 OTHERS="$(sed -nE 's/^\[apksim\] process .* started, pid ([0-9]+),.*/\1/p' "$LOG")"
