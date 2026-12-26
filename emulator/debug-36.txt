@@ -1,0 +1,64 @@
+Wear OS 6 emulator, google/sdk_gwear_arm64/emu64a:16/BP2A.250605.006.E4/13659021:user/release-keys
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-watchface --ecn component dev.apksim.watchface/dev.apksim.watchface.PlainFace
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="set-watchface failed. com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SYSUI --es operation show-watchface
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SYSUI flg=0x400000 (has extras) }
+Broadcast completed: result=1
+
+$ adb logcat -d | grep "Blocked watch face\|FavoriteOperationException"
+12-26 08:34:11.143   993  2006 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.144   993  2006 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.144   993  2006 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.210   993  1002 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.262   993  1002 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.299   993  1002 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.349   993  1002 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.435   993  1002 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.498   993  1002 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.587   993  1920 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.626   993  2610 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.770   993  2610 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:11.822   993  2610 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:12.380   993  1898 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:17.289   993  1061 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.079   993  2010 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.providers.media.module,androidx.work.impl.background.systemjob.SystemJobService].
+12-26 08:34:18.115   993  1896 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.rkpdapp,androidx.work.impl.background.systemjob.SystemJobService].
+12-26 08:34:18.120   993  1904 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.gms,com.google.android.gms.gcm.nts.SchedulerService].
+12-26 08:34:18.125   993  1920 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.155   993  2007 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.wearable.media.sessions,com.google.android.clockwork.media.thirdpartyapi.ThirdPartyMediaControlService].
+12-26 08:34:18.170   993  1905 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.bluetooth,com.android.bluetooth.telephony.BluetoothInCallService].
+12-26 08:34:18.170   993  2006 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.inputmethod.latin,androidx.work.impl.background.systemjob.SystemJobService].
+12-26 08:34:18.175   993  2009 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.wearable.setupwizard,com.google.android.wearable.setupwizard.services.wls.DispatchingWearableListenerService].
+12-26 08:34:18.191   993  2009 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.wearable.setupwizard,com.google.android.wearable.setupwizard.RetailService].
+12-26 08:34:18.192   993  2610 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.209   993  2610 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.218   993  2005 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.deskclock,com.google.android.deskclock.complications.NextAlarmProviderService].
+12-26 08:34:18.222   993  2005 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.deskclock,com.google.android.deskclock.complications.StopwatchProviderService].
+12-26 08:34:18.224   993  1904 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.gms,com.google.android.gms.analytics.service.AnalyticsService].
+12-26 08:34:18.225   993  1904 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.gms,com.google.android.gms.auth.account.authenticator.WearableAuthDelegateService].
+12-26 08:34:18.225   993  2005 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.deskclock,com.google.android.deskclock.complications.TimerProviderService].
+12-26 08:34:18.226   993  2610 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.233   993  1904 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.gms,com.google.android.gms.backup.component.GmsBackupSchedulerService].
+12-26 08:34:18.233   993  2005 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.deskclock,com.google.android.wearable.deskclock.timer.tile.prototile.TimerProtoTileProviderService].
+12-26 08:34:18.248   993  2610 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.259   993  2005 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.deskclock,androidx.work.impl.background.systemjob.SystemJobService].
+12-26 08:34:18.268   993  2610 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.271   993  1904 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.gms,com.google.android.gms.lockbox.service.LockboxBrokerService].
+12-26 08:34:18.282   993  1904 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[com.google.android.gms,com.google.android.gms.mdm.services.DeviceManagerApiService].
+12-26 08:34:18.302   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.335   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.343   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.349   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.368   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.392   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.416   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.439   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:18.461   993  1003 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:20.239   993  1157 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:26.832   993  1055 W WearServices: [WFInfoResolver]Blocked watch face WatchFaceId[dev.apksim.watchface,dev.apksim.watchface.PlainFace].
+12-26 08:34:26.832   993  1055 E WearServices: com.google.common.util.concurrent.UncheckedExecutionException: com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed.
+12-26 08:34:26.832   993  1055 E WearServices: Caused by: com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed.
+12-26 08:34:26.833   579   598 I ActivityManager: Broadcast completed: result=2, data="set-watchface failed. com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed."
