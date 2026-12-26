@@ -184,7 +184,10 @@ final class WearHome {
     if (tile != null) tile.close();
     tile = null;
     List<ComponentName> tiles = which.equals(TILES) ? WearTiles.carousel(app) : List.of();
-    if (which.equals(TILES) && !tiles.contains(lastTile)) lastTile = tiles.isEmpty() ? null : tiles.get(0);
+    if (which.equals(TILES) && !tiles.contains(lastTile)) {
+      lastTile = tiles.isEmpty() ? null : tiles.get(0);
+      lastContainer = -1;
+    }
     if (which.equals(TILES) && lastTile == null) which = FACE;
     boolean own = which.equals(FACE) && picked != null;
     if (own && live != null && app.getResources().getConfiguration().diff(madeFor) != 0) dropFace();
