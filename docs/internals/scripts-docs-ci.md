@@ -1133,7 +1133,7 @@ value and a permission with `data save`, starts another launch from them with `-
 by the test app's rules and agent (`TestBackupAgent`), and a new phone started from it.
 
 `scripts/build-tile-host.sh` builds the tile host APK (wear-tiles.md) and `scripts/wear-tile-check.sh APK OUT [IMAGE]` drives the
-fixture's tiles with it, after the complications; `wear-tile-pixels.py` reads its screenshot. The `minified` job builds the
+fixture's tiles and widget with it, after the complications; `wear-tile-pixels.py` reads its two screenshots. The `minified` job builds the
 APK with the fixture and puts it in the same cache entry and `wearapp` artifact, as the image does not ship it, and
 `ci-smoke.sh` names it with `WEAR_TILE_HOST`. It has a `gradle.properties` of its own too: in CI, R8 ran out of Metaspace
 with Gradle's default, and the build hung until the job's time was up.

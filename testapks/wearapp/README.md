@@ -41,7 +41,7 @@ face=testapks/wearapp/watchface/build/outputs/apk/debug/watchface-debug.apk
 scripts/wear-complication-check.sh "$face" work/wear-complication
 ```
 
-The app also has five tiles, drawn by apksim's tile host:
+The app also has five tiles and two Wear widgets, drawn by apksim's tile host:
 
 ```sh
 scripts/build-tile-host.sh

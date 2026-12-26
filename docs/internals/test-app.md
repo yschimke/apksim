@@ -267,3 +267,5 @@ com.google.android.support:wearable, which `ButtonsActivity` uses, have classes 
 `BrokenComplication` are its complications (wear-complications.md); `OldComplication`, of the older library, is in the first app.
 `PlainFace` is its watch face (wear-watch-faces.md): flat colours, one style setting and three complication slots.
 `FormatFace` draws the face of another package, as Google's runtime does for the Watch Face Format, and `testapks/wearapp/formatface` is such a face, with no code.
+`CounterWidget` is its Wear widget, whose texts say what container it was asked for and what events it got.
+`LateWidget` is another, without metadata, which answers only after the request was given up.

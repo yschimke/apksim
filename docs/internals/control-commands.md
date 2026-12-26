@@ -454,8 +454,8 @@ streamed frames and default `shot` / first-frame `--shot` captures (unless `shot
 `glasses [info|connect|disconnect|nodes|shot FILE.png|tap|swipe forward|backward|up|down|key up|down|left|right|center|back|camera|battery LEVEL [charging]|active on|off|visuals on|off|audio on|off]`
 (`Glasses`): AI glasses connected to the phone (`--glasses`, or `glasses connect`), or the only screen (`--device glasses`); see glasses.md.
 
-`tile [status|list|show COMPONENT|refresh|remove]` (`WearTiles`): a Wear OS tile of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
-component as `--activity` does and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
+`tile [status|list|show COMPONENT [large|small|tile]|refresh|remove]` (`WearTiles`): a Wear OS tile or Wear widget of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
+component as `--activity` does, for a widget also its container, and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
 `widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`): the
 app's home screen widgets, on a home screen that draws them; see app-widgets.md. PROVIDER is as `--activity`'s component, `add` answers the widget's id,
 and `info` is JSON.
