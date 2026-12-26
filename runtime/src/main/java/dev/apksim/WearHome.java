@@ -84,6 +84,8 @@ final class WearHome {
   private LinearLayout over;
   /** The statuses of ongoing activities on the screen, with what each is of. */
   private final Map<TextView, WearOngoing> counting = new HashMap<>();
+  /** Of {@link #lastTile}: the container a widget was asked for in, or -1 for the one it prefers. */
+  private int lastContainer = -1;
 
   /** {@code start}: what a tap on an app in the list does with its launcher intent. */
   WearHome(Application app, Consumer<Intent> start, Supplier<Notifications> notifications) {
@@ -115,13 +117,14 @@ final class WearHome {
   }
 
   /** The tile on the screen, or null. */
-  ComponentName tile() {
-    return tile == null ? null : tile.tile;
+  WearTiles.Shown tile() {
+    return tile;
   }
 
-  /** One of the app's tiles. */
-  void show(ComponentName which) {
+  /** One of the app's tiles, or a widget in CONTAINER, -1 for the one it prefers. */
+  void show(ComponentName which, int container) {
     lastTile = which;
+    lastContainer = container;
     show(TILES);
   }
 
@@ -130,7 +133,7 @@ final class WearHome {
     List<ComponentName> tiles = WearTiles.carousel(app);
     int to = (tile == null ? -1 : tiles.indexOf(tile.tile)) + by;
     if (to < 0) show(FACE);
-    else if (to < tiles.size()) show(tiles.get(to));
+    else if (to < tiles.size()) show(tiles.get(to), -1);
   }
 
   /** From an open notification, or a reply to it, to the list of them. */
@@ -210,11 +213,12 @@ final class WearHome {
     if (over != null) live.front();
     if (!which.equals(TILES)) return;
     FrameLayout place = (FrameLayout) ((Root) next).getChildAt(0);
-    tile = new WearTiles.Shown(context, lastTile, v -> {
+    tile = new WearTiles.Shown(context, lastTile, lastContainer, v -> {
       place.removeAllViews();
       place.addView(v);
     }, () -> {
       lastTile = null;
+      lastContainer = -1;
       show(FACE);
     });
     tile.open(true);

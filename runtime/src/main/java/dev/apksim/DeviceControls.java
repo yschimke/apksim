@@ -51,7 +51,7 @@ final class DeviceControls {
   /** The watch's own screens while they are in front of the app (--launcher), else null. */
   private WearHome wearHome;
   /** The tile the app in front was started from, which Back leads to, or null. */
-  private android.content.ComponentName startedFrom;
+  private WearTiles.Shown startedFrom;
   /** The affinity of the task each activity is in, as far as the list of apps has asked ({@link #startFromLauncher}). */
   private final java.util.Map<ActivityController<? extends Activity>, String> taskOf = new java.util.WeakHashMap<>();
   private final Permissions permissions;
@@ -245,6 +245,7 @@ final class DeviceControls {
     if (hiddenBy == null) hide("home");
     if (wearHome == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
     if (!wearHome.screen().equals(to)) wearHome.show(to);
+    else if (to.equals(WearHome.NOTIFICATIONS)) wearHome.list();
     return "ok";
   }
 
@@ -976,15 +977,15 @@ final class DeviceControls {
         return dev.apksim.xr.XrScene.command(a);
       }
       case "tile" -> {
-        // tile [status | list | show COMPONENT | refresh | remove]: a Wear OS tile of the app's, drawn as a watch draws it (WearTiles).
+        // tile [status | list | show COMPONENT [CONTAINER] | refresh | remove]: a Wear OS tile or widget of the app's, drawn as a watch draws it (WearTiles).
         // With --launcher it is beside the watch face; behind the lock screen, and without, an activity of its own.
-        return WearTiles.command(app, tile -> {
+        return WearTiles.command(app, (tile, container) -> {
           if (launcher() && (hiddenBy == null || wearHome != null)) {
             if (hiddenBy == null) hide("home");
-            wearHome.show(tile);
+            wearHome.show(tile, container);
             return;
           }
-          startSystemScreen(WearTiles.intent(app, tile));
+          startSystemScreen(WearTiles.intent(app, tile, container));
         }, a);
       }
       case "watchface" -> {
@@ -1373,7 +1374,7 @@ final class DeviceControls {
     AgentEvents.note("screen", why);
     if (wear) {
       wearHome = new WearHome(app, this::startFromLauncher, this::notifications);
-      if (startedFrom != null && !leaving) wearHome.show(startedFrom);
+      if (startedFrom != null && !leaving) wearHome.show(startedFrom.tile, startedFrom.container);
       else wearHome.show(WearHome.FACE);
       startedFrom = null;
       return "ok";

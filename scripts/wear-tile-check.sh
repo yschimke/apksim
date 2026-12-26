@@ -152,8 +152,15 @@ shown 'Taps 1'
 expect 'a refresh' 'shown requests=2 renders=3' 'tile refresh' 'settle 10000 300' tile
 expect 'the small container' '-> ok' 'tile show CounterWidgetService small'
 shown 'Type 2 187x72'
+# This document declares the numbers that both clicks send inside the first click. It also has an operation of a watch's that
+# the player leaves out unless it is told of it.
+expect 'Rows, whose number is in the other click' '-> tapped' 'tap-text Rows'
+shown 'Round row 0'
+drive back >/dev/null
+shown 'Taps 1'
 expect "a tile's place" '-> ok' 'tile show CounterWidgetService tile'
 shown 'Type 0 165x114'
+expect 'its label above it' 'text="Counter widget"' nodes
 expect 'a screenshot' '-> ok' "shot $shots/widget-tile.png"
 expect 'taking the widget away' 'tile -> no tile' 'tile remove' 'wait 500' tile
 expect 'a new one' '-> ok' 'tile show CounterWidgetService'
@@ -167,6 +174,9 @@ shown 'Tile error: no answer to the widget request'
 expect 'its status' '.LateWidgetService error: no answer to the widget request' tile
 shown Late
 expect 'no failure any more' '.LateWidgetService shown requests=1 renders=1' tile
+# One with an operation that a watch does not have is a failure here too.
+expect 'a newer document' '-> ok' 'tile show NewerWidgetService large'
+shown 'its document has Remote Compose operation 175'
 drive quit >/dev/null
 # The green bar is a drawable of the app's, named by the tile and drawn by the host; the buttons are round.
 python3 "$root/scripts/wear-tile-pixels.py" "$out/tile.png" "$out/widget.png" "$out/widget-tile.png"

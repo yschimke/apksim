@@ -274,4 +274,6 @@ com.google.android.support:wearable, which `ButtonsActivity` uses, have classes 
 `PlainFace` is its watch face (wear-watch-faces.md): flat colours, one style setting and three complication slots.
 `FormatFace` draws the face of another package, as Google's runtime does for the Watch Face Format, and `testapks/wearapp/formatface` is such a face, with no code.
 `CounterWidget` is its Wear widget, whose texts say what container it was asked for and what events it got.
+In the small container and in a tile's place its document is one Glance does not write: its clicks' numbers are inside the first click.
 `LateWidget` is another, without metadata, which answers only after the request was given up.
+`NewerWidget` answers with a document that has an operation no watch has.

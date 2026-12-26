@@ -84,7 +84,7 @@ same names, with each phone's punch-hole camera reported to the app as its displ
     `launcher list` names the apps in the list and `launcher open 1` starts one, as a tap does.
     A swipe up on the face shows the app's notifications, which can be opened, answered and dismissed.
     A workout, timer or call that is an ongoing activity (`androidx.wear.ongoing`) is on the face and above the apps, with its status.
-    A swipe to the left on the face leads to the app's tiles, in the fork's Linux build or a source checkout after `scripts/build-tile-host.sh`.
+    A swipe to the left on the face leads to the app's tiles and widgets, in the fork's Linux build or a source checkout after `scripts/build-tile-host.sh`.
     A finger that stays on the face leads to the app's own watch faces, and a tap on one puts it there. It needs what draws them too.
 - **Complications:** `complication list` names the app's data sources and the types each has. `complication show COMPONENT [TYPE]`
     asks one for its data as a watch face does, and `complication` prints it: `text="7:30" title="Alarm" tap`. `complication tap`

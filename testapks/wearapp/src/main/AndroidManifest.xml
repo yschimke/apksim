@@ -96,6 +96,12 @@
                 <action android:name="androidx.glance.wear.action.BIND_WIDGET_PROVIDER" />
             </intent-filter>
         </service>
+        <service android:name=".NewerWidgetService" android:exported="true" android:label="Newer widget"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.glance.wear.action.BIND_WIDGET_PROVIDER" />
+            </intent-filter>
+        </service>
         <receiver android:name=".CounterWidgetReceiver" android:exported="false" />
     </application>
 </manifest>

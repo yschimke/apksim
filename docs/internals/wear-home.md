@@ -43,7 +43,8 @@ its icon and status, and all are above the apps in the list with their titles to
 - Timers count with SystemClock.elapsedRealtime, from `WearHome.tick`. A message posted for the next second would keep `settle` from ever answering.
 
 ## Tiles
-A swipe to the left on the face, or `launcher tiles`, leads to the app's tiles (`WearTiles.carousel`): all of them, in the order of `tile list`. A
+A swipe to the left on the face, or `launcher tiles`, leads to the app's tiles and Wear widgets (`WearTiles.carousel`): all of them, in the order of `tile list`,
+which has the widgets last. A
 swipe goes to the next or the one before, and before the first is the face. `tile show` puts one there too and needs no activity for it, so
 the app is stopped behind its tile as on a watch, and `ProcessLifecycleOwner` says so. `tile remove` takes one out until `tile show` names it.
 
@@ -89,7 +90,8 @@ the recorded `home`.
 - `WEAR_NOTIFICATIONS=1 scripts/wear-home-check.sh`, with the fixture's `NotifyActivity`: replies typed and chosen, the actions, Open, Clear all.
 - `WEAR_ONGOING=1 scripts/wear-home-check.sh`, with the fixture's `OngoingTestActivity`: a stopwatch that counts, a timer that stands, a status
   the app changes, taps, and the end. The same with the fixture built with R8, by hand, on an earlier version.
-- `WEAR_TILES=1 scripts/wear-home-check.sh`: swipes, also over a tile that is all one button, an activity a tile starts, `tile show` and `tile remove`.
+- `WEAR_TILES=1 scripts/wear-home-check.sh`: swipes, also over a tile that is all one button, an activity a tile starts, `tile show` and `tile remove`;
+  a widget after the tiles, a swipe over its button, and its container after an activity it opened.
 - `WEAR_HOME=1 scripts/wear-watch-face-check.sh`, with the fixture's `PlainFace`: picked, held, tapped, covered, ambient, another font size, behind the app, over `restart`, taken away.
 - Home Assistant's released Wear APK, signed out: the first three of its five tiles, by swipes, on an earlier version of this; the list shows its two launcher activities, and a tap returns to where it was.
 - `apksim replay` of a recording with `--launcher`: the frames of the face and of the list are the same.
@@ -102,6 +104,7 @@ the recorded `home`.
 - After `restart` the picked face is bound again when the face is next in front. Until then `watchface` says `not loaded (launcher face)`, and
   `watchface set` and `style` have nothing to work on.
 - A tile's state (what its buttons counted) is lost when it is swiped away or an activity it started is in front. A watch keeps it.
+- A widget reached by a swipe is in the container it prefers. One that `tile show` put in another is in that one again when Back leads to it.
 - `lock` over one of these screens leads back to the app after `unlock`, not to that screen. `tile show` and `watchface show` behind the lock screen are
   activities, as without `--launcher`: that face is not picked.
 - Tiles do not follow the finger, and nothing says which of them is shown.
