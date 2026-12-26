@@ -206,7 +206,7 @@ c2dm RECEIVE broadcast to the app's FCM receiver, with the messaging service pre
 only to a registered binder). Checked with the owner's app: its messaging service posts the alert. The whole of a server's send call
 (topics, the `android` fields) and the app's token are the `fcm` command of android-simulator's Play services plugin (plugins.md). Behind the home or lock screen
 `getRunningAppProcesses` and `getMyMemoryState` (`ShadowSimActivityManager`) no longer say the app is in front (a foreground service does not count), so the client then shows a notification
-message itself, as on a device; in front, and in a test run, the app's service is told of it.
+message itself, as on a device; in front, the app's service is told of it. A test run has no `push`.
 The commands of Google's services (`google`, `billing`, `map`, `cast` ...) come with android-simulator's Play services plugin (plugins.md).
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt

@@ -31,5 +31,5 @@ with zero startup or memory regression on ordinary phone launches and standby JV
 9. **A paired phone (`--experimental-gms-wearable`):** wearable.md. `RemoteInteractionsManager` is the Wear SDK's side of opening an
    activity on the phone: `RemoteActivityHelper.availabilityStatus` is available while a phone is connected, as the pilot tells it
    (`WearableActivities.peersChanged`), and its `startRemoteActivity` goes by the helper's own broadcast. With this SDK the
-   helper (1.2.0) hands it only the link and its categories: the intent's extras and the node it named are lost (read in the library, not tried on a watch).
+   helper (1.2.0) hands it only the link and its categories, so the node it was given is lost (read in the library, not tried on a watch).
 10. **Fixture & CI verification:** `testapks/wear-platform-fixture/` + `scripts/wear-platform-check.sh`, besides `testapks/wearapp` + `scripts/wear-check.sh`.

@@ -319,16 +319,16 @@ paired() {
   start paired-phone --experimental-gms-wearable \
     --jvm "-Dapksim.experimental.wearablePeer=listen:$SOCK_P" "$2"
   wait_up paired-phone
-  local run tests watch
+  local run tests start
   # Tests of one run share the service and its connection to the phone.
   for run in servicesAreWoken activitiesOnThePeer "channelsToThePeer dataItemsGoBothWays capabilitiesOfThePeer" again; do
     # This test has an activity opened here too. Not on a watch: with the Wear SDK of 37 the helper leaves the start to
-    # it, and gives it neither the intent's extras nor the node. scripts/wear-platform-check.sh has that way.
-    watch=()
-    [[ "$run" != activitiesOnThePeer ]] || watch=(--start-activities)
+    # it, and does not give it the node. scripts/wear-platform-check.sh has that way.
+    start=()
+    [[ "$run" != activitiesOnThePeer ]] || start=(--start-activities)
     tests="$(printf ',dev.apksim.wearablefixture.PairedTest#%s' $run)"
     "$ROOT/apksim" --instrument "$3" -e class "${tests#,}" -e peer phone-1 \
-      ${watch[@]+"${watch[@]}"} --experimental-gms-wearable --jvm "-Dapksim.experimental.wearablePeer=connect:$SOCK_P" "$2" >"$TMP/paired.log" 2>&1 || true
+      ${start[@]+"${start[@]}"} --experimental-gms-wearable --jvm "-Dapksim.experimental.wearablePeer=connect:$SOCK_P" "$2" >"$TMP/paired.log" 2>&1 || true
     grep -qE "^OK \($(wc -w <<<"$run" | tr -d ' ') tests?\)" "$TMP/paired.log" && [[ "$(skipped "$TMP/paired.log")" == 0 ]] \
       || { cat "$TMP/paired.log" "$TMP/paired-phone.log"; echo "FAIL: $1: $run" >&2; exit 1; }
     echo "OK: $1: $run"
