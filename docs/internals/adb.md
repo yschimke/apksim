@@ -432,4 +432,13 @@ when the cache there fits this install) and the script links `app.aot` and its t
 starts go without: `APKSIM_NO_TRAIN=1` keeps an installed Mac release from training one in the folder that the end of the
 run deletes. (Not `APKSIM_NOCACHE`, which also leaves the sandbox off.) Translated classes are not shared: each run
 translates the app again.
+
+Maestro's own device connection ignores `ANDROID_ADB_SERVER_PORT`: `maestro --device localhost:N` lists devices through
+the server on 5037, hard-coded in the CLI's dadb (`AndroidDeviceConnection`, `DEFAULT_ADB_SERVER_PORT`). A probe with a
+fake server on the variable's port got no connection from it. So `scripts/maestro.py` still refuses any other port, and
+the flows keep one adb server; a private server per worker would not hide the other devices from Maestro.
+
+The runner's device behaves as a phone for these Maestro steps. The window roots are sealed as the system seals its nodes, so a window closing mid-walk gives getChild null, not an IllegalStateException (`ShadowSimUiAutomation.rootNode`; bytecode of `AccessibilityNodeInfo.enforceSealed`). `cmd connectivity airplane-mode enable|disable` is `network offline` (`setAirplaneMode`) and `network airplane-off`: disable ends only airplane mode, and the conditions it replaced come back (a launch's `--network`); with airplane mode not on, nothing changes (`Net.airplaneOff`, `Net.beforeAirplane`).
+
+The runner starts with `--soft-keyboard`, so `hideKeyboard`'s Back closes the keyboard, and `-Dapksim.picker=screen`: a headless file picker opens an on-screen picker over the requester with the newest matching files under Pictures, DCIM or Download (30 at most, `ActivityResults.matchingFiles`, `PickerScreen`); a tap picks, Back cancels (and releases the thumbnails too: a `picker` event, `scripts/check-picker-back.py`). Its type match is Android's MimeTypeMap (`ActivityResults.mimeOf`), so .heic and .mkv match too. After the requester is recreated, the screen moves to the new activity (`PickerScreen.moveTo`), so the request stays answerable. An app's own locale is cleared with its slot's `app-locales.properties` (`scripts/maestro.py` `clear`). Not done: other `cmd` services Maestro may call.
 In the Linux image, `docs/linux-docker.md` "Maestro in Docker" has what to add; the script names every missing thing at once.

@@ -16,6 +16,9 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.LocaleList;
+import android.os.Looper;
 import android.provider.Settings;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -117,6 +120,7 @@ final class DeviceControls {
 
   DeviceControls(Application app, ArrayDeque<ActivityController<? extends Activity>> stack, int w, int h,
       Resizer resizer) {
+    live = this;
     this.app = app;
     this.resizer = resizer;
     this.stack = stack;
@@ -125,6 +129,39 @@ final class DeviceControls {
     this.permissions = new Permissions(app);
     this.keyboard = new SoftKeyboard(app);
     if (System.getProperty("apksim.location") != null) location();  // --location: the fix is there before the first activity reads it
+    // An app's locale set in its Application.onCreate was kept until now (ShadowSimLocaleManager): applied on the main looper.
+    new Handler(Looper.getMainLooper()).post(ShadowSimLocaleManager::applyPending);
+  }
+
+  /** The running instance's controls: an app's own locale changes through them (ShadowSimLocaleManager). */
+  private static DeviceControls live;
+  /** The device's locale: --locale at launch, then the last `locale` command. An app's own locale falls back to it. */
+  private static Locale deviceLocale;
+
+  /** Whether the controls exist yet: an app's locale set before that waits (ShadowSimLocaleManager). */
+  static boolean ready() {
+    return live != null;
+  }
+
+  /** The device's locale, which an app's own locale goes back to when it is cleared. */
+  static Locale deviceLocale() {
+    if (deviceLocale != null) return deviceLocale;
+    // Before applyLaunchOptions the JVM default may already be the app's own locale (SlotDevice.launchAppLocale): the
+    // device's is --locale, else en-US, as without --locale.
+    Locale given = Locale.forLanguageTag(System.getProperty("apksim.locale", ""));
+    return given.getLanguage().isEmpty() ? Locale.US : given;
+  }
+
+  /**
+   * An app's own locale (LocaleManager.setApplicationLocales, ShadowSimLocaleManager): the change the `locale` command
+   * makes, except that the device's locale stays. Main thread. Nothing changes when the locale is already in effect.
+   */
+  static void setAppLocale(Locale locale) {
+    DeviceControls c = live;
+    if (c == null) return;
+    Configuration before = new Configuration(c.app.getResources().getConfiguration());
+    if (before.getLocales().get(0).equals(locale)) return;
+    c.changeLocale(locale.toLanguageTag(), before);
   }
 
   /** Launch options (--appearance, --locale, --font-scale, --cutout), applied before the first activity starts. */
@@ -134,6 +171,10 @@ final class DeviceControls {
     if (appearance != null) overlayQualifiers(nightQualifier(appearance));
     String locale = System.getProperty("apksim.locale");
     if (locale != null) applyLocale(locale);
+    deviceLocale = app().getResources().getConfiguration().getLocales().get(0);
+    // The app's own locale, kept in its slot (ShadowSimLocaleManager): applied after the device's locale, which stays.
+    LocaleList own = ShadowSimLocaleManager.stored(app().getPackageName());
+    if (own != null && !own.isEmpty()) applyLocale(own.get(0).toLanguageTag());
     Device.configured = true;
     // --font-scale, else the last --setting system:font_scale (set before onCreate too, and reset since by setQualifiers).
     SlotDevice.applyFontScale();
@@ -637,8 +678,12 @@ final class DeviceControls {
       case "locale" -> {
         // locale fr-FR
         if (a.length < 2) return app.getResources().getConfiguration().getLocales().toLanguageTags();
-        applyLocale(a[1]);
-        return configurationChanged(before);
+        deviceLocale = Locale.forLanguageTag(a[1]);
+        // An app's own locale (LocaleManager) is in effect: the device's changes under it, and the app keeps its own. The
+        // app gets the device's locale back when it clears its own (ShadowSimLocaleManager.applyPending).
+        LocaleList own = ShadowSimLocaleManager.stored(app.getPackageName());
+        if (own != null && !own.isEmpty()) return "ok, the app's own locale " + own.get(0).toLanguageTag() + " stays";
+        return changeLocale(a[1], before);
       }
       case "fontscale" -> {
         // fontscale 1.3 (1 is the default; Android offers 0.85 to 2), or + and - for the next step
@@ -1846,6 +1891,12 @@ final class DeviceControls {
       else show();  // no watch any more
     }
     return n[0];
+  }
+
+  /** The `locale` change: the locale applied, then the configuration change delivered (see configurationChanged). */
+  private String changeLocale(String tag, Configuration before) {
+    applyLocale(tag);
+    return configurationChanged(before);
   }
 
   /**

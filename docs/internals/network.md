@@ -101,7 +101,7 @@ its certificate). Any option turns it on; without one, the hooks cost one static
 - What a device's system server has already sent or sends at once, which Robolectric never does (issue 96: an app's
   coroutine awaiting a sticky broadcast or a network callback waited for ever, no exception): `SystemBroadcasts` keeps
   the sticky WIFI_STATE_CHANGED, Wi-Fi NETWORK_STATE_CHANGED, CONNECTIVITY_ACTION (from ConnectivityManager, again on every
-  `network offline|online` and HostNetworks install, which publishes nothing under `--network-profile offline`) and
+  `network offline|online|airplane-off` and HostNetworks install, which publishes nothing under `--network-profile offline`) and
   ACTION_BATTERY_CHANGED (full, not charging; BatteryManager reads it: storage-and-device.md "System state an app reads"), and
   RINGER_MODE_CHANGED (again when `setRingerMode` changes it),
   ACTION_SCO_AUDIO_STATE_UPDATED (disconnected) and USB_STATE (nothing connected) with an API 37 emulator's extras, set before Application.onCreate and the providers InstallState creates,

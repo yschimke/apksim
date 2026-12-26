@@ -154,6 +154,10 @@ public class ShadowSimUiAutomation extends ShadowUiAutomation {
     }
     if (info == null) return null;
     info.setQueryFromAppProcessEnabled(w.view, true);
+    // Sealed as the system seals every node it returns (AccessibilityInteractionClient.finalizeAndCacheAccessibilityNodeInfo).
+    // Unsealed, enforceSealed() passed only while this window's direct connection existed: a window closing in the middle
+    // of a walk made getChild throw, where a device's node gives null. Nothing mutates the root after this.
+    info.setSealed(true);
     return info;
   }
 

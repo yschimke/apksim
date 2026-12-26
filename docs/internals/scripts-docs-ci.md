@@ -5,8 +5,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Layout notes
 - `scripts/critical-thunk-check.sh` (Linux, in the quick checks) calls the code that stands before a `@CriticalNative` method's function, for this architecture and, under qemu, arm64 (native.md).
-- `scripts/check-activity-results.py` (by hand, built runtime and Android SDK 36) builds a small APK and checks
-  nested result delivery, window focus and finish-time snapshots in a headless instance. See test-app.md, “Test APKs”.
+- `scripts/check-activity-results.py` (the app part of ci-smoke, on the committed `testapks/result-fixture/result-fixture.apk`;
+  `build.sh` there rebuilds it with Android SDK 36) checks nested result delivery, window focus (a late dialog's window
+  hidden under a stopped activity) and finish-time snapshots in a headless instance. See test-app.md, “Test APKs”.
 - `scripts/aaudio-output-check.sh` (Mac, default output device) checks PCM16 and float callback output, mono and stereo
   channel masks, mute, pause, flush and restart. `scripts/aaudio-launch-check.sh` (Mac, built runtime, Android SDK 35,
   build-tools 36 and NDK r27) builds a small JNI APK and checks the SDK property, `dlopen` and `dlsym` on cold and
@@ -415,7 +416,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `testapks/manifest-fixture` against its `expected.txt`, for two processes' names, four in a test run, and a
   provider's constructor that fails the second time failing the run),
   `check-launch-locale.sh` (the Mac and the image: `testapks/locale-fixture`, which logs its locale and a string in its
-  Application's onCreate, launched with `--locale pt-BR`, `--locale pt` and `-Dapksim.locale`; the locale is in effect there),
+  Application's onCreate, launched with `--locale pt-BR`, `--locale pt` and `-Dapksim.locale`; the locale is in effect there; then the app's own
+  locale, set by a launch (`-Dlocalefixture.setLocale`) and kept by the slot for the next, which wins over `--locale`),
+  `check-live-locale.py` (ci-smoke's `fixtures` lane: the same fixture with `-Dlocalefixture.live=pt-BR+clear`, kept up, a live
+  `locale fr-FR` keeps the app's own pt-BR and the app falls back to fr-FR when it clears it),
+  `check-soft-keyboard.py` (ci-smoke's `fixtures` lane: `testapks/keyboard-fixture`, `keyboard show` raises the keyboard, the
+  app's own hide takes it down for good),
+  `check-picker-back.py` (ci-smoke's settle session: Back on the on-screen picker closes it, answers cancelled and releases
+  its thumbnails, a `picker` event),
   `replaced-class-check.sh` (the same places: `testapks/replaced-class-fixture`, the framework's subclasses of classes whose
   shadow apksim replaces, GLSurfaceView with and without `--gles on`, an app's own EGL code at
   `--max-fps 10`, what a SurfaceView's callbacks hear and when, what views show of EGL's frames where there is a real GLES, a movie
@@ -462,7 +470,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `libvp9enc.so` with `vp9enc_check.c`; `libaudioenc.so` with `native/linux/opusenc_check.c`: a tone per channel decoded
   back with libopus within 0.5% of its pitch, 1 dB of its level and 30 dB SINAD, each packet's TOC, the rate on noise,
   `OPUSENC_MIN_SNR=99` failing, only JNI exports and no libopus linked; serve-and-beam.md "Opus"), `network-check.sh` and
-  `package-linux.sh` (the Linux image's files as a tarball) and `package-linux-check.sh` with `package-linux-client.py` (the tarball run offline by an outside client, its frame against the image's), `network-fixture.py` (record, replay and conditions against the test app, see "Network"), `package-release.sh`,
+  `package-linux.sh` (the Linux image's files as a tarball) and `package-linux-check.sh` with `package-linux-client.py` (the tarball run offline by an outside client, its frame against the image's), `network-fixture.py` (record, replay and conditions against the test app, see "Network"; with airplane mode: `network airplane-off` leaves the conditions when airplane mode is not on, and gives back the ones `offline` replaced), `package-release.sh`,
   `sign-macos-check.py` (offline tests for ticket retries, header detection, submission failures, entitlements and what signing may take away),
   `sign-macos.py` and `notarize-release.sh` (Developer ID signing, notarization and verification, releases-and-linux.md),
   `release-local.sh` (a release's signing, draft and Homebrew cask on the owner's Mac; the same file, "Signing on the owner's Mac";

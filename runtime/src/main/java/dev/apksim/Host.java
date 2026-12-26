@@ -25,6 +25,7 @@ import android.window.OnBackInvokedCallback;
 import dev.apksim.gpu.GpuFallbacks;
 import dev.apksim.gpu.TrackedRuntimeShader;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -574,6 +575,7 @@ public class Host {
         emptySince = 0;
         lastFinished = null;  // only the exit line needs it, once nothing is left
         List<View> roots = rootViews();
+        hideLateWindows(roots);  // before anything draws or takes input this turn
         syncWindowPositions(roots);
         if (Glasses.on()) {
           List<View> there = Glasses.windows();
@@ -1850,10 +1852,9 @@ public class Host {
     boolean fresh = Boolean.getBoolean("apksim.fresh") && !Restarts.restarted();
     // --avd-wipe ID: Android Studio's Wipe Data of the AVD this instance is (scripts/avd.sh). Every start passes the last
     // id; a slot whose record is another id still has the data from before the wipe.
+    Path wiped = avdWipeMarker(pkg, data);
+    if (avdWipeDue(wiped)) fresh = true;
     String wipe = System.getProperty("apksim.avdWipe");
-    Path wiped = wipe == null ? null : Path.of(System.getProperty("apksim.cacheRoot"), "avd-wipes", pkg,
-        System.getProperty("apksim.avdName", "avd") + "@" + data.getFileName());
-    if (wiped != null && (!Files.exists(wiped) || !Files.readString(wiped).equals(wipe))) fresh = true;
     // --data-from DIR: on a copy of what `data save` wrote, in place of what the slot had.
     Path from = SavedData.from();
     if (from != null) {
@@ -1890,6 +1891,18 @@ public class Host {
     Files.createDirectories(to);
     Storage.deleteTree(Path.of(folder));
     Files.createSymbolicLink(Path.of(folder), to);
+  }
+
+  /** The marker of a slot's --avd-wipe (the id of the last wipe it saw), or null without --avd-wipe. */
+  static Path avdWipeMarker(String pkg, Path slot) {
+    if (System.getProperty("apksim.avdWipe") == null) return null;
+    return Path.of(System.getProperty("apksim.cacheRoot"), "avd-wipes", pkg,
+        System.getProperty("apksim.avdName", "avd") + "@" + slot.getFileName());
+  }
+
+  /** True when this start wipes the slot: its marker is absent or holds another id than the one asked for now. */
+  static boolean avdWipeDue(Path wiped) throws IOException {
+    return wiped != null && (!Files.exists(wiped) || !Files.readString(wiped).equals(System.getProperty("apksim.avdWipe")));
   }
 
   private static void exit(int code, String reason) {
@@ -1962,18 +1975,61 @@ public class Host {
     // Only those hidden here are shown again: a dialog the app hid (Dialog.hide) stays hidden.
     for (View r : windowsOf(a)) {
       if (r == decor || TestActivities.activityOf(r) != a) continue;
-      // A secondary window can have its own looper. Queue both hide and restore there, in order,
-      // and ignore delayed work if the view has since detached or acquired a different root.
-      // Before the first traversal View.getHandler() can still be null despite an assigned parent.
-      if (!(r.getParent() instanceof ViewRootImpl root)) continue;
-      android.os.Handler owner = org.robolectric.util.ReflectionHelpers.getField(root, "mHandler");
-      if (owner != null && owner.getLooper() != Looper.myLooper()) {
-        owner.post(() -> {
-          if (r.getParent() == root) setChildWindowVisible(r, visible);
-        });
-      } else {
-        setChildWindowVisible(r, visible);
-      }
+      setSecondaryWindowVisible(r, visible);
+    }
+  }
+
+  /**
+   * A secondary window (a dialog, a popup) shown or hidden on the looper that owns it: it can have its own looper, so
+   * the change is queued there, in order, and ignored if the view has since detached or acquired a different root.
+   * Before the first traversal View.getHandler() can still be null despite an assigned parent.
+   */
+  private static void setSecondaryWindowVisible(View r, boolean visible) {
+    setSecondaryWindowVisible(r, visible, false);
+  }
+
+  /**
+   * As above; with refocus, the topmost visible window then gets the focus (see hideLateWindows). On another looper the
+   * hide is posted asynchronously, so a sync barrier on that queue (a traversal in progress) cannot hold it back, and the
+   * focus is posted to the main looper after it: the focus is taken from a window that is still shown otherwise.
+   */
+  private static void setSecondaryWindowVisible(View r, boolean visible, boolean refocus) {
+    if (!(r.getParent() instanceof ViewRootImpl root)) return;
+    android.os.Handler owner = org.robolectric.util.ReflectionHelpers.getField(root, "mHandler");
+    if (owner != null && owner.getLooper() != Looper.myLooper()) {
+      android.os.Handler hide = refocus ? android.os.Handler.createAsync(owner.getLooper()) : owner;
+      hide.post(() -> {
+        if (r.getParent() == root) setChildWindowVisible(r, visible);
+        if (refocus) new android.os.Handler(Looper.getMainLooper()).post(ShadowSimWindowManagerImpl::focusTop);
+      });
+    } else {
+      setChildWindowVisible(r, visible);
+      if (refocus) ShadowSimWindowManagerImpl.focusTop();
+    }
+  }
+
+  /** The window list of the last loop turn, which hideLateWindows compares with the next. */
+  private static List<View> lastRoots = List.of();
+
+  /**
+   * A dialog or popup an app adds after its activity stopped (an answer that arrives late opens one) is hidden as the
+   * others were: setWindowVisible hides a stopped activity's windows only at the stop, so this one would show, take the
+   * focus and the touches over the activity in front. Looked at only when the window list changed. Not a toast, not a
+   * window of an application context (no activity), and not the activity's own decor, which arrange sets.
+   */
+  private static void hideLateWindows(List<View> roots) {
+    if (roots.equals(lastRoots)) return;
+    List<View> before = lastRoots;
+    lastRoots = new ArrayList<>(roots);
+    for (View r : roots) {
+      if (before.contains(r)) continue;
+      Activity a = TestActivities.activityOf(r);
+      if (a == null || !isStopped(a) || a.getWindow() == null || a.getWindow().peekDecorView() == r) continue;
+      if (r.getLayoutParams() instanceof WindowManager.LayoutParams lp && lp.type == 2005) continue;  // TYPE_TOAST (deprecated name)
+      // A hidden window keeps the focus it took when it was added, and no window is then focused (the activity in front
+      // stays without it): the topmost visible window gets it, as windowsInOrder gives it after an arrangement. That is
+      // after the hide, which a dialog on another looper does itself, later.
+      setSecondaryWindowVisible(r, false, true);
     }
   }
 

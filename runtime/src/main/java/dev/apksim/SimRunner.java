@@ -301,9 +301,12 @@ public class SimRunner extends RobolectricTestRunner {
       Config base = c.get(Config.class);
       // A running launch gets the device's qualifiers before Application.attachBaseContext/onCreate so code that
       // caches DisplayMetrics.density or screen size at startup does not see Robolectric's 320x470 mdpi default.
-      // A --locale goes first, so the Application's onCreate loads its strings in that locale.
+      // A --locale goes first, so the Application's onCreate loads its strings in that locale. The app's own locale
+      // (LocaleManager, kept in its slot) takes its place, as it wins over the device's in applyLaunchOptions.
       String launchQualifiers = !TestActivities.testRun() ? System.getProperty("apksim.qualifiers") : null;
       String launchLocale = !TestActivities.testRun() ? System.getProperty("apksim.locale") : null;
+      String ownLocale = !TestActivities.testRun() ? SlotDevice.launchAppLocale() : null;
+      if (ownLocale != null) launchLocale = ownLocale;
       // A tag with no language ("pt_BR", "") is not a locale: nothing is set for it, as without --locale.
       Locale locale = launchLocale == null ? null : Locale.forLanguageTag(launchLocale);
       if (locale != null && !locale.getLanguage().isEmpty()) {
@@ -697,6 +700,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.view.KeyEvent", "dev.apksim.ShadowSimKeyEvent", "0"},
       {"android.hardware.biometrics.BiometricManager", "dev.apksim.ShadowNoBiometrics", "0"},
       {"android.security.advancedprotection.AdvancedProtectionManager", "dev.apksim.ShadowSimAdvancedProtection", "0"},
+      {"android.app.LocaleManager", "dev.apksim.ShadowSimLocaleManager", "0"},
       {"android.hardware.biometrics.BiometricPrompt", "dev.apksim.ShadowSimBiometricPrompt", "0"},
       {"android.app.KeyguardManager", "dev.apksim.ShadowSimKeyguardManager", "0"},
       {"android.app.UiAutomation", "dev.apksim.ShadowSimUiAutomation", "0"},

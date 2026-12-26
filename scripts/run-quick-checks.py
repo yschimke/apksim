@@ -58,6 +58,8 @@ CHECKS = [
     ("journey check", ["scripts/check-journey.sh"]),
     ("relaunch.sh check", ["scripts/check-relaunch.sh"]),
     ("instrument runners check", ["scripts/check-instrument-runners.sh"]),
+    ("picker types check", ["scripts/check-picker-types.sh"]),
+    ("locale settle with no slot", ["scripts/check-launch-locale.sh", "--settle-missing-slot"]),
     ("Launch selection check", ["scripts/launch-priority-check.sh"]),
     ("serve pacing check", ["scripts/check-pacer.sh"]),
     ("@CriticalNative calls on Linux", ["scripts/critical-thunk-check.sh"]),

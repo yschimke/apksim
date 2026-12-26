@@ -96,7 +96,8 @@ has said so, unless it is a foreground service's: `getActiveNotifications()` no 
 an OnBackAnimationCallback on top of the window's dispatcher, else an androidx OnBackPressedDispatcher with an enabled
 callback through its dispatchOnBack* methods (by reflection: an R8 app's renamed ones get a plain Back); commit is the
 Back; the shell's predictive back, docs/multi-app.md), `location LAT LNG|walk|run|bike|drive|gpx FILE|none`,
-`network [online|offline|3g|lossy|latency MS|bandwidth KBPS|latency MS bandwidth KBPS|unmatched [clear]|failures [clear]|save|reconnect]` (see "Network";
+`network [online|offline|airplane-off|3g|lossy|latency MS|bandwidth KBPS|latency MS bandwidth KBPS|unmatched [clear]|failures [clear]|save|reconnect]` (see "Network";
+`airplane-off` ends airplane mode (`offline`) and nothing else: the conditions it replaced come back, and with airplane mode not on it changes nothing (`cmd connectivity airplane-mode disable`);
 `exchanges [AFTER_ID]`, `detail ID` and `rule ...`: the inspector's, answered off Host's loop, `Inspector`; `failures`: the app's failed requests since launch, counted with or without a `--network` option, `NetFailures`),
 `network wifi [on|off|toggle|signal DBM|signal level N]` and `network cellular [on|off|toggle]` (`Radios`: Wi-Fi and
 mobile data as a phone's two switches, and Wi-Fi's signal; `--wifi on|off`, `--cellular on|off`, `--wifi-signal
@@ -129,7 +130,8 @@ Other controls include `debug rtl on|off|toggle` (Force RTL: the `debug.force_rt
 Compose apps need a `recreate`), `a11y [show]` (unlabeled controls, touch targets under 48 dp), `pick FILE...|cancel`
 (answers a document/photo picker). Activities started for a result now get one (`ActivityResults`): an in-app
 activity's setResult when it finishes (to the one that asked, also when either was recreated meanwhile: a request is kept by `ActivityController`, not by instance); OPEN_DOCUMENT/GET_CONTENT/PICK/PICK_IMAGES open the Mac file panel (sheet;
-headless: `pick`) and return `content://dev.apksim.files/N/NAME` (`PickedFiles`: name, size, stream); ACTION_OPEN_DOCUMENT_TREE (a folder)
+headless: `pick`, or with `-Dapksim.picker=screen` a full-screen picker of the matching photos and files, `PickerScreen`:
+a tap picks, Back cancels) and return `content://dev.apksim.files/N/NAME` (`PickedFiles`: name, size, stream); ACTION_OPEN_DOCUMENT_TREE (a folder)
 and ACTION_CREATE_DOCUMENT (saving a file) are chosen on the device's own storage, below; anything else
 leaving the app answers RESULT_CANCELED. With `--camera fake`, ACTION_IMAGE_CAPTURE shows a small "Take photo / Cancel" dialog over the asking activity (so it works in a window, `serve`/`beam` tab, or headless) and still accepts `pick` (the still image at its own size, or the camera's largest size turned to the display), `pick FILE` or `pick cancel`; the JPEG goes to EXTRA_OUTPUT (any `IOException` or `RuntimeException` from the provider answers `RESULT_CANCELED`), or a thumbnail comes back in `data` (`Cameras.standInCapture`). An app that declares `CAMERA` without holding it gets `SecurityException` (`Cameras.checkCapturePermission`). EXIF orientation is dropped for `pick FILE`, and a capture wrapped in `Intent.createChooser` is still cancelled. The pickers resolve to a stand-in for the system's documents app (`InstallState.standInPicker`), as
 libraries ask before they open one (Flutter's file_picker: "Can't find a valid activity to handle the request"; `PickerDiscoveryTest`). A pick from the images or videos resolves with a type or by MediaStore's collection alone (Robolectric's PackageManager does not ask the provider for its type). The stand-in is a system package named Files and comes last (priority -1; a
@@ -413,10 +415,12 @@ thread.
 `keyboard soft on|off` / `keyboard show|hide` (`SoftKeyboard`): as in the iOS Simulator a hardware keyboard counts as
 connected, so no soft keyboard by default; with it on (Device > Software Keyboard Cmd+K, `--soft-keyboard`) a focused
 text field raises a drawn keyboard and the app gets real IME insets (imePadding/adjustResize), Back closes it first.
+An explicit `keyboard show` holds only until the keyboard is up: the app's own hide, through either API, then takes it down
+for good (`scripts/check-soft-keyboard.py`, testapks/keyboard-fixture).
 If a transparent editor opens while the keyboard is up, `SoftKeyboard.tick` removes the IME source from
 the previous window and installs it on the new one. Tick, show and hide use the same focusable window search as
 keys, skipping `FLAG_ALT_FOCUSABLE_IM` too. A plain confirmation alert takes keys but leaves the keyboard
-with the editor below it. A resize updates both the IME frame and the keyboard drawn by the Mac window. On `apksim://dialogs?ime=1`, open the editor and check its visible frame, then press Back
+with the editor below it. When another window takes focus while it has the keyboard, it keeps a flag (`SoftKeyboard.hadKeyboard`, weak keys). A focused window with no editor that did not ask for the keyboard loses it, as a device does; `keyboard show` on such a window still raises it. When the window that had the keyboard has gone (a dialog closed), the window it returns to gets the keyboard back only if it asked for it or had the flag, so a keyboard the user hid before the dialog opened stays down. A rotation that recreates the owner's activity keeps the keyboard as the same window (`SoftKeyboard.recreatedOwner`: the old instance is flagged as changing configurations; `scripts/agent-controls-check.py` proves it). `dismiss` (Back, `keyboard hide`) clears the flag for its window. A resize updates both the IME frame and the keyboard drawn by the Mac window. On `apksim://dialogs?ime=1`, open the editor and check its visible frame, then press Back
 to hide the keyboard and again to close the editor. The visible frame underneath should return to its previous height.
 `rotary N [COUNT [INTERVAL_MS]]` (the crown, `SOURCE_ROTARY_ENCODER`/`AXIS_SCROLL`; the wheel sends it on a watch device).
 Each repeat is a separate event at display centre, at least 20 ms apart by default. The window's own input waits behind the
@@ -623,6 +627,22 @@ there is no limit on wrong tokens: use a long random one. Any first line shaped 
 is answered `ok`, so a client may always send it. `scripts/drive.py` reads `APKSIM_CONTROL_TOKEN_FILE`; `ctl.py`,
 `mcp.py` and serve do not send a token yet (they start instances without one). The JVM client (`client/`, docs/jvm-client.md) always makes one, and reads two launcher lines, `[apksim] control port N` (`--control auto`) and `[apksim] exit N: REASON`: keep their form, and that of `stream`'s JPEG frames, which `ApksimFrames` reads (`client-check.sh` fails otherwise). `scripts/check-control-auth.sh` (CI,
 `ControlCheck`). The adb port has no such option.
+
+The app's own locale (`LocaleManager.setApplicationLocales`, which AppCompat calls on API 33+) is the `locale` change for
+the app's package only (`ShadowSimLocaleManager`): its configuration and activities change, posted on the main
+looper, and an empty list returns to the device's locale (`--locale` at launch, else the last `locale` command). Setting
+the locale already in effect does nothing. While the app has its own locale, a `locale` change moves only the device's (what
+`LocaleManager.getSystemLocales` reports): the app keeps its own, and clearing it falls back to the device's
+(`scripts/check-live-locale.py`). A request made in the app's Application.onCreate, before the controls exist,
+is kept (the latest one; an empty list replaces it) and applied once they do, when the constructor posts it; an in-process
+`restart` keeps the same controls. Test runs keep Robolectric's store-only behaviour.
+The list is also kept in the slot, in `<slot>.device/app-locales.properties` (by package; the last writer wins; written
+atomically). A launch of that slot starts with it: `LocaleManager.getApplicationLocales` returns it from the start
+(`SlotDevice.take`), and the app's Application.onCreate already sees it: SimRunner's configuration takes it before the
+slot is taken (`SlotDevice.launchAppLocale`, reading the slot the launch will take without locking it,
+`Storage.peekDataDir`), and it wins over `--locale`, as `applyLaunchOptions` applies it after the device's locale (which
+stays what an empty list returns to). `--fresh`, `--avd-wipe`, `ctl.py erase` and `scripts/maestro.py`'s clear
+forget it; a damaged file counts as none. `scripts/check-launch-locale.sh` checks all of it (`-Dlocalefixture.setLocale`).
 
 ## Shared control and agent feedback
 
