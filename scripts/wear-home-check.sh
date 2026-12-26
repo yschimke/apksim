@@ -17,6 +17,8 @@ if [[ -n "${WEAR_TILES:-}" ]]; then
   cp "${WEAR_TILE_HOST:-$root/work/runtime/wear-tile-host.apk}" "$out/tile-host.apk"
   if [[ -n "${3:-}" ]]; then host=/work/tile-host.apk; else host=$out/tile-host.apk; fi
   args+=(--jvm "-Dapksim.tileHost=$host")
+else
+  args+=(--jvm -Dapksim.tileHost=/no-tile-host.apk)
 fi
 drive() { APKSIM_DRIVE_TRIES=900 python3 "$root/scripts/drive.py" "$port" "$@"; }
 if [[ -n "${3:-}" ]]; then
@@ -78,7 +80,6 @@ if [[ -n "${WEAR_TILES:-}" ]]; then
   tile 'and on, on its buttons' 'Count 0 on round'
   expect 'a screenshot' '-> ok' 'settle 10000 300' "shot $shots/tile.png"
   expect 'the app, which sees nothing of it' 'LifeActivity=stopped' stack
-  # A swipe that starts on a button is none of its clicks.
   expect 'a swipe over a button' 'ClockTile shown' 'swipe 227 210 400 210' 'wait 1500' tile
   drive "$left" >/dev/null
   tile 'back on the third' 'Count 0 on round'
@@ -93,12 +94,28 @@ if [[ -n "${WEAR_TILES:-}" ]]; then
   expect 'Back to the app that was there' 'LifeActivity=resumed' back 'settle 10000 300' stack
   expect 'Back out of the app' 'CounterTile shown' back 'wait 1500' tile
   expect 'home, after that' 'launcher -> face' resume 'settle 10000 300' home 'settle 10000 300' launcher
-  # Started anew, the app was not started from a tile: Back leads to the face.
-  expect 'restart' 'launcher -> face' 'launcher tiles' 'wait 1500' 'tap-text Open' 'wait 1000' restart 'settle 10000 300' back 'settle 10000 300' launcher
+  # After home, or started anew, the app is not one that a tile has started: Back leads to the face.
+  for again in home restart; do
+    [[ $again == home ]] && then=(home resume 'settle 10000 300' back) || then=(restart)  # which leaves one activity
+    expect "a tile before $again" '-> ok' 'tile show .CounterTile'
+    tile "a tile before $again" 'Count '
+    expect "the app from it before $again" '-> tapped' 'settle 10000 300' 'tap-text Open'
+    shown 'Round row 0'
+    expect "Back after $again" 'launcher -> face' "${then[@]}" 'settle 10000 300' back 'settle 10000 300' launcher
+  done
+  # Nor does `restart` with a tile on the screen make it that tile's.
+  expect 'a tile again' '-> ok' 'tile show .CounterTile'
+  tile 'a tile again' 'Count '
+  expect 'Back after a restart there' 'launcher -> face' restart 'settle 10000 300' back 'settle 10000 300' launcher
   # The last tile has none after it, and the face is before the first one.
   expect 'tile show' '-> ok' 'tile show .EagerTile'
   tile 'the last one' 'Eager '
   expect 'nothing after it' 'EagerTile shown' "$left" 'wait 1000' tile
+  # All of this tile is a button, and a swipe over it is none of its clicks.
+  got="$(drive 'wait 1000' nodes | tee -a "$out/control.log")"
+  [[ "$got" == *'text="Eager '* && "$got" != *clicked* ]] || { echo "wear-home-check: a swipe was a click too: $got" >&2; exit 1; }
+  expect 'a tap there' '-> ok' 'tap 227 227'
+  tile 'its click' clicked
   expect 'tile show' '-> ok' 'tile show .BrokenTile' 'wait 500'
   expect 'the face before it' 'launcher -> face' "$right" 'settle 10000 300' launcher
   # A tile the user takes away is gone from there, until it is asked for by name.
@@ -166,14 +183,16 @@ if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   got="$(drive nodes | tee -a "$out/control.log")"
   [[ "$got" != *'2 new messages'* ]] || { echo "wear-home-check: a group's summary beside the group" >&2; exit 1; }
   expect 'the end of the list' 'clickable text="Clear all"' 'rotary 12' 'settle 10000 300' nodes
-  expect 'a post meanwhile' 'clickable text="Clear all"' 'notifications action 1 2' 'wait 700' 'settle 10000 300' nodes
-  drive 'rotary -12' 'settle 10000 300' >/dev/null
+  expect 'a post meanwhile' 'action 1 2 -> ok' 'notifications action 1 2'
+  expect 'the end of the list still' 'clickable text="Clear all"' 'wait 700' 'settle 10000 300' nodes
+  expect 'the start of the list' 'pressed: Mark read' 'rotary -12' 'settle 10000 300' nodes
   # A reply that is typed, on the screen with the label of its RemoteInput; then one of its choices.
   expect 'the message' '-> tapped' 'tap-text Ana'
   shown 'Mark read'
   expect 'its reply' '-> tapped' 'tap-text Reply'
   shown 'Reply to Ana'
-  expect 'typing' '-> ok' 'type See you soon'
+  # What the app posts meanwhile does not take the reply away.
+  expect 'typing' 'text="See you soon"' 'type See you soon' 'notifications action 1 2' 'wait 700' 'settle 10000 300' nodes
   expect 'sending' '-> tapped' 'tap-text Send'
   shown 'typed: See you soon'
   expect 'the reply again' '-> tapped' 'tap-text Reply'
@@ -190,6 +209,12 @@ if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   # Back leads to the list. The app takes back what is shown, and the screen follows.
   expect 'Back to the list' 'launcher -> notifications' back 'settle 10000 300' launcher
   shown 'Build finished'
+  # An open one follows the app, also one whose builder the app keeps, which posts the same object again.
+  expect 'the ongoing one' '-> tapped' 'tap-text Trip'
+  shown 'Day 3 of 14'
+  expect 'its action' '-> tapped' 'tap-text Next day'
+  shown 'Day 4 of 14'
+  expect 'the list once more' 'launcher -> notifications' back 'settle 10000 300' launcher
   # Its own action for a watch, and its contentIntent, which starts an activity and takes the notification away.
   expect 'another one' '-> tapped' 'tap-text Build finished'
   shown 'Run again'
@@ -197,10 +222,28 @@ if [[ -n "${WEAR_NOTIFICATIONS:-}" ]]; then
   expect 'opening it' '-> tapped' 'tap-text Open'
   shown 'Round row 0'
   expect 'the app in front' 'launcher -> app' launcher
+  # A reply whose PendingIntent starts an activity brings the app to the front too.
+  drive 'launcher notifications' 'settle 10000 300' >/dev/null
+  expect 'one more' '-> tapped' 'tap-text Survey'
+  shown Answer
+  expect 'its reply' '-> tapped' 'tap-text Answer'
+  expect 'sending it' '-> tapped' 'settle 10000 300' 'tap-text Good'
+  shown 'Opened with: Good'
+  expect 'the app in front again' 'launcher -> app' launcher
+  # And leaves nothing of the watch's over what was below that activity.
+  got="$(drive back 'settle 10000 300' launcher nodes | tee -a "$out/control.log")"
+  [[ "$got" == *'launcher -> app'* && "$got" == *'Round row 0'* ]] || { echo "wear-home-check: after the reply's activity: $got" >&2; exit 1; }
+  # Dismiss takes one away and leads to the list.
+  drive 'launcher notifications' 'settle 10000 300' >/dev/null
+  expect 'one to dismiss' '-> tapped' 'tap-text Survey'
+  shown Dismiss
+  expect 'dismissing it' '-> tapped' 'tap-text Dismiss'
+  got="$(drive 'settle 10000 300' 'rotary 12' 'settle 10000 300' nodes 'rotary -12' 'settle 10000 300' nodes | tee -a "$out/control.log")"
+  [[ "$got" == *'Clear all'* && "$got" != *Survey* ]] || { echo "wear-home-check: after Dismiss: $got" >&2; exit 1; }
   # Clear all leaves the one that is ongoing.
   expect 'clearing' '-> ok' 'launcher notifications' 'settle 10000 300' 'rotary 12' 'settle 10000 300'
   expect 'clearing' '-> tapped' 'tap-text Clear all'
-  shown 'Day 3 of 14'
+  shown 'Day 4 of 14'
   expect 'the one left' 'notifications -> 1: Trip' notifications
   expect 'Back to the face' 'launcher -> face' back 'settle 10000 300' launcher
   expect 'the dot again' 'desc="1 notification"' nodes
@@ -283,6 +326,9 @@ expect 'the lock screen over it' 'launcher -> face' lock 'wait 2500' unlock 'set
 expect 'the app anew' '-> tapped' 'launcher apps' 'settle 10000 300' 'tap-text Life test'
 shown 'LifeActivity csr'
 expect 'a restart behind the face' 'launcher -> app' home 'settle 10000 300' restart 'settle 10000 300' launcher
+# Where the tile host was not built, a swipe to the tiles says so.
+expect 'the tiles without their host' 'Tile error: no tile host at /no-tile-host.apk' home 'settle 10000 300' 'swipe 380 227 100 227' 'wait 500' 'settle 10000 300' nodes
+expect 'Back from there' 'launcher -> face' back 'settle 10000 300' launcher
 # A phone has none of this: the app is in front again, and Home is the picture it is without the option.
 expect 'another device' 'launcher -> error: no launcher' home 'settle 10000 300' 'device phone' 'settle 10000 300' launcher
 expect 'the app on it' '=resumed' stack

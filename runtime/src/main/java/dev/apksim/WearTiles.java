@@ -43,7 +43,7 @@ import org.robolectric.Shadows;
  * of ours in a class loader that sees nothing of the app, so the two exchange parcels as two processes do and an app
  * shrunk by R8, or built with another version of the tiles library, works like any other.
  *
- * <p>The tile is shown in an activity of this class, on the app's stack: input, screenshots, `nodes` and `settle` treat it
+ * <p>The tile is shown in an activity of this class, on the app's stack, or with --launcher beside the watch face ({@link WearHome}): input, screenshots, `nodes` and `settle` treat it
  * as they do any screen, an activity the tile opens goes above it, and Back returns. Nothing here is loaded before the
  * command is used. docs/internals/wear-tiles.md.
  */
@@ -122,7 +122,7 @@ public final class WearTiles {
         : "no tile host at " + host + ": tiles need a source checkout of apksim, where scripts/build-tile-host.sh builds it";
   }
 
-  /** The tiles beside the watch face, in the manifest's order: all of the app's, but those the user has taken away. */
+  /** The tiles beside the watch face, in the order of `tile list`: all of the app's, but those the user has taken away. */
   static List<ComponentName> carousel(Application app) {
     List<ComponentName> out = new ArrayList<>();
     for (ServiceInfo s : tiles(app)) if (!TAKEN.contains(name(s))) out.add(name(s));
@@ -295,6 +295,10 @@ public final class WearTiles {
       current = this;
       TAKEN.remove(tile);
       answerUpdateRequests();
+      if (missing() != null) {  // a swipe asks nobody first
+        failed(missing());
+        return;
+      }
       boolean first = !ADDED.containsKey(tile);
       try {
         view = makeTile(context, tile, first ? nextId : ADDED.get(tile));
@@ -330,13 +334,24 @@ public final class WearTiles {
      * so its run goes on and the reason is on the screen. The next `tile show` loads the file again.
      */
     private void broken(Throwable why) {
-      error = ("the tile host does not work, build it again with scripts/build-tile-host.sh: " + why).replaceAll("\\R", " ");
-      System.err.println("[apksim] tile " + tile.flattenToShortString() + ": " + error);
-      why.printStackTrace();
       View old = view;
       view = null;
       hostLoader = null;
       hostAssets = null;
+      failed(("the tile host does not work, build it again with scripts/build-tile-host.sh: " + why).replaceAll("\\R", " "));
+      why.printStackTrace();
+      if (old == null) return;
+      try {
+        old.getClass().getMethod("close").invoke(old);  // unbinds the service, if it can
+      } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+        // It is the one that does not work.
+      }
+    }
+
+    /** Puts the reason on the screen in the tile's place. */
+    private void failed(String what) {
+      error = what;
+      System.err.println("[apksim] tile " + tile.flattenToShortString() + ": " + error);
       TextView message = new TextView(context);
       message.setText("Tile error: " + error);
       message.setTextColor(Color.WHITE);
@@ -345,12 +360,6 @@ public final class WearTiles {
       int inset = context.getResources().getDisplayMetrics().widthPixels / 7;
       message.setPadding(inset, inset, inset, inset);
       screen.accept(message);
-      if (old == null) return;
-      try {
-        old.getClass().getMethod("close").invoke(old);  // unbinds the service, if it can
-      } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-        // It is the one that does not work.
-      }
     }
 
     private String status() {

@@ -15,9 +15,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ResolveInfo;
 import android.os.Bundle;
 import android.os.Handler;
-import android.service.notification.StatusBarNotification;
-import android.os.Bundle;
 import android.os.SystemClock;
+import android.service.notification.StatusBarNotification;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -206,7 +205,7 @@ final class Notifications {
   String touch(WearOngoing o) {
     if (o.touch == null) return Answers.failed("it has no touch intent");
     try {
-      send(o.touch);
+      send(o.touch, null);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
@@ -263,7 +262,7 @@ final class Notifications {
   String press(Notification.Action action) {
     if (action.actionIntent == null) return Answers.failed("no such action");
     try {
-      send(action.actionIntent);
+      send(action.actionIntent, null);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
@@ -316,8 +315,7 @@ final class Notifications {
     RemoteInput.addResultsToIntent(action.getRemoteInputs(), filled, results);
     RemoteInput.setResultsSource(filled, choice ? RemoteInput.SOURCE_CHOICE : RemoteInput.SOURCE_FREE_FORM_INPUT);
     try {
-      if (!shadowOf(action.actionIntent).isActivity()) action.actionIntent.send(app, 0, filled);
-      else send(action.actionIntent, filled);
+      send(action.actionIntent, filled);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
@@ -340,7 +338,7 @@ final class Notifications {
     PendingIntent intent = n.contentIntent;
     if (intent == null) return Answers.failed("the notification has no action: " + title(n));
     try {
-      send(intent);
+      send(intent, null);
     } catch (PendingIntent.CanceledException e) {
       return Answers.failed("its intent was cancelled");
     }
@@ -350,18 +348,13 @@ final class Notifications {
   /**
    * A tap's intent. One that starts an activity of the app brings it back from the home or lock screen, as the started
    * activity's task comes to the front on a device; a broadcast's or a service's, or another app's activity (a web page
-   * in the browser), leaves the app where it is.
+   * in the browser), leaves the app where it is. {@code fillIn}: what a reply adds to it, or null.
    */
-  private void send(PendingIntent intent) throws PendingIntent.CanceledException {
+  private void send(PendingIntent intent, Intent fillIn) throws PendingIntent.CanceledException {
     if (!shadowOf(intent).isActivity()) {
-      intent.send();
+      intent.send(app, 0, fillIn);
       return;
     }
-    send(intent, null);
-  }
-
-  /** An activity's, with what a reply adds to its intent ({@code filled}), or null. */
-  private void send(PendingIntent intent, Intent filled) throws PendingIntent.CanceledException {
     // Asked before the app comes to the front, which a cancelled intent does not do.
     if (shadowOf(intent).isCanceled()) throw new PendingIntent.CanceledException();
     ResolveInfo to = app.getPackageManager().resolveActivity(shadowOf(intent).getSavedIntent(), 0);
@@ -369,7 +362,7 @@ final class Notifications {
     // As PendingIntent.send(), but for no result: Robolectric's own passes request code 0, which Host takes for a start
     // for a result, and so made a second copy of a singleTask activity where the running one gets onNewIntent.
     ReflectionHelpers.callInstanceMethod(ShadowPendingIntent.class, shadowOf(intent), "send",
-        from(Context.class, app), from(int.class, 0), from(Intent.class, filled), from(PendingIntent.OnFinished.class, null),
+        from(Context.class, app), from(int.class, 0), from(Intent.class, fillIn), from(PendingIntent.OnFinished.class, null),
         from(Handler.class, null), from(String.class, null), from(Bundle.class, null), from(int.class, -1));
   }
 

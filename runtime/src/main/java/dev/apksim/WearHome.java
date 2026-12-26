@@ -80,7 +80,7 @@ final class WearHome {
   private ComponentName lastTile;
   /** What was posted when the screen was drawn ({@link #tick}). */
   private String posted = "";
-  /** What is over the app's watch face. */
+  /** What is over the app's watch face, or null while no such face is on the screen. */
   private LinearLayout over;
   /** The statuses of ongoing activities on the screen, with what each is of. */
   private final Map<TextView, WearOngoing> counting = new HashMap<>();
@@ -104,9 +104,14 @@ final class WearHome {
     };
   }
 
-  /** The screen shown: {@link #FACE}, {@link #APPS} or {@link #NOTIFICATIONS}. */
+  /** The screen shown: {@link #FACE}, {@link #APPS}, {@link #NOTIFICATIONS} or {@link #TILES}. */
   String screen() {
     return screen;
+  }
+
+  /** Whether it has a window: not once the app is in front. */
+  boolean isOpen() {
+    return window != null;
   }
 
   /** The tile on the screen, or null. */
@@ -148,7 +153,7 @@ final class WearHome {
   static void takeAway() {
     dropFace();
     picked = null;
-    if (shown != null && shown.screen.equals(FACE)) shown.show(FACE);
+    if (shown != null && (shown.screen.equals(FACE) || shown.screen.equals(FACES))) shown.show(shown.screen);
   }
 
   /** The app's process is another one: the watch still has the face, and binds it again. */
@@ -175,6 +180,7 @@ final class WearHome {
     if (!which.equals(NOTIFICATIONS)) stream = null;
     else if (stream == null) stream = new WearNotifications(this, notifications.get());
     screen = which;
+    over = null;
     posted = posted();
     counting.clear();
     View next = new Root(context, switch (which) {
@@ -192,7 +198,7 @@ final class WearHome {
     close();
     window = next;
     shown = this;
-    if (own && live != null) live.front();
+    if (over != null) live.front();
     if (!which.equals(TILES)) return;
     FrameLayout place = (FrameLayout) ((Root) next).getChildAt(0);
     tile = new WearTiles.Shown(context, lastTile, v -> {
@@ -215,7 +221,7 @@ final class WearHome {
     count();
     if (screen.equals(FACE) && live != null && live.failed() && live.view().isAttachedToWindow()) show(FACE);
     if (screen.equals(TILES) || ((Root) window).touched || posted().equals(posted) || stream != null && !stream.changed()) return;
-    if (screen.equals(FACE) && live != null && !live.failed()) {
+    if (over != null && !live.failed()) {
       // The face stays as it is: moved to another window it would lose its surface each time.
       posted = posted();
       counting.clear();
@@ -549,10 +555,13 @@ final class WearHome {
 
   /** The window's view: Back goes from the others to the face, by way of the list from one notification, and nowhere from the face. */
   private final class Root extends FrameLayout {
-    /** A finger is down on it. */
+    private boolean down;
+    /** A finger is down on it, or was and its click is still to come: a view posts that. */
     boolean touched;
     private float downX;
     private float downY;
+    /** The finger has moved too far to be tapping the app's watch face, which has been told that the touch is over. */
+    private boolean moved;
     /** A finger that stays on the face leads to the others, as on a watch: what it is on hears that the touch is over. */
     private final Runnable held = () -> {
       if (window != this) return;
@@ -572,23 +581,42 @@ final class WearHome {
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
       int what = e.getActionMasked();
-      touched = what != MotionEvent.ACTION_UP && what != MotionEvent.ACTION_CANCEL;
+      down = what != MotionEvent.ACTION_UP && what != MotionEvent.ACTION_CANCEL;
+      if (down) touched = true;
+      try {
+        return touch(e, what);
+      } finally {
+        if (!down) post(() -> touched = down);
+      }
+    }
+
+    private boolean touch(MotionEvent e, int what) {
       if (what == MotionEvent.ACTION_DOWN) {
         downX = e.getX();
         downY = e.getY();
+        moved = false;
         if (screen.equals(FACE)) postDelayed(held, ViewConfiguration.getLongPressTimeout());
       } else if (what != MotionEvent.ACTION_MOVE || Math.hypot(e.getX() - downX, e.getY() - downY) > ViewConfiguration.get(context).getScaledTouchSlop()) {
         removeCallbacks(held);
+        if (what == MotionEvent.ACTION_MOVE && over != null && !moved) {
+          moved = true;
+          cancel(e);
+        }
       }
       if (what == MotionEvent.ACTION_UP && swiped(e.getX() - downX, e.getY() - downY)) {
         // Seen here, so also when it starts on something to tap, which must not take it for a tap.
-        MotionEvent none = MotionEvent.obtain(e);
-        none.setAction(MotionEvent.ACTION_CANCEL);
-        super.dispatchTouchEvent(none);
-        none.recycle();
+        cancel(e);
         return true;
       }
-      return super.dispatchTouchEvent(e);
+      return moved || super.dispatchTouchEvent(e);
+    }
+
+    /** What is under the finger hears that the touch is over, and that it was no tap. */
+    private void cancel(MotionEvent e) {
+      MotionEvent none = MotionEvent.obtain(e);
+      none.setAction(MotionEvent.ACTION_CANCEL);
+      super.dispatchTouchEvent(none);
+      none.recycle();
     }
 
     /** As on a Pixel Watch: the notifications are below the face, and the tiles to its right. */

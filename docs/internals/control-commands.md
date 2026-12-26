@@ -80,15 +80,17 @@ window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to
 shell, `apksim os`: `watch` prints `[apksim] system: notifications` at each change to what is shown, `shell` answers
 base64 of a JSON array with each one's key, texts, time, ongoing, progress, small icon as a white 48 px PNG, color,
 action titles and whether it pops up as a heads-up; `action` sends an action's intent, `dismiss` cancels one that is
-not ongoing and sends its deleteIntent; docs/multi-app.md. `open`, `action` and a click on the banner bring the app back
-from the home or lock screen when the intent starts an activity of the app, as its task comes to the front on a device, and
-leave it there for a broadcast, a service or another app's activity (issue 1358). The start is for no
-result, so a running `singleTask` activity gets it as onNewIntent (Robolectric's `PendingIntent.send` gives request code 0). One posted without POST_NOTIFICATIONS (target 33 and up) is dropped once the log
-has said so, unless it is a foreground service's: `getActiveNotifications()` no longer lists it. `scripts/push-check.py` on `testapks/push-fixture`;
+not ongoing and sends its deleteIntent; docs/multi-app.md;
 `actions` lists the numbered actions and what those with a
 RemoteInput take, `reply` sends TEXT with the first of those, as typed or, when it is one of the choices, as picked; the log has its length only, as for `type`; an app whose
 PendingIntent is FLAG_IMMUTABLE gets no text, and the answer says so; `ongoing` lists a watch app's ongoing activities with their status now, and with a number taps one (wear-home.md); a watch has the WearableExtender's actions in place of the others;
-`notification-reply-check.sh`), `backgesture start X Y left|right | progress X Y P | cancel
+`last` is the newest of those shown: not one taken back, nor a group's summary beside its group, and none without the notification permission;
+`notification-reply-check.sh`. `open`, `action`, `reply`, `ongoing N` and a click on the banner bring the app back
+from the home or lock screen when the intent starts an activity of the app, as its task comes to the front on a device, and
+leave it there for a broadcast, a service or another app's activity (issue 1358). The start is for no
+result, so a running `singleTask` activity gets it as onNewIntent (Robolectric's `PendingIntent.send` gives request code 0). One posted without POST_NOTIFICATIONS (target 33 and up) is dropped once the log
+has said so, unless it is a foreground service's: `getActiveNotifications()` no longer lists it. `scripts/push-check.py` on
+`testapks/push-fixture`), `backgesture start X Y left|right | progress X Y P | cancel
 | commit` (`Host.backGesture`: a back swipe as the system's gesture handler sends it; start answers
 `target=home|activity|app animated=0|1`, where Back would go, and an app whose Back takes the swipe gets its progress:
 an OnBackAnimationCallback on top of the window's dispatcher, else an androidx OnBackPressedDispatcher with an enabled
@@ -470,7 +472,7 @@ watch face's slot asks; see wear-complications.md. `show` answers at once too; `
 `shown requests=N answers=N` and the data in words: `text="..." title="..." description="..." value=N min=N max=N target=N icon small-image large-image tap`.
 `watchface [status|list|show COMPONENT|FACE.apk|set SLOT [SOURCE [TYPE]]|style [SETTING=OPTION]|remove]` (`WearWatchFaces`): a watch face of the app's, drawn as a
 watch does; see wear-watch-faces.md. `show` answers at once; `watchface` then says `loading`, `error: WHY`, or `shown` and each slot with where it is, the
-types it takes and what `complication` says of its source. SOURCE is one of the app's or `battery`, `date`, `time`, `day-of-week`, `day-and-date`, `world-clock`, `notifications`, `steps`, `heart-rate`. `set SLOT` alone empties the slot. `show FACE.apk`, a face in the Watch Face Format, needs Google's runtime for those as the app. `style` alone lists the settings, the chosen option starred.
+types it takes and what `complication` says of its source. SOURCE is one of the app's or `battery`, `date`, `time`, `day-of-week`, `day-and-date`, `world-clock`, `notifications`, `steps`, `heart-rate`. `set SLOT` alone empties the slot. `show FACE.apk`, a face in the Watch Face Format, needs Google's runtime for those as the app. `style` alone lists the settings, the chosen option starred. With `--launcher`, `show` picks the face for the watch itself (wear-home.md).
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
 so apksim gives SystemUi a behaviour of its own (a proxy: bottom, or the side of a phone turned sideways), and
