@@ -21,7 +21,7 @@ Point your agent directly at the framework and platform recipes that match your 
 > on our APK, verify the tests pass with the same outcomes as before, and leave a reproducible CI job
 > with JUnit XML and failure artifacts.
 
-Replace `main` with a release tag (for example `v0.106.0`) to pin the instructions to a specific release.
+Replace `main` with a release tag (for example `v0.107.0`) to pin the instructions to a specific release.
 
 ## Pick your recipes
 
@@ -50,7 +50,7 @@ See also: [CI quick start](../ci-quickstart.md) · [standalone `apksim-ci` skill
 1. **Pin a published release version.** Choose a [release](https://github.com/aglose/apksim/releases)
    `>= 0.105.0` (includes Flutter release support, `apksim compat`, `apksim maestro`, `instrument.py --workers`
    and `--suites`, and `throughput.py`). Set `APKSIM_VERSION` to the version **without** the leading `v`
-   (for example `0.106.0`). Never use `:latest` in CI: a new release can change bytecode translation or output.
+   (for example `0.107.0`). Never use `:latest` in CI: a new release can change bytecode translation or output.
 2. **Match APK native libraries to the runner CPU.**
    - `x86_64` Linux runners need `lib/x86_64/*.so` in the APK.
    - `arm64` Linux runners and Apple Silicon Macs need `lib/arm64-v8a/*.so` (16 KB page-aligned on macOS;
@@ -68,8 +68,8 @@ See also: [CI quick start](../ci-quickstart.md) · [standalone `apksim-ci` skill
    - Flutter / native OpenGL ES: the Linux image ships Mesa out of the box; Apple Silicon Macs without the
      Android SDK emulator need `apksim gles install --accept-licence` once per runner (after reading ANGLE's
      and the Android SDK's licences).
-   - WebView: works on Apple Silicon Macs (WebKit); stays blank on Linux. Keep WebView-dependent tests on a
-     Mac runner or an emulator.
+   - WebView: works on Apple Silicon Macs (WKWebView) and in the Linux image (WebKitGTK); stays blank only in
+     `apksim beam` or a Linux image built with `--build-arg ENABLE_WEBVIEW=0`.
    - Golden screenshots (`snapshot.py`): record and compare goldens in the **same Linux Docker image and CPU
      architecture** used in CI.
 6. **Cache only timings (and Mac startup cache for `--isolate`).**

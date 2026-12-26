@@ -122,6 +122,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `Activity.startActivityIfNeeded` is a start like the others (`ShadowSimActivity`), but false, with nothing started, for
   an intent the caller itself would get. It went to ActivityTaskManager, whose stand-in lost it and answered success, so
   AnkiDroid's launcher activity finished and the app ended. Not done: `startNextMatchingActivity` still says there is none.
+  An activity's `startIntentSender` sends the fill-in intent with the PendingIntent (`StartActivityTest`): Robolectric keeps
+  it for a test to read and starts the activity without it. As there, the flags to set and clear are not applied.
   On a foreground return directly to the activity that requested a result, Host pauses the child, restarts the
   caller if stopped, delivers onActivityResult and resumes the caller before stopping and destroying the child,
   then calls `ShadowSimWindowManagerImpl.focusTop()` if the caller is not finishing so removing any leftover child
@@ -154,6 +156,24 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   can be a hidden, empty or non-focusable overlay with a callback of its own. Sending Back there could leave
   the activity below resumed. A visible, sized, focusable dialog still takes priority over the activity.
   `scripts/overlay-input-check.py` opens a detail under a full overlay and closes it by both routes.
+- `key BACK` (the control command: an unmodified KEYCODE_BACK) takes the same path as `back`, so an app with predictive
+  back gets it in its own callback, as a device delivers it (`dispatchPredictiveBack`; a `BackEvent` with EDGE_NONE
+  starts an OnBackAnimationCallback, then `onBackInvoked`; `Host.backInvoked` does it for test runs too). An app not
+  opted in gets ViewRootImpl's compatibility callback for both, which re-sends the key through the window's input
+  pipeline, so `onKeyPreIme` and `dispatchKeyEventPreIme` run (`scripts/back-fixture-check.sh`, "dropdown" cases). The
+  key does not skip that callback: `sendKey` goes straight to the DecorView, which skips the pre-IME stage. With the soft
+  keyboard up, both keys put it away first (`backClosesKeyboard`, `isBack`) and the app does not see them.
+  `adb keyevent 4` is the `back` command (AdbShell). `scripts/key-back-check.sh` (ci-smoke's app leg) closes the test app's
+  place page with `key BACK`; it passes with the manifest's back flags off too, so the flags are tested by the manifest facts.
+- `backgesture start`: an opted-in app's Back goes to its default callback (the activity's `mDefaultBackCallback`, which
+  calls `ActivityClient.onBackPressed`, not the app's `onBackPressed`), so an override of `onBackPressed` answers
+  `target=app` only for an app not opted in. `scripts/back-fixture-check.sh` ("gesture") checks the opted-in activity.
+- The back-callback flags (ApplicationInfo's and ActivityInfo's `enableOnBackInvokedCallback`): the application's, unless an
+  activity says its own. An `<activity-alias>` takes its target's, as the framework reads the attribute for activities
+  only (AppInfo's manifest pass for the launch APK, `ManifestProperties.backInvoked` for the others, and
+  ShadowSimPackageParser's `addBackInvoked`). `testapks/manifest-fixture` checks them with Main, Alias and the application
+  set differently; without `addBackInvoked` the Main and Alias facts fail. Split APKs' activities get none: only the base
+  APK's manifest is read.
 - `Host.recordIfRunning` (issue 1079): a window's display list is recorded at the end of its traversal, where
   ViewRootImpl draws it (`ShadowSimViewRootImpl.draw`), so its views' draw code runs inside the Choreographer's frame. On a device
   the whole frame (callbacks, measure, layout, draw) is one message of the main looper, before any the frame posted. The

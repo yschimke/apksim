@@ -38,6 +38,8 @@ Drive the app by hand, from scripts or with `adb`. Run Compose, Espresso and UiA
 apksim --instrument app-debug-androidTest.apk app-debug.apk
 ```
 
+On Windows, run the Linux image through Docker Desktop with `apksim.ps1` (headless runs, tests, and `serve` in a browser): see [docs/windows.md](docs/windows.md).
+
 The first launch builds a startup cache in the background. See the [quick start](https://apksim.dev/latest/quickstart/), [installation options](https://apksim.dev/latest/installation/) and [Linux image](https://apksim.dev/latest/linux-and-docker/) for CI.
 
 ## Speed up Android tests in CI
@@ -102,6 +104,7 @@ Save the moments before a bug in an <code>.apkrec</code> file. Inspect taps, log
 
 ### More workflows
 
+- Render [real Android WebViews](https://apksim.dev/latest/limitations/#webview-pages) on Apple Silicon Macs (WKWebView), in the Linux Docker image (WebKitGTK) and on Linux with a Chromium — with JavaScript, `@JavascriptInterface`, cookies, history, touches, typing, `shouldInterceptRequest`, and accessibility tree support.
 - Run [several apps in one window](https://apksim.dev/latest/multi-app/) with `apksim os`, or without a window on Linux and in CI. Test activities, services, broadcasts and content providers across processes.
 - [Record HTTP traffic](https://apksim.dev/latest/network/) to HAR, replay it offline or simulate latency and packet loss.
 - [Crawl an APK](https://apksim.dev/latest/crawl/) to map screens, compare builds and find regressions.

@@ -32,6 +32,14 @@ and listeners are not set up. Robolectric resets its providers before JUnit repo
 (`SimTestStorage`: test_outputfiles, test_runfiles, internal_use and testargs, files under `--test-outputs DIR`,
 default `cache/test-outputs` in the state folder) is registered again before each listener call. The test app's
 `HarnessRunner` adds `RecordingListener` (`RunnerListenersTest`).
+
+`Instrumentation.sendStatus` (issue 1271) writes the test's own blocks to the same stream, with the same formatting as
+an adb server's `am instrument -r` (`LiveInstrumentation.rawStatus`). The framework drops them without a watcher.
+`TestRunnerSetup.watcher` supplies one both to the runner's `init` and to the instrumentation Robolectric makes for
+each test. `RawListener` keeps a report from another thread out of the middle of a test's block. Only the JUnit run
+has a reporter. `instrument.py` asks for just the runner's blocks (`-Dapksim.runnerStatusOnly=true`), since a measurement
+can use the very same keys and status code as a result. `exit-check.py` checks a multiline report from `RunnerListenersTest`.
+
 `-e class a.B#m,a.C`, `notClass`, `package`, `notPackage`, `log true` (list only) work (`Class#method` also selects every parameter of a Parameterized `method[...]`, as androidx's MethodFilter strips the suffix; `Class#method[A]` stays exact; in `class`/`notClass`, `\,` is
 a comma inside a name and `\\` a backslash, for Parameterized's `test[0: x, y]`: an apksim extension, which
 `instrument.py` writes when it names tests; any other backslash is literal), and every `-e` reaches
@@ -379,8 +387,9 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
 - The Compose rule's idling resource is noted where the translator sees `RobolectricIdlingStrategy`'s constructor, so
   Espresso's waits also wait for Compose (`TestActivities.composeIdling`). ui-test 1.12 gave that constructor a third
   argument; until both shapes were matched, `ComposeEspressoIdleTest` failed on Compose 1.12.
-- `Thread.sleep` in app and test code is translated to `TestActivities.sleep`: in a test run, on the main thread and
-  outside a message dispatch, it runs the main queue's due messages while sleeping (the clock does not move), as a
+- `Thread.sleep` (by `long`s or a `Duration`) and `TimeUnit.sleep` in app and test code are translated to
+  `TestActivities.sleep`: in a test run, on the main thread and outside a message dispatch, it runs the main queue's
+  due messages while sleeping (the clock does not move), as a
   device's main thread would run beside the test thread. A journey polling its fake server for a request that a
   Dispatchers.Main coroutine had not sent yet otherwise waited out its timeout (`MainThreadSleepTest`). Work Compose's
   test library hands to `runOnUiThread` (its clock's frames, runOnIdle) counts as a dispatch, as it is a main-thread
@@ -802,7 +811,7 @@ still moving has had 1000 ms; with `--realtime-clock` its own waits fast-forward
 clock moves to the next frame or message without the wall-clock wait, real time's base moved back by what was
 skipped), which covers idle waits, the frame wait after a swipe's step and the sleeps UiAutomator paces gestures with
 (the translator sends `SystemClock.sleep` in `androidx/test/uiautomator/` classes to `Uia.sleep` with its kind,
-gesture or poll; without the engine that is the sleep itself); from a test's first use of UiAutomation
+gesture or poll; without the engine that is the sleep itself, but for a poll while a WebView's page is at work: webview.md, "The tree"); from a test's first use of UiAutomation
 AccessibilityManager is enabled with no service listed, as on a device, and the events views send reach
 UiAutomation's listener and executeAndWaitForEvent's filter, the synthesized ones remaining as the fallback; and with
 the default clock a poll's sleep gives the app's other threads real time while they are at work (`UiaWorkers`), where

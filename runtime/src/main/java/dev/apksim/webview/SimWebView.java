@@ -167,8 +167,8 @@ final class SimWebView {
     settings.setAllowUniversalAccessFromFileURLs(target < 16);
     RoboWebSettings.setDefaultUserAgentOverride(WebViewShadows.userAgent(webView.getContext()));
     input = new PageInput(this, webView, view, density);
-    tree = new PageTree(this, webView, density);
     field = new PageField(this, webView);
+    tree = new PageTree(this, webView, density);
   }
 
   // ---------------------------------------------------------------- the provider
@@ -289,6 +289,7 @@ final class SimWebView {
     forgetInput();
     input.reset();
     field.reset();
+    tree.reset();
   }
 
   /** What was sent to a page that is gone. */
@@ -296,7 +297,6 @@ final class SimWebView {
     answers.clear();
     inputDone = inputDrawn = 0;  // the next page counts from there
     handler.removeCallbacks(lost);
-    tree.reset();
   }
 
   /** Another WKWebView for the next page: a scheme can be left to PageHandled only when one is made. */
@@ -338,17 +338,22 @@ final class SimWebView {
 
   /**
    * What the next page needs left to PageHandled: its scheme where it is at localhost and the app answers requests itself. What the page
-   * goes to by itself, and back and forward to it, stay in the view there is: a sign-in elsewhere finds its way back. Chromium asks about localhost as about any other.
+   * goes to by itself, and back and forward to it, stay in the view there is: a sign-in elsewhere finds its way back.
    */
   private Set<String> handles(boolean text, boolean own, String to) {
+    if (!HostOs.MAC) return Set.of();  // on Linux localhost goes through PageProxy as well
     String scheme = scheme(to);
-    if (HostOs.MAC && !text && asks() && internet() && !Mac.NO_NETWORK && PageHandled.itself(to)) {
+    if (!text && asks() && internet() && !Mac.NO_NETWORK && PageHandled.itself(to)) {
       if (handled.contains(scheme)) return handled;
       Set<String> more = new java.util.TreeSet<>(handled);
       more.add(scheme);
       return more;
     }
     return own || !text && scheme.equals("about") ? handled : Set.of();
+  }
+
+  boolean openHeight() {
+    return openHeight;
   }
 
   public void destroy() {
@@ -599,8 +604,13 @@ final class SimWebView {
       return;
     }
     byte[] url = to.trim().getBytes(StandardCharsets.UTF_8);
+    byte[] copy = body == null ? new byte[0] : body.clone();
     long form = 0;
-    if (page("postUrl") != null) Mac.engine.post(page.id(), form = ++posts, url, body == null ? new byte[0] : body.clone());
+    if (page("postUrl") != null) {
+      form = ++posts;
+      if (Mac.gtk()) Mac.savePost(page.id(), form, to.trim(), copy);
+      Mac.engine.post(page.id(), form, url, copy);
+    }
     load("postUrl", url, null, null, to.trim(), null, true, form);  // from here on it is a page's form
   }
 
@@ -693,6 +703,7 @@ final class SimWebView {
     comingAs = 0;
     served = base == null && (web(scheme(shownUrl)) || testPage(scheme(shownUrl)));
     busy();
+    if (Mac.gtk() && form != 0) Mac.armPost(loader().id(), form);
     Mac.engine.load(loader().id(), loads, data, mime, base, settings.getUserAgentString(), script(), settings.getJavaScriptEnabled(), dark(), form, item, gone != null, sent,
         settings.getDefaultTextEncodingName());
   }
@@ -824,6 +835,9 @@ final class SimWebView {
     boolean goesOn = loads(scheme) && !closed;
     if (goesOn && fetched(scheme)) openWeb();
     if (goesOn && main) {
+      if (redirect && Mac.gtk() && Mac.proxy != null) {
+        Mac.proxy.leads(new dev.apksim.net.PageProxy.Ask("GET", pageAt != null ? pageAt : "", Mac.mark(of, true), java.util.Map.of()), to);
+      }
       loading = undrawn = started = true;  // `settle` waits from here on
       coming = to;
       served = web(scheme) || testPage(scheme);
@@ -1018,6 +1032,7 @@ final class SimWebView {
       case Mac.EV_COMMITTED -> {
         input.reset();
         field.reset();
+        tree.reset();
         view.super_scrollTo(0, 0);
         if (!started) return;  // the app has asked for another since, and hears of that one
         coming = null;
@@ -1114,7 +1129,7 @@ final class SimWebView {
       case Mac.EV_BLOCKED -> {
         String scheme = scheme(s[0]);
         boolean socket = scheme.equals("ws") || scheme.equals("wss");  // whose failure is the page's alone to hear, as on a device
-        if ((socket || web(scheme)) && !Mac.opened() && (HostOs.MAC ? reaches() : internet())) {  // nothing had said that the page would need it: it is there from now on
+        if ((socket || web(scheme)) && !Mac.opened() && (Mac.engine instanceof Chromium ? internet() : reaches())) {  // nothing had said that the page would need it: it is there from now on
           once("a page asked for " + s[0] + " before it had a network, and nothing in its text had said that it would: that request failed, the next ones do not for this reason");
           openWeb();
         }
@@ -1124,7 +1139,7 @@ final class SimWebView {
         if (n[2] == 0) {
           boolean asks = asks();
           if (asks && Mac.marks() && PageRequests.asked(scheme(s[0]), s[0])) return;  // `intercept` says it, once the app has left it
-          if (asks && HostOs.MAC && web(scheme(s[0]))) KnownGaps.used("webview-network", "WebViewClient.shouldInterceptRequest");
+          if (asks && !(Mac.engine instanceof Chromium) && web(scheme(s[0]))) KnownGaps.used("webview-network", "WebViewClient.shouldInterceptRequest");
           if (client != null) client.onLoadResource(webView, s[0]);
         } else if (!settings.getAllowUniversalAccessFromFileURLs()) {
           once("a script of a page from a file has read " + s[0] + ", which does not allow it (no Access-Control-Allow-Origin): a device refuses that without setAllowUniversalAccessFromFileURLs(true)");
@@ -1163,6 +1178,7 @@ final class SimWebView {
         switch (m.optString("k")) {
           case "field" -> field.report(m, answers.isEmpty());
           case "scroll" -> input.scrolled(m);
+          case "tree" -> tree.changed();
           case "select" -> SelectDialog.show(webView.getContext(), m, i -> watch("window.apksimChoose?apksimChoose(" + i + "):''", r -> {}));
           default -> {}
         }
@@ -1513,24 +1529,6 @@ final class SimWebView {
     return page != null;
   }
 
-  /** Whether the page on show can be asked something: not while a dialog of its own is open, nor where an error has its place. */
-  boolean answers() {
-    return page != null && dialog == 0 && gone == null;
-  }
-
-  long documents() {
-    return documents;
-  }
-
-  PageTree tree() {
-    return tree;
-  }
-
-  /** The page's own nodes, once a query has asked for them; before that the WebView is a view like any other. */
-  public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
-    return gone == null && tree.has() ? tree : null;
-  }
-
   boolean of(View v) {
     return webView == v;
   }
@@ -1538,6 +1536,11 @@ final class SimWebView {
   /** For how long the page has owed an answer to something sent to it, in nanoseconds; 0: it owes none. */
   long owes() {
     return answers.isEmpty() ? 0 : System.nanoTime() - answers.values().iterator().next().at();
+  }
+
+  /** When the page was last sent an input (System.nanoTime). */
+  long sentAt() {
+    return sentAt;
   }
 
   /** `unknown`: the answer while the page has not answered all input, or cannot tell. */
@@ -1573,6 +1576,31 @@ final class SimWebView {
   /** In the world of PageScripts.WATCH. */
   void watch(String script, java.util.function.Consumer<String> then) {
     if (page != null) Mac.engine.call(page.id(), sent(then), script, true, false);
+  }
+
+  /** In that world, with user activation only for an accessibility click. */
+  void act(String script, boolean click) {
+    if (page != null) Mac.engine.call(page.id(), sent(r -> {}), script, true, click);
+  }
+
+  /** In that world, and no input: nothing waits for it. */
+  void look(String script, ValueCallback<String> then) {
+    if (page == null) return;
+    long id = page.id();
+    Mac.telling(id, true);
+    Mac.evaluate(id, script, true, r -> {
+      Mac.telling(id, false);
+      then.onReceiveValue(r);
+    });
+  }
+
+  boolean treeAwaited() {
+    return page != null && shown && tree.awaited();
+  }
+
+  /** What the page shows; without one, the view has its own node alone. */
+  public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
+    return page == null ? null : tree;
   }
 
   /** The end of a touch that may be a tap: a click there unless the page took the touch. */

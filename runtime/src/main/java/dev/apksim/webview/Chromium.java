@@ -351,8 +351,12 @@ final class Chromium implements Engine {
     with(id, p -> p.decide(decision, allow));
   }
 
-  @Override public void evaluate(long id, String script, long callback) {
+  @Override public void evaluate(long id, String script, long callback, boolean watch) {
     with(id, p -> {
+      if (watch) {  // it changes nothing: no picture is due for it
+        p.evaluate(script, true, false, r -> p.emit(Mac.EV_EVAL, id, callback, 0, 0, r.json()));
+        return;
+      }
       p.appScripts++;
       p.evaluate(script, false, false, r -> {
         p.appScripts--;

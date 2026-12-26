@@ -81,11 +81,12 @@ wait_health() {  # wait_health PORT TOKEN_FILE [MAX_TRIES=240]
   return 1
 }
 
-start_session() {  # start_session LABEL PORT: this lane's instance (NAME, PORT, ADB_PORT for the checks below)
+start_session() {  # start_session LABEL PORT [DOCKER_OPTIONS...]: this lane's instance (NAME, PORT, ADB_PORT for the checks below)
   NAME="$NAME-$1" PORT="$2" ADB_PORT="$(($2 + 1))"
   SESSION_LOG="$OUT/run-$1.log"
+  shift 2
   docker run -d --name "$NAME" --platform "$PLATFORM" -p "127.0.0.1:$PORT:$PORT" -p "127.0.0.1:$ADB_PORT:$ADB_PORT" \
-    -v "$OUT:/work" "$IMAGE" --control "$PORT" --adb "$ADB_PORT" --control-bind 0.0.0.0 \
+    "$@" -v "$OUT:/work" "$IMAGE" --control "$PORT" --adb "$ADB_PORT" --control-bind 0.0.0.0 \
     --timezone America/New_York --sensor light=75 --jvm -Dapksim.caretBlink=true app.apk >/dev/null
   trap 'docker logs "$NAME" > "$SESSION_LOG" 2>&1 || true; docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
   # Docker's port proxy accepts before the app listens, so wait for an answer rather than a connection.
@@ -248,7 +249,15 @@ app_native_activity() {
   APKSIM="docker run --rm --platform $PLATFORM -e APKSIM_LOGCAT=1 -e APKSIM_STANDBY=0 -v $OUT:/work $IMAGE" OUTDIR="$OUT" \
     python3 "$ROOT/scripts/nativeactivity-check.py"
 }
-run_lanes "first::app_first_checks" "splits::app_split_and_overlay" "manifest::app_manifest_and_late" "replaced::app_replaced_class" "nativeactivity::app_native_activity"
+app_key_back() {
+  # `key BACK` closes a place's page in the test app, which takes Back through predictive back (scripts/key-back-check.sh);
+  # the back fixture checks Back with an open dropdown, an opted-in preview and the soft keyboard (scripts/back-fixture-check.sh).
+  APKSIM="docker run --rm --platform $PLATFORM -p 127.0.0.1:7490:7490 -v $OUT:/work $IMAGE" OUTDIR="$OUT" \
+    "$ROOT/scripts/key-back-check.sh" "$APK" 7490
+  APKSIM="docker run --rm --platform $PLATFORM -e APKSIM_LOGCAT=1 -p 127.0.0.1:7491:7491 -v $OUT:/work $IMAGE" OUTDIR="$OUT" \
+    "$ROOT/scripts/back-fixture-check.sh" 7491
+}
+run_lanes "first::app_first_checks" "splits::app_split_and_overlay" "manifest::app_manifest_and_late" "replaced::app_replaced_class" "nativeactivity::app_native_activity" "back::app_key_back"
 
 # The checks of a running instance, in sessions side by side: each a lane with an instance of its own, driven over its
 # control channel. They mostly wait (for an animation, a timeout, a second of sensor events), so one after another they
@@ -256,7 +265,7 @@ run_lanes "first::app_first_checks" "splits::app_split_and_overlay" "manifest::a
 # ends with `session_gaps`. A new check goes into the session whose subject it fits, or the shortest; one that compares times
 # or counts pictures goes into `timing`, which has the machine to itself.
 app_session_inspect() {
-start_session inspect 7420
+start_session inspect 7420 -v "$ROOT/scripts/xvfb-check.sh:/usr/local/bin/Xvfb:ro"
 python3 "$ROOT/scripts/gpu-check.py" "$PORT"
 python3 "$ROOT/scripts/agent-controls-check.py" "$PORT"
 # The `ui` inspection (docs/ui-inspection.md): the tree of views and Compose layout nodes, XML provenance, ids, `since`,
@@ -316,6 +325,40 @@ gap="$(sed -n 's/^wait until text=Offset 256 .* -> ok \([0-9]*\).*/\1/p' <<<"$ro
 [[ "$(drive 'rotary 1 1000 60000')" == *'-> error: rotary: '* ]] || { echo "a rotary that takes hours was not refused" >&2; exit 1; }
 (( gap >= 400 )) || { echo "two crown turns 700 ms apart came within $gap ms: $rotary" >&2; exit 1; }
 drive 'back' 'wait 800' >/dev/null
+# WebView pages on Linux (WebKitGTK + private Xvfb): apksim://webview renders its page, runs JS and @JavascriptInterface,
+# and draws the expected corner and centre colours into screenshots after settle.
+wv_settled="$(drive 'open apksim://webview' 'settle 20000' 'shot /work/webview.png')"
+wv_nodes="$(drive nodes)"
+# The private server failed once, then wrote its whole reply. Include diagnostics in the CI log on failure.
+docker logs "$NAME" > "$SESSION_LOG" 2>&1
+grep -Fq 'Xvfb stderr: injected Xvfb startup failure' "$SESSION_LOG" && ! grep -Fq 'Xvfb stdout probe' "$SESSION_LOG" \
+  && docker exec "$NAME" test -f /tmp/xvfb-reply-complete \
+  || { tail -60 "$SESSION_LOG" >&2; exit 1; }
+drive 'back' 'wait 500' >/dev/null
+python3 - "$ROOT" "$OUT/webview.png" "$wv_settled" "$wv_nodes" <<'EOF'
+import re, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
+from png_pixels import read_png
+shot, settled, nodes = Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+assert "settled in" in settled, f"webview did not settle: {settled}"
+lines = [t for t in re.findall(r'text="((?:[^"\\]|\\.)*)"', nodes) if re.match(r'(?:page|title|bridge|evaluate): ', t)]
+want = ["page: started finished", "title: apksim WebView, progress 100", 'bridge: \\"answered 3\\"']
+assert lines[:3] == want, f"webview callbacks: {lines}"
+m = re.search(r"evaluate: \[(\d+),(\d+),(\d+)", lines[3] if len(lines) > 3 else "")
+assert m, f"webview evaluate: {lines}"
+pw, ph, density = map(int, m.groups())
+top = max(int(b) for b, _ in re.findall(r"\[\d+,\d+,\d+,(\d+)\][^;]*?text=\"([a-z]+):", nodes))
+w, h, px = read_png(shot)
+inset, bottom = 20 * density, top + ph * density
+assert bottom <= h, f"webview bounds {(top, bottom, h)}"
+points = {"tl": (inset, top + inset), "tr": (w - inset, top + inset), "bl": (inset, bottom - inset),
+          "br": (w - inset, bottom - inset), "mid": (w // 2, (top + bottom) // 2)}
+colours = {"tl": (255, 0, 0), "tr": (0, 0, 255), "bl": (255, 255, 0), "br": (255, 0, 255), "mid": (0, 204, 0)}
+seen = {k: px(*p)[:3] for k, p in points.items()}
+assert all(max(abs(a - b) for a, b in zip(seen[k], c)) <= 16 for k, c in colours.items()), f"webview pixels: {seen}"
+print(f"WebView screen: ok ({pw}x{ph} CSS px)")
+EOF
 session_gaps
 }
 
@@ -1053,7 +1096,7 @@ trap 'docker rm -f "$CRASH_NAME" >/dev/null 2>&1 || true' EXIT
 crash_run() {  # crash_run LOG APKSIM_ARGS...: the exit status in $code
   local log="$1"; shift
   code=0
-  limit 300 docker run --rm --name "$CRASH_NAME" --platform "$PLATFORM" -v "$OUT:/work" "$IMAGE" --headless "$@" app.apk \
+  limit 300 docker run --rm --name "$CRASH_NAME" --platform "$PLATFORM" -v "$OUT:/work" "$IMAGE" --headless "$@" "${CRASH_APK:-app.apk}" \
     > "$OUT/$log" 2>&1 || code=$?
   docker rm -f "$CRASH_NAME" >/dev/null 2>&1 || true
 }
@@ -1074,6 +1117,21 @@ crash_run crash-library.log --activity .CrashActivity --skip-library loaderfixtu
 echo "Crash over a library that did not load: exit $code, $(grep '^\[apksim\] exit ' "$OUT/crash-library.log" || true)"
 [[ "$code" == 10 ]] && grep -q '^\[apksim\] exit 10: .*); earlier, lib/.*/libloaderfixture.so is skipped (--skip-library)$' "$OUT/crash-library.log" \
   || { echo "the exit line does not say why the library did not load" >&2; tail -40 "$OUT/crash-library.log" >&2; exit 1; }
+# The same crash of an APK whose libraries are for the other CPU only (an arm64-only build on x86_64): the exit line names the
+# ABI, and no other engine is suggested.
+case "$PLATFORM" in *amd64*) OWN_ABI=x86_64 OTHER_ABI=arm64-v8a;; *) OWN_ABI=arm64-v8a OTHER_ABI=x86_64;; esac
+python3 -I - "$APK" "$OUT/other-abi.apk" "$OTHER_ABI" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as a, zipfile.ZipFile(sys.argv[2], "w") as b:
+    for i in a.infolist():
+        if not i.filename.startswith("lib/") or i.filename.startswith(f"lib/{sys.argv[3]}/"):
+            b.writestr(i, a.read(i), compress_type=i.compress_type)
+PY
+CRASH_APK=other-abi.apk crash_run crash-abi.log --activity .CrashActivity --jvm -Ddev.apksim.testapp.crash_kind=library
+echo "Crash of an APK for $OTHER_ABI only: exit $code, $(grep '^\[apksim\] exit ' "$OUT/crash-abi.log" || true)"
+[[ "$code" == 10 ]] && grep -q "^\[apksim\] exit 10: .*lib/$OWN_ABI/libloaderfixture.so is not in the APK, which has it for $OTHER_ABI only: this computer runs $OWN_ABI " "$OUT/crash-abi.log" \
+  && ! grep -q 'another engine may run this app' "$OUT/crash-abi.log" \
+  || { echo "the exit line does not say that the APK is for another CPU" >&2; tail -40 "$OUT/crash-abi.log" >&2; exit 1; }
 # With the heap full while the handler runs: a class it needs may not load, and the process ends all the same. That takes
 # up to 20 s, a collection at each step.
 crash_run crash-memory.log --activity .CrashActivity --timeout 120 --jvm -Xmx256m --jvm -Ddev.apksim.testapp.crash_kind=memory
@@ -1335,6 +1393,19 @@ device_net_cache_crossapp() {
     echo "ci-smoke: no peer fixture at $PEER_APK (testapks/composeapp: ./gradlew :peer:assembleDebug); cross-app check skipped" >&2
   fi
 }
+device_notices() {
+  # Whoever copies apksim out of the image must find every notice in it: its own list's texts, and the licences that the
+  # Java runtime and each Ubuntu package bring (a slimmed base or a `path-exclude` of dpkg's would drop them unseen).
+  docker run --rm --init --platform "$PLATFORM" -v "$ROOT/scripts:/checks:ro" --entrypoint bash "$IMAGE" -c '
+    set -euo pipefail
+    python3 -I /checks/notices.py --package /opt/apksim linux
+    [[ -s "$JAVA_HOME/legal/java.base/LICENSE" ]] || { echo "the Java runtime has no legal folder" >&2; exit 1; }
+    packages="$(dpkg-query -W -f "\${Package}\n" | sort -u)" missing=""
+    [[ "$(wc -l <<<"$packages")" -ge 50 ]] || { echo "dpkg names too few packages" >&2; exit 1; }
+    for p in $packages; do [[ -s "/usr/share/doc/$p/copyright" ]] || missing+=" $p"; done
+    [[ -z "$missing" ]] || { echo "no /usr/share/doc/PACKAGE/copyright for:$missing" >&2; exit 1; }
+    echo "notices: $(wc -l <<<"$packages") Ubuntu packages and the Java runtime carry their licences"'
+}
 device_standby_and_pressure() {
   # A pool of standbys: several apps launched together all launch warm, each in a JVM of its own (APKSIM_STANDBYS).
   # --init: a JVM a standby became is not the script's child, and only PID 1 can reap it.
@@ -1351,7 +1422,7 @@ device_standby_and_pressure() {
   docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint bash "$IMAGE" \
     /checks/check-memory-pressure.sh app.apk apksim
 }
-run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure"
+run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure" "notices::device_notices"
 fi  # device
 
 if part replay; then

@@ -5,7 +5,7 @@ import dev.apksim.ShadowSimCookieManager;
 import dev.apksim.net.PageProxy;
 
 /**
- * What shows the pages: {@link Mac}'s WKWebViews, or {@link Chromium} on Linux (docs/internals/webview.md). Every call is
+ * What shows the pages: {@link Mac}'s WebKit pages (WKWebView, on Linux WebKitGTK), or {@link Chromium} on Linux (docs/internals/webview.md). Every call is
  * queued and returns at once; what came of it is told as an event ({@link Mac}'s EV_ numbers) by {@link #next}.
  * `id` is a page's; the methods are described where Mac declares its native ones.
  */
@@ -49,7 +49,8 @@ interface Engine {
 
   void decide(long id, long decision, boolean allow);
 
-  void evaluate(long id, String script, long callback);
+  /** `watch`: in the world of PageScripts.WATCH, by a script that changes nothing the page shows. */
+  void evaluate(long id, String script, long callback, boolean watch);
 
   void call(long id, long token, String script, boolean watch, boolean touch);
 

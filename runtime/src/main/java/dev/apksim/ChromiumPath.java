@@ -3,7 +3,7 @@ package dev.apksim;
 import java.io.File;
 
 /**
- * The Chromium a WebView's pages are shown with on Linux (dev.apksim.webview.Chromium; docs/internals/webview.md): one that is
+ * The Chromium a WebView's pages are shown with on Linux where WebKitGTK is not (dev.apksim.webview.Chromium; docs/internals/webview.md): one that is
  * on the machine already, as apksim brings none. Apart from the engine, as every launch asks whether there is one
  * (SimRunner) and a launch without a page loads nothing of dev.apksim.webview.
  *
@@ -21,6 +21,17 @@ public final class ChromiumPath {
   private static File found;
   private static boolean looked;
 
+  /** Whether the user names one, whatever else could show pages. */
+  public static boolean named() {
+    return given() != null;
+  }
+
+  private static String given() {
+    String given = System.getProperty("apksim.webview.chromium");
+    if (given == null || given.isBlank()) given = System.getenv("APKSIM_CHROMIUM");
+    return given == null || given.isBlank() ? null : given;
+  }
+
   /** Null: there is none. */
   public static synchronized File find() {
     if (!looked) found = look();
@@ -29,9 +40,8 @@ public final class ChromiumPath {
   }
 
   private static File look() {
-    String given = System.getProperty("apksim.webview.chromium");
-    if (given == null || given.isBlank()) given = System.getenv("APKSIM_CHROMIUM");
-    if (given != null && !given.isBlank()) {
+    String given = given();
+    if (given != null) {
       File f = runs(new File(given));
       if (f == null) System.err.println("[apksim] webview: " + given + " (APKSIM_CHROMIUM) is no program that can be run: a WebView stays empty");
       return f;

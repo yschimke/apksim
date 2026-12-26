@@ -228,7 +228,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`throwException`, `subscriptionList`), and `ShadowTelecomManager` (`accounts`). Re-check those field names at every
   Robolectric upgrade (`PermissionGuardsTest`, `Target28Test`).
 - `org.robolectric.android.controller.ActivityController` (apksim's copy of Robolectric 4.18.1's, ahead of it on the
-  class path), six changes. First, a configuration change that recreates an activity no longer calls `System.gc()`.
+  class path), seven changes. First, a configuration change that recreates an activity no longer calls `System.gc()`.
   Robolectric collects there after destroying the old activity (its activities share one base context, and
   it wants AppCompat's weak per-context caches flushed so tests do not depend on when a collection last ran): a full
   stop-the-world collection inside every rotation, appearance, locale or font-scale change, for each activity of the
@@ -254,7 +254,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   finishes before it is resumed is neither resumed nor shown, at a start, `recreate` and a configuration change, as
   ActivityThread does. Sixth, `windowFocusChanged` leaves the focus with a dialog the activity showed in onCreate or
   onResume, before its own window was added: that dialog is above the window (`Host.stackSubWindows`,
-  `DialogFocusTest`). At an upgrade: re-apply all six (the comment at the top of the file lists them).
+  `DialogFocusTest`). Seventh, an activity started on another display is made again there. At an upgrade: re-apply all seven (the comment at the top of the file lists them).
 - `org.robolectric.res.android.CppAssetManager2` (apksim's copy of Robolectric 4.18.1's, ahead of it on the class
   path) and `ResourceHits`: two hook lines (`GetResource`, and `GetBag(int, List)` before its cache) record every
   resource id the framework resolves, for the `deps resources` command and `crawl.py --record-deps`. Off unless

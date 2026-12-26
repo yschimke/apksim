@@ -2657,11 +2657,11 @@ static void appendJson(NSMutableString *out, id v) {
   }
 }
 
-JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeEvaluate(JNIEnv *env, jclass c, jlong ident, jstring jscript, jlong callback) {
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeEvaluate(JNIEnv *env, jclass c, jlong ident, jstring jscript, jlong callback, jboolean watch) {
   NSString *script = str(env, jscript);
   with(ident, ^(SimWebView *v) {
-    evaluate(v->web, script, WKContentWorld.pageWorld, ^(id result, NSError *error) {
-      [views[@(ident)] changed];
+    evaluate(v->web, script, watch ? WKContentWorld.defaultClientWorld : WKContentWorld.pageWorld, ^(id result, NSError *error) {
+      if (!watch) [views[@(ident)] changed];
       if (!callback) return;
       NSMutableString *json = [NSMutableString string];
       appendJson(json, error ? nil : result);
@@ -2689,8 +2689,10 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCall(JNIEnv *env, jclas
   with(ident, ^(SimWebView *v) {
     [v input:token do:^(SimWebView *v, Answer done) {
       WKContentWorld *world = watch ? WKContentWorld.defaultClientWorld : WKContentWorld.pageWorld;
-      if (!touch) {
-        evaluateAs(NO, v->web, script, world, ^(id result, NSError *error) { done(answerOf(result)); });
+      // A click in the accessibility tree is a gesture of its own, independent of the last swipe.
+      if (!touch || watch) {
+        if (touch) clipboardView = ident;
+        evaluateAs(touch, v->web, script, world, ^(id result, NSError *error) { done(answerOf(result)); });
         return;
       }
       // A swipe's end is no touch to the page once the page scrolls by it, which Java may not have heard yet.

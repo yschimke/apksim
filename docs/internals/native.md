@@ -441,7 +441,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   - *Without a GLES library* `elf_load` refuses `libflutter.so`, if it has a DT_NEEDED on `libEGL.so`, before its constructors run (issue
     845), as Impeller goes on with a NULL config after EGL failed (SIGSEGV). One line says what is missing (`nativegl_problem`: none on this Mac and `apksim gles install`, `--gles off`, or the folder and dyld's
     reason, without its list of paths) and is the UnsatisfiedLinkError's text too: Flutter's ReLinker catches that and blames the ABI ("Could not find
-    'libflutter.so'. Looked for: [armeabi-v7a]"), an uncaught exception, exit 10. The exit line, the log's last, says the real reason again (`ElfLoader.refusal`, for any library an uncaught exception names that did not load earlier), and the other engine is not suggested then (`ElfLoader.lacksGles`). Any other library that lacks it gets the same
+    'libflutter.so'. Looked for: [armeabi-v7a]"), an uncaught exception, exit 10. The exit line, the log's last, says the real reason again (`ElfLoader.refusal`, for any library an uncaught exception names that did not load earlier), and the other engine is not suggested then (`ElfLoader.notApksims`). Any other library that lacks it gets the same
     line as it loads, before its missing imports, and again at its end if it crashes or aborts after a call that failed for it (host.md "Fatal signals"). One that imports none and asks `dlsym` (SDL) gets NULL, and the line then (`gles_symbol`). `scripts/gles-check.py --launch` has the cases.
   - *Start-up* ("ANGLE's shaders" below; an M4 Pro under a load of about 10 from other work and, for the warm ones, 7; medians of 5 interleaved headless launches, 3 for the warm
     ones, in ms from the command to the first frame native code posted, `native-frame` in the log; "before" is `-Dapksim.shaderCache=false`; a build without the change
@@ -630,6 +630,35 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     non-zero timeout, `net_poll` retries the remaining descriptors with those entries masked to `-1`. Normal socket/pipe
     polls take no `fstat` overhead. Checked by `hostfixture.c` `charDevices` /
     `NativeLoaderTest.characterDevicesPollAsOnLinux` on Mac and Linux arm64.
+  - `AF_UNIX` `SCM_RIGHTS` (`bionic_net.c`, Mac only): `net_sendmsg` and `net_recvmsg` translate Android
+    `SOL_SOCKET`/`SCM_RIGHTS` control messages (up to `A_SCM_MAX_FD = 253` descriptors, applying `MSG_CMSG_CLOEXEC`,
+    closing truncated or unrequested descriptors on non-`MSG_PEEK` `recvmsg` even when `msg_control` is `NULL`/0, and
+    setting `MSG_CTRUNC`). Checked by `hostfixture.c` `unixRights` / `NativeLoaderTest.unixRightsTransferDescriptors`
+    on Mac and Linux arm64. Not done: `recvmsg(MSG_PEEK)` cannot materialize descriptors on macOS (macOS zeroes them,
+    so the shim reports `MSG_CTRUNC` without returning or closing descriptors while keeping them queued for the real
+    `recvmsg`); `recv`/`recvfrom`/`read` on a Unix socket with pending `SCM_RIGHTS` do not close discarded descriptors
+    on macOS as Linux does; and other ancillary control types besides `SCM_RIGHTS` and `SO_TIMESTAMP` are ignored.
+  - `libandroid.so` multinetwork DNS (`bionic_net.c`, `-lresolv`, Mac only): `android_getaddrinfofornetwork` delegates
+    to `net_getaddrinfo`; `android_res_nquery`, `android_res_nsend`, `android_res_nresult`, and `android_res_cancel`
+    run `dns_query(3)` on a detached `apksim-dns` worker over an `AF_UNIX` `SOCK_STREAM` socketpair (`FD_CLOEXEC`,
+    `SO_NOSIGPIPE`), setting the DNS header's `QR` bit on synthesized `/etc/hosts` answers, honoring `net_offline`
+    (`-ENETUNREACH`), and setting `*rcode` before returning `-EMSGSIZE` when `anslen` is smaller than the reply
+    (matching AOSP's `resNetworkResult`). When `dns_query` returns `< 0` (macOS sets `h_errno=NO_DATA` for NXDOMAIN,
+    NODATA, and SERVFAIL alike), the worker queries the wire reply via `res_nsend` first: any non-NXDOMAIN reply (such
+    as NOERROR/NODATA for an existing TXT-only name, or a live answer) passes straight through, and no reply (including
+    SERVFAIL, where macOS's `res_nsend` returns `-1`) returns `-EIO` without consulting `getaddrinfo`, so a temporary
+    resolver failure never turns into a cacheable empty NOERROR or NXDOMAIN reply. Only when `res_nsend` returns
+    NXDOMAIN does it check `getaddrinfo` for `/etc/hosts` or split-DNS names: if `getaddrinfo` finds an address of the
+    asked family (`A`, `AAAA`, or `ANY`), the worker returns `-EIO` rather than an empty NOERROR reply; if the name
+    exists without that record type it synthesizes NOERROR/NODATA (`rcode=0`, zero answers); otherwise it keeps
+    `res_nsend`'s NXDOMAIN (`rcode=3`). Checked offline by `dnsfallback.c` in `native-loader-check.sh` (faking
+    `dns_query`, `res_nsend`, and `getaddrinfo` across NXDOMAIN, NODATA, SERVFAIL, no-reply with cached IPv4 across
+    `A`/`TXT`/`SRV`/`HTTPS`/`AAAA`, failed `/etc/hosts` address lookups, and `-EMSGSIZE` `*rcode`) and live by
+    `hostfixture.c` `multinetworkDns` /
+    `NativeLoaderTest.multinetworkDnsQueriesResolveThroughLibandroid` (Mac; skipped under apksim on Linux where
+    `libandroid` multinetwork DNS is not shimmed yet). Not done: per-network routing (`net_handle_t` and `flags` are
+    ignored), preserving EDNS options/header flags in `android_res_nsend` (rebuilt from name, class and type), and
+    Linux `libandroid` multinetwork DNS.
 - `alooper.c` (Mac and Linux): the NDK's `ALooper_*` (prepare, forThread, acquire, release, addFd, removeFd,
   pollOnce, pollAll, wake), which native SDKs run their event loops on (issue 477: Mapbox's common library ended the
   app at `ALooper_prepare`). Watched fds are polled with poll(2), level-triggered as epoll is, with Android's
@@ -1005,7 +1034,24 @@ GLES alike) has them on `GL_TEXTURE_2D`, on both hosts, and `native/hwbuffer.c` 
   `glGetActiveUniformsiv`; `AHardwareBuffer_sendHandleToUnixSocket`;
   `AndroidBitmap_getHardwareBuffer`.
 
+## An APK for another CPU
+
+An arm64-only APK on x86_64 Linux (or the reverse) starts, and fails at its first `System.loadLibrary`. That error used to say only that
+the library "is not in the APK", helpers hid it, and the last line suggested droidsim. `ElfLoader.otherAbiOnly` now
+adds which ABIs the APK has the library for, and what to use instead. It opens the APK (its splits, and the ABI splits `Splits` left out) at the first library that is in no folder of this ABI (so also for an app that probes for an optional one as it starts), and
+takes no lock: `refusal` asks on the crashing thread while another may hold the class's in a JNI_OnLoad.
+- Said when it happens, once a run (`KnownGaps.note`, so the lines after the exit and a native crash's summary have it too), as the app may catch the error.
+- On the exit line (`refusal`) when the crash names such a library, even one the app never asked for (SoLoader finds no file and throws), or is HotSpot's
+  error for a native method of the app's (not the framework's) without a body after such a failure. A library refused for another reason keeps its own (`refused` and `absent` are apart). Any other crash, another library that does not load too, is not blamed on it.
+- `EngineHint` is silent, by the message (`OTHER_ABI`): Main and Host have a copy of the classes each. Not checked: whether droidsim translates ARM code on x86_64.
+- Checked by `check-exit-statuses.sh` 9 (Mac), `split-fixture-check.sh` and ci-smoke's `crash-abi` (an arm64-only APK in the amd64 image).
+  Not done: a library that native code itself `dlopen`s, whose `dlerror` is the plain one.
+
 ## Checking an APK before launch
+
+`--json` has `schema`, a `verdict` (the worst finding's status) and `fallbacks` codes on each likely blocker (`compat.py` `FALLBACKS`: a new
+level-2 check needs a row); `--check` exits 3 on one. The verdict is no more than the findings: the test app is a "likely blocker" on a Mac
+for one fixture library it never needs to start.
 
 On a Mac `scripts/compat.py` asks `gles.sh` for the OpenGL ES library a launch would use and says so for Flutter and any library that imports `egl*` (`glesLibrary` in `--json`);
 `vk*` imports are a finding of their own. It estimates HostOs.apkAbi from Python's machine architecture (a translated Python may

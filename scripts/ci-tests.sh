@@ -280,6 +280,28 @@ bad = [c.get("name") for c in cases if c.find("skipped") is not None or c.find("
 assert len(cases) == 2 and not bad, f"tests: {[c.get('name') for c in cases]}, skipped or failed {bad}"
 print(f"{len(cases)} animation scale tests")
 EOF
+  # WebView pages on Linux (WebKitGTK): lifecycle, JS, @JavascriptInterface, cookies, navigation, input, tree, files, intercept, localhost
+  local wvp=dev.apksim.composeapp
+  python3 scripts/instrument.py --apksim "docker run --rm --init -v $PWD/tests:/work $IMAGE" app.apk test.apk \
+    --xml tests/junit-webview.xml -e webview true \
+    -e class $wvp.WebViewPageTest,$wvp.WebViewProviderTest,$wvp.WebViewNavigationTest,$wvp.WebViewInputTest,$wvp.WebViewTreeTest \
+    -- --no-network
+  python3 scripts/instrument.py --apksim "docker run --rm --init -v $PWD/tests:/work $IMAGE" app.apk test.apk \
+    --xml tests/junit-webview-web.xml -e webview true \
+    -e class $wvp.WebViewFilesTest,$wvp.WebViewInterceptTest,$wvp.WebViewLocalhostTest \
+    -e notClass $wvp.WebViewFilesTest#aProvidersVideoPlays,$wvp.WebViewInterceptTest#aVideoIsTheAppsToo,$wvp.WebViewInterceptTest#aPartTheAppSaysItself,$wvp.WebViewLocalhostTest#aVideoSeeks
+  python3 - tests/junit-webview.xml tests/junit-webview-web.xml <<'EOF'
+import sys, xml.etree.ElementTree as ET
+total_ran = total_all = 0
+for f, min_ran in zip(sys.argv[1:], (101, 39)):
+    cases = list(ET.parse(f).iter("testcase"))
+    ran = [c for c in cases if c.find("skipped") is None]
+    failed = [c.get("name") for c in cases if c.find("failure") is not None]
+    assert not failed and len(ran) >= min_ran, f"{f}: ran {len(ran)} of {len(cases)}, failed {failed}"
+    total_ran += len(ran)
+    total_all += len(cases)
+print(f"{total_ran} webview tests passed ({total_all} total)")
+EOF
 }
 
 # instrument.py's tools, in working folders of their own.

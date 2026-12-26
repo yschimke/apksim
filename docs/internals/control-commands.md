@@ -188,9 +188,10 @@ a Kotlin connection's non-null parameters threw on (a running instance died on i
 `BindServiceTest`). Broadcasts (`ShadowSimBroadcastReceiver`, issue 452): each ordered delivery to a registered receiver has its own
 PendingResult. Robolectric sets it on the receiver object when the delivery is queued, so two ordered broadcasts
 (`sendOrderedBroadcast`, `am broadcast`) queued to one receiver before either ran both finished the second's and the
-second `finish()` threw "Broadcast already finished", ending the app (`BroadcastQueueTest`). An explicit broadcast is only its component's: Robolectric delivers it to every receiver whose
-filter has the action too, so each is asked again as it is delivered (not done: a receiver registered at run time of the same class still
-gets it). `bindService` with Android 14's `BindServiceFlags` goes the way of the int forms; Robolectric lacks both, and they returned false. In a running
+second `finish()` threw "Broadcast already finished", ending the app (`BroadcastQueueTest`). An explicit broadcast is only its component's:
+Robolectric delivers it to every receiver whose filter has the action too, so each is asked again as it is delivered (not
+done: a receiver registered at run time of the same class still gets it). `bindService` with Android 14's
+`BindServiceFlags` goes the way of the int forms; Robolectric lacks both, and they returned false (not done: `bindIsolatedService`). In a running
 instance startService runs the instance that is bound (`BoundServices.start`): it outlives its bindings, and after
 stopSelf or stopService it lives until the last BIND_AUTO_CREATE one goes (`apksim://started-service`). Starts and stops
 are posted to the main looper as binds are, so all four take effect in the order the app called them. Not done: `stopSelf(id)`
@@ -533,7 +534,7 @@ A sub-command nobody knows is a `usage: ` answer in `permission`, `notifications
 a point outside -90 to 90 and -180 to 180.
 `nodes tree [all]` (every accessibility node with depth, class, id and flags, records split by U+001E: what `scripts/crawl.py`
 hashes and taps),
-*Views that say nothing until asked* (`LateTrees`): Flutter builds its semantics tree only while AccessibilityManager is enabled, so `nodes` had one empty view
+*Views that say nothing until asked* (`LateTrees`; a WebView's page: webview.md, "The tree"): Flutter builds its semantics tree only while AccessibilityManager is enabled, so `nodes` had one empty view
 until `screenreader on`. A command that reads the tree (`LateTrees.reads`) first looks for a shown view whose class, not the framework's, overrides
 `getAccessibilityNodeProvider` (R8 renames FlutterView, not that) and answers null: accessibility is then enabled, without a service or touch
 exploration, and the command is held at the head of the queue (`Host.heldQuery`), the loop turning, until the view's

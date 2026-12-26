@@ -117,7 +117,7 @@ docs/droidsim-engine.md is the user's page. `--engine droidsim` hands the whole 
 - `EngineHint`: the one-line suggestion when apksim itself could not start an app. Java ends (`Crashes` exit 10, `Main`
   exit 1) give it for a `LinkageError`, `ClassNotFoundException` or their kin in the causes; native ends (the launcher's
   `--crash-summary`, `crashnotes.c` for an abort) when native code had called a missing import. Neither suggests it when what was
-  missing is OpenGL ES: they say `apksim gles install` (native.md "Flutter", host.md "Fatal signals"). `Host` creates
+  missing is OpenGL ES: they say `apksim gles install` (native.md "Flutter", host.md "Fatal signals"), nor when the APK has the library for another CPU only (native.md "An APK for another CPU"). `Host` creates
   `first-frame` in the scratch folder at the first frame, and none speaks once it exists (`Main` creates it at once for `--instrument`, which the engine does not take). The text is in three places
   (Java, C, the launcher); `droidsim-engine-check.py --offline` fails when they differ. `serve/Crash` and
   `pr-evidence.py` skip the line, so it is never a run's reason. Never switch engines by itself: the exit status, the
@@ -135,8 +135,9 @@ moves to that directory, and becomes the instance, so its output reaches the ter
 client's. When the sandbox lets nobody read that directory (`~/Documents`, `~/Desktop`), `getcwd` and `stat(".")`
 fail there with EPERM and a Flutter app that asked in `main` drew nothing, so the standby goes on to `/`, an app's
 directory on a device; `user.dir` stays the launch's (`scripts/standby-folder-check.sh`). A cold launch from such a
-folder draws only by luck: HotSpot enters `hsperfdata_USER` to set up its perf data and cannot go back, as opening `.`
-is denied, so that folder becomes both the app's directory and its `user.dir`. If the client is killed
+folder does the same in the launcher (`CWD_DENIED`, with `-Duser.dir`). Left there it drew only by luck: HotSpot enters
+`hsperfdata_USER` to set up its perf data and cannot go back, as opening `.` is denied, so that folder became both the
+app's directory and its `user.dir`. If the client is killed
 (Ctrl-C, closed terminal, `kill`), the instance quits. Before waiting, a standby runs
 `StandbyWarmup` as a Robolectric test with no APK: the sandbox `Host` reuses, the native runtime, an application,
 then one round of a bare framework activity (no views and no HWUI frame since PR 830, which cut a waiting standby to
