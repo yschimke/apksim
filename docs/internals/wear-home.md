@@ -60,7 +60,7 @@ one in the Watch Face Format the watch's own, though the list, which has the app
 
 - `WearWatchFaces.Shown` is the face in either place. Here `WearHome` keeps it while other screens or the app are in front: it stays bound and is
   told that it is not visible, as a watch's wallpaper. Another language, font or screen size makes it again, and so does `restart`.
-- A finger that stays or swipes is the watch's: the face is told that its touch is cancelled.
+- A finger that stays or moves is the watch's: the face is told that its touch is cancelled.
 - The dot for notifications and the ongoing activity are drawn over the face, and only they are drawn again when the app posts something.
 - One that cannot be shown leaves the clock there. The log and `watchface` say why.
 - Without the tile host nothing can draw a face; the list has them all the same.
@@ -85,13 +85,13 @@ the recorded `home`.
 
 ## Checked
 - `scripts/wear-home-check.sh APK OUT [IMAGE]` (`ci-smoke.sh`'s part `wear`), with the fixture's `LifeActivity`, which shows the
-  callbacks it got, and `OtherActivity`, of another affinity.
+  callbacks it got, and `OtherActivity`, of another affinity. Also a swipe to the tiles without the tile host.
 - `WEAR_NOTIFICATIONS=1 scripts/wear-home-check.sh`, with the fixture's `NotifyActivity`: replies typed and chosen, the actions, Open, Clear all.
 - `WEAR_ONGOING=1 scripts/wear-home-check.sh`, with the fixture's `OngoingTestActivity`: a stopwatch that counts, a timer that stands, a status
-  the app changes, taps, and the end. The same with the fixture built with R8, by hand.
-- `WEAR_TILES=1 scripts/wear-home-check.sh`: swipes, also over a button, an activity a tile starts, `tile show` and `tile remove`.
-- `WEAR_HOME=1 scripts/wear-watch-face-check.sh`, with the fixture's `PlainFace`: picked, held, tapped, covered, ambient, another font size, taken away.
-- Home Assistant's released Wear APK, signed out: its tiles, by swipes; the list shows its two launcher activities, and a tap returns to where it was.
+  the app changes, taps, and the end. The same with the fixture built with R8, by hand, on an earlier version.
+- `WEAR_TILES=1 scripts/wear-home-check.sh`: swipes, also over a tile that is all one button, an activity a tile starts, `tile show` and `tile remove`.
+- `WEAR_HOME=1 scripts/wear-watch-face-check.sh`, with the fixture's `PlainFace`: picked, held, tapped, covered, ambient, another font size, behind the app, over `restart`, taken away.
+- Home Assistant's released Wear APK, signed out: the first three of its five tiles, by swipes, on an earlier version of this; the list shows its two launcher activities, and a tap returns to where it was.
 - `apksim replay` of a recording with `--launcher`: the frames of the face and of the list are the same.
 - No watch was compared. The crown's button follows Pixel Watch guides; other makers let the user assign it.
 
@@ -99,10 +99,11 @@ the recorded `home`.
 - Ambient on the clock: `ambient on` reaches the app's activities and its watch face only.
 - Editing a face where it is picked (its style and complications): the `watchface` command does that. The picked face is not remembered over a new launch.
 - A replay that starts at a checkpoint does not have the picked face.
-- `restart` with a picked face was not run: the fixture with a face has no activity to start again.
+- After `restart` the picked face is bound again when the face is next in front. Until then `watchface` says `not loaded (launcher face)`, and
+  `watchface set` and `style` have nothing to work on.
 - A tile's state (what its buttons counted) is lost when it is swiped away or an activity it started is in front. A watch keeps it.
-- `lock` over one of these screens leads back to the app after `unlock`, not to that screen. `tile show` behind the lock screen is an activity,
-  as without `--launcher`.
+- `lock` over one of these screens leads back to the app after `unlock`, not to that screen. `tile show` and `watchface show` behind the lock screen are
+  activities, as without `--launcher`: that face is not picked.
 - Tiles do not follow the finger, and nothing says which of them is shown.
 - Ongoing activities' animated icons, and a second one on the face. Those posted in one turn of the main thread have one time, so which is the newest is open.
 - CI has no Wear app built with R8 that has an ongoing activity.

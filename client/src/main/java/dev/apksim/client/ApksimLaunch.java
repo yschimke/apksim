@@ -95,9 +95,14 @@ public final class ApksimLaunch {
   }
 
   /**
-   * Told each line of the app's log once its control port is open, a moment before the app starts, as {@code adb logcat} would show it, in order and from one thread
-   * of the client's. They are the app's alone, where {@link #output} has the launcher's lines too. Without this call the
-   * app keeps no log for the client.
+   * Told each line of the app's log as {@code adb logcat} would show it, in order and from one thread of the client's. It
+   * starts once the control port is open, a moment before the app does, and goes on when the app restarts its own process.
+   * The lines are the app's alone, where {@link #output} has the launcher's too. Without this call the app keeps no log
+   * for the client.
+   *
+   * <p>The app does not wait for {@code lines}: if what it does is slow, have it hand them to another thread. Some 20,000
+   * lines behind, the oldest are gone, and a warning tagged {@code apksim} says how many. An app that ends while its log is
+   * still being caught up with may take the last lines along.
    */
   public ApksimLaunch log(Consumer<ApksimLogLine> lines) {
     log = Objects.requireNonNull(lines);

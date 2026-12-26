@@ -227,11 +227,6 @@ static char *s_setlocale(int category, const char *name) {
 }
 static void *s_newlocale(int mask, const char *name, void *base) { return newlocale(LC_ALL_MASK, name, base); }
 
-static int s_system_property_read(const void *pi, char *name, char *value) {  // ../bionic.c's
-  if (name) name[0] = 0;
-  if (value) value[0] = 0;
-  return 0;
-}
 static const char *s_getprogname(void) { return program_invocation_short_name; }
 
 // Fortify checks glibc does not have.

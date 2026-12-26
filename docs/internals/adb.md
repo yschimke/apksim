@@ -65,6 +65,12 @@ thread (its number as Java's lines have it, so the main thread's is the PID, but
 of its own, and a thread waiting in `nativeAwaitLog` does while nobody reads. A message of several lines is one entry a line, as logcat prints it. `flutter attach` and
 `flutter run` find the Dart VM's address in the line `I/flutter: The Dart VM service is listening on ...`, which the engine writes from C. `NativeLogTest`. (Java's own lines are kept from the
 first `logcat` on; the native queue holds what came before it.)
+`AdbLog.since` waits once and copies under the writers' lock. A caught-up reader gets an empty list. A reader
+at or behind the oldest entry gets a copy of the deque. For up to 128 newer lines it walks backwards and
+reverses the copy. Larger partial reads walk forwards. Clearing the log leaves the sequence number alone.
+On a Mac with the ring full and one `-v long -v epoch` follower, five bursts of 160 `log` commands over adb
+took 38.0 ms before and 6.5 ms after (median, four pairs of headless launches, ten ABBA blocks each).
+25 full raw dumps took 42.5 and 40.3 ms. A quiet follower still flushes on its 500 ms timeout to notice disconnects.
 Formats (issue 880, `LogcatFormat`): `-v brief|process|tag|thread|raw|time|threadtime|long` with `epoch`, `usec`, `nsec`,
 `uid`, `year`, `zone` and a zone's name, worded as AOSP's logprint.cpp (`epoch` right-aligned in 19 columns, `%19lld`;
 `uid` as getpwuid names it, `u0_a1`, when that fits 5 columns, else the number, then `:` before the pid, a space in
@@ -426,4 +432,13 @@ when the cache there fits this install) and the script links `app.aot` and its t
 starts go without: `APKSIM_NO_TRAIN=1` keeps an installed Mac release from training one in the folder that the end of the
 run deletes. (Not `APKSIM_NOCACHE`, which also leaves the sandbox off.) Translated classes are not shared: each run
 translates the app again.
+
+Maestro's own device connection ignores `ANDROID_ADB_SERVER_PORT`: `maestro --device localhost:N` lists devices through
+the server on 5037, hard-coded in the CLI's dadb (`AndroidDeviceConnection`, `DEFAULT_ADB_SERVER_PORT`). A probe with a
+fake server on the variable's port got no connection from it. So `scripts/maestro.py` still refuses any other port, and
+the flows keep one adb server; a private server per worker would not hide the other devices from Maestro.
+
+The runner's device behaves as a phone for these Maestro steps. The window roots are sealed as the system seals its nodes, so a window closing mid-walk gives getChild null, not an IllegalStateException (`ShadowSimUiAutomation.rootNode`; bytecode of `AccessibilityNodeInfo.enforceSealed`). `cmd connectivity airplane-mode enable|disable` is `network offline` (`setAirplaneMode`) and `network airplane-off`: disable ends only airplane mode, and the conditions it replaced come back (a launch's `--network`); with airplane mode not on, nothing changes (`Net.airplaneOff`, `Net.beforeAirplane`).
+
+The runner starts with `--soft-keyboard`, so `hideKeyboard`'s Back closes the keyboard, and `-Dapksim.picker=screen`: a headless file picker opens an on-screen picker over the requester with the newest matching files under Pictures, DCIM or Download (30 at most, `ActivityResults.matchingFiles`, `PickerScreen`); a tap picks, Back cancels (and releases the thumbnails too: a `picker` event, `scripts/check-picker-back.py`). Its type match is Android's MimeTypeMap (`ActivityResults.mimeOf`), so .heic and .mkv match too. After the requester is recreated, the screen moves to the new activity (`PickerScreen.moveTo`), so the request stays answerable. An app's own locale is cleared with its slot's `app-locales.properties` (`scripts/maestro.py` `clear`). Not done: other `cmd` services Maestro may call.
 In the Linux image, `docs/linux-docker.md` "Maestro in Docker" has what to add; the script names every missing thing at once.

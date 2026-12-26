@@ -1,6 +1,7 @@
 package dev.apksim.watchface
 
 import android.content.ComponentName
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -37,10 +38,14 @@ import androidx.wear.watchface.style.WatchFaceLayer
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * The time in the colour of the style, on that colour's dark shade: grey on black while ambient. A tap that is not on a complication turns
- * the bar at the top on and off.
+ * the bar at the top on and off, and says that ClockComplication has news. The bar is blue once the face has been told that it is hidden, and white, tapped or not, while ambient on a
+ * display that asks for burn-in protection.
  */
 class PlainFace : WatchFaceService() {
   private val red = option("red")
@@ -75,11 +80,15 @@ class PlainFace : WatchFaceService() {
     currentUserStyleRepository: CurrentUserStyleRepository,
   ): WatchFace {
     val renderer = PlainRenderer(surfaceHolder, watchState, complicationSlotsManager, currentUserStyleRepository)
+    CoroutineScope(Dispatchers.Main.immediate).launch { watchState.isVisible.collect { if (it == false) renderer.hidden = true } }
     return WatchFace(WatchFaceType.DIGITAL, renderer).setTapListener(object : WatchFace.TapListener {
       override fun onTapEvent(tapType: Int, tapEvent: TapEvent, complicationSlot: ComplicationSlot?) {
         if (tapType != TapType.UP || complicationSlot != null) return
         renderer.bar = !renderer.bar
         renderer.invalidate()
+        // As androidx's libraries up to 1.2 ask for an update, and 1.3 before Android 16.
+        sendBroadcast(Intent("android.support.wearable.complications.ACTION_REQUEST_UPDATE_ALL").setPackage("com.google.android.wearable.app")
+          .putExtra("android.support.wearable.complications.EXTRA_PROVIDER_COMPONENT", ComponentName(this@PlainFace, ClockComplication::class.java)))
       }
     })
   }
@@ -91,6 +100,7 @@ class PlainFace : WatchFaceService() {
     private val style: CurrentUserStyleRepository,
   ) : Renderer.CanvasRenderer2<PlainRenderer.Assets>(holder, style, watchState, CanvasType.HARDWARE, 1000, false) {
     var bar = false
+    var hidden = false
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
     inner class Assets : SharedAssets {
@@ -106,7 +116,9 @@ class PlainFace : WatchFaceService() {
       paint.color = if (ambient) Color.GRAY else chosen
       paint.textSize = bounds.width() / 5f
       canvas.drawText(zonedDateTime.format(DateTimeFormatter.ofPattern(if (ambient) "HH:mm" else "HH:mm:ss")), bounds.exactCenterX(), bounds.exactCenterY(), paint)
-      if (bar) canvas.drawRect(bounds.width() * .3f, bounds.height() * .15f, bounds.width() * .7f, bounds.height() * .25f, paint)
+      val protect = ambient && watchState.hasBurnInProtection
+      paint.color = if (protect) Color.WHITE else if (hidden && !ambient) Color.BLUE else paint.color
+      if (bar || protect) canvas.drawRect(bounds.width() * .3f, bounds.height() * .15f, bounds.width() * .7f, bounds.height() * .25f, paint)
       for ((_, slot) in slots.complicationSlots) if (slot.enabled) slot.render(canvas, zonedDateTime, renderParameters)
     }
 

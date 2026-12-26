@@ -36,6 +36,8 @@ final class WearNotifications {
   private int replying = -1;
   /** The open notification as it was drawn. */
   private Notification drawn;
+  /** When that was posted: an app that keeps one Notification.Builder posts the same object again, changed. */
+  private long drawnAt;
 
   WearNotifications(WearHome home, Notifications notifications) {
     this.home = home;
@@ -55,7 +57,7 @@ final class WearNotifications {
    */
   boolean changed() {
     StatusBarNotification now = opened();
-    return now == null || replying < 0 && now.getNotification() != drawn;
+    return now == null || replying < 0 && (now.getNotification() != drawn || now.getPostTime() != drawnAt);
   }
 
   private StatusBarNotification opened() {
@@ -72,6 +74,7 @@ final class WearNotifications {
     }
     Notification n = one.getNotification();
     drawn = n;
+    drawnAt = one.getPostTime();
     List<Notification.Action> actions = Notifications.actions(n);
     if (replying >= 0 && replying < actions.size() && Notifications.input(actions.get(replying)) != null) return reply(actions.get(replying));
     replying = -1;
@@ -158,7 +161,8 @@ final class WearNotifications {
     if (text.isEmpty()) return;
     String said = notifications.reply(action, text, choice);
     if (!said.equals("ok")) System.err.println("[apksim] notification reply: " + said);
-    go(open, -1);
+    // A reply that starts an activity has brought the app to the front, and closed these screens.
+    if (home.isOpen()) go(open, -1);
   }
 
   private void go(String key, int action) {

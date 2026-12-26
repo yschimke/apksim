@@ -39,11 +39,18 @@ title: "Script and automate Android apps: control commands"
 
 === "Many instances at once (`fleet.py`)"
 
+    After building the test app’s debug APK, run this from the repository root to capture the Trips tab in 16 headless instances.
+
     ```bash
-    scripts/fleet.py 16 app.apk -- 'tap-text Trips' 'until 3000 Tokyo' 'shot /tmp/out.png'
+    (
+      shots=$(mktemp -d /tmp/apksim-fleet.XXXXXX) || exit 1
+      echo "Screenshots in $shots"
+      scripts/fleet.py 16 testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk -- \
+        'until 30000 Trips' 'tap-text Trips' 'until 5000 Trip note' "shot $shots/trips-{i}.png"
+    )
     ```
 
-    Launches `N` headless instances in parallel, drives each through the same script, and reports pass/fail status and memory usage. See [Parallel runs](parallel.md).
+    Each run creates a fresh directory under `/tmp` and prints its path. `fleet.py` replaces `{i}` with the instance number, so the screenshots are named `trips-0.png` through `trips-15.png`. It also reports pass/fail status and memory usage. See [Parallel runs](parallel.md).
 
 !!! info "Before you script"
 
@@ -57,7 +64,7 @@ title: "Script and automate Android apps: control commands"
 | Category | Commands |
 |---|---|
 | **Input** | `tap X Y`, `tap-text TEXT`, `swipe X1 Y1 X2 Y2 [ms]` (flings), `drag X1 Y1 X2 Y2 [ms]` (no fling), `pinch CX CY FROM TO [ms]`, `wheel X Y AMOUNT`, `type TEXT`, `key NAME [count] [ctrl\|shift\|alt\|meta\|numlock\|capslock]`, `back`, `paste`, `autofill fill Label=value&...&submit=Button` (signs in by the fields' labels; URL-encoded, values never logged), `autofill` (where it is) |
-| **Watch** | `ambient on [burnin] [lowbit]`, `ambient off` (resumed activities using the wearable shared library or Wear Compose's `rememberAmbientModeManager()` receive transitions and minute updates while ambient), `tile [list\|show COMPONENT\|refresh\|remove]` (the app's tiles; [needs a source checkout](devices-and-launch-options.md)), `whs [distance METRES\|calories KCAL\|floors N\|heart-rate off-body\|unavailable\|auto\|gps unavailable\|no-gnss\|acquiring\|tethered\|auto\|asleep\|awake\|fall\|auto-pause\|auto-resume\|end REASON\|other-app NAME\|off\|speed M/S\|cadence N\|elevation METRES\|vo2max N\|lacks WORD...\|nothing]` (Health Services: the exercise in progress and the day's totals, an amount added to them, why a sensor has no reading, what the wearer does, or what the watch or another app does to the exercise), `watch` (worn, heart rate, steps and goal), `watch step-goal 8000`, `watch weather rain temp 8 precip 90`, `watch weather hour 3 snow`, `watch weather day 1 cloudy high 12 low 5`, `watch weather off` or `reset` (what the watch's weather provider answers) |
+| **Watch** | `ambient on [burnin] [lowbit]`, `ambient off` (resumed activities using the wearable shared library or Wear Compose's `rememberAmbientModeManager()` receive transitions and minute updates while ambient), `tile [list\|show COMPONENT [large\|small\|tile]\|refresh\|remove]` (the app's tiles and Wear widgets; [needs a source checkout](devices-and-launch-options.md)), `whs [distance METRES\|calories KCAL\|floors N\|heart-rate off-body\|unavailable\|auto\|gps unavailable\|no-gnss\|acquiring\|tethered\|auto\|asleep\|awake\|fall\|auto-pause\|auto-resume\|end REASON\|other-app NAME\|off\|speed M/S\|cadence N\|elevation METRES\|vo2max N\|lacks WORD...\|nothing]` (Health Services: the exercise in progress and the day's totals, an amount added to them, why a sensor has no reading, what the wearer does, or what the watch or another app does to the exercise), `watch` (worn, heart rate, steps and goal), `watch step-goal 8000`, `watch weather rain temp 8 precip 90`, `watch weather hour 3 snow`, `watch weather day 1 cloudy high 12 low 5`, `watch weather off` or `reset` (what the watch's weather provider answers) |
 | **Device &amp; window** | `device [NAME\|WxH[@d]]`, `fold [open\|half\|closed\|toggle\|angle DEG]`, `skin [NAME\|off]`, `cutout [none\|hole\|tall\|double\|corner\|waterfall]`, `size WxH`, `window WxH`, `window click X Y`, `window front\|show\|background\|minimize\|hide`, `window float on\|off\|toggle`, `rotate left\|right\|portrait\|landscape`, `zoom actual\|fit\|in\|out`, `home` / `resume`, `lock` / `unlock` |
 | **Home screen widgets** | `widget list`, `widget add PROVIDER [WxH] [X,Y]`, `widget resize ID WxH`, `widget move ID X,Y`, `widget update [ID]`, `widget configure ID`, `widget remove ID`, `widget pin accept\|reject` (answers the app's request to pin one), `widget show`, `widget info` (JSON) |
 | **Car apps** | `car list`, `car show [SERVICE]` (the app's Car App Library screens, on a host of apksim's own; start with `--device auto`, and `--no-activity` for an app with no launcher activity), `car` (the template on the screen), `car back`, `car finish`, `car info` (JSON) |

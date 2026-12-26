@@ -77,7 +77,7 @@ same names, with each phone's punch-hole camera reported to the app as its displ
 - **Steps and goal:** `watch` says whether the watch is worn, the heart rate, the steps and the step goal, and `watch step-goal 8000` sets the goal (10000 at launch).
 - **Weather:** a client of Wear OS's weather provider gets a fixed fair day. `watch weather rain temp 8` changes it, `watch weather hour 3 snow` and
     `watch weather day 1 cloudy high 12 low 5` set the forecast, and `watch weather off` answers that there is none. Nothing is fetched.
-- **Tiles** (in the fork's Linux build, or a source checkout after `scripts/build-tile-host.sh`): `tile list` names the app's tiles and `tile show COMPONENT` draws one as a watch does. Taps, screenshots and `nodes` work on it, and an activity it opens goes above it. `tile` says whether it is shown or why not, `tile refresh` asks for it again, `tile remove` takes it away as the user can. Start with `--no-activity` to run the tile alone.
+- **Tiles and widgets** (in the fork's Linux build, or a source checkout after `scripts/build-tile-host.sh`): `tile list` names the app's tiles and Wear widgets, and `tile show COMPONENT` draws one as a watch does. A widget is shown in the container it prefers, or in the one you name: `tile show COMPONENT small` (or `large`, or `tile`). Taps, screenshots and `nodes` work on it, and an activity it opens goes above it. `tile` says whether it is shown or why not, `tile refresh` asks for it again, `tile remove` takes it away as the user can. Start with `--no-activity` to run the tile alone.
 - **Watch face and apps:** with `--launcher`, `home`, Back on the last screen and the crown's button lead to a watch face and a list of
     the app's launcher activities, which can be tapped, scrolled and read as any screen. `key STEM_PRIMARY` then goes to the
     system rather than the app. `launcher` says what is in front (`app`, `face`, `apps`, `notifications`, `tiles`, `faces`) and `launcher face|apps|notifications|tiles|faces` goes there.
@@ -112,6 +112,7 @@ If you pinned a release with `apksim use`, that release must include the scanner
 ```bash
 apksim compat app.apk
 apksim compat --json app.apk
+apksim compat --check app.apk   # exit 3 when there is a likely blocker
 ```
 
 The report lists the package, SDK levels, available native ABIs and the host ABI inferred from Python.
@@ -135,6 +136,13 @@ Read each finding as a prediction for the path that uses that feature.
   writable data shares a 16 KB page with code, rebuild for 16 KB pages. The experimental
   `--move-shared-data` option may help. Linux does not enforce this Mac restriction.
 
+For a program that decides where an app runs, JSON has a `verdict`, the worst status found (`supported`, `partial` or
+`likely blocker`), and each likely blocker has `fallbacks`, what to try, in order: `matching-abi-build`, `arm64-host` or
+`x86_64-linux-host` (the APK has libraries for that computer), `complete-splits`, `other-build`, `16kb-build`,
+`move-shared-data`, `linux-host`, `install-gles` and `newer-android`. New codes and fields can be added; `schema` (now 1)
+is raised when one changes meaning. The verdict is a prediction from the file, not a run: an app that treats the
+library in question as optional can still run, and one with no blocker can still fail.
+
 JSON includes `findings` with `status`, `check` and `message`, the exact framework method signatures in
 `frameworkDefaults` and a `libraries` row for each matching native library. Check `aligned16k` and
 `sharedCodeData16k` separately. The loader can accept a 4 KB library when only read-only data will share
@@ -144,8 +152,8 @@ and the loader's system library list. `missingImports` lists unresolved strong i
 
 The scanner reads manifest declarations and DEX references, including unused dependencies. It can miss
 renamed classes, reflection, dynamically loaded code and imports resolved at run time. It assumes the APK's
-matching libraries are loaded together. A successful scan exits 0 even with likely blockers. Invalid input
-or usage exits 2. The separate `compat` control command reports compatibility gates hit by a running app.
+matching libraries are loaded together. A successful scan exits 0 even with likely blockers, unless
+you pass `--check`, which makes them exit 3. Invalid input or usage exits 2. The separate `compat` control command reports compatibility gates hit by a running app.
 
 ## Launch options
 

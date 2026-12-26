@@ -30,6 +30,9 @@ tools work against it.
 - **Logs and forwarding:** `logcat` (with filters, `-v` formats such as `long`, `epoch`, `uid` and `UTC`, and binary `-B`), so Android Studio's Logcat window shows the app's log; `log -t TAG MESSAGE` to write a line; `adb forward` to a `LocalServerSocket`.
 - **Anything else:** `adb shell apksim CMD` runs any [control command](automation.md).
 
+The log holds the latest 20,000 lines. Use `adb logcat -t 16` to print the last 16 and exit, or
+`adb logcat -T 16` to keep following new lines. Short updates no longer scan the entire log.
+
 ## As an emulator: `adb emu`
 
 ```bash
@@ -135,6 +138,10 @@ The temporary adb and driver listeners are unauthenticated on loopback. Run on a
 The runner replays Maestro's runtime permission commands after restart. Grants made only through an app
 dialog do not carry over.
 
+`cmd connectivity airplane-mode enable|disable` turns airplane mode on and off: enable
+takes the network offline, and disable ends airplane mode and gives back the conditions it replaced (the launch's
+`--network`). Only airplane mode ends; with it not on, disable changes nothing.
+
 - `stopApp` ends the app JVM. A subsequent `launchApp` runs a new process with the same files and databases.
 - `launchApp` leaves one launcher activity, whose `getIntent()` has the `arguments`, so `back` leaves the app. With
   `stopApp: false` a running app comes to the front on the screen it was on. As on a device, new arguments then reach
@@ -150,6 +157,10 @@ dialog do not carry over.
   `openLink`.
 - `clearState` or `launchApp` with `clearState: true` also clears the package's private data and its external
   data and media folders. Shared files and device settings survive within the run.
+- `setAirplaneMode` turns the network off or on as `network offline` does; turning it off gives back the network conditions it replaced.
+- `hideKeyboard` closes the on-screen keyboard: the runner starts the app with a soft keyboard, so Back closes it and does not leave the screen.
+- A file picker that a flow opens shows the matching photos and files from the device's Pictures, DCIM or Download folders, newest first. A flow taps one to pick it, or presses Back to cancel.
+- An app's own locale (set through LocaleManager) is cleared with the rest of its data by `clearState`.
 - The runner supports one app. It starts the app once to set up the driver. A restart also starts a new copy of
   the driver, which can take several seconds. `setLocation` does not work. Run one `apksim maestro` at a time: Maestro
   uses a fixed port. If Maestro says that the device "is not connected", look for an `offline` entry in `adb devices`

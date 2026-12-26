@@ -286,6 +286,31 @@ host (`--with DIR`); `package-linux-check.sh` runs one offline from a read-only 
 image's. There is no startup cache in it: `apksim --train --headless APK` builds one where it is unpacked. The CJK
 fonts (about 107 MB unpacked) stay in, since without them such text would draw differently.
 
+## Notices
+`licenses/components.tsv` lists what the Mac package and the Linux image redistribute, `licenses/*.txt` holds the texts,
+and `THIRD-PARTY-NOTICES.md`'s tables are written from the list (`scripts/notices.py --write`). Both packages ship all
+three, so a tool that bundles apksim copies one folder. Before this the file named the jars but not what is inside them:
+Android's `libandroid_runtime` alone has Skia, FreeType, HarfBuzz, ICU, Adobe's DNG and XMP SDKs, libjxl, TensorFlow Lite
+and some twenty Rust crates, and the framework jar has Bouncy Castle, Media3, Cronet and Kotlin under Android's names.
+
+- **Checks.** `--check` (the `changes` job, so also for a change of texts alone): list, texts and tables agree.
+  `--artifacts work/runtime` (a quick check, about 2 s): every jar, every Java library in them (repackaged ones
+  too, where their own name is left in the longer one), source path left in a native library (`external/PROJECT`,
+  `crates/NAME`, `rust/deps/NAME`), font licence and hyphenation file is on the list. `--package DIR mac|linux`:
+  `package-release.sh` before it packs, and `ci-smoke.sh`'s `device` part in the image, which also looks for the licence
+  of each Ubuntu package and of the Java runtime. `package-linux.sh` runs it too, on the tarball it copies out of the
+  image; that has none of the image's Ubuntu packages.
+- **What it cannot see.** A Java library repackaged under a name of Android's own (RAPPOR), code pasted into another
+  project (RSA's MD5 in Adobe's SDKs), and a C library that leaves no path in a binary (FreeType, HarfBuzz, SQLite,
+  GCC's own runtime). They were
+  found by their symbols: `llvm-nm` of the Mac's `libandroid_runtime.dylib` and of Linux's
+  `librobolectric-nativeruntime.so`, which are not stripped. Do the same after a Robolectric upgrade.
+- **Where the texts are from.** AOSP's `external/PROJECT` at `android-17.0.0_r1`; for what is not AOSP's, the project's
+  own repository or the jar itself. `fonts.txt` is `--fonts work/runtime`; `hyphenation.txt` joins the `NOTICE` of
+  each language in `external/hyphenation-patterns`.
+- **Not done.** No archive of the GPL, LGPL and MPL sources is published beside a release: the notices say where each
+  source is.
+
 ## Linux / Docker
 `docker/Dockerfile` builds a headless image for linux/amd64 (`scripts/docker-build.sh`; Colima with Rosetta on this
 Mac) or linux/arm64 (`scripts/docker-build.sh TAG --platform linux/arm64`: native in Colima here, no Rosetta).
@@ -321,12 +346,15 @@ so that there is one recipe for the Linux natives (FFmpeg's decoders and their c
 arm64 image packages on amd64. `find_java` takes `work/jdk.path` on Linux only with `work/release` beside it, ahead of
 `JAVA_HOME`: a host's JDK 21 or 25 there would fail or ignore the startup cache. `train.sh` hashes with `sha256sum` where
 Perl's `shasum` is missing. glibc 2.38 comes from `libelfloader.so` and `apksim-client` (built on Ubuntu 24.04); the rest
-needs 2.35. Checked by `package-linux-check.sh` in release.yml's `check` job (`app` leg, both architectures).
-`linux-dist` makes the released ones, from the promoted digests (or, when the tag builds everything, the `image`
-artifacts), beside notarization. It runs nothing from the image, so a flaky launch cannot hold a release, but a tarball
-that cannot be made does: no draft, and no image tags. The draft jobs add the two hashes to `SHA256SUMS` after
-notarization, because `notarize-release.sh` rewrites that file with the Mac's; `ci.yml`'s anchor downloads check only
-the lines of the files they fetch. A manual run with `promote` makes the tarballs and attaches nothing.
+needs 2.35. `package-linux-check.sh` checks one in release.yml's `check` job (`app` leg: arm64 for a pull request
+that changes how the images or tarballs are made, both architectures for a manual run, neither for a tag). A change to
+`apksim` or `train.sh` alone does not build the images on a pull request, so what it breaks shows in `linux-tarballs.yml`. `linux-tarballs.yml` makes the released ones
+after publishing, from the tagged images, and adds each with a `.sha256` of its own: signing, the draft and the images'
+tags stay as they are, and a tarball that fails holds up no release. So for some minutes a new release has none, and
+`SHA256SUMS` does not list them (`startup-gate.yml` checks every line of it). `release-local.sh`'s `release_state` leaves
+them out, as `tap` counts a release's files. WebView needs WebKitGTK and Xvfb from the host; without them pages stay
+blank, and the log says so. The launcher drops `DISPLAY` and `WAYLAND_DISPLAY` for a packaged release: `webview_linux.c` starts
+an Xvfb of its own only without a display, and would otherwise open windows and click on the user's.
 Not done: `apksim use` and `install.sh` on Linux (both name the Mac tarball), a background
 training on the first launch as on a Mac, fonts `fonts.xml` never names (~107 MB; `package-release.sh` drops them).
 

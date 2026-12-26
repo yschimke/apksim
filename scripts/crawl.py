@@ -291,9 +291,33 @@ _NOT_SQLITE = object()
 def _stat_key(path):
     try:
         st = os.stat(path)
-        return (st.st_size, st.st_mtime_ns)
-    except OSError:
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except FileNotFoundError:
         return None
+
+
+def _sqlite_generation(path):
+    """A stable path key, or None on stat errors or signs of a pending rollback transaction."""
+    try:
+        main = _stat_key(path)
+        if main is None:
+            return None
+        wal = _stat_key(path + "-wal")
+        journal = _stat_key(path + "-journal")
+        if journal is not None:
+            if wal is not None:
+                return None
+            # TRUNCATE leaves an empty file. PERSIST zeroes the whole 28-byte header. A writer can
+            # leave the first 12 bytes zero while filling in the rest, so checking magic alone is unsafe.
+            size = journal[2]
+            if size:
+                with open(path + "-journal", "rb") as f:
+                    if size < 512 or f.read(28) != bytes(28):
+                        return None
+        return main, wal, journal
+    except OSError:
+        pass
+    return None
 
 
 def _sqlite_wal_pages(wal_path, page_size):
@@ -302,8 +326,10 @@ def _sqlite_wal_pages(wal_path, page_size):
     try:
         with open(wal_path, "rb") as f:
             hdr = f.read(32)
-            if len(hdr) < 32:
+            if not hdr:
                 return set()
+            if len(hdr) < 32:
+                return None
             magic, _fmt, ps, _chk, salt1, salt2 = struct.unpack(">6I", hdr[:24])
             if magic not in (0x377F0682, 0x377F0683) or ps != page_size:
                 return None
@@ -316,7 +342,7 @@ def _sqlite_wal_pages(wal_path, page_size):
                 f.seek(off)
                 fh = f.read(16)
                 if len(fh) < 16:
-                    break
+                    return None
                 pgno, _db_sz, fs1, fs2 = struct.unpack(">4I", fh)
                 if fs1 != salt1 or fs2 != salt2:
                     break
@@ -324,7 +350,7 @@ def _sqlite_wal_pages(wal_path, page_size):
                 off += stride
             return pages
     except OSError:
-        return set()
+        return None
 
 
 def _sqlite_btree_pages(buf, ps, root):
@@ -370,16 +396,15 @@ def _sqlite_hash_table(con, t):
     return (cnt, s1, s2)
 
 
-def _sqlite_build_base(path, hdr100, wal_stat, roots, out):
-    """Maps main-DB B-tree pages to table names so future WAL writes only re-scan the 1-2 modified tables."""
-    ps = struct.unpack(">H", hdr100[16:18])[0]
-    if ps == 1:
-        ps = 65536
-    if ps < 512:
+def _sqlite_dirty_tables(page_to_table, wal_pages):
+    """None means an unknown owner, for example a write to a BLOB overflow page alone."""
+    if not wal_pages <= page_to_table.keys():
         return None
-    init_wal = _sqlite_wal_pages(path + "-wal", ps) if wal_stat is not None else set()
-    if init_wal is None or 1 in init_wal:
-        return None
+    return {page_to_table[p] for p in wal_pages} - {None}
+
+
+def _sqlite_build_base(path, ps, wal_pages, roots, out):
+    """Map main DB B-tree pages to tables. Hashes read through the WAL need rechecking even after it disappears."""
     try:
         with open(path, "rb") as f:
             buf = f.read()
@@ -387,100 +412,122 @@ def _sqlite_build_base(path, hdr100, wal_stat, roots, out):
         return None
     page_to_table = {}
     always_scan = set()
-    for name, rp in roots:
-        if name in SQLITE_BOOKKEEPING or name.startswith("sqlite_"):
-            continue
-        if not rp or rp < 1:
-            always_scan.add(name)
-            continue
-        pgs = _sqlite_btree_pages(buf, ps, rp)
+    for kind, name, owner, rp in roots:
+        # An index write invalidates its table too. Keep known bookkeeping pages (sqlite_sequence,
+        # Room, etc.) distinct from pages we could not place, including overflow pages.
+        table = name if kind == "table" else owner
+        if table not in out and table not in SQLITE_BOOKKEEPING and not table.startswith("sqlite_"):
+            return None
+        pgs = _sqlite_btree_pages(buf, ps, rp) if rp and rp > 0 else None
         if pgs is None:
-            always_scan.add(name)
+            if table in out:
+                always_scan.add(table)
             continue
         for p in pgs:
-            page_to_table[p] = name
-    for p in init_wal:
-        t = page_to_table.get(p)
-        if t:
-            always_scan.add(t)
-    return (ps, dict(out), page_to_table, frozenset(always_scan))
+            if p in page_to_table:
+                return None  # conflicting trees
+            page_to_table[p] = table if table in out else None
+    dirty = _sqlite_dirty_tables(page_to_table, wal_pages)
+    if dirty is None:
+        return None
+    return (dict(out), page_to_table, frozenset(always_scan | dirty))
+
+
+def _sqlite_main(path):
+    """A checkpoint or another worker's copy can differ only on the last page. Identify the whole file."""
+    with open(path, "rb") as f:
+        hdr = f.read(100)
+        if len(hdr) < 100 or hdr[:16] != b"SQLite format 3\0":
+            return None
+        ps = struct.unpack(">H", hdr[16:18])[0]
+        digest = hashlib.sha256(hdr)
+        for chunk in iter(lambda: f.read(256 * 1024), b""):
+            digest.update(chunk)
+        return (65536 if ps == 1 else ps, digest.digest())
+
+
+def _sqlite_cache_path(path, key, out, main):
+    """Called under _SQLITE_LOCK."""
+    if len(_SQLITE_CACHE) > 256:
+        _SQLITE_CACHE.clear()
+    _SQLITE_CACHE[path] = (key, out, main)
 
 
 def sqlite_tables(path):
-    """sqlite_tables_read, kept while the database file and its -wal and -journal keep their size and date.
-    When only the -wal changes on a DB whose main file is unchanged (including clones of a prepared slot), parses
-    active WAL frame headers to re-scan only the modified tables instead of re-reading huge untouched tables."""
-    main_st = _stat_key(path)
-    wal_st = _stat_key(path + "-wal")
-    jnl_st = _stat_key(path + "-journal")
-    key = (path, main_st, wal_st, jnl_st)
+    """Reuse a stable path's hashes, or re-scan just the tables touched by a WAL on a known main file."""
+    key = _sqlite_generation(path)
+    if key is None:
+        out = sqlite_tables_read(path)
+        return None if out is _NOT_SQLITE else out
+    main_st, wal_st, journal_st = key
     with _SQLITE_LOCK:
         hit = _SQLITE_CACHE.get(path)
     if hit and hit[0] == key:
         return hit[1]
-    hdr = None
+    if journal_st is not None:
+        # A leftover journal permits path reuse only. Never read or publish a shared base here.
+        out = sqlite_tables_read(path)
+        if out is None or out is _NOT_SQLITE:
+            return None
+        if _sqlite_generation(path) == key:
+            with _SQLITE_LOCK:
+                _sqlite_cache_path(path, key, out, None)
+            return out
+        out = sqlite_tables_read(path)
+        return None if out is _NOT_SQLITE else out
+    # Keep the digest across WAL-only changes at this path.
     try:
-        with open(path, "rb") as f:
-            hdr = f.read(4096)
+        main = hit[2] if hit and hit[2] and hit[0][0] == main_st else _sqlite_main(path)
     except OSError:
         return None
-    if len(hdr) < 16 or hdr[:16] != b"SQLite format 3\0":
-        with _SQLITE_LOCK:
-            _SQLITE_CACHE[path] = (key, None)
+    if main is None:
+        if _sqlite_generation(path) == key:
+            with _SQLITE_LOCK:
+                _SQLITE_CACHE[path] = (key, None, None)
         return None
-    hdr100 = hdr[:100]
-    # Key base cache by (basename, file size, SQLite header + page-1 digest) so APFS clones with fresh mtimes share it.
-    base_key = (os.path.basename(path), main_st[0], hdr100, hash(hdr)) if (main_st is not None and jnl_st is None and len(hdr100) == 100) else None
-    if base_key is not None:
+
+    ps, base_key = main
+    wal_pages = _sqlite_wal_pages(path + "-wal", ps) if wal_st is not None else set()
+    base = out = new_base = None
+    if ps >= 512 and wal_pages is not None and 1 not in wal_pages:
         with _SQLITE_LOCK:
             base = _SQLITE_BASE_CACHE.get(base_key)
         if base is not None:
-            ps, base_hashes, page_to_table, always_scan = base
-            wal_pages = _sqlite_wal_pages(path + "-wal", ps) if wal_st is not None else set()
-            if wal_pages is not None and 1 not in wal_pages:
-                dirty = set(always_scan)
-                for p in wal_pages:
-                    t = page_to_table.get(p)
-                    if t:
-                        dirty.add(t)
-                if not dirty:
-                    out = dict(base_hashes)
-                else:
-                    out = None
+            base_hashes, page_to_table, always_scan = base
+            dirty = _sqlite_dirty_tables(page_to_table, wal_pages)
+            if dirty is not None:
+                dirty.update(always_scan)
+                out = dict(base_hashes)
+                if dirty:
                     try:
                         con = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True, timeout=2)
                         try:
                             con.text_factory = bytes
-                            out = dict(base_hashes)
                             for t in sorted(dirty):
                                 out[t] = _sqlite_hash_table(con, t)
                         finally:
                             con.close()
                     except sqlite3.Error:
                         out = None
-                if out is not None:
-                    with _SQLITE_LOCK:
-                        if len(_SQLITE_CACHE) > 256:
-                            _SQLITE_CACHE.clear()
-                        _SQLITE_CACHE[path] = (key, out)
-                    return out
-    out, roots = sqlite_tables_read(path, with_roots=True)
-    if out is _NOT_SQLITE:
-        with _SQLITE_LOCK:
-            _SQLITE_CACHE[path] = (key, None)
-        return None
-    if out is not None:
-        if base_key is not None and roots is not None:
-            base = _sqlite_build_base(path, hdr100, wal_st, roots, out)
-            if base is not None:
-                with _SQLITE_LOCK:
-                    if len(_SQLITE_BASE_CACHE) > 64:
-                        _SQLITE_BASE_CACHE.clear()
-                    _SQLITE_BASE_CACHE[base_key] = base
-        with _SQLITE_LOCK:
-            if len(_SQLITE_CACHE) > 256:
-                _SQLITE_CACHE.clear()
-            _SQLITE_CACHE[path] = (key, out)
+    else:
+        wal_pages = None
+    if out is None:
+        out, roots = sqlite_tables_read(path, with_roots=True)
+        if out is None or out is _NOT_SQLITE:
+            return None
+        if base is None and wal_pages is not None:
+            new_base = _sqlite_build_base(path, ps, wal_pages, roots, out)
+    # The digest, SQL reads and page map must all describe the same files. Never publish a mixed
+    # result, even under a key for a different clone. Let SQLite read the current state instead.
+    if _sqlite_generation(path) != key:
+        out = sqlite_tables_read(path)
+        return None if out is _NOT_SQLITE else out
+    with _SQLITE_LOCK:
+        if new_base is not None:
+            if len(_SQLITE_BASE_CACHE) > 64:
+                _SQLITE_BASE_CACHE.clear()
+            _SQLITE_BASE_CACHE[base_key] = new_base
+        _sqlite_cache_path(path, key, out, main)
     return out
 
 
@@ -501,11 +548,12 @@ def sqlite_tables_read(path, with_roots=False):
         return (None, None) if with_roots else None
     try:
         out = {}
-        roots = con.execute("select name, rootpage from sqlite_master where type = 'table' order by name").fetchall()
+        roots = con.execute("select type, name, tbl_name, rootpage from sqlite_master "
+                            "where type in ('table', 'index') order by name").fetchall()
         # SQLite does not enforce UTF-8 in TEXT columns; reading them as bytes avoids OperationalError on raw bytes.
         con.text_factory = bytes
-        for t, _rp in roots:
-            if t in SQLITE_BOOKKEEPING or t.startswith("sqlite_"):
+        for kind, t, _owner, _rp in roots:
+            if kind != "table" or t in SQLITE_BOOKKEEPING or t.startswith("sqlite_"):
                 continue
             out[t] = _sqlite_hash_table(con, t)
         return (out, roots) if with_roots else out

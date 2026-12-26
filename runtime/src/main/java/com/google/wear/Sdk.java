@@ -6,6 +6,7 @@ import android.os.Build;
 import com.google.wear.services.ambient.AmbientManager;
 import com.google.wear.services.complications.ComplicationsManager;
 import com.google.wear.services.remoteinteractions.RemoteInteractionsManager;
+import com.google.wear.services.tiles.TilesManager;
 import com.google.wear.services.watchfaces.watchfacepush.WatchFacePushManager;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -126,6 +127,9 @@ public final class Sdk {
     }
     if (managerClass == ComplicationsManager.class) {
       return (T) ComplicationsManager.INSTANCE;
+    }
+    if (managerClass == TilesManager.class) {
+      return (T) TilesManager.INSTANCE;
     }
     if (managerClass == WatchFacePushManager.class) {
       return (T) WatchFacePushManager.getInstance();

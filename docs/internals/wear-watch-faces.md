@@ -32,7 +32,11 @@ The client's calls are made from a thread of its own: the face runs them on the 
 - Not visible while another screen covers it. The same face shown again comes back as it was; another one replaces it.
 
 An app without the control service (the older library's `CanvasWatchFaceService`), or whose control service has not
-answered for the face in 20 s, gets only the wallpaper half, and `watchface` says `no control service`. This was not run on such an app.
+answered for the face in 20 s, gets only the wallpaper half, and `watchface` says `no control service`. Such a `CanvasWatchFaceService` is drawn. An androidx face
+without its control service, which no app should have, stays black.
+
+A face that throws as it is made ends the app, as the uncaught exception it is. A tile host that is missing is an error of `show`, and one that does not work is
+in `watchface`, until it is built again.
 
 ## Faces in the Watch Face Format
 Such a face is an APK with XML and pictures and no code. A watch draws it with Google's runtime, an app of its own with a wallpaper service
@@ -53,7 +57,10 @@ python3 scripts/drive.py 7400 'watchface show FACE.apk' 'wait 5000' watchface 's
   without them a sweeping hand moves once a second and the way to ambient stops half way.
 
 ## Checked
-- `scripts/wear-watch-face-check.sh` on the fixture's `PlainFace`, in `ci-smoke.sh`'s part `wear`.
+- `scripts/wear-watch-face-check.sh` on the fixture's `PlainFace`, in `ci-smoke.sh`'s part `wear`. The face draws what it was told: that it was
+  hidden, and that an ambient screen asks for burn-in protection. The update of a complication is asked for in both ways (wear-complications.md).
+- By hand: the ambient time moves on after a minute (that needs the tick), a face that throws as it is made (exit 10), and a small `CanvasWatchFaceService`
+  of the older library: drawn, and again after `home`.
 - By hand: a debug build of Google's `WatchFaceKotlin` sample, unmodified (its last version before it was removed from wear-os-samples): it is drawn,
   its three settings change it, one of them a range, and ambient mode has its outlined hands. A release build shrunk by R8 works the same (the sample needs a keep rule for the
   `ComplicationDrawable` that only its XML names, or its own code fails).

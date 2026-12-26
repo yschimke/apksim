@@ -80,21 +80,24 @@ window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to
 shell, `apksim os`: `watch` prints `[apksim] system: notifications` at each change to what is shown, `shell` answers
 base64 of a JSON array with each one's key, texts, time, ongoing, progress, small icon as a white 48 px PNG, color,
 action titles and whether it pops up as a heads-up; `action` sends an action's intent, `dismiss` cancels one that is
-not ongoing and sends its deleteIntent; docs/multi-app.md. `open`, `action` and a click on the banner bring the app back
-from the home or lock screen when the intent starts an activity of the app, as its task comes to the front on a device, and
-leave it there for a broadcast, a service or another app's activity (issue 1358). The start is for no
-result, so a running `singleTask` activity gets it as onNewIntent (Robolectric's `PendingIntent.send` gives request code 0). One posted without POST_NOTIFICATIONS (target 33 and up) is dropped once the log
-has said so, unless it is a foreground service's: `getActiveNotifications()` no longer lists it. `scripts/push-check.py` on `testapks/push-fixture`;
+not ongoing and sends its deleteIntent; docs/multi-app.md;
 `actions` lists the numbered actions and what those with a
 RemoteInput take, `reply` sends TEXT with the first of those, as typed or, when it is one of the choices, as picked; the log has its length only, as for `type`; an app whose
 PendingIntent is FLAG_IMMUTABLE gets no text, and the answer says so; `ongoing` lists a watch app's ongoing activities with their status now, and with a number taps one (wear-home.md); a watch has the WearableExtender's actions in place of the others;
-`notification-reply-check.sh`), `backgesture start X Y left|right | progress X Y P | cancel
+`last` is the newest of those shown: not one taken back, nor a group's summary beside its group, and none without the notification permission;
+`notification-reply-check.sh`. `open`, `action`, `reply`, `ongoing N` and a click on the banner bring the app back
+from the home or lock screen when the intent starts an activity of the app, as its task comes to the front on a device, and
+leave it there for a broadcast, a service or another app's activity (issue 1358). The start is for no
+result, so a running `singleTask` activity gets it as onNewIntent (Robolectric's `PendingIntent.send` gives request code 0). One posted without POST_NOTIFICATIONS (target 33 and up) is dropped once the log
+has said so, unless it is a foreground service's: `getActiveNotifications()` no longer lists it. `scripts/push-check.py` on
+`testapks/push-fixture`), `backgesture start X Y left|right | progress X Y P | cancel
 | commit` (`Host.backGesture`: a back swipe as the system's gesture handler sends it; start answers
 `target=home|activity|app animated=0|1`, where Back would go, and an app whose Back takes the swipe gets its progress:
 an OnBackAnimationCallback on top of the window's dispatcher, else an androidx OnBackPressedDispatcher with an enabled
 callback through its dispatchOnBack* methods (by reflection: an R8 app's renamed ones get a plain Back); commit is the
 Back; the shell's predictive back, docs/multi-app.md), `location LAT LNG|walk|run|bike|drive|gpx FILE|none`,
-`network [online|offline|3g|lossy|latency MS|bandwidth KBPS|latency MS bandwidth KBPS|unmatched [clear]|failures [clear]|save|reconnect]` (see "Network";
+`network [online|offline|airplane-off|3g|lossy|latency MS|bandwidth KBPS|latency MS bandwidth KBPS|unmatched [clear]|failures [clear]|save|reconnect]` (see "Network";
+`airplane-off` ends airplane mode (`offline`) and nothing else: the conditions it replaced come back, and with airplane mode not on it changes nothing (`cmd connectivity airplane-mode disable`);
 `exchanges [AFTER_ID]`, `detail ID` and `rule ...`: the inspector's, answered off Host's loop, `Inspector`; `failures`: the app's failed requests since launch, counted with or without a `--network` option, `NetFailures`),
 `network wifi [on|off|toggle|signal DBM|signal level N]` and `network cellular [on|off|toggle]` (`Radios`: Wi-Fi and
 mobile data as a phone's two switches, and Wi-Fi's signal; `--wifi on|off`, `--cellular on|off`, `--wifi-signal
@@ -127,7 +130,8 @@ Other controls include `debug rtl on|off|toggle` (Force RTL: the `debug.force_rt
 Compose apps need a `recreate`), `a11y [show]` (unlabeled controls, touch targets under 48 dp), `pick FILE...|cancel`
 (answers a document/photo picker). Activities started for a result now get one (`ActivityResults`): an in-app
 activity's setResult when it finishes (to the one that asked, also when either was recreated meanwhile: a request is kept by `ActivityController`, not by instance); OPEN_DOCUMENT/GET_CONTENT/PICK/PICK_IMAGES open the Mac file panel (sheet;
-headless: `pick`) and return `content://dev.apksim.files/N/NAME` (`PickedFiles`: name, size, stream); ACTION_OPEN_DOCUMENT_TREE (a folder)
+headless: `pick`, or with `-Dapksim.picker=screen` a full-screen picker of the matching photos and files, `PickerScreen`:
+a tap picks, Back cancels) and return `content://dev.apksim.files/N/NAME` (`PickedFiles`: name, size, stream); ACTION_OPEN_DOCUMENT_TREE (a folder)
 and ACTION_CREATE_DOCUMENT (saving a file) are chosen on the device's own storage, below; anything else
 leaving the app answers RESULT_CANCELED. With `--camera fake`, ACTION_IMAGE_CAPTURE shows a small "Take photo / Cancel" dialog over the asking activity (so it works in a window, `serve`/`beam` tab, or headless) and still accepts `pick` (the still image at its own size, or the camera's largest size turned to the display), `pick FILE` or `pick cancel`; the JPEG goes to EXTRA_OUTPUT (any `IOException` or `RuntimeException` from the provider answers `RESULT_CANCELED`), or a thumbnail comes back in `data` (`Cameras.standInCapture`). An app that declares `CAMERA` without holding it gets `SecurityException` (`Cameras.checkCapturePermission`). EXIF orientation is dropped for `pick FILE`, and a capture wrapped in `Intent.createChooser` is still cancelled. The pickers resolve to a stand-in for the system's documents app (`InstallState.standInPicker`), as
 libraries ask before they open one (Flutter's file_picker: "Can't find a valid activity to handle the request"; `PickerDiscoveryTest`). A pick from the images or videos resolves with a type or by MediaStore's collection alone (Robolectric's PackageManager does not ask the provider for its type). The stand-in is a system package named Files and comes last (priority -1; a
@@ -188,9 +192,10 @@ a Kotlin connection's non-null parameters threw on (a running instance died on i
 `BindServiceTest`). Broadcasts (`ShadowSimBroadcastReceiver`, issue 452): each ordered delivery to a registered receiver has its own
 PendingResult. Robolectric sets it on the receiver object when the delivery is queued, so two ordered broadcasts
 (`sendOrderedBroadcast`, `am broadcast`) queued to one receiver before either ran both finished the second's and the
-second `finish()` threw "Broadcast already finished", ending the app (`BroadcastQueueTest`). An explicit broadcast is only its component's: Robolectric delivers it to every receiver whose
-filter has the action too, so each is asked again as it is delivered (not done: a receiver registered at run time of the same class still
-gets it). `bindService` with Android 14's `BindServiceFlags` goes the way of the int forms; Robolectric lacks both, and they returned false. In a running
+second `finish()` threw "Broadcast already finished", ending the app (`BroadcastQueueTest`). An explicit broadcast is only its component's:
+Robolectric delivers it to every receiver whose filter has the action too, so each is asked again as it is delivered (not
+done: a receiver registered at run time of the same class still gets it). `bindService` with Android 14's
+`BindServiceFlags` goes the way of the int forms; Robolectric lacks both, and they returned false (not done: `bindIsolatedService`). In a running
 instance startService runs the instance that is bound (`BoundServices.start`): it outlives its bindings, and after
 stopSelf or stopService it lives until the last BIND_AUTO_CREATE one goes (`apksim://started-service`). Starts and stops
 are posted to the main looper as binds are, so all four take effect in the order the app called them. Not done: `stopSelf(id)`
@@ -410,10 +415,12 @@ thread.
 `keyboard soft on|off` / `keyboard show|hide` (`SoftKeyboard`): as in the iOS Simulator a hardware keyboard counts as
 connected, so no soft keyboard by default; with it on (Device > Software Keyboard Cmd+K, `--soft-keyboard`) a focused
 text field raises a drawn keyboard and the app gets real IME insets (imePadding/adjustResize), Back closes it first.
+An explicit `keyboard show` holds only until the keyboard is up: the app's own hide, through either API, then takes it down
+for good (`scripts/check-soft-keyboard.py`, testapks/keyboard-fixture).
 If a transparent editor opens while the keyboard is up, `SoftKeyboard.tick` removes the IME source from
 the previous window and installs it on the new one. Tick, show and hide use the same focusable window search as
 keys, skipping `FLAG_ALT_FOCUSABLE_IM` too. A plain confirmation alert takes keys but leaves the keyboard
-with the editor below it. A resize updates both the IME frame and the keyboard drawn by the Mac window. On `apksim://dialogs?ime=1`, open the editor and check its visible frame, then press Back
+with the editor below it. When another window takes focus while it has the keyboard, it keeps a flag (`SoftKeyboard.hadKeyboard`, weak keys). A focused window with no editor that did not ask for the keyboard loses it, as a device does; `keyboard show` on such a window still raises it. When the window that had the keyboard has gone (a dialog closed), the window it returns to gets the keyboard back only if it asked for it or had the flag, so a keyboard the user hid before the dialog opened stays down. A rotation that recreates the owner's activity keeps the keyboard as the same window (`SoftKeyboard.recreatedOwner`: the old instance is flagged as changing configurations; `scripts/agent-controls-check.py` proves it). `dismiss` (Back, `keyboard hide`) clears the flag for its window. A resize updates both the IME frame and the keyboard drawn by the Mac window. On `apksim://dialogs?ime=1`, open the editor and check its visible frame, then press Back
 to hide the keyboard and again to close the editor. The visible frame underneath should return to its previous height.
 `rotary N [COUNT [INTERVAL_MS]]` (the crown, `SOURCE_ROTARY_ENCODER`/`AXIS_SCROLL`; the wheel sends it on a watch device).
 Each repeat is a separate event at display centre, at least 20 ms apart by default. The window's own input waits behind the
@@ -447,8 +454,8 @@ streamed frames and default `shot` / first-frame `--shot` captures (unless `shot
 `glasses [info|connect|disconnect|nodes|shot FILE.png|tap|swipe forward|backward|up|down|key up|down|left|right|center|back|camera|battery LEVEL [charging]|active on|off|visuals on|off|audio on|off]`
 (`Glasses`): AI glasses connected to the phone (`--glasses`, or `glasses connect`), or the only screen (`--device glasses`); see glasses.md.
 
-`tile [status|list|show COMPONENT|refresh|remove]` (`WearTiles`): a Wear OS tile of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
-component as `--activity` does and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
+`tile [status|list|show COMPONENT [large|small|tile]|refresh|remove]` (`WearTiles`): a Wear OS tile or Wear widget of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
+component as `--activity` does, for a widget also its container, and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
 `widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`): the
 app's home screen widgets, on a home screen that draws them; see app-widgets.md. PROVIDER is as `--activity`'s component, `add` answers the widget's id,
 and `info` is JSON.
@@ -469,7 +476,7 @@ watch face's slot asks; see wear-complications.md. `show` answers at once too; `
 `shown requests=N answers=N` and the data in words: `text="..." title="..." description="..." value=N min=N max=N target=N icon small-image large-image tap`.
 `watchface [status|list|show COMPONENT|FACE.apk|set SLOT [SOURCE [TYPE]]|style [SETTING=OPTION]|remove]` (`WearWatchFaces`): a watch face of the app's, drawn as a
 watch does; see wear-watch-faces.md. `show` answers at once; `watchface` then says `loading`, `error: WHY`, or `shown` and each slot with where it is, the
-types it takes and what `complication` says of its source. SOURCE is one of the app's or `battery`, `date`, `time`, `day-of-week`, `day-and-date`, `world-clock`, `notifications`, `steps`, `heart-rate`. `set SLOT` alone empties the slot. `show FACE.apk`, a face in the Watch Face Format, needs Google's runtime for those as the app. `style` alone lists the settings, the chosen option starred.
+types it takes and what `complication` says of its source. SOURCE is one of the app's or `battery`, `date`, `time`, `day-of-week`, `day-and-date`, `world-clock`, `notifications`, `steps`, `heart-rate`. `set SLOT` alone empties the slot. `show FACE.apk`, a face in the Watch Face Format, needs Google's runtime for those as the app. `style` alone lists the settings, the chosen option starred. With `--launcher`, `show` picks the face for the watch itself (wear-home.md).
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
 so apksim gives SystemUi a behaviour of its own (a proxy: bottom, or the side of a phone turned sideways), and
@@ -523,17 +530,19 @@ one answered later calls `Pending.fail` (`settle`, `wait until`). Input has succ
 `info` (`DeviceControls`) is the device and what is on it for a program, KEY=VALUE words: `width=822 height=1782 density=2.0 rotation=0 round=false
 night=false fontScale=1.0 locales=en-US api=37 package=PKG activity=CLASS|none behind=none|home|lock kind=phone name=phone`; new keys go before
 `name`, which comes last as it may have spaces (`ApksimInfo` in the client skips keys it does not know). The client's `shell()` is
-`tabshell full BASE64` with each argument quoted, so it is the adb device's shell without `--adb`.
+`tabshell full BASE64` with each argument quoted, so it is the adb device's shell without `--adb`. The answer, `ok STATUS BASE64`, ends in
+` truncated` when the command printed more than the 256 KB it has (`TabShell.answer`), which the client's result and a tab's `a` message pass on.
 `logwatch` (`LogWatch`; the client's `ApksimLaunch.log`): the connection becomes the app's log, `LEVEL NANOS TID TAG<tab>MESSAGE` a line, with `\\`, `\t`,
 `\n` and `\r` escaped. It reads the ring `adb logcat` reads (`AdbLog`), which nothing keeps until the first watcher, `logcat` or `--adb` asks, so it
-costs nothing unused. The client connects as the control port is announced, before the app's Application is made, so it has the start too; a later watcher gets
-what is kept. The app never waits for a watcher: one 20,000 lines behind misses the oldest. A halt waits up to 200 ms for the last lines, which are the crash.
+costs nothing unused. The client connects as the control port is announced, normally before the app's Application is made, so it has the start too, but nothing
+holds the app back for it; a later watcher gets what is kept. The app never waits for a watcher: one 20,000 lines behind misses the oldest, and a line
+`W NANOS 0 apksim<tab>N lines of the app's log missed...` stands for them. What replaces `ShadowLog.stream` goes through `AdbLog.showOn`, or the log has a hole. A halt waits up to 200 ms for the last lines, which are the crash.
 A sub-command nobody knows is a `usage: ` answer in `permission`, `notifications`, `keyboard`, `biometrics`, `jobs`,
 `memory`, `logcat` and `debug layout`, which took it for a status question or for their default, and `location` refuses
 a point outside -90 to 90 and -180 to 180.
 `nodes tree [all]` (every accessibility node with depth, class, id and flags, records split by U+001E: what `scripts/crawl.py`
 hashes and taps),
-*Views that say nothing until asked* (`LateTrees`): Flutter builds its semantics tree only while AccessibilityManager is enabled, so `nodes` had one empty view
+*Views that say nothing until asked* (`LateTrees`; a WebView's page: webview.md, "The tree"): Flutter builds its semantics tree only while AccessibilityManager is enabled, so `nodes` had one empty view
 until `screenreader on`. A command that reads the tree (`LateTrees.reads`) first looks for a shown view whose class, not the framework's, overrides
 `getAccessibilityNodeProvider` (R8 renames FlutterView, not that) and answers null: accessibility is then enabled, without a service or touch
 exploration, and the command is held at the head of the queue (`Host.heldQuery`), the loop turning, until the view's
@@ -619,6 +628,22 @@ there is no limit on wrong tokens: use a long random one. Any first line shaped 
 is answered `ok`, so a client may always send it. `scripts/drive.py` reads `APKSIM_CONTROL_TOKEN_FILE`; `ctl.py`,
 `mcp.py` and serve do not send a token yet (they start instances without one). The JVM client (`client/`, docs/jvm-client.md) always makes one, and reads two launcher lines, `[apksim] control port N` (`--control auto`) and `[apksim] exit N: REASON`: keep their form, and that of `stream`'s JPEG frames, which `ApksimFrames` reads (`client-check.sh` fails otherwise). `scripts/check-control-auth.sh` (CI,
 `ControlCheck`). The adb port has no such option.
+
+The app's own locale (`LocaleManager.setApplicationLocales`, which AppCompat calls on API 33+) is the `locale` change for
+the app's package only (`ShadowSimLocaleManager`): its configuration and activities change, posted on the main
+looper, and an empty list returns to the device's locale (`--locale` at launch, else the last `locale` command). Setting
+the locale already in effect does nothing. While the app has its own locale, a `locale` change moves only the device's (what
+`LocaleManager.getSystemLocales` reports): the app keeps its own, and clearing it falls back to the device's
+(`scripts/check-live-locale.py`). A request made in the app's Application.onCreate, before the controls exist,
+is kept (the latest one; an empty list replaces it) and applied once they do, when the constructor posts it; an in-process
+`restart` keeps the same controls. Test runs keep Robolectric's store-only behaviour.
+The list is also kept in the slot, in `<slot>.device/app-locales.properties` (by package; the last writer wins; written
+atomically). A launch of that slot starts with it: `LocaleManager.getApplicationLocales` returns it from the start
+(`SlotDevice.take`), and the app's Application.onCreate already sees it: SimRunner's configuration takes it before the
+slot is taken (`SlotDevice.launchAppLocale`, reading the slot the launch will take without locking it,
+`Storage.peekDataDir`), and it wins over `--locale`, as `applyLaunchOptions` applies it after the device's locale (which
+stays what an empty list returns to). `--fresh`, `--avd-wipe`, `ctl.py erase` and `scripts/maestro.py`'s clear
+forget it; a damaged file counts as none. `scripts/check-launch-locale.sh` checks all of it (`-Dlocalefixture.setLocale`).
 
 ## Shared control and agent feedback
 

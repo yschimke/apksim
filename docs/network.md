@@ -148,6 +148,8 @@ again, or keep such sessions alive for the length of the walk.
 
 ```
 network                      mode, file, profile, counts (recorded / replayed / fetched / unmatched)
+network airplane-off         ends airplane mode and nothing else: the conditions `offline` replaced come back (a launch's
+                             `--network`); with airplane mode not on, nothing changes (`cmd connectivity airplane-mode disable`)
 network online|offline       offline: DNS fails (UnknownHostException), connects fail (ENETUNREACH), open
                              connections are closed, the JDK's lookup cache is flushed (both ways, as Android flushes
                              its resolver's), and ConnectivityManager loses its default network (callbacks get onLost;
@@ -186,7 +188,8 @@ can be set, swapped and restored around socket calls.
 
 ## Wi-Fi and mobile data
 
-`network offline` is the whole network (airplane mode). The radios (`Radios.java`, `NetConnectivity.publish`) are what
+`network offline` is the whole network (airplane mode), and `network airplane-off` ends it and gives back the conditions
+it replaced. The radios (`Radios.java`, `NetConnectivity.publish`) are what
 an app on a phone sees when one of them goes, through ConnectivityManager, WifiManager, TelephonyManager and their
 broadcasts:
 

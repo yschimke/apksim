@@ -138,7 +138,10 @@ class Device(grpc.GenericRpcHandler if grpc else object):
             self.proc = await asyncio.create_subprocess_exec(
                 ROOT / "apksim", "--headless", "--adb", "auto", "--no-relaunch-on-exit",
                 *([] if activity else ["--no-activity"]),
-                "--jvm", "-Dapksim.maestroPermissions=" + permissions, self.apk, env=env, stderr=stderr)
+                "--jvm", "-Dapksim.maestroPermissions=" + permissions,
+                "--jvm", "-Dapksim.picker=screen",
+                # hideKeyboard presses Back: with a soft keyboard that closes it, without one Back reaches the app.
+                "--soft-keyboard", self.apk, env=env, stderr=stderr)
         finally:
             os.close(stderr)
         port = self.home / "tmp" / str(self.proc.pid) / "adb.port"
@@ -280,6 +283,11 @@ class Device(grpc.GenericRpcHandler if grpc else object):
                 raise RuntimeError("Refusing to clear linked app data")
             if path.exists():
                 shutil.rmtree(path)
+        # The app-level locales the slot kept for the app (SlotDevice.setAppLocales): one file, the rest of the device stays.
+        locales = root / "default.device" / "app-locales.properties"
+        if locales.resolve() != locales:
+            raise RuntimeError("Refusing to clear linked app data")
+        locales.unlink(missing_ok=True)
 
     async def open(self, service):
         # Keep lifecycle commands outside the app. Never delete files underneath a live SQLite connection.

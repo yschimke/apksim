@@ -59,6 +59,7 @@ done
 [[ "$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$D/work/jre/release")" == 24 ]] \
   || fail "$IMAGE's JRE is not 24 (the startup cache needs 24)"
 if [[ -n "$WITH" ]]; then cp -R "$WITH/." "$D/"; fi
+python3 -I "$ROOT/scripts/notices.py" --package "$D" linux || fail "the package lacks a licence notice"
 printf 'work/jre\n' > "$D/work/jdk.path"  # find_java in the launcher, relative to its folder
 printf '%s\n' "$VERSION" > "$D/work/release"
 if [[ -n "$TESTAPP" ]]; then sha256sum < "$TESTAPP" | cut -d' ' -f1 > "$D/work/testapp.sha256"; fi

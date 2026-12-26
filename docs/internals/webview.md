@@ -2,13 +2,13 @@
 
 Agent reference notes. What a user sees is in `website/pages/limitations.md` "WebView pages".
 
-On an Apple Silicon Mac a page that an app gives to its WebView, as text (`loadData`, `loadDataWithBaseURL`, a `data:`
-address) or as a web address (issue 916), is loaded, laid out, scripted and drawn by the Mac's own WKWebView (issue 903, the first part of the roadmap's
+On an Apple Silicon Mac (WKWebView) and in the Linux image (WebKitGTK 4.1), a page that an app gives to its WebView, as text (`loadData`, `loadDataWithBaseURL`, a `data:`
+address) or as a web address (issue 916), is loaded, laid out, scripted and drawn by WebKit (issue 903, the first part of the roadmap's
 WebView work; issue 916 has the wider design). Before, `android.webkit.WebView` was Robolectric's `ShadowWebView`: it kept
-what it was given and loaded nothing. On Linux a Chromium that is on the machine does the same ("Linux" below), and without one Linux, like `apksim beam` and `--jvm -Dapksim.webview=false` still have that stand-in
+what it was given and loaded nothing. On a Linux without WebKitGTK a Chromium that is on the machine shows the pages ("Linux with a Chromium" below). `apksim beam`, a Linux with neither (the image built with `--build-arg ENABLE_WEBVIEW=0`), and `--jvm -Dapksim.webview=false` still have that stand-in
 (`ShadowKnownGaps$ShadowAnnouncedWebView`), which says so once.
 
-**Pages have no dialogs on a Mac yet, and `shouldInterceptRequest` is not called there for this Mac's own addresses and sites WebKit takes only the real certificate for.** Each of these says so when an app meets it.
+**WebKit's pages have no dialogs yet, and `shouldInterceptRequest` is not called there for this Mac's own addresses and sites WebKit takes only the real certificate for.** Each of these says so when an app meets it.
 Message ports are missing without a word ("Not done" below).
 
 ## The parts
@@ -316,7 +316,9 @@ there is no page. A tap and a key do give a page that right, and the clipboard i
 - `evaluateJavascript` gives JSON as Chromium does (`undefined` is `null`; numbers in their shortest form). `loadData` decodes
   percent escapes and base64, and takes a charset in the MIME type.
 
-## Linux
+## Linux with a Chromium
+Where `libwebview.so` is not there or cannot be loaded (`Mac.start`), or where the user names a browser (`APKSIM_CHROMIUM`).
+
 `Chromium` drives a headless Chromium over the DevTools protocol, on a pipe (`Browser`: no port anybody else could reach), with
 everything on one thread, `apksim-webview-chromium`. One process for all of an app's pages, started at the first page and ended 10 s after the
 last. It ends by `Browser.close`, and the next one has the same profile folder, so `localStorage` and databases last as long as the app, as on a Mac, and cookies are given back to it (`Jar`). `ChromiumPath` finds it: `-Dapksim.webview.chromium`, `APKSIM_CHROMIUM` (the launcher
@@ -342,6 +344,8 @@ What differs from webview.m, and why:
   `<body>` is never drawn at all: a transparent picture stands for it (`blank`).
 - **A view that asks the page for its height** is laid out 1 CSS pixel high, as on a Mac, but Chromium has no second viewport to scroll in: a page longer than the view
   gets the view's height once it has said how long it is (`tall`).
+  Chromium finds nothing outside its window, so a touch, a wheel or a tap gives the page the view's height for as long as it takes
+  (`Chromium.stand`): the page sees a `resize` before and after.
 - **The focus.** A page without a window keeps the browser's focus, whatever DevTools says: `PAGE_TOO` tells the page itself (`hasFocus()`, `blur`, `focus`).
 - **Keys** come with the Mac's numbers and names, which `Keys` turns into Chromium's. Editing commands are `document.execCommand`, and paste is an event with the
   device's clipboard: the browser's own clipboard is not read.
@@ -376,7 +380,7 @@ been sent and not answered is kept in order (`sent`): one the app has replaced m
 load of an address that is still on its way is answered `net::ERR_ABORTED` with no `loaderId`: it is asked for again (`go`). Both came up only with a browser that
 had just started. A test's reset therefore ends the browser each time (`Mac.reset`), which also takes `localStorage` with it.
 
-### The network on Linux
+### The network with a Chromium
 **The way out is `net/PageProxy`, for everything,** as on a Mac, and it is there from the browser's start: `--proxy-server` names it, `--proxy-bypass-list=<-loopback>`
 takes away Chromium's exception for this machine's own addresses, and `--host-resolver-rules` lets the browser look up no name. So the proxy sees what WebKit goes to by itself
 (`PageProxy.start`'s `everything`: such addresses are let through, and plain http comes as `GET http://...`, not as `CONNECT`). `webview-check.py` part `web` reads the browser's sockets
@@ -414,7 +418,7 @@ by `--test-third-party-cookie-phaseout`: without it a frame of another site had 
   A download of a frame, or of a page without that event, is Chromium's `Page.downloadWillBegin`, after which the server is asked once more.
 - A page's own `history.back()` to one of the app's texts asks the server for the text's base address; a Mac passes over it.
 
-### Checked on Linux
+### Checked with a Chromium
 The tests differ where the text above says so (`onAMac` in them, and the clip's sound alone), and for a date field, which takes a day and a month as well as a year. `-Dapksim.webview.testPages=true` answers the
 `apksim-test:` addresses here too (at `https://apksim-test.invalid/`), and `-Dapksim.webview.trace=true` prints what goes to the browser and comes back.
 
@@ -462,27 +466,6 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 
 `WebViewNetworkTest` has a script set a cookie and call the app at once, 2,000 times: `getCookie` had it each time, or on a busy Mac all but one or two. In a trial outside apksim 1 in 200 came too late
 (WebKit's page process hands it on by itself), so that may happen.
-
-## What a page shows
-`PageTree`: the page's texts, links, buttons, fields and images as virtual nodes under the WebView, for the commands that read the
-accessibility tree (`nodes`, `tap-text`, `ui`, `wait until`, `autofill fill`, `uiautomator dump`).
-
-- **Read when asked, and only then.** `LateTrees.waking` asks each WebView on the screen (`Mac.treeComing`); the page's answer to one script
-  is the tree, and the command waits for it as it waits for Flutter's first one. Each command reads anew, and an answer that
-  differs from the last is a new revision of `ui tree` (`ui rev` alone does not ask). A page nobody asks about costs nothing, and nothing is added to it. What only watches
-  (`settle`, the flight recorder) does not ask; an autofill that is armed does, twice a second. The recorder never takes a password's focus from these nodes, which are as old as the last query.
-- **Without an answer** (a script of the page's runs on) a query goes on after 3 s with what it had, says so on stderr, and later ones do not
-  wait until the page has answered. While the page's own `alert` is open, or an error has the page's place, it is not asked.
-- **What is a node.** A paragraph of nothing but words is one text, with the line breaks it is shown with; text beside a link is one of its own. A
-  link, button, field or image is one node with its name (`aria-labelledby`, `aria-label`, its label, its text, `alt`, `title`), in `text`, as
-  Chromium gives it; a field's placeholder or label is its `hint`, an element's `id` the node's id. Boxes that say nothing are left
-  out, so the tree is flat. Frames of the same origin and open shadow roots are read too. At most 3000 nodes.
-- **Where.** The part that is seen: cut by the view, the window and what scrolls in the page. What is scrolled away is there, `offscreen`, and `tap-text` does not take it.
-- **Acting on one** (`ui`'s and `autofill`'s, `screenreader activate`): a click, focus, a field's text with its `input` and `change`
-  events, and scrolling it into view, by script, then the page is read again. That is no touch: a script's click opens no `select` or file field, and what
-  a page may only do on a touch is refused. `tap-text` is one.
-
-Checked by part `tree` on Linux; the script runs in WebKit as it is, but was not run on a Mac. Not compared with a device's nodes.
 
 ## Posts, headers and files
 - `postUrl` is a page's form that the app fills in: `nativePost` puts the request among `forms`, by a number no decision has, and the load is the
@@ -574,6 +557,44 @@ It closes an app's stream once when it finishes. Cancelling a fetch closes a ser
 `WebViewLocalhostTest` (18 tests) says the same on the API 36 emulator. `WebViewInterceptTest` was run on an API 36 emulator as well (WebView 133, 2026-12-23), and what it says there is what is written above. What differs: a device asks about `data:` too, wants a `/favicon.ico` for each site,
 gives a page the first of a stream only once it has some of it (1 byte was not enough, 4,096 were), cannot seek in a video that the app answers, and says no `onPageFinished` of a page whose answer had no stream.
 
+## The tree
+`PageTree` is the WebView's `AccessibilityNodeProvider`, so `nodes`, `ui`, `tap-text`, `uiautomator dump`, UiAutomation and `screenreader` have the page's
+elements without knowing of pages. It was one empty view before.
+- *Who makes it*: `PageScripts.TREE`, a walk over the document in the world of our own scripts (`Mac.evaluate(..., watch)`), which a page cannot see or
+  change, at most 5000 elements. Same-origin frames and open shadow roots are in it. WebKit's own accessibility tree was not used: it is asked across processes, element
+  by element, and its roles are the Mac's.
+- Before the tree crosses to Java, the page limits its strings to 65,536 UTF-16 code units each and 1,048,576 in all,
+  apart from the fixed class, role and input type names. A cut leaves a surrogate pair whole. An id or URL that does not fit is omitted.
+  These limits bound the text transferred, not the size of the DOM or the work of computing a label.
+- *The rules are Chromium's for Android*, as a device with a screen reader has them: the class by role, an element that only groups is left out unless it has an id,
+  a name or something to do; the HTML id is the resource name; a password's text is bullets; a text field's label is its hint, a link's its description. What is scrolled out
+  of view is there with no area (`AccessibilityNodeInfo.offscreen` in its extras). Read from Chromium's sources, and one page was compared with a recording from a device.
+  `Nodes.Node.onScreen` checks that extra as well as `isVisibleToUser` for selectors, audits, journeys, screen reader labels and both forms of `nodes`.
+  A `display: contents` wrapper has no box to clip its children, even with `overflow: hidden`.
+  A wrapper with no area takes the union of its visible children's clipped boxes. Otherwise the crawler would skip the
+  whole subtree. Part `screen` checks nested wrappers, a link below the fold and that a paragraph there is not read with its visible group.
+  UiAutomation still receives the node so it can scroll it into view.
+  What a view around the WebView cuts off (a page taller than the ScrollView it is in) is off the screen in the same way.
+  White space alone between two inline elements is a space in the words of what they are in. A control in the first legend of a disabled fieldset is enabled, as HTML has it.
+- *When*: nothing runs in a page until somebody reads the screen. After that the page says once that it has changed (a `MutationObserver`), and is walked again at the next reading.
+  A control command waits (`LateTrees.waking`) for the page to have taken the input before it, then for a tree not older than 100 ms, 1 s at most. A test's reading does not
+  wait, as on a device: it gets the last tree and asks for the next, also when nothing said that the page changed and the tree is older than 100 ms: a script that sets
+  a field's `value` or a box's `checked` causes no mutation and no event. `wait until ... present` takes no node of a page while such a wait is on, as it may be from before the tap.
+- *UiAutomator's waits*: the page is another process, and a test's clock jumps. A wait of 10 s passed in 0.3 s, before the first page of a run had
+  loaded. While a page loads, draws, takes an input or tells its tree (`UiaWorkers.pageBusy`), the sleep between two looks therefore lasts in real time too, at most its own length,
+  with `--uia classic` as well. A test's own loop with `SystemClock.sleep` has to give real time itself.
+- *Actions*: click, focus, set text (with `input` and `change`), selection, scroll, show on screen, expand and collapse, by the element's number in the page. A number is never used
+  again by a later page, so a node kept from the page before does nothing. A click gives the page user activation, even after a swipe.
+  Only a finger's end needs `own()`, which lives in the page's world and knows nothing of accessibility clicks in the client world.
+- One element that throws is left out and its children stay: a form's fields hide the form's own properties (a field named `title` is `form.title`), which took the tree of a
+  whole site. `inside` uses the DOM getters directly so fields named `childNodes` or `shadowRoot` cannot break that fallback.
+- An `input` of type `password` is always a text field with bullets, even with `contenteditable` or an ARIA role that would
+  expose its value as text or a number. `WebViewTreeTest` (16 tests, only with `-e webview true`), in part `tests` of `webview-check.py`.
+- Autofill skips the WebView's provider and visits native children added by the app. `autofill fill` still waits for Flutter, but never for a page.
+  Part `cost` checks that a native field inside the WebView is filled (`?login=child`) and the first `PageTree$Node` comes
+  only with a later `nodes` command. Part `screen` checks that
+  only the app's form is filled and submitted when the page above it uses the same labels (`apksim://webview?login`).
+
 ## Not done
 - `<video>` and `<audio>` from `file:///android_asset/` and `android_res` ("Files").
 - A page from a file may do more than on a device: `import` a module from a file, start a `Worker` from one, reach into its frames, and send another site any request without asking it first.
@@ -605,20 +626,37 @@ gives a page the first of a stream only once it has some of it (1 byte was not e
 - Touch and pointer events of a finger are not trusted ones; a page that asks `isTrusted` of them sees it. A second tap is a click of
   its own, not `dblclick`. `matchMedia('(pointer: coarse)')` and `hover` answer for a Mac's mouse.
 - A frame of another origin gets the click and the keys, not the touch events, and nothing scrolls in it by a drag.
-- What a page shows (`PageTree`): UiAutomator in a test run does not see it, nor does a frame of another origin or a closed shadow root say what is
-  in it. A `div` that only a listener makes clickable counts as clickable if its cursor is a hand; a device knows of the listener. No scroll actions on lists.
+- The tree ("The tree"): what is in a frame of another origin (the frame itself is there, empty), text of CSS `::before` and `::after`, list markers, tables' rows and columns
+  (`CollectionInfo`), a page's live regions as events, and a click listener added by script on an element that says nothing of it. Compared with a device
+  for one page only.
 - An input method's `setSelection` does nothing in a `contenteditable`.
 - No console messages, find, zoom, `WebMessagePort`. `androidx.webkit`'s feature queries answer as before.
 - The `android.software.webview` feature is still absent.
 - WebKit is not Chromium: what a page can use and how it measures text differ. The viewport `meta` tag is ignored. The page's
   language (`Accept-Language` too), time zone and clock are the Mac's, not the simulated device's.
-- `beam`, and Linux without a Chromium: the stand-in.
+- `beam` (and Linux with neither WebKitGTK nor a Chromium): the stand-in.
+- On Linux, `<video>` with H.264 inside a WebView does not play in the published image because Ubuntu's GStreamer H.264 plugins (`gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`) pull in GPL/HEVC packages that the published image intentionally omits.
 - Not checked: beside an emulator (so neither what `wrap_content` does to `100vh`, which is from what is known of Chromium), in a visible window, in `apksim os`, on an Intel Mac, on macOS 14, in a signed release.
+
+## Linux (WebKitGTK 4.1)
+In the Linux Docker image (`docker/Dockerfile`, `ARG ENABLE_WEBVIEW=1`), `SimRunner` enables `WebViewShadows` whenever `work/runtime/libwebview.so` is present (and not `beamSandbox` or `-Dapksim.webview=false`). `libwebview.so` is compiled from `native/linux/webview_linux.c` against GTK 3 + WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), paired with a WebProcess extension `work/runtime/webview-ext/libwebview_ext.so` (`native/linux/webview_ext_linux.c`). Both are built with `-fvisibility=hidden` and checked at image build time to export only the 38 `Java_dev_apksim_webview_Mac_native*` JNI entry points (`libwebview.so`) and `webkit_web_extension_initialize_with_user_data` (`libwebview_ext.so`), and import no `setlocale` (`gtk_disable_setlocale()` is called before `gtk_init_check()`). WebKitGTK runs with `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` inside the container (bubblewrap is unavailable in unprivileged containers), relying on the container boundary for isolation.
+
+- **Lazy Xvfb & thread:** If `DISPLAY` is unset when an app first loads a non-blank page or evaluates JS, `webview_linux.c` spawns a private `Xvfb -displayfd` child with `PR_SET_PDEATHSIG(SIGTERM)` so the kernel terminates Xvfb automatically on process exit (never `atexit(kill)`, which would trigger libX11's `XIOError` during `System.exit(0)`). All GTK and WebKitGTK calls run on one `apksim-webview-gtk` thread; JNI calls marshal work via `g_idle_add` and push events back to `nativeNextEvent`.
+  Xvfb writes the number and newline separately. A single read can get just the digits, then closing the pipe
+  makes the server's newline fail with EPIPE and Xvfb exits. Delaying the real server between writes reproduced
+  the blank page and missing callbacks in the Linux image. Read through the newline. The two reads share 3 s
+  under the main thread's 5 s watchdog, reserving 750 ms for a retry if the first child stalls. On failure report
+  the stage and the last 2 KiB of Xvfb's stderr, reap the child and try once more if time remains. Keep stdout
+  free for instrumentation results. An existing DISPLAY is the caller's and is never replaced.
+- **Isolated world & extension (`webview_ext_linux.c`):** Hosts one persistent `WebKitScriptWorld` (`g_watch_world`), injects `PageScripts.WATCH` and a `__apksimPost` -> `WebKitUserMessage("page")` bridge into every frame via `window-object-cleared`, rewrites subresource `file://` requests to `apksim-file://` while keeping `file://` as `location.href` for main-frame loads, tags HTTP/HTTPS requests with `X-Apksim-View` via a per-process `<rules_dir>/mark-<page_id>`, strips `X-Apksim-Post` on redirects and non-document requests, evaluates scripts via `WebKitUserMessage("eval")` without forcing user activation, and classifies iframes, `<a download>`, and POST forms (only on form submissions, using `getAttribute` and checking form `target` against named frames) via `WebKitUserMessage("is-subframe")`.
+- **Network & SOCKS5 (`PageProxy` / `PageReader`):** Before `nativeOpen`, a content filter blocks `^https?:` and `^wss?:` and a dead SOCKS5 proxy (`127.0.0.1:1`) prevents any leak. After `nativeOpen`, `WebKitNetworkProxySettings` routes all HTTP/HTTPS/WS/WSS traffic through `PageProxy` via authenticated RFC 1928/1929 SOCKS5 (`Conn.socks`), preserving HTTP/2 unless `shouldInterceptRequest` or an armed POST requires `PageReader`. Relayed unverified TLS is disabled on `Conn.socks` because WebKitGTK ignores TLS errors and relies on `PageProxy` to verify every upstream certificate. Because SOCKS5 proxies `localhost` directly through `PageProxy`, `SimWebView.handles()` returns `Set.of()` on Linux (`PageHandled` is not needed for `localhost`, and `PageReader` sends `Connection: close` on Linux `localhost` answers to avoid libsoup 3 hanging on a TCP RST of a reused keep-alive TLS socket). `WebView.postUrl` and form resubmissions arm a one-time origin-bound body in `PageProxy` right before `nativeLoad` (closing open H2 SOCKS5 pipes to the POST's target host:port and retiring others with GOAWAY so the load enters `PageReader`) and pass `X-Apksim-Post: <proxy_password>:<form_id>`, which `PageReader` strips, validates, and rewrites into a real HTTP `POST` (stripped on redirects including 307/308, so 307/308 redirects after `postUrl` drop the body). `on_local_scheme` checks the top document's scheme and any `Referer` header for `content://` and `apksim-file://` subresources (`WebKitURISchemeRequest` in WebKitGTK 4.1 does not expose the requesting `WebKitFrame` or `WebKitSecurityOrigin`, so a `referrerpolicy="no-referrer"` web iframe inside a local `file://` page is not distinguishable from its parent local document).
+- **Input & dialogs:** Taps run `PageScripts.PAGE` touch events via `WebKitUserMessage("eval")` followed by a trusted `XTest` mouse click synchronized on `button-release-event` (temporarily growing `wrap_content` windows around the click and restoring `apply_size` before measurement). A page longer than its `wrap_content` view is laid out for the view's height and scrolls in it (`view_is_giant`). Native GTK `run-file-chooser`, `run-color-chooser`, and `context-menu` signals are cancelled/suppressed so no modal GTK window ever appears on Xvfb.
+- **Verification (arm64 Linux image, 2026-12):** 199/199 non-video tests pass across all 8 WebView androidTest suites (`WebViewPageTest` 28/28, `WebViewProviderTest` 3/3, `WebViewNavigationTest` 25/25, `WebViewInputTest` 45/45 including `wrap_content` tap, `WebViewNetworkTest` 58/58, `WebViewFilesTest` 8/8 non-video, `WebViewInterceptTest` 15/15 non-video, `WebViewLocalhostTest` 17/17 non-video), plus `PageProxyCheck` on Linux, `known-gaps-check.py`, `apksim://webview` screenshot pixel check (`ci-smoke.sh`), and 7 suites (`WebViewPageTest`, `WebViewProviderTest`, `WebViewNavigationTest`, `WebViewInputTest`, `WebViewFilesTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`) in `ci-tests.sh`. Image delta: ~115 MB compressed (`~680 MB` vs `~565 MB` with `ENABLE_WEBVIEW=0`).
 
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
 `WebViewPageTest` (28 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
-`WebViewInterceptTest` (17, the same), `WebViewLocalhostTest` (18, the same), `WebViewDialogsTest` (4, with `-e webviewDialogs true`, on Linux alone), `WebViewNetworkTest` (60, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine), `nodes` on a page with some of everything (part `tree`) and the
+`WebViewInterceptTest` (17, the same), `WebViewLocalhostTest` (18, the same), `WebViewTreeTest` (12, the same), `WebViewDialogsTest` (4, with `-e webviewDialogs true`, with a Chromium alone), `WebViewNetworkTest` (60, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with

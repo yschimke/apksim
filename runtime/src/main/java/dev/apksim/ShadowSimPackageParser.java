@@ -8,17 +8,16 @@ import android.content.pm.ComponentInfo;
 import android.content.pm.PackageParser;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
+import android.os.Build;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
-import org.robolectric.annotation.ClassName;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
 import org.robolectric.util.reflector.Direct;
 import org.robolectric.util.reflector.ForType;
-import org.robolectric.util.reflector.WithType;
 import org.xmlpull.v1.XmlPullParserException;
 
 /**
@@ -32,27 +31,40 @@ import org.xmlpull.v1.XmlPullParserException;
 public class ShadowSimPackageParser {
   @RealObject private PackageParser real;
 
-  /** What <application> says of enableOnBackInvokedCallback; null when it says nothing. */
-  private Boolean appBack;
-
   @Implementation
   protected PackageParser.Package parsePackage(File packageFile, int flags) throws PackageParser.PackageParserException {
     PackageParser.Package pkg = reflector(Parser.class, real).parsePackage(packageFile, flags);
     if (pkg != null) addInstalled(pkg);
-    if (pkg != null && pkg.applicationInfo != null) addBackCallback(pkg.applicationInfo);
     if (pkg != null) addSplits(pkg, packageFile);
     if (pkg != null) addNativeLibraryDir(pkg, packageFile);
+    if (pkg != null) addBackInvoked(pkg, packageFile);
     return pkg;
   }
 
   /**
-   * android:enableOnBackInvokedCallback, which this parser predates (the system's is ParsingPackageUtils): with it Back goes
-   * to the window's OnBackInvokedCallback, without it to KEYCODE_BACK and onBackPressed. An app that targets Android 16
-   * has it unless it says no.
+   * The back-callback flags the device's parser sets (ParsingPackageUtils.parseBaseAppBasicFlags for the application,
+   * ParsedActivityUtils.parseActivityOrAlias for an activity or activity-alias): ApplicationInfo's
+   * PRIVATE_FLAG_EXT_ENABLE_ON_BACK_INVOKED_CALLBACK, from the application's android:enableOnBackInvokedCallback, which
+   * defaults to on for targetSdk 36 and up; and ActivityInfo's ENABLE or DISABLE bit from the activity's own attribute,
+   * which beats the application's. The legacy parser Robolectric runs does not set them, so an app opted in had no
+   * callback of its own and Back reached the key path. Only where the framework has the attribute (33), and the default
+   * only on 36 and up.
    */
-  private void addBackCallback(ApplicationInfo app) {
-    boolean on = appBack != null ? appBack : app.targetSdkVersion > android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM;
-    if (on) app.privateFlagsExt |= ApplicationInfo.PRIVATE_FLAG_EXT_ENABLE_ON_BACK_INVOKED_CALLBACK;
+  private static void addBackInvoked(PackageParser.Package pkg, File packageFile) {
+    ApplicationInfo app = pkg.applicationInfo;
+    if (app == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+    // The launch APK's manifest was read by AppInfo.load (no second parse); any other APK is read here.
+    ManifestProperties.BackInvoked manifest = AppInfo.backInvoked(packageFile.getPath());
+    if (manifest == null) manifest = ManifestProperties.backInvoked(packageFile.getPath(), pkg.packageName);
+    boolean byDefault = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && app.targetSdkVersion >= Build.VERSION_CODES.BAKLAVA;
+    app.setEnableOnBackInvokedCallback(manifest.application() != null ? manifest.application() : byDefault);
+    int bits = ActivityInfo.PRIVATE_FLAG_ENABLE_ON_BACK_INVOKED_CALLBACK | ActivityInfo.PRIVATE_FLAG_DISABLE_ON_BACK_INVOKED_CALLBACK;
+    for (PackageParser.Activity a : pkg.activities) {
+      Boolean own = manifest.activities().get(a.info.name);
+      if (own == null) continue;
+      a.info.privateFlags = (a.info.privateFlags & ~bits)
+          | (own ? ActivityInfo.PRIVATE_FLAG_ENABLE_ON_BACK_INVOKED_CALLBACK : ActivityInfo.PRIVATE_FLAG_DISABLE_ON_BACK_INVOKED_CALLBACK);
+    }
   }
 
   /** android:dataExtractionRules, which this parser predates too: what a backup takes of an app that targets Android 12 (Backups). */
@@ -63,38 +75,13 @@ public class ShadowSimPackageParser {
     return 0;
   }
 
-  private static Boolean backCallback(Resources res, XmlResourceParser element) {
-    for (int i = 0; i < element.getAttributeCount(); i++) {
-      if (element.getAttributeNameResource(i) != android.R.attr.enableOnBackInvokedCallback) continue;
-      int reference = element.getAttributeResourceValue(i, 0);
-      return reference != 0 ? res.getBoolean(reference) : element.getAttributeBooleanValue(i, false);
-    }
-    return null;
-  }
-
   @Implementation
   protected boolean parseBaseApplication(PackageParser.Package owner, Resources res, XmlResourceParser parser, int flags, String[] outError)
       throws XmlPullParserException, IOException {
-    appBack = backCallback(res, parser);
     int extractionRules = extractionRules(parser);
     boolean parsed = reflector(Parser.class, real).parseBaseApplication(owner, res, parser, flags, outError);
     if (parsed) owner.applicationInfo.dataExtractionRulesRes = extractionRules;
     return parsed;
-  }
-
-  /** An activity's own word comes before the application's. An alias has its target's (the parser copies privateFlags). */
-  @Implementation
-  protected PackageParser.Activity parseActivity(PackageParser.Package owner, Resources res, XmlResourceParser parser, int flags,
-      String[] outError, @ClassName("android.content.pm.PackageParser$CachedComponentArgs") Object cachedArgs, boolean receiver,
-      boolean hardwareAccelerated) throws XmlPullParserException, IOException {
-    Boolean back = receiver ? null : backCallback(res, parser);
-    PackageParser.Activity a = reflector(Parser.class, real).parseActivity(owner, res, parser, flags, outError, cachedArgs, receiver,
-        hardwareAccelerated);
-    if (a != null && back != null) {
-      a.info.privateFlags |= back ? ActivityInfo.PRIVATE_FLAG_ENABLE_ON_BACK_INVOKED_CALLBACK
-          : ActivityInfo.PRIVATE_FLAG_DISABLE_ON_BACK_INVOKED_CALLBACK;
-    }
-    return a;
   }
 
   /**
@@ -167,11 +154,6 @@ public class ShadowSimPackageParser {
 
     @Direct
     boolean parseBaseApplication(PackageParser.Package owner, Resources res, XmlResourceParser parser, int flags, String[] outError)
-        throws XmlPullParserException, IOException;
-
-    @Direct
-    PackageParser.Activity parseActivity(PackageParser.Package owner, Resources res, XmlResourceParser parser, int flags, String[] outError,
-        @WithType("android.content.pm.PackageParser$CachedComponentArgs") Object cachedArgs, boolean receiver, boolean hardwareAccelerated)
         throws XmlPullParserException, IOException;
   }
 }

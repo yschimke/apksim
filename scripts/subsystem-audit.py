@@ -48,10 +48,11 @@ STATUS = {
     'media-other': ('partial', '', 'MediaExtractor, MediaMuxer and MediaMetadataRetriever on MP4 files, MediaExtractor on Ogg Opus too; MediaPlayer keeps time without sound or picture; no MediaDrm or MediaCrypto (ExoPlayer is the path that is checked)'),
     'mediastore': ('partial', '--sdcard-file', 'MediaStore over /sdcard: insert, query, update, delete, pending items, observers; no confirmation dialogs, albums or playlists'),
     'documents': ('partial', 'pick', 'files, folders and new files from the system documents app: a folder or a new file on /sdcard only, opened files read-only; grants are not enforced or kept'),
-    'webview': ('partial', '', 'on a Mac, and on Linux with a Chromium installed, pages from memory and from the web, from assets and files, with cookies, history, downloads and shouldInterceptRequest; dialogs on Linux alone'),
+    'webview': ('partial', '', 'pages from memory and from the web, from assets and files, with cookies, history, downloads and shouldInterceptRequest (WKWebView on Apple Silicon Mac, WebKitGTK in the Linux image, else a Chromium installed on Linux); dialogs with a Chromium alone; beam and a Linux with neither stay blank'),
     'background-work': ('simulated', 'jobs, services, alarms', 'WorkManager, JobScheduler, AlarmManager and services run on the simulated clock'),
     'native-gles': ('partial', '--gles', 'EGL, GLES and ANativeWindow called from native libraries work on an Apple Silicon Mac with ANGLE (the Android SDK emulator has it, or APKSIM_GLES_DIR) and in the Linux image (Mesa, on the CPU), stubs without either'),
     'native-audio': ('missing', '', 'OpenSL ES / AAudio missing by default (macOS APKSIM_AAUDIO=1 enables muted PCM callback output)'),
+    'app-widgets': ('partial', 'widget', 'the system\'s widget service, for an AppWidgetHost of the app\'s own, and a home screen that takes them (docs/internals/app-widgets.md); no picker'),
     'native-activity': ('partial', '', 'NativeActivity lifecycle only: surface/input-queue callbacks, AConfiguration_*, the ANativeActivity_* helpers and Vulkan are missing'),
 }
 
@@ -63,6 +64,7 @@ RULES = {
     'sensors': [('t', r'^Landroid/hardware/(Sensor\w*|TriggerEvent\w*)$'), ('u', r'^android\.hardware\.sensor\.'),
                 ('p', r'^android\.permission\.(BODY_SENSORS|ACTIVITY_RECOGNITION|HIGH_SAMPLING_RATE_SENSORS)'),
                 ('t', r'^Lcom/google/android/gms/location/ActivityRecognition'), ('n', r'^ASensor\w*$')],
+    'app-widgets': [('t', r'^Landroid/appwidget/'), ('a', r'^android\.appwidget\.action\.')],
     'health-connect': [('t', r'^Landroid/health/connect/'), ('t', r'^Landroidx/health/connect/'),
                        ('s', r'^(androidx\.health\.|android\.health\.connect|com\.google\.android\.apps\.healthdata)'),
                        ('p', r'^android\.permission\.health\.|^androidx\.health\.'), ('a', r'^androidx\.health\.|^android\.health\.')],

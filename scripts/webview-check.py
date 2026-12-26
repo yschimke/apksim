@@ -5,7 +5,7 @@
 
 static   libwebview.dylib is built and imports nothing that changes the process's locale (native.md's rule)
 cost     a launch of the test app's home screen loads no class of dev.apksim.webview, so no library and no WebKit;
-         a WebView with about:blank alone (gaps-fixture) does not load the library either
+         a WebView with about:blank alone (gaps-fixture) does not load the library either. Autofill leaves the page unread
 tests    WebViewPageTest: a page from memory with its callbacks in order, its script, evaluateJavascript, a
          @JavascriptInterface that answers, bounds, pixels, loads that fail, are stopped or replaced; a script has no
          touch's rights (the Mac's clipboard). WebViewInputTest: touches, scrolling, the wheel, keys, an input method, the
@@ -13,6 +13,7 @@ tests    WebViewPageTest: a page from memory with its callbacks in order, its sc
          WebViewFilesTest: pages from the app's assets, resources, files and providers.
          WebViewInterceptTest: pages and their parts that the app answers itself (shouldInterceptRequest), of addresses no server has.
          WebViewLocalhostTest: an app's own pages at https://localhost and http://localhost, and what they ask of servers.
+         WebViewTreeTest: the page in the accessibility tree, and what is done through it.
          WebViewProviderTest too: the WebView's package, which apps ask for
 offline  the same under --no-network
 closed   in an app without the INTERNET permission (the test app with another name for it) nothing a page tries reaches a TCP and a UDP
@@ -34,12 +35,12 @@ broken   a page that cannot be made (WebKit's rules have no folder to go to): an
          app throws from shouldInterceptRequest is its main thread's exception
 screen   apksim://webview in a cold launch and in a warm one (with --no-network): the callbacks on screen, the page's colours in `shot`
          right after `settle`, the memory it adds to the process (budget 40 MB, against another screen of the app), that
-         WebKit's processes end with the app; and a web address nobody serves, which is an error
+         WebKit's processes end with the app; a web address nobody serves, which is an error; and Autofill ignores the page
 input    apksim://webview?input by control commands: tap, type, key, swipe and wheel, each in the page and in `shot` once `settle`
          answers; the keyboard comes and goes with the page's field; and the Mac's own
          clipboard, secure keyboard entry and front app are as they were
-tree     what a page shows, in `nodes`, `ui find`, `wait until`, `tap-text` and `autofill fill`: paragraphs, links, fields and their labels, lists
-         that scroll, frames, shadow roots, what is hidden; and that a page whose script runs on does not hold a query for good
+tree     what a page shows, in `nodes`, `ui find`, `wait until`, `tap-text` and the screen reader: headings, links, fields and their labels,
+         frames, shadow roots, what is hidden; and that a page whose script runs on does not hold a query for good
 
 On an Apple Silicon Mac, or on Linux with a Chromium (ChromiumPath.java says where it is looked for). Elsewhere WebView is a
 stand-in (known-gaps-check.py), and this prints "skipped" and exits 0. On Linux there are no parts
@@ -50,6 +51,7 @@ Exits 1 if a check fails. Standard library only."""
 import argparse, base64, contextlib, json, os, platform, re, shutil, signal, socket, subprocess, sys, time, urllib.parse, zipfile
 from pathlib import Path
 
+import crawl
 from png_pixels import read_png
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +65,7 @@ NAVIGATION_TEST = "dev.apksim.composeapp.WebViewNavigationTest"
 INTERCEPT_TEST = "dev.apksim.composeapp.WebViewInterceptTest"
 DIALOGS_TEST = "dev.apksim.composeapp.WebViewDialogsTest"
 LOCALHOST_TEST = "dev.apksim.composeapp.WebViewLocalhostTest"
+TREE_TEST = "dev.apksim.composeapp.WebViewTreeTest"
 NETWORK_TEST = "dev.apksim.composeapp.WebViewNetworkTest"
 # The addresses the tests' pages name have nobody there, and no resolver is asked for them.
 UNREACHED = [a for h in ("example", "other", "bank", "no") for a in ("--network-host", f"{h}.invalid=127.0.0.1:1")]
@@ -87,14 +90,13 @@ def check(what, ok, shown=""):
 
 
 def chromium():
-    """Whether there is one, as ChromiumPath.java looks for it."""
+    """The path of one, looked for as ChromiumPath.java does, or None."""
     given = os.environ.get("APKSIM_CHROMIUM")
     if given:
-        return os.access(given, os.X_OK)
+        return given if os.access(given, os.X_OK) else None
     names = ("chrome-headless-shell", "headless_shell", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome")
     roots = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH"), Path.home() / ".cache/ms-playwright", "/opt/pw-browsers"]
-    return any(map(shutil.which, names)) or any(
-        next(Path(r).glob(p), None) for r in roots if r for p in ("chromium_headless_shell-*/*/*headless*shell", "chromium-*/chrome-linux*/chrome"))
+    return next(filter(None, map(shutil.which, names)), None) or next((str(b) for r in roots if r for p in ("chromium_headless_shell-*/*/*headless*shell", "chromium-*/chrome-linux*/chrome") for b in Path(r).glob(p)), None)
 
 
 def static(out, port):
@@ -125,8 +127,25 @@ def cost(out, port):
         check(f"{case}: {'the' if want else 'no'} WebKit library is loaded", r.returncode == 0 and f"did {case}" in r.stdout
               and "Loaded library" in text and ("libwebview.dylib" in text) == want, f"exit {r.returncode}\n{r.stdout[-600:]}")
 
+    # The first page read loads PageTree's Node class. Neither the command nor the later polls should do that.
+    classes = out / "autofill-classes.log"
+    node = "dev.apksim.webview.PageTree$Node "
+    with app(out / "autofill.log", port, "--no-autofill", "--jvm", f"-Xlog:class+load:file={classes}") as (say, _):
+        say("open apksim://webview?login=child")
+        say("settle 10000")
+        state = say("autofill fill Username=tester&submit=Sign+in")
+        end = time.monotonic() + 12
+        while state in ("waiting", "filling") and time.monotonic() < end:
+            time.sleep(0.1)
+            state = say("autofill")
+        read = node in classes.read_text()
+        nodes = say("nodes")
+        check("Autofill fills a WebView's native child and leaves the page unread until nodes asks for it",
+              state.startswith("done:") and not read and "app signed in as tester" in nodes.lower()
+              and "Page untouched" in nodes and node in classes.read_text(), (state, read, nodes))
 
-def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},dev.apksim.composeapp.WebViewProviderTest", least=110, skips=12, extras=(), app=APP, env=None):
+
+def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},{TREE_TEST},dev.apksim.composeapp.WebViewProviderTest", least=119, skips=12, extras=(), app=APP, env=None):
     if not MAC and INTERCEPT_TEST in tests.split(","):
         extras, least = (*extras, "-e", "notClass", INTERCEPT_TEST + "#anAnswerCanBeAStream"), least - 1  # Chromium's DevTools take an answer whole
     r = subprocess.run([str(ROOT / "apksim"), "--headless", *options, "--instrument", str(TEST), "-e", "class",
@@ -566,6 +585,11 @@ def mac():
     return int(count), int(front), secure == "true"
 
 
+def page_top(nodes):
+    """Where the test app's page begins: under its last line of text. The page's own elements are in `nodes` too, after it."""
+    return max(int(b) for b in re.findall(r"\[\d+,\d+,\d+,(\d+)\] text=\"(?:page|title|bridge|evaluate):", nodes))
+
+
 def recorded(say, file):
     """The characters a recording has, and how many it says it left out."""
     file.unlink(missing_ok=True)
@@ -622,7 +646,7 @@ def input(out, port):
         do("open apksim://webview?input")
         slow.clear()
         w, h, before = shot("input-before")
-        top, d = int(re.search(r"android\.webkit\.WebView\t[^\t]*\t[^\t]*\t\d+,(\d+)", say("nodes tree"))[1]), int(re.search(r"(\d+)\] *\"", say("nodes"))[1])
+        top, d = page_top(say("nodes")), int(re.search(r"(\d+)\] *\"", say("nodes"))[1])
         x, button, field, secret, items = 170 * d, top + 40 * d, top + 100 * d, top + 160 * d, top + 250 * d  # WebViewActivity.INPUT
         check("tap: the page's button is clicked, with no keyboard", do(f"tap {x} {button}")[0] == 1 and say("keyboard").endswith("hidden"), say("keyboard"))
         do(f"tap {x} {field}")
@@ -750,15 +774,13 @@ def tree(out, port):
             return tuple(map(int, re.match(r"\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]", line(what)).groups()))
 
         shown = lines()
-        for want in ('text="Sign in here" id="head" role="TextView"', 'text="Read the" role="TextView"', 'clickable text="terms" role="link" actions="click"', 'text="first." role="TextView"',
-                     'text="One bold\\nline" role="TextView"', 'field clickable hint="you@example.org" id="mail" role="EditText"', 'password-field clickable hint="Secret" id="word"',
-                     'clickable text="Keep me" id="keep" role="CheckBox"', 'clickable text="Green" hint="Colour" id="pick" role="Spinner"', 'clickable text="Sign in" id="go" role="Button"',
-                     'text="Not now" role="Button"', 'clickable text="First tab" role="tab"', 'clickable text="A card" id="card" role="View"', 'clickable text="Close" role="Button"',
-                     'text="A logo" role="Image"', 'text="row 1"', 'offscreen text="row 2"', 'clickable text="In a frame" role="Button"', 'clickable text="In a shadow" role="Button"',
+        for want in ('text="Sign in here" id="head" role="heading 2"', 'clickable desc="terms" role="link"', 'field clickable hint="Email you@example.org" id="mail" role="EditText"',
+                     'password-field clickable hint="Secret" id="word"', 'clickable text="Keep me" id="keep" role="CheckBox"', 'clickable text="Green" hint="Colour" id="pick" role="Spinner"',
+                     'clickable text="Sign in" id="go" role="Button"', 'clickable text="First tab"', 'clickable text="A card" id="card"', 'clickable text="Close" role="Button"',
+                     'text="A logo" role="Image"', 'id="list"', 'clickable text="In a frame" role="Button"', 'clickable text="In a shadow" role="Button"',
                      'text="slotted"', 'text="No box"', 'offscreen text="Far below"'):
             check(f"nodes: {want}", sum(want in n for n in shown) == 1, say("nodes"))
-        check("nodes: nothing that the page does not show", not "gone" in say("nodes"), say("nodes"))
-        check("nodes: a disabled button cannot be clicked", "clickable" not in line('"Not now"'), line('"Not now"'))
+        check("nodes: nothing that the page does not show", "gone" not in say("nodes"), say("nodes"))
         found = json.loads(say("ui find role=CheckBox"))
         check("ui find: a node of the page", found["count"] == 1 and found["nodes"][0]["text"] == "Keep me", found)
         say("tap-text A card")
@@ -772,29 +794,12 @@ def tree(out, port):
             check(f"wait until: the {turn} time it is the page's new text, not the one before the tap", got.startswith("ok") and (turn == "first" or time.monotonic() - at > 0.2), got)
         rev = json.loads(say("ui tree"))["rev"]
         check("ui tree since=: nothing new", '"unchanged":true' in say(f"ui tree since={rev}"), rev)
-        got = say("tap-text row 2")
-        check("tap-text leaves alone what is scrolled away", got.startswith("not found"), got)
+        got = say("tap-text Far below")
+        check("tap-text leaves alone what is off the screen", got.startswith("not found"), got)
         say("screenreader on")
         got = [say("screenreader next") for _ in range(18)]
         check("screenreader: its stops are the page's nodes too", any("terms" in g for g in got) and any("Keep me" in g for g in got), got)
         say("screenreader off")
-        say("autofill fill you%40example.org=me%40here&Secret=four&submit=Sign+in")
-        end = time.monotonic() + 15
-        while "in as" not in line('id="said"') and time.monotonic() < end:
-            time.sleep(0.2)
-        check("autofill fill: the fields are filled and the button pressed", 'text="in as me@here 4"' in line('id="said"') and 'text="me@here"' in line('id="mail"')
-              and "four" not in say("nodes"), say("nodes"))
-        say("autofill fill Late=x&submit=Go")
-        say("open apksim://webview?url=" + urllib.parse.quote("data:text/html,<p id=a>wait<script>setTimeout(() => { a.innerHTML = '<input placeholder=Late><button onclick=\"a.textContent = `went`\">Go</button>' }, 1500)</script>", safe=""))
-        got = say("wait until text=went timeout=9000")
-        check("autofill fill: a form that a script shows later is found", got.startswith("ok"), (got, say("nodes")))
-        say("back")
-        say("settle 5000")
-        x, _, right, _ = bounds('text="row 1"')
-        y = bounds('text="row 1"')[1]
-        say(f"wheel {(x + right) // 2} {y + 20} -2")
-        say("settle 5000")
-        check("a list that scrolled shows its second row", "offscreen" not in line('text="row 2"') and "offscreen" in line('text="row 1"'), (line("row 1"), line("row 2")))
         before = bounds('text="Sign in here"')
         say("swipe 400 1500 400 900 300")
         say("settle 5000")
@@ -838,7 +843,7 @@ def launch(out, port, start, tries=4):
     log = out / f"{start}.log"
     others = webkit()
     with open(log, "w") as f:
-        proc = subprocess.Popen([str(ROOT / "apksim"), "--headless", *options, "--control", str(port), str(APP)], stdout=f, stderr=subprocess.STDOUT, env=env)
+        proc = subprocess.Popen([str(ROOT / "apksim"), "--headless", "--no-autofill", *options, "--control", str(port), str(APP)], stdout=f, stderr=subprocess.STDOUT, env=env)
 
     def say(line, timeout=60):
         with socket.create_connection(("127.0.0.1", port), timeout=timeout) as c:
@@ -896,7 +901,7 @@ def launch(out, port, start, tries=4):
             return
         pw, ph, density = map(int, size.groups())
         # The last line of text ends where the page begins, and its height is the page's.
-        top = max(int(b) for b, t in re.findall(r"\[\d+,\d+,\d+,(\d+)\][^;]*?text=\"([a-z]+):", say("nodes")))
+        top = page_top(say("nodes"))
         inset, bottom = 20 * density, top + ph * density
         points = {"top left": (inset, top + inset), "top right": (w - inset, top + inset), "bottom left": (inset, bottom - inset),
                   "bottom right": (w - inset, bottom - inset), "middle": (w // 2, (top + bottom) // 2)}
@@ -912,6 +917,46 @@ def launch(out, port, start, tries=4):
         page = until(lambda: (lines() or [""])[0], lambda t: "finished" in t and "error" in t)
         why = "-2 net::ERR_INTERNET_DISCONNECTED" if options == ["--no-network"] else "-6 net::ERR_CONNECTION_REFUSED"
         check(f"{start}: a web address nobody serves is an error", page == f"page: started error {why} finished", page)
+        odd = '<title>Tree</title><button id="a&#9;b&#10;c&#30;d">odd id</button>'  # an id is the page's to choose, and `nodes tree` separates by these
+        odd += '<div tabindex="0"><p>Visible paragraph</p><p style="position:absolute;top:3000px">Distant paragraph</p></div>'
+        odd += '<div style="height:3000px"></div><a id="below" href="#top" aria-label="Below fold">link</a>'
+        say(f"open apksim://webview?url={urllib.parse.quote('data:text/html,' + urllib.parse.quote(odd), safe='')}")
+        found = until(lambda: [r.split("\t")[2:] for r in say("nodes tree").split("\x1e") if "\todd id" in r], bool)
+        check(f"{start}: an HTML id with a tab and line breaks stays one field", len(found) == 1 and found[0][0] == "a b c d", found)
+        below = json.loads(say("ui find resId=below"))["nodes"]
+        visible = json.loads(say("ui find resId=below visible=true"))["count"]
+        flags = [r.split("\t")[3] for r in say("nodes tree").split("\x1e") if "\tbelow\t" in r]
+        audit = say("a11y")
+        check(f"{start}: a link below the fold is in the tree but not visible or audited",
+              len(below) == 1 and below[0].get("offscreen") and not visible and len(flags) == 1 and "v" not in flags[0]
+              and "Below fold" not in audit and "odd id" in audit, (below, visible, flags, audit))
+        # Both paragraphs belong to one focusable group. Only the one in view should be read with it.
+        say("screenreader on")
+        nodes = say("nodes")
+        spoken = say("screenreader traversal")
+        say("screenreader off")
+        check(f"{start}: the screen reader leaves out a paragraph below the fold",
+              "Distant paragraph" in nodes and "Visible paragraph" in spoken and "Distant paragraph" not in spoken, spoken)
+        # The crawler drops a whole subtree at the first record without the visible flag.
+        wrappers = ('<div id="root"><div id="contents" style="display:contents;overflow:hidden">'
+                    '<button id="fixed" style="position:fixed;top:20px;left:20px">Fixed</button>'
+                    '<button id="other" style="position:absolute;top:100px;left:140px">Other</button>'
+                    '<div id="empty"><p id="far" style="position:absolute;top:3000px">Far</p></div></div></div>')
+        say(f"open apksim://webview?url={urllib.parse.quote('data:text/html,' + urllib.parse.quote(wrappers), safe='')}")
+        recs = until(lambda: crawl.parse_tree(say("nodes tree")), lambda rs: any(r.rid == "far" for r in rs))
+        kids = crawl.build(recs)
+        boxes = {r.rid: r.box for i, r in enumerate(recs) if r.rid and i in kids}
+        check(f"{start}: the crawler sees both buttons through wrappers without area",
+              {"root", "contents", "fixed", "other"} <= boxes.keys() and "empty" not in boxes and "far" not in boxes
+              and boxes["root"] == boxes["contents"] == boxes["fixed"][:2] + boxes["other"][2:], boxes)
+        # The page comes first in the tree and offers the same field and button as the app.
+        say("open apksim://webview?login")
+        before = until(lambda: say("nodes"), lambda t: "Page untouched" in t)
+        say("autofill fill Username=tester&submit=Sign+in")
+        state = until(lambda: say("autofill"), lambda t: t not in ("waiting", "filling"))
+        after = say("nodes")
+        check(f"{start}: only the native form is filled and submitted", "Page untouched" in before and
+              "Page untouched" in after and "app signed in as tester" in after.lower(), (state, after))
         say("quit")
         proc.wait(timeout=30)
         text = log.read_text(errors="replace")
@@ -932,6 +977,8 @@ def main():
     if not (platform.machine() == "arm64" if MAC else sys.platform == "linux" and chromium()):
         print("webview-check: skipped (WebView pages need an Apple Silicon Mac, or Linux with a Chromium)")
         return
+    if not MAC:
+        os.environ["APKSIM_CHROMIUM"] = chromium()  # named, so that it is the engine where libwebview.so (WebKitGTK) is built too
     only = a.only.split(",")
     if set(only) - set(PARTS):
         sys.exit(f"webview-check: the parts are {', '.join(PARTS)}")

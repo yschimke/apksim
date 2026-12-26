@@ -269,6 +269,15 @@
                 <data android:scheme="apksim" android:host="unstable" />
             </intent-filter>
         </activity>
+        <!-- apksim://containers (and Settings > Containers): a plain layout around a label, both in the hierarchy a Maestro flow reads (scripts/maestro-containers-check.py). -->
+        <activity android:name=".ContainersActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="containers" />
+            </intent-filter>
+        </activity>
         <!-- apksim://edittext: a focused View EditText, its caret blink and `settle` (issue 479). -->
         <activity android:name=".EditTextActivity" android:exported="true">
             <intent-filter>
@@ -813,6 +822,8 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_list" />
+            <!-- What updateAppWidgetProviderInfo can change to. -->
+            <meta-data android:name="dev.apksim.composeapp.WIDER" android:resource="@xml/widget_counter" />
         </receiver>
         <service android:name=".ListWidgetRows" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />
         <receiver android:name=".PinnedReceiver" android:exported="false" />

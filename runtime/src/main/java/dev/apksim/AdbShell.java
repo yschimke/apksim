@@ -1710,6 +1710,18 @@ final class AdbShell {
         if (r.size() == 1 && r.get(0).equals("status")) return reply(control("network", "wifi"), true);
         return usage("cmd wifi set-wifi-enabled enabled|disabled | cmd wifi status");
       }
+      case "connectivity" -> {
+        // cmd connectivity airplane-mode [enable|disable]: airplane mode is `network offline` (Net), as Maestro's
+        // setAirplaneMode sends it. With no argument it prints the state, as a device does.
+        if (r.size() == 1 && r.get(0).equals("airplane-mode")) {
+          print(dev.apksim.net.Net.airplane() ? "enabled\n" : "disabled\n");
+          return 0;
+        }
+        if (r.size() == 2 && r.get(0).equals("airplane-mode") && r.get(1).matches("enable|disable")) {
+          return reply(control("network", r.get(1).equals("enable") ? "offline" : "airplane-off"), false);
+        }
+        return usage("cmd connectivity airplane-mode [enable|disable]");
+      }
       case "phone" -> {
         // cmd phone data enable|disable (Radios' mobile data).
         if (r.size() == 2 && r.get(0).equals("data") && r.get(1).matches("enable|disable")) {

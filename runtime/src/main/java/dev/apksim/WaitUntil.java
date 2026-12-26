@@ -60,18 +60,16 @@ final class WaitUntil {
     checkedFrame = frames;
     checkedAt = now;
     boolean waking = !hidden && LateTrees.waking(roots);
-    if (waking && LateTrees.pageComing() && !timedOut) {
-      checkedFrame = -1;  // looked at again at once: until a page has answered its nodes are those of the query before
-      return false;
-    }
     List<View> shown = AccessibleWindows.reported(roots);
     List<Nodes.Node> found = selector.find(shown);
-    if (found.isEmpty() == absent && !(absent && waking)) {
+    // A page's nodes may be those from before the tap that is still on its way: the ones that come after it count.
+    boolean before = waking && !timedOut && !found.isEmpty() && found.get(0).host instanceof android.webkit.WebView;
+    if (found.isEmpty() == absent && !(absent && waking) && !before) {
       pending.finish("ok " + ms + (absent ? "" : " " + selector.json(found)));
       return true;
     }
     if (!timedOut) return false;
-    pending.fail("error: timed out after " + ms + " ms: " + (waking && found.isEmpty() && !LateTrees.pageComing() ? "a view's first tree is still to come" : absent ? "still there: " + selector.json(found) : closest(shown)));
+    pending.fail("error: timed out after " + ms + " ms: " + (waking && found.isEmpty() ? "a view's first tree is still to come" : absent ? "still there: " + selector.json(found) : closest(shown)));
     return true;
   }
 

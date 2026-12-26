@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.view.View;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -140,6 +141,25 @@ public final class TestActivities {
     }
     long total = TimeUnit.MILLISECONDS.toNanos(millis);
     pumpFor(total > Long.MAX_VALUE - nanos ? Long.MAX_VALUE : total + nanos);
+  }
+
+  /** Thread.sleep(Duration) in app and test code, as above. */
+  public static void sleep(Duration duration) throws InterruptedException {
+    long nanos = TimeUnit.NANOSECONDS.convert(duration);  // saturates
+    if (nanos <= 0 || !pumpsWhileSleeping()) {
+      Thread.sleep(duration);
+      return;
+    }
+    pumpFor(nanos);
+  }
+
+  /** TimeUnit.sleep in app and test code, as above; the unit's own sleep where nothing is to be run meanwhile. */
+  public static void sleep(TimeUnit unit, long duration) throws InterruptedException {
+    if (duration <= 0 || !pumpsWhileSleeping()) {
+      unit.sleep(duration);
+      return;
+    }
+    pumpFor(unit.toNanos(duration));
   }
 
   /**
@@ -588,7 +608,7 @@ public final class TestActivities {
             // can take the app for one without callbacks while the activity has them (Activity.onKeyUp then
             // ignores BACK), so that one stands for "no app callback": the activity's back, which runs androidx's
             // OnBackPressedDispatcher and ends in Activity.onBackInvoked (ActivityClient.onBackPressed below).
-            if (top != null && !top.getClass().getName().startsWith("android.view.ViewRootImpl")) top.onBackInvoked();
+            if (top != null && !top.getClass().getName().startsWith("android.view.ViewRootImpl")) Host.backInvoked(top);
             else a.onBackPressed();
           }
           return true;
@@ -792,6 +812,10 @@ public final class TestActivities {
       Exits.finishing(realActivity, "finish");  // who, for the exit line if it was the last activity
       Bundles.finishing(realActivity);  // a failure bundle's tree, while this activity's windows are still there
       super.finish();
+      Intent intent = realActivity.getIntent();
+      if (intent != null && "android.appwidget.action.APPWIDGET_CONFIGURE".equals(intent.getAction()) && getResultCode() == Activity.RESULT_OK) {
+        AppWidgets.configured(intent);
+      }
       if (testRun()) {
         Activity a = realActivity;
         post(() -> finished(a));
@@ -1506,15 +1530,15 @@ public final class TestActivities {
   public static class ShadowSimActivityClient {
     @Implementation
     protected void onBackPressed(IBinder token, IRequestFinishCallback callback) {
-      if (!testRun()) {
-        // Glasses' activities are on a stack of their own, and finish.
-        for (Activity a : Host.activities()) if (a.getActivityToken() == token && Host.moveRootToBack(a)) return;
-        finish(callback);
-        return;
-      }
       Activity target = null;
       for (Activity a : withWindows()) if (a.getActivityToken() == token) target = a;
       if (target == null) return;
+      // Not a test run: the same as ShadowSimActivity.onBackPressed there (a launcher's root goes to the back, else
+      // finish). Platform back reaches here through Activity.onBackInvoked, so this must not call onBackPressed again.
+      if (!testRun()) {
+        if (!Host.moveRootToBack(target)) target.finish();  // glasses' activities are on a stack of their own, and finish
+        return;
+      }
       Intent in = target.getIntent();
       boolean fromLauncher = in != null && Intent.ACTION_MAIN.equals(in.getAction()) && in.hasCategory(Intent.CATEGORY_LAUNCHER);
       Activity a = target;
@@ -1636,7 +1660,13 @@ public final class TestActivities {
         // The device's configuration, about to be given to the new process: a device says 0 (no bold text), Robolectric's
         // qualifiers leave FONT_WEIGHT_ADJUSTMENT_UNDEFINED (Integer.MAX_VALUE). Later ones leave it, so it stays 0.
         org.robolectric.android.Bootstrap.getConfiguration().fontWeightAdjustment = 0;
-        if (testRun()) oneLifecycleMonitor(self);
+        if (testRun()) {
+          oneLifecycleMonitor(self);
+          // Robolectric initialized this test's instrumentation without the watcher that am instrument supplies.
+          if (TestRunnerSetup.reporter != null) {
+            ReflectionHelpers.setField(Instrumentation.class, self, "mWatcher", TestRunnerSetup.watcher());
+          }
+        }
       }
       org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).onCreate(arguments);
     }
@@ -1741,7 +1771,7 @@ public final class TestActivities {
       if (testRun()) AppCallbacks.adopt(app);  // the process's Application callbacks, before its providers and onCreate
       boolean instance = !testRun() && System.getProperty("apksim.package") != null;
       if (instance) {
-        if (Boolean.getBoolean("apksim.logcat")) org.robolectric.shadows.ShadowLog.stream = System.err;
+        if (Boolean.getBoolean("apksim.logcat")) AdbLog.showOn(System.err);
         try {
           Host.usePersistentDataDir(app);
         } catch (Exception e) {

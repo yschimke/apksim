@@ -34,7 +34,7 @@ behind it: Material Components' BottomSheetDialog (the test app's only use of th
 framework Dialog with BOTTOM gravity (`ci-smoke.sh` checks it ends at the navigation bar); its sheet has a "Count" button; `--feature dev.apksim.testapp.launch_overlay` has its
 Application add an empty 0x0 overlay window before any activity, and `--feature dev.apksim.testapp.frame_monitor` has it post a
 frame callback that posts itself again for as long as it lives, as performance SDKs do (`ci-smoke.sh`: the first frame still comes with either). `snapshots/` has its screenshot-test specs
-  (`spec.json`: 5 screens × 16 combinations; `ci.json`, the CI's). Build with `./gradlew :app:assembleDebug` inside it. `apksim://touches` is a pad whose text is the touches it received (`adb-check.py`, `PinchTest`). Its `uiserver` module is an instrumentation-only APK, a
+  (`spec.json`: 5 screens × 16 combinations; `ci.json`, the CI's). Build with `./gradlew :app:assembleDebug` inside it. `apksim://touches` is a pad whose text is the touches it received (`adb-check.py`, `PinchTest`). `ContainersActivity` (reached from Settings > Containers) holds a label inside a layout with `importantForAccessibility=no` (`maestro-containers-check.py`). Its `uiserver` module is an instrumentation-only APK, a
   tool's on-device server in miniature, for `scripts/adb-check.py` (`./gradlew :uiserver:assembleDebug`). Its `peer` module
   (`dev.apksim.peer`, plain views, no libraries) is a second app for cross-app activities: an exported ANSWER activity that
   shows the question it was asked and answers or declines (a request with a `token` extra is answered with that token,
@@ -78,8 +78,8 @@ The `minified` build type (`:app:assembleMinified`, `app/minified-rules.pro`) is
 debug signing key: the only build here whose Compose classes are renamed (`scripts/ui-inspect-check.py --minified`).
 
 ## The WebView tests
-`WebViewPageTest`, `WebViewDialogsTest`, `WebViewFilesTest`, `WebViewInputTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`, `WebViewNavigationTest` and `WebViewNetworkTest` in `src/androidTest` skip themselves without the `-e` arguments
-`scripts/webview-check.py` gives them: they need a Mac's WebKit or a Chromium on Linux (`WebViewDialogsTest` runs on Linux alone), and the last the servers of `scripts/webview-fixture.py`. `noNetworkForAnyAddress` and `noNetworkWhereTheAppMayAnswer` need an app
+`WebViewPageTest`, `WebViewDialogsTest`, `WebViewFilesTest`, `WebViewInputTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`, `WebViewNavigationTest`, `WebViewTreeTest` and `WebViewNetworkTest` in `src/androidTest` skip themselves without the `-e` arguments
+`scripts/webview-check.py` gives them (CI's Linux WebView run in `scripts/ci-tests.sh` gives them for all but `WebViewDialogsTest`, `WebViewNetworkTest` and four video and part tests): they need a Mac's WebKit, the Linux image's WebKitGTK or a Chromium on Linux (`WebViewDialogsTest` runs with a Chromium alone), and the last the servers of `scripts/webview-fixture.py`. `noNetworkForAnyAddress` and `noNetworkWhereTheAppMayAnswer` need an app
 without the INTERNET permission; the check makes one of the test app by changing that name in its binary manifest.
 
 ## The Android upgrade suite
@@ -151,6 +151,9 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   whose application names its process and a test APK (one class, on the runtime's JUnit); all three are committed.
   `expected.txt` has what a device gives, from the platform's documentation: not compared with an emulator yet.
   `scripts/manifest-fixture-check.sh`.
+- `testapks/back-fixture`: an app not opted in to platform back (targetSdk 28), its launcher activity with an
+  AutoCompleteTextView's dropdown open (its onKeyPreIme logs the Back it gets), and a `Second` activity opted in by its own
+  attribute, with an onBackPressed override. Its `build.sh` makes `back-fixture.apk`, committed. `scripts/back-fixture-check.sh`.
 - `testapks/replaced-class-fixture`: an activity each for GLSurfaceView, VideoView, ActivityGroup and TabActivity, one
   with its own EGL code on a SurfaceView, one that checks what TextureViews and SurfaceViews show of it, one that notes what a SurfaceView's callbacks hear, one that plays a movie with each rotation into both kinds of view, and a test APK that uses three of them in a test run and waits for idle while a thread draws into a TextureView; both APKs are committed.
   `scripts/replaced-class-check.sh` (robolectric-overrides.md "Replaced shadows").
@@ -258,9 +261,11 @@ Both keep the same list state through ambient. See the fixture README for comman
 `MeasureActivity`, `ExerciseActivity` and `PassiveActivity` show what Health Services' client is told (health-services.md), and `WeatherActivity` a watch's weather (wear-weather.md).
 `LifeActivity` shows the callbacks it got as letters, and `OtherActivity` has a task affinity of its own (wear-home.md).
 `NotifyActivity` posts notifications with a reply and with actions of their own for a watch, and `OngoingTestActivity` two ongoing activities.
-`CounterTile`, `ClockTile`, `BrokenTile`, `DeepTile` and `EagerTile` are its tiles (wear-tiles.md).
+`CounterTile`, `ClockTile`, `BrokenTile`, `DeepTile` and `EagerTile`, all of which is one button, are its tiles (wear-tiles.md).
 `testapks/wearapp/watchface` is a second app of the same build, for what a watch face and its complications need: androidx.wear.watchface and
 com.google.android.support:wearable, which `ButtonsActivity` uses, have classes of the same names. `CountComplication`, `ClockComplication` and
 `BrokenComplication` are its complications (wear-complications.md); `OldComplication`, of the older library, is in the first app.
 `PlainFace` is its watch face (wear-watch-faces.md): flat colours, one style setting and three complication slots.
 `FormatFace` draws the face of another package, as Google's runtime does for the Watch Face Format, and `testapks/wearapp/formatface` is such a face, with no code.
+`CounterWidget` is its Wear widget, whose texts say what container it was asked for and what events it got.
+`LateWidget` is another, without metadata, which answers only after the request was given up.

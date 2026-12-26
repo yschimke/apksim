@@ -18,22 +18,26 @@ import android.graphics.Color;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.TextView;
+import com.google.wear.services.tiles.TileInstance;
+import com.google.wear.services.tiles.TileProvider;
+import com.google.wear.services.tiles.TilesManager;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import org.robolectric.Shadows;
 
@@ -43,13 +47,21 @@ import org.robolectric.Shadows;
  * of ours in a class loader that sees nothing of the app, so the two exchange parcels as two processes do and an app
  * shrunk by R8, or built with another version of the tiles library, works like any other.
  *
- * <p>The tile is shown in an activity of this class, on the app's stack: input, screenshots, `nodes` and `settle` treat it
+ * <p>A Wear widget (Glance Wear) is shown the same way: its service answers with a Remote Compose document, which the host
+ * plays in a container of the watch's.
+ *
+ * <p>The tile is shown in an activity of this class, on the app's stack, or with --launcher beside the watch face ({@link WearHome}): input, screenshots, `nodes` and `settle` treat it
  * as they do any screen, an activity the tile opens goes above it, and Back returns. Nothing here is loaded before the
  * command is used. docs/internals/wear-tiles.md.
  */
 public final class WearTiles {
   private static final String ACTION = "androidx.wear.tiles.action.BIND_TILE_PROVIDER";
   private static final String UPDATE_ACTION = "androidx.wear.tiles.action.BIND_UPDATE_REQUESTER";
+  /** A Wear widget's service, and what its library binds to send new content (Glance Wear). */
+  private static final String WIDGET_ACTION = "androidx.glance.wear.action.BIND_WIDGET_PROVIDER";
+  private static final String WIDGET_UPDATE_ACTION = "androidx.glance.wear.action.BIND_UPDATE_REQUESTER";
+  /** The containers a widget can be shown in, by TilesManager's numbers. */
+  private static final List<String> CONTAINER_NAMES = List.of("tile", "large", "small");
   private static final String TILE = "dev.apksim.tile";
   /** The tile host's APK: read by DexLoading too, as one of the system's files. */
   private static final String HOST_APK = "apksim.tileHost";
@@ -58,7 +70,11 @@ public final class WearTiles {
   private static AssetManager hostAssets;
   private static ClassLoader faceLoader;
   /** The ids of the tiles the user "has": the first `tile show` of one adds it, `tile remove` takes it away. */
-  private static final Map<ComponentName, Integer> ADDED = new HashMap<>();
+  private static final Map<ComponentName, Integer> ADDED = new ConcurrentHashMap<>();
+  /** The container each widget is asked for in: `tile show` names it. */
+  private static final Map<ComponentName, Integer> ASKED = new ConcurrentHashMap<>();
+  /** The container each widget was last shown in. */
+  private static final Map<ComponentName, Integer> CONTAINERS = new ConcurrentHashMap<>();
   private static int nextId = 1;
   private static Binder updates;
   /** The tile shown, or null. */
@@ -74,16 +90,20 @@ public final class WearTiles {
     switch (sub) {
       case "list" -> {
         List<ServiceInfo> tiles = tiles(app);
-        if (tiles.isEmpty()) return "tiles: none (no service with an intent filter for " + ACTION + ")";
+        if (tiles.isEmpty()) return "tiles: none (no service with an intent filter for " + ACTION + " or " + WIDGET_ACTION + ")";
         StringBuilder b = new StringBuilder("tiles:");
         for (ServiceInfo s : tiles) {
           b.append(b.length() == 6 ? " " : "; ").append(name(s).flattenToShortString())
               .append(" \"").append(s.loadLabel(app.getPackageManager())).append('"');
+          if (isWidget(app, name(s))) b.append(" widget");
         }
         return b.toString();
       }
       case "show" -> {
-        if (a.length != 3) return Answers.failed("usage: tile show COMPONENT");
+        int container = a.length == 4 ? CONTAINER_NAMES.indexOf(a[3]) : -1;
+        if (a.length < 3 || a.length > 4 || a.length == 4 && container < 0) {
+          return Answers.failed("usage: tile show COMPONENT [large | small | tile]");
+        }
         ComponentName tile;
         try {
           tile = find(app, a[2]);
@@ -92,6 +112,9 @@ public final class WearTiles {
         }
         String missing = missing();
         if (missing != null) return Answers.failed("error: " + missing);
+        if (container >= 0 && !isWidget(app, tile)) return Answers.failed("error: " + a[2] + " is a tile, which has no container");
+        if (container >= 0) ASKED.put(tile, container);
+        else ASKED.remove(tile);
         start.accept(tile);
         return "ok " + tile.flattenToShortString();
       }
@@ -110,7 +133,7 @@ public final class WearTiles {
         return current == null ? "no tile" : current.tile.flattenToShortString() + " " + current.status();
       }
       default -> {
-        return Answers.failed("usage: tile [status | list | show COMPONENT | refresh | remove]");
+        return Answers.failed("usage: tile [status | list | show COMPONENT [large | small | tile] | refresh | remove]");
       }
     }
   }
@@ -122,20 +145,33 @@ public final class WearTiles {
         : "no tile host at " + host + ": tiles need a source checkout of apksim, where scripts/build-tile-host.sh builds it";
   }
 
-  /** The tiles beside the watch face, in the manifest's order: all of the app's, but those the user has taken away. */
+  /** The tiles beside the watch face, in the order of `tile list`: all of the app's, but those the user has taken away. */
   static List<ComponentName> carousel(Application app) {
     List<ComponentName> out = new ArrayList<>();
     for (ServiceInfo s : tiles(app)) if (!TAKEN.contains(name(s))) out.add(name(s));
     return out;
   }
 
+  /** The app's tiles, then its widgets. A widget's service is often a tile's too, for a watch that knows no widgets. */
   private static List<ServiceInfo> tiles(Application app) {
+    List<ServiceInfo> widgets = services(app, app.getPackageName(), WIDGET_ACTION), out = new ArrayList<>();
+    for (ServiceInfo s : services(app, app.getPackageName(), ACTION)) if (widgets.stream().noneMatch(w -> w.name.equals(s.name))) out.add(s);
+    out.addAll(widgets);
+    return out;
+  }
+
+  private static List<ServiceInfo> services(Context context, String app, String action) {
     List<ServiceInfo> out = new ArrayList<>();
-    for (ResolveInfo r : app.getPackageManager().queryIntentServices(
-        new Intent(ACTION).setPackage(app.getPackageName()), PackageManager.GET_META_DATA)) {
+    for (ResolveInfo r : context.getPackageManager().queryIntentServices(
+        new Intent(action).setPackage(app), PackageManager.GET_META_DATA)) {
       out.add(r.serviceInfo);
     }
     return out;
+  }
+
+  /** By the service's own package: the context can be the watch's ({@link WearHome}), not the app's. */
+  private static boolean isWidget(Context context, ComponentName service) {
+    return services(context, service.getPackageName(), WIDGET_ACTION).stream().anyMatch(s -> name(s).equals(service));
   }
 
   private static ComponentName name(ServiceInfo s) {
@@ -183,7 +219,24 @@ public final class WearTiles {
     // The package the library falls back to where Settings names no other.
     ComponentName service = new ComponentName("com.google.android.wearable.app", "dev.apksim.TileUpdates");
     ExternalBinders.register(service,
-        i -> UPDATE_ACTION.equals(i.getAction()) || service.equals(i.getComponent()), i -> updates);
+        i -> UPDATE_ACTION.equals(i.getAction()) || WIDGET_UPDATE_ACTION.equals(i.getAction()) || service.equals(i.getComponent()),
+        i -> WIDGET_UPDATE_ACTION.equals(i.getAction()) ? widgetUpdates() : updates);
+    TilesManager.added(() -> {
+      List<TileInstance> out = new ArrayList<>();
+      ADDED.forEach((tile, id) -> out.add(new TileInstance(id, new TileProvider(tile, CONTAINERS.getOrDefault(tile, 0)))));
+      return out;
+    });
+  }
+
+  /** The tile host's own: what is sent holds the widget's document. Null, as nobody answers, before the host is loaded. */
+  private static IBinder widgetUpdates() {
+    try {
+      return hostLoader == null ? null
+          : (IBinder) hostLoader.loadClass("dev.apksim.tilehost.WidgetView").getMethod("updates").invoke(null);
+    } catch (ReflectiveOperationException | LinkageError e) {
+      System.err.println("[apksim] the tile host takes no widget updates: " + e);
+      return null;
+    }
   }
 
   /** androidx.wear.tiles.TileUpdateRequesterService, by its wire format: getApiVersion() and requestUpdate(tile, data). */
@@ -227,7 +280,7 @@ public final class WearTiles {
     return faceLoader.loadClass(name);
   }
 
-  private static View makeTile(Context activity, ComponentName tile, int id) throws ReflectiveOperationException, IOException {
+  private static View makeTile(Context activity, ComponentName tile, int id, int container) throws ReflectiveOperationException, IOException {
     if (hostLoader == null) {
       hostAssets = new AssetManager.Builder().addApkAssets(ApkAssets.loadFromPath(hostApk().toString())).build();
       hostLoader = new dalvik.system.PathClassLoader(hostApk().toString(), SystemLoader.get());
@@ -235,6 +288,13 @@ public final class WearTiles {
     Resources app = activity.getResources();
     Context renderer = new HostContext(activity, new Resources(hostAssets, app.getDisplayMetrics(), app.getConfiguration()));
     Consumer<String> failed = why -> System.err.println("[apksim] tile " + tile.flattenToShortString() + ": " + why);
+    if (isWidget(activity, tile)) {
+      Class<?> type = hostLoader.loadClass("dev.apksim.tilehost.WidgetView");
+      Object widget = type.getConstructor(Context.class, Context.class, ComponentName.class, int.class, Consumer.class, int.class)
+          .newInstance(activity, renderer, tile, id, failed, container);
+      CONTAINERS.put(tile, (Integer) type.getMethod("container").invoke(widget));
+      return (View) widget;
+    }
     return (View) hostLoader.loadClass("dev.apksim.tilehost.TileView")
         .getConstructor(Context.class, Context.class, ComponentName.class, int.class, Consumer.class)
         .newInstance(activity, renderer, tile, id, failed);
@@ -295,9 +355,13 @@ public final class WearTiles {
       current = this;
       TAKEN.remove(tile);
       answerUpdateRequests();
+      if (missing() != null) {  // a swipe asks nobody first
+        failed(missing());
+        return;
+      }
       boolean first = !ADDED.containsKey(tile);
       try {
-        view = makeTile(context, tile, first ? nextId : ADDED.get(tile));
+        view = makeTile(context, tile, first ? nextId : ADDED.get(tile), ASKED.getOrDefault(tile, -1));
       } catch (ReflectiveOperationException | IOException | RuntimeException | LinkageError e) {
         broken(e instanceof InvocationTargetException && e.getCause() != null ? e.getCause() : e);
         return;
@@ -330,13 +394,24 @@ public final class WearTiles {
      * so its run goes on and the reason is on the screen. The next `tile show` loads the file again.
      */
     private void broken(Throwable why) {
-      error = ("the tile host does not work, build it again with scripts/build-tile-host.sh: " + why).replaceAll("\\R", " ");
-      System.err.println("[apksim] tile " + tile.flattenToShortString() + ": " + error);
-      why.printStackTrace();
       View old = view;
       view = null;
       hostLoader = null;
       hostAssets = null;
+      failed(("the tile host does not work, build it again with scripts/build-tile-host.sh: " + why).replaceAll("\\R", " "));
+      why.printStackTrace();
+      if (old == null) return;
+      try {
+        old.getClass().getMethod("close").invoke(old);  // unbinds the service, if it can
+      } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+        // It is the one that does not work.
+      }
+    }
+
+    /** Puts the reason on the screen in the tile's place. */
+    private void failed(String what) {
+      error = what;
+      System.err.println("[apksim] tile " + tile.flattenToShortString() + ": " + error);
       TextView message = new TextView(context);
       message.setText("Tile error: " + error);
       message.setTextColor(Color.WHITE);
@@ -345,12 +420,6 @@ public final class WearTiles {
       int inset = context.getResources().getDisplayMetrics().widthPixels / 7;
       message.setPadding(inset, inset, inset, inset);
       screen.accept(message);
-      if (old == null) return;
-      try {
-        old.getClass().getMethod("close").invoke(old);  // unbinds the service, if it can
-      } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-        // It is the one that does not work.
-      }
     }
 
     private String status() {
@@ -368,7 +437,7 @@ public final class WearTiles {
       taken.run();
     }
 
-    /** Calls a method of the tile host's TileView, if there is one: null after it failed. */
+    /** Calls a method of the tile host's view, if there is one: null after it failed. */
     private Object host(String method) {
       if (view == null) return null;
       try {

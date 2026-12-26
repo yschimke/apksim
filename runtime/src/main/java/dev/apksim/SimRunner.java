@@ -301,9 +301,12 @@ public class SimRunner extends RobolectricTestRunner {
       Config base = c.get(Config.class);
       // A running launch gets the device's qualifiers before Application.attachBaseContext/onCreate so code that
       // caches DisplayMetrics.density or screen size at startup does not see Robolectric's 320x470 mdpi default.
-      // A --locale goes first, so the Application's onCreate loads its strings in that locale.
+      // A --locale goes first, so the Application's onCreate loads its strings in that locale. The app's own locale
+      // (LocaleManager, kept in its slot) takes its place, as it wins over the device's in applyLaunchOptions.
       String launchQualifiers = !TestActivities.testRun() ? System.getProperty("apksim.qualifiers") : null;
       String launchLocale = !TestActivities.testRun() ? System.getProperty("apksim.locale") : null;
+      String ownLocale = !TestActivities.testRun() ? SlotDevice.launchAppLocale() : null;
+      if (ownLocale != null) launchLocale = ownLocale;
       // A tag with no language ("pt_BR", "") is not a locale: nothing is set for it, as without --locale.
       Locale locale = launchLocale == null ? null : Locale.forLanguageTag(launchLocale);
       if (locale != null && !locale.getLanguage().isEmpty()) {
@@ -407,7 +410,7 @@ public class SimRunner extends RobolectricTestRunner {
       Device.configured = true;
       SlotDevice.afterTestQualifiers();  // that reset a --setting system:font_scale onCreate had seen
       SystemBars.testSetUp();  // no system bars, as before, unless --status-bar/--nav-bar ask for them
-      if (Boolean.getBoolean("apksim.logcat")) org.robolectric.shadows.ShadowLog.stream = System.err;
+      if (Boolean.getBoolean("apksim.logcat")) AdbLog.showOn(System.err);
       // That replaced the log tee failure bundles read (AdbLog): put it back now, not at its watcher's next turn
       // (250 ms), which a short test can outrun.
       if (Bundles.ON) AdbLog.install();
@@ -615,10 +618,14 @@ public class SimRunner extends RobolectricTestRunner {
     for (String[] s : BASE_SHADOWS) {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, s[0], s[1], "1".equals(s[2]));
     }
-    // A WebView shows pages with a Mac's own WebKit, on Linux with a Chromium if there is one (dev.apksim.webview;
-    // docs/internals/webview.md). A beamed app must not have this one, whose processes run outside its sandbox: there it is
-    // Robolectric's stand-in, which says so at the first page (as with --jvm -Dapksim.webview=false).
-    if ((HostOs.MAC || ChromiumPath.find() != null) && !Boolean.getBoolean("apksim.beamSandbox") && !"false".equals(System.getProperty("apksim.webview"))) {
+    // WebView shows pages with WebKit (WKWebView on macOS, WebKitGTK on Linux when libwebview.so is built), else on Linux
+    // with a Chromium if there is one (dev.apksim.webview, docs/internals/webview.md). A beamed app must not have this one,
+    // whose processes run outside its sandbox; there (and with --jvm -Dapksim.webview=false, or a Linux with neither) it is
+    // Robolectric's stand-in, which says so at the first page.
+    boolean hasWebView = HostOs.MAC
+        || System.getProperty("apksim.runtime") != null && java.nio.file.Files.isRegularFile(HostOs.runtimeLib("libwebview"))
+        || ChromiumPath.find() != null;
+    if (hasWebView && !Boolean.getBoolean("apksim.beamSandbox") && !"false".equals(System.getProperty("apksim.webview"))) {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.webkit.WebView",
           "dev.apksim.webview.WebViewShadows$ShadowSimWebView", false);
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.webkit.WebViewFactory",
@@ -693,6 +700,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.view.KeyEvent", "dev.apksim.ShadowSimKeyEvent", "0"},
       {"android.hardware.biometrics.BiometricManager", "dev.apksim.ShadowNoBiometrics", "0"},
       {"android.security.advancedprotection.AdvancedProtectionManager", "dev.apksim.ShadowSimAdvancedProtection", "0"},
+      {"android.app.LocaleManager", "dev.apksim.ShadowSimLocaleManager", "0"},
       {"android.hardware.biometrics.BiometricPrompt", "dev.apksim.ShadowSimBiometricPrompt", "0"},
       {"android.app.KeyguardManager", "dev.apksim.ShadowSimKeyguardManager", "0"},
       {"android.app.UiAutomation", "dev.apksim.ShadowSimUiAutomation", "0"},

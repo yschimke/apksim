@@ -13,8 +13,8 @@
 #include "../elfloader.h"
 #include "../jniclasses.h"
 #include "../jninames.h"
-#include "criticalthunk.h"
 #include "../jniload.h"
+#include "criticalthunk.h"
 
 static JavaVM *vm;
 static jvmtiEnv *jvmti;
@@ -365,18 +365,18 @@ static void JNICALL guest_NonvirtualVoid_args(JNIEnv *env, jobject obj, jclass c
 static jint (JNICALL *orig_register_natives)(JNIEnv *, jclass, const JNINativeMethod *, jint);
 static jint (JNICALL *orig_unregister_natives)(JNIEnv *, jclass);
 
-// A @CriticalNative method's function gets a thunk, from ELF code (JNI_OnLoad) and from nativeBind.
-static jint register_with_thunks(JNIEnv *env, jclass cls, const JNINativeMethod *methods, jint n) {
-  char *critical = critical_list(env, cls, methods, n);
+// A @CriticalNative method's function gets a thunk, whether ELF code (JNI_OnLoad) or nativeBind registers it.
+static jint register_with_thunks(JNIEnv *env, jclass c, const JNINativeMethod *methods, jint n) {
+  char *critical = methods ? critical_list(env, c, methods, n) : NULL;
   JNINativeMethod *copy = critical ? malloc(sizeof *copy * (size_t)n) : NULL;
-  if (!copy) return free(critical), orig_register_natives(env, cls, methods, n);
+  if (!copy) return free(critical), orig_register_natives(env, c, methods, n);
   for (jint i = 0; i < n; i++) {
     copy[i] = methods[i];
     if (!copy[i].fnPtr || !critical_has(critical, copy[i].name, copy[i].signature)) continue;
     void *thunk = critical_thunk(copy[i].signature, copy[i].fnPtr);
     if (thunk) copy[i].fnPtr = thunk;
   }
-  jint r = orig_register_natives(env, cls, copy, n);
+  jint r = orig_register_natives(env, c, copy, n);
   free(copy), free(critical);
   return r;
 }

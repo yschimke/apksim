@@ -1,6 +1,6 @@
 # apksim on Linux (Docker, CI)
 
-apksim also runs on Linux, headless, in a 565 MB image (`docker/Dockerfile`; 488 MB before Mesa), for x86_64
+apksim also runs on Linux, headless, in a ~680 MB image (`docker/Dockerfile`; ~565 MB with `--build-arg ENABLE_WEBVIEW=0`, 488 MB before Mesa), for x86_64
 (linux/amd64) and arm64 (linux/arm64). Each runs natively on its own CPU: x86_64 CI runners, arm64 runners (GitHub's
 `ubuntu-24.04-arm`, Graviton) and Apple Silicon Macs. The amd64 image also runs on Apple Silicon under Rosetta, at
 about half the speed of the arm64 one there.
@@ -22,10 +22,10 @@ apksim but the image. Pin a version: a new release can change how apps translate
 
 ```bash
 # A whole androidTest suite in one container, JUnit XML beside the APKs (one process per test, 4 at a time)
-docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.106.0 \
+docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.107.0 \
   app-debug.apk app-debug-androidTest.apk --isolate -j 4 --xml junit.xml
 # A library's device-test APK (KMP androidDeviceTest) instruments itself: pass it as both
-docker run --rm -v "$PWD/out:/work" ghcr.io/aglose/apksim:0.106.0 --instrument lib-androidTest.apk lib-androidTest.apk
+docker run --rm -v "$PWD/out:/work" ghcr.io/aglose/apksim:0.107.0 --instrument lib-androidTest.apk lib-androidTest.apk
 ```
 
 A GitHub Actions job (on `ubuntu-24.04`, after the Gradle build of the APKs):
@@ -34,7 +34,7 @@ A GitHub Actions job (on `ubuntu-24.04`, after the Gradle build of the APKs):
       - name: Device tests on apksim
         run: |
           mkdir -p out && cp app/build/outputs/apk/debug/*.apk app/build/outputs/apk/androidTest/debug/*.apk out/
-          docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.106.0 \
+          docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.107.0 \
             app-debug.apk app-debug-androidTest.apk --xml junit.xml
       - uses: actions/upload-artifact@v4
         if: always()
@@ -53,6 +53,7 @@ anything that measures a real device, such as startup time.
 scripts/build.sh                     # the image takes work/apksim.jar as it is
 scripts/docker-build.sh              # apksim:latest; trains the AOT cache inside the image
 scripts/docker-build.sh apksim:dev --build-arg TRAIN=0   # quicker, no AOT cache
+scripts/docker-build.sh apksim:no-wv --build-arg ENABLE_WEBVIEW=0   # smaller image, WebView stays blank stand-in
 scripts/docker-build.sh apksim:arm64 --platform linux/arm64   # the arm64 image (native on Apple Silicon)
 ```
 
@@ -64,14 +65,14 @@ directly, so `~/.docker/config.json` needs no plugin entry.
 
 For hosts that run no containers (a CI runner without Docker, or a tool that starts apksim itself), a release has the
 same launcher, runtime and JRE as a tarball for each architecture: `apksim-VERSION-linux-x64.tar.gz` and
-`apksim-VERSION-linux-arm64.tar.gz`, with their hashes in the release's `SHA256SUMS`. Releases made before the tarballs
-were added have only the image.
+`apksim-VERSION-linux-arm64.tar.gz`, each with its hash in a `.sha256` file beside it. They appear some minutes after a
+release is published. Releases made before the tarballs were added have only the image.
 
 ```bash
 V=VERSION ARCH=x64   # a release's version; ARCH=arm64 on arm64
 URL=https://github.com/aglose/apksim/releases/download/v$V
-curl -fLO "$URL/apksim-$V-linux-$ARCH.tar.gz" && curl -fLO "$URL/SHA256SUMS"
-sha256sum -c --ignore-missing SHA256SUMS
+curl -fLO "$URL/apksim-$V-linux-$ARCH.tar.gz" && curl -fLO "$URL/apksim-$V-linux-$ARCH.tar.gz.sha256"
+sha256sum -c "apksim-$V-linux-$ARCH.tar.gz.sha256"
 tar -xzf "apksim-$V-linux-$ARCH.tar.gz" -C /opt
 "/opt/apksim-$V-linux-$ARCH/apksim" --headless --control 7400 app.apk
 ```
@@ -79,7 +80,7 @@ tar -xzf "apksim-$V-linux-$ARCH.tar.gz" -C /opt
 `scripts/package-linux.sh apksim:dev 0.0.0-dev dist` makes one from an image you built. It copies the files out and runs
 nothing, so either architecture packages on any Linux host.
 
-It is about 400 MB, and 645 MB unpacked. It needs glibc 2.38 or later (Ubuntu 24.04, Debian 13, Fedora 39), Bash, and
+It is about 400 MB, and 650 MB unpacked. It needs glibc 2.38 or later (Ubuntu 24.04, Debian 13, Fedora 39), Bash, and
 Python 3 for the scripts. It needs no JDK, and uses its own JRE whatever `JAVA_HOME` says (`APKSIM_JAVA` names
 another). It never fetches anything to launch an APK.
 
@@ -89,14 +90,17 @@ another). It never fetches anything to launch an APK.
   `apksim --train --headless app.apk` needs no network and works with any APK. To bake it into a machine image, set
   `APKSIM_HOME` to a folder of the image, train, and launch with the same `APKSIM_HOME`. Without it launches work and are
   slower.
-- **System libraries the image installs and a tarball cannot bring**, all optional: Mesa for offscreen GLES (`libegl1
-  libgles2 libegl-mesa0 libgl1-mesa-dri`, with `EGL_PLATFORM=surfaceless` set), and for `apksim serve` the encoders
-  (`libopenh264-7 libvpx9 libopus0`).
-- **No sandbox**, as in the image, where the container is the boundary. Here the APK runs with your user's rights: run
-  only APKs you trust, or start apksim inside a sandbox of your own.
+- **System packages the image installs and a tarball cannot bring.** `libexpat1` (`android.util.Xml.parse` fails without it)
+  and `tzdata`, with `tzdata-legacy` for old zone names such as `US/Pacific`: most hosts have the first two. Optional: Mesa for offscreen GLES (`libegl1
+  libgles2 libegl-mesa0 libgl1-mesa-dri`, with `EGL_PLATFORM=surfaceless` set), for `apksim serve` the encoders
+  (`libopenh264-7 libvpx9 libopus0`), and for WebView pages `libwebkit2gtk-4.1-0 xvfb libxtst6`. Without the last three a
+  WebView stays blank, and the log says so. It never uses your own display.
+- **No sandbox**, as in the image, where the container is the boundary. Here the APK runs with your user's rights, and
+  so do the web pages a WebView shows (WebKit's own sandbox is off): run only APKs you trust, or
+  start apksim inside a sandbox of your own.
 
-`scripts/package-linux-check.sh TARBALL APK OUT [IMAGE]` runs a tarball as a separate project would: from a read-only
-folder, with no network and no JDK, driven by a client that shares no code with apksim. With IMAGE it runs the same
+`scripts/package-linux-check.sh TARBALL APK OUT [IMAGE]` runs a tarball as a separate project would: from a folder
+it must not write into, with no network and no JDK, driven by a client that shares no code with apksim. With IMAGE it runs the same
 client on the image and fails unless both draw the same pixels.
 
 ## Run
@@ -164,6 +168,7 @@ itself needs nothing for it: the APK and the data go from the server to the visi
 | | Mac | Linux image |
 |---|---|---|
 | Window | Cocoa window | Headless only (`shot`, control channel) |
+| WebView | WKWebView | WebKitGTK 4.1 on a private Xvfb (`libwebview.so`, lazy-loaded on first non-blank page; `--build-arg ENABLE_WEBVIEW=0` omits it for the blank stand-in). No H.264 `<video>` inside WebView in the published image |
 | AGSL shaders | Metal | CPU (correct, slower) |
 | H.264 (WebRTC) | VideoToolbox | libavcodec, software (see "Video" below) |
 | `apksim serve`'s stream | VideoToolbox H.264 (High), JPEG | VP9 (`libvpx`, BSD, Profile 0, `VP9E_CONTENT_SCREEN`, ~2.5 ms a phone frame on arm64, +13-15 dB over OpenH264) when the browser decodes VP9, OpenH264 (Constrained Baseline) fallback (~2-3 ms), optional `libx264` High Profile (`--build-arg ENABLE_X264=1`, GPL, off in the published image; `APKSIM_H264_ENCODER=auto|x264|openh264`), JPEG. A video stream on either sends a settled screen once more as a lossless PNG to a page that asks (`still=1`, docs/serve.md "Stream"): 31-45 ms to encode on its own thread at nice 10 in the arm64 image, 91-128 KB for the test app's screens |
@@ -399,3 +404,17 @@ The rest of the command is on [the adb device page](https://apksim.dev/latest/ad
 
 `apksim use`, `gles`, `finder`, `avd`, `emulator`, `os`, `beam install` and `beam uninstall` refuse in the image, with exit code 2.
 A beamed instance does not start there either, because its sandbox is macOS's.
+
+## WebView display startup
+
+With no `DISPLAY`, the first page starts a private Xvfb server. If startup fails, apksim logs the failed step
+and any Xvfb error to standard error, then retries once if time remains in the three-second startup budget.
+If you set `DISPLAY`, apksim uses only that display.
+If GTK cannot open it, check that the server is reachable from the container or unset `DISPLAY` and restart.
+
+## WebView sandboxing in the container
+
+When an app uses `WebView` in the Linux image, WebKitGTK runs with `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` because
+WebKit's inner bubblewrap sandbox requires user-namespace privileges that unprivileged containers do not grant. Web
+content therefore runs unsandboxed inside the container; treat the container itself as the isolation boundary (and pass
+`docker run --network none` when you want network isolation).

@@ -5,7 +5,6 @@ import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -24,11 +23,12 @@ import org.robolectric.shadows.ShadowAccessibilityManager;
  * view's first tree and then answers. On without a service or touch exploration, so the app does not take it for a screen
  * reader's user. It stays on until the process ends.
  *
- * <p>A WebView's page is asked what it shows by the same queries, each time and without accessibility (webview/PageTree).
- *
  * <p>Nothing else turns it on: not a launch, nor what only watches (the flight recorder, a failure bundle, `settle`), which
  * would change what it watches. An app without such a view (the framework's, Compose's) is never told. Any class that
  * overrides getAccessibilityNodeProvider counts: a chart drawn on a canvas that answers null turns accessibility on too.
+ *
+ * <p>A WebView's page is waited for as well, each time and without turning accessibility on: another process tells its tree
+ * ({@link dev.apksim.webview.Mac#treeAwaited}).
  */
 final class LateTrees {
   private LateTrees() {}
@@ -70,54 +70,23 @@ final class LateTrees {
    * ask then: nothing is drawn, and the view would be taken for one without a tree.
    */
   static boolean waking(List<View> roots) {
+    return waking(roots, true);
+  }
+
+  /** Autofill still needs providers such as Flutter's, but never reads a WebView. */
+  static boolean waking(List<View> roots, boolean pages) {
     if (TestActivities.testRun()) return false;  // a test has UiAutomation
     boolean waiting = false;
-    for (View root : roots) waiting |= waking(root);
-    return pagesWaking(roots) || waiting;
+    for (View root : roots) waiting |= waking(root, pages);
+    return waiting;
   }
 
-  private static volatile boolean pages;
-  private static boolean pageComing;
-
-  /** Whether a WebView was on the screen at the last look: what its page shows changes without a revision (Inspect). Any thread. */
-  static boolean pages() {
-    return pages;
-  }
-
-  /** Whether a page still owed its nodes at the last look. */
-  static boolean pageComing() {
-    return pageComing;
-  }
-
-  /**
-   * The same for the pages of the WebViews alone, which never turns accessibility on. Each is asked anew for each query; once all have
-   * answered, their nodes are what they show, and the tree has a new revision if anything in them is new.
-   */
-  static boolean pagesWaking(List<View> roots) {
-    if (TestActivities.testRun()) return false;
-    List<View> shown = new ArrayList<>(1);
-    for (View root : roots) pages(root, shown);
-    pages = !shown.isEmpty();
-    pageComing = false;
-    for (View v : shown) pageComing |= dev.apksim.webview.Mac.treeComing(v);
-    if (pageComing) return true;
-    for (View v : shown) if (dev.apksim.webview.Mac.treeTaken(v)) Inspect.bump();
-    return false;
-  }
-
-  private static void pages(View v, List<View> to) {
-    if (v.getVisibility() != View.VISIBLE) return;
-    if (v instanceof android.webkit.WebView && v.getWidth() > 0 && v.getHeight() > 0) to.add(v);
-    if (v instanceof ViewGroup g) {
-      for (int i = 0; i < g.getChildCount(); i++) pages(g.getChildAt(i), to);
-    }
-  }
-
-  private static boolean waking(View v) {
+  private static boolean waking(View v, boolean pages) {
     if (v.getVisibility() != View.VISIBLE) return false;
-    boolean waiting = v.getWidth() > 0 && v.getHeight() > 0 && OWN_PROVIDER.get(v.getClass()) && first(v);
+    boolean waiting = v.getWidth() > 0 && v.getHeight() > 0
+        && (v instanceof android.webkit.WebView ? pages && dev.apksim.webview.Mac.treeAwaited(v) : OWN_PROVIDER.get(v.getClass()) && first(v));
     if (v instanceof ViewGroup g) {
-      for (int i = 0; i < g.getChildCount(); i++) waiting |= waking(g.getChildAt(i));
+      for (int i = 0; i < g.getChildCount(); i++) waiting |= waking(g.getChildAt(i), pages);
     }
     return waiting;
   }
