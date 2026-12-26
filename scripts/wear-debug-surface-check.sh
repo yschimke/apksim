@@ -78,7 +78,7 @@ launch wear.apk --launcher --activity .LifeActivity
 tile=dev.apksim.wearapp/dev.apksim.wearapp.CounterTile
 place="$(drive 'tile list' | tr ';' '\n' | grep -n CounterTile | cut -d: -f1)"
 index=$((place - 1))
-count="$(drive 'tile list' | tr ';' '\n' | grep -c Tile)"
+count="$(drive 'tile list' | tr ';' '\n' | grep -c '/')"  # the widgets are among them
 sent 'the version' 'result=1, data="2"' 'DEBUG_SURFACE --es operation version'
 sent 'adding a tile' "result=1, data=\"Index=[$index]\"" "DEBUG_SURFACE --es operation 'add-tile' --ecn component '$tile'"
 expect 'the app, still in front' 'launcher -> app' launcher
