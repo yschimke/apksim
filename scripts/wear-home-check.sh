@@ -110,7 +110,11 @@ if [[ -n "${WEAR_TILES:-}" ]]; then
   # The last tile has none after it, and the face is before the first one.
   expect 'tile show' '-> ok' 'tile show .EagerTile'
   tile 'the last one' 'Eager '
-  expect 'nothing after it' 'EagerTile shown' "$left" 'wait 1000' tile
+  # The app's widgets come after its tiles.
+  expect 'the first widget' '.CounterWidgetService shown' "$left" 'wait 2500' tile
+  expect 'the last' '.LateWidgetService' "$left" 'wait 1000' tile
+  expect 'nothing after it' '.LateWidgetService' "$left" 'wait 1000' tile
+  expect 'tile show, back at the tile' '-> ok' 'tile show .EagerTile' 'wait 1500'
   # All of this tile is a button, and a swipe over it is none of its clicks.
   got="$(drive 'wait 1000' nodes | tee -a "$out/control.log")"
   [[ "$got" == *'text="Eager '* && "$got" != *clicked* ]] || { echo "wear-home-check: a swipe was a click too: $got" >&2; exit 1; }

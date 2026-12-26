@@ -154,23 +154,24 @@ public final class WearTiles {
 
   /** The app's tiles, then its widgets. A widget's service is often a tile's too, for a watch that knows no widgets. */
   private static List<ServiceInfo> tiles(Application app) {
-    List<ServiceInfo> widgets = services(app, WIDGET_ACTION), out = new ArrayList<>();
-    for (ServiceInfo s : services(app, ACTION)) if (widgets.stream().noneMatch(w -> w.name.equals(s.name))) out.add(s);
+    List<ServiceInfo> widgets = services(app, app.getPackageName(), WIDGET_ACTION), out = new ArrayList<>();
+    for (ServiceInfo s : services(app, app.getPackageName(), ACTION)) if (widgets.stream().noneMatch(w -> w.name.equals(s.name))) out.add(s);
     out.addAll(widgets);
     return out;
   }
 
-  private static List<ServiceInfo> services(Context app, String action) {
+  private static List<ServiceInfo> services(Context context, String app, String action) {
     List<ServiceInfo> out = new ArrayList<>();
-    for (ResolveInfo r : app.getPackageManager().queryIntentServices(
-        new Intent(action).setPackage(app.getPackageName()), PackageManager.GET_META_DATA)) {
+    for (ResolveInfo r : context.getPackageManager().queryIntentServices(
+        new Intent(action).setPackage(app), PackageManager.GET_META_DATA)) {
       out.add(r.serviceInfo);
     }
     return out;
   }
 
-  private static boolean isWidget(Context app, ComponentName service) {
-    return services(app, WIDGET_ACTION).stream().anyMatch(s -> name(s).equals(service));
+  /** By the service's own package: the context can be the watch's ({@link WearHome}), not the app's. */
+  private static boolean isWidget(Context context, ComponentName service) {
+    return services(context, service.getPackageName(), WIDGET_ACTION).stream().anyMatch(s -> name(s).equals(service));
   }
 
   private static ComponentName name(ServiceInfo s) {
