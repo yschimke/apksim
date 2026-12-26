@@ -541,6 +541,7 @@ public final class WearablePilot {
           nodeChanged(id, LISTENER_ON_PEER_CONNECTED);
           capabilities.peerConnected(id);
           data.peerConnected(id);
+          activities.peersChanged();
         }
         return true;
       }
@@ -721,6 +722,10 @@ public final class WearablePilot {
     } catch (RejectedExecutionException shutDown) {
       // the process is ending
     }
+  }
+
+  boolean watch() {
+    return watch;
   }
 
   WearableServices services() {

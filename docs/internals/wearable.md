@@ -86,7 +86,8 @@ intent (`ACT`); the other node starts it as another app would, and its answer (`
 - **Which node:** the one named. Without one, a watch's first peer; a phone's helper asks for each watch by itself.
 - **What fails:** a node that is not connected or leaves before it answers, and an intent that no activity there takes or only one that
   is not exported. Web and Play Store links with no activity of the app succeed, as a device has a browser and a Play Store.
-- `availabilityStatus` is `STATUS_UNKNOWN`: a watch's comes from the Wear SDK, whose version is 0 here.
+- `availabilityStatus` on a watch is available while a node is connected and unavailable otherwise (wear.md); on a phone the library itself
+  says unknown.
 - **Not done:** the other instance's window is not brought to the front. None of it has been compared with a device.
 
 ## Listener services

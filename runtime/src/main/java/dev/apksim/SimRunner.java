@@ -684,7 +684,6 @@ public class SimRunner extends RobolectricTestRunner {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.widget.Editor",
           "dev.apksim.Snapshot$ShadowSteadyCaret", false);
     }
-    if (Plugins.ACTIVE) Plugins.addFrameworkShadows(builder);
   }
 
   private static final String[][] BASE_SHADOWS = {

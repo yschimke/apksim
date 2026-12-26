@@ -1,5 +1,8 @@
 # [![apksim — Run and test Android apps without an emulator. Supports Jetpack Compose, React Native and Flutter. The Compose sample is shown in dark and light mode.](website/assets/showcase/apksim.webp)](https://apksim.dev/latest/)
 
+> [!NOTE]
+> **This is a fork of [aglose/apksim](https://github.com/aglose/apksim), kept only to prepare changes for it.** Use apksim from there. [docs/fork.md](docs/fork.md) lists what is here and not there yet, and where each part goes.
+
 <p align="center">
   <a href="https://github.com/aglose/apksim/releases"><img src="https://img.shields.io/github/v/release/aglose/apksim" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0 license"></a>

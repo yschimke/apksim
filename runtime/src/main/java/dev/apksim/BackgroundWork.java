@@ -147,13 +147,6 @@ final class BackgroundWork {
     shadowOf(app).getNextStartedService();  // Robolectric's record of it
     stoppedThemselves();
     ComponentName c = resolve(si);
-    if (Plugins.ACTIVE && Plugins.startService(si) != null) {
-      if (c != null) {
-        asked.remove(c);
-        queued.computeIfPresent(c, (k, n) -> n > 1 ? n - 1 : null);
-      }
-      return;
-    }
     if (c == null) {
       System.err.println("[apksim] no service for " + si);
       return;

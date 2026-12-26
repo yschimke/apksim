@@ -13,6 +13,7 @@ import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
 import com.android.internal.os.IResultReceiver;
+import com.google.wear.services.remoteinteractions.RemoteInteractionsManager;
 import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Map;
@@ -109,7 +110,13 @@ final class WearableActivities {
     }
   }
 
+  /** What a watch's helper says of its phone. The class is the watch's library: a phone does not load it. */
+  void peersChanged() {
+    if (pilot.watch()) RemoteInteractionsManager.connected(!pilot.peerIds().isEmpty());
+  }
+
   void peerDisconnected(String node) {
+    peersChanged();
     waiting.forEach((id, request) -> {
       if (request.node().equals(node)) finish(id, node, FAILED);
     });

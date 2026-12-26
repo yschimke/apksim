@@ -1,10 +1,10 @@
 #!/bin/bash
 # Verifies opt-in plugin architecture isolation and end-to-end SPI behavior (issue #1051):
 # 1. No plugin jars live in work/lib or work/runtime/lib.
-# 2. Unknown --plugin IDs fail fast (exit 2) before JVM startup.
+# 2. A --plugin that is no file fails fast (exit 2) before JVM startup.
 # 3. Ordinary launches without --plugin load zero dev.apksim.plugin.* classes.
 # 4. Explicit --plugin + --plugin-opt activates a plugin in an isolated child URLClassLoader,
-#    runs lifecycle hooks (onInstall, onAppCreated, onCycle, onShutdown), dispatches control
+#    runs onInstall, dispatches control
 #    commands (addCommand), registers lazy system/bound services, and forces a cold launch.
 set -euo pipefail
 #   plugin-check.sh [APK]                  this checkout
@@ -55,15 +55,12 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 
 public final class DemoPlugin implements ApksimPlugin {
-  private final AtomicInteger cycles = new AtomicInteger();
   private final StringBuffer places = new StringBuffer();
   private String greeting = "default";
   private boolean installed;
   private boolean early;
-  private boolean appCreated;
   private final java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
 
   /** Told of what the descriptor's `calls` names. */
@@ -109,9 +106,7 @@ public final class DemoPlugin implements ApksimPlugin {
       String resolved = ctx.application().getPackageManager()
           .resolveService(new Intent("com.example.demo.BIND"), 0) != null ? "yes" : "no";
       IBinder sys = android.os.ServiceManager.getService("demo_sys");
-      return "ok greeting=" + greeting + " installed=" + installed + " appCreated=" + appCreated
-          + " cycles=" + cycles.get() + " resolved=" + resolved + " sys=" + (sys != null)
-          + " role=" + ctx.deviceRole();
+      return "ok greeting=" + greeting + " installed=" + installed + " resolved=" + resolved + " sys=" + (sys != null);
     });
     Binder demoBinder = new Binder();
     PackageInfo caller = new PackageInfo();
@@ -129,7 +124,7 @@ public final class DemoPlugin implements ApksimPlugin {
       });
       boolean called = as[0] != own && Binder.getCallingUid() == own
           && List.of(ctx.application().getPackageManager().getPackagesForUid(as[0])).equals(List.of("com.example.demo"));
-      Path file = Files.writeString(ctx.stateDir().resolve("shared.txt"), "shared text");
+      Path file = Files.writeString(Files.createTempFile("shared", ".txt"), "shared text");
       String shared;
       try (var in = ctx.application().getContentResolver().openInputStream(ctx.share(file))) {
         shared = new String(in.readAllBytes());
@@ -190,20 +185,6 @@ public final class DemoPlugin implements ApksimPlugin {
     ctx.addCommand("ui find", args -> "in place of apksim's own");
   }
 
-  @Override
-  public void onAppCreated(PluginContext ctx) {
-    appCreated = true;
-  }
-
-  @Override
-  public void onCycle(long wallNowMs, long elapsedNowMs) {
-    cycles.incrementAndGet();
-  }
-
-  @Override
-  public void onShutdown() {
-    System.err.println("[demo-plugin] shutdown ok");
-  }
 }
 EOF
 cat > "$TMP/classes/META-INF/apksim-plugin.properties" <<'EOF'
@@ -248,13 +229,13 @@ for dir in "$ROOT/work/lib" "$ROOT/work/runtime/lib"; do
   done
 done
 
-echo "==> 2. Check unknown --plugin fails fast with exit 2"
+echo "==> 2. Check a --plugin that is no file fails fast with exit 2"
 set +e
 ERR="$(JAVA_HOME="$JDK" "$ROOT/apksim" --headless --plugin nonexistent-plugin-xyz "$APK" 2>&1)"
 RC=$?
 set -e
 if [[ "$RC" -ne 2 ]]; then
-  echo "FAIL: expected exit 2 for unknown plugin, got $RC: $ERR" >&2
+  echo "FAIL: expected exit 2 for a plugin that is no file, got $RC: $ERR" >&2
   exit 1
 fi
 
@@ -310,9 +291,7 @@ if grep -q "the plugin's size" <<<"$PARTS"; then echo "FAIL: a plugin's command 
 grep -qE "callAs=true shared=true connection=true testRun=false credential=true places=(none;)?(12.5;)+none;" <<<"$HOOKS" || { echo "FAIL: a call as another app, a shared file, a connection, a service of Robolectric's or the location: $HOOKS" >&2; exit 1; }
 grep -q "greeting=hi_plugin" <<<"$OUT" || { echo "FAIL: missing option value in $OUT" >&2; exit 1; }
 grep -q "installed=true" <<<"$OUT" || { echo "FAIL: onInstall not called: $OUT" >&2; exit 1; }
-grep -q "appCreated=true" <<<"$OUT" || { echo "FAIL: onAppCreated not called: $OUT" >&2; exit 1; }
 grep -q "resolved=yes" <<<"$OUT" || { echo "FAIL: external bound service not visible to resolveService: $OUT" >&2; exit 1; }
 grep -q "sys=true" <<<"$OUT" || { echo "FAIL: lazy system service not resolved: $OUT" >&2; exit 1; }
-grep -q "\[demo-plugin\] shutdown ok" "$TMP/run.log" || { echo "FAIL: onShutdown not called" >&2; cat "$TMP/run.log" >&2; exit 1; }
 
 echo "plugin-check: ALL PASSED"

@@ -2,7 +2,7 @@
 # (scripts/package-linux.sh), so that another project can pin it by tag and SHA-256.
 # - packaging/fork-linux-release holds the version. A push to main that changes it publishes `linux-VERSION`: the
 #   tarballs, LICENSE and SHA256SUMS. It is a prerelease, never marked latest, and an existing tag is never replaced.
-# - Beside what aglose's image has, a tarball holds the fork's plugins (--plugin ID), the experimental ones and the tile
+# - Beside what aglose's image has, a tarball holds the experimental pilots (--experimental-gms-wearable) and the tile
 #   host (--tile).
 # - On an agent/ branch the same change builds and checks the tarballs without publishing.
 # - x64 is published even when arm64 fails.
@@ -39,16 +39,13 @@ jobs:
       - uses: ./.github/actions/linux-build
         with:
           flatten: 'false'
-      - name: Plugins and tile host
+      - name: Tile host
         run: |
           set -euo pipefail
           JAVA_HOME="$JAVA_HOME_17_X64" scripts/build-tile-host.sh
-          for p in plugins/*/META-INF/apksim-plugin.properties; do
-            p="${p#plugins/}"; scripts/build-plugin.sh "${p%%/*}"
-          done
           mkdir -p extras/work/runtime
           cp work/runtime/wear-tile-host.apk extras/work/runtime/
-          cp -R work/plugins work/experimental extras/work/
+          cp -R work/experimental extras/work/
           find extras -type f | sort
           # One tar, since an artifact leaves out hidden files (work/runtime/lib/.stamp) by default.
           tar -cf inputs.tar extras work/apksim.jar work/runtime/lib testapks/composeapp/app/build/outputs/apk/debug
@@ -134,7 +131,7 @@ jobs:
           printf '%s\n' \
             "The Linux build of the $GITHUB_REPOSITORY fork at $GITHUB_SHA, built by \`linux-release.yml\`. **This is not a release of [aglose/apksim](https://github.com/aglose/apksim)**, whose releases are there." \
             "" \
-            "Unpack a tarball and run \`apksim-fork-$VERSION-linux-x64/apksim --headless --control 7400 APP.apk\`. It needs no Docker and no JDK. It also holds the fork's plugins (\`--plugin ID\`) and the Wear tile host (\`--tile\`)." \
+            "Unpack a tarball and run \`apksim-fork-$VERSION-linux-x64/apksim --headless --control 7400 APP.apk\`. It needs no Docker and no JDK. It also holds the Data Layer pilot (\`--experimental-gms-wearable\`) and the Wear tile host (\`--tile\`)." \
             "" \
             "The first launches are slower until \`apksim --train --headless APP.apk\` has built a startup cache on the machine it runs on." > notes.md
           gh release create "$tag" release/* --target "$GITHUB_SHA" --title "Linux build $VERSION (fork)" --notes-file notes.md \

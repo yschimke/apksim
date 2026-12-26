@@ -322,9 +322,10 @@ paired() {
   local run tests watch
   # Tests of one run share the service and its connection to the phone.
   for run in servicesAreWoken activitiesOnThePeer "channelsToThePeer dataItemsGoBothWays capabilitiesOfThePeer" again; do
-    # The helper that opens activities asks whether it is on a watch, and this test has one opened here too.
+    # This test has an activity opened here too. Not on a watch: with the Wear SDK of 37 the helper leaves the start to
+    # it, and gives it neither the intent's extras nor the node. scripts/wear-platform-check.sh has that way.
     watch=()
-    [[ "$run" != activitiesOnThePeer ]] || watch=(--device watch --start-activities)
+    [[ "$run" != activitiesOnThePeer ]] || watch=(--start-activities)
     tests="$(printf ',dev.apksim.wearablefixture.PairedTest#%s' $run)"
     "$ROOT/apksim" --instrument "$3" -e class "${tests#,}" -e peer phone-1 \
       ${watch[@]+"${watch[@]}"} --experimental-gms-wearable --jvm "-Dapksim.experimental.wearablePeer=connect:$SOCK_P" "$2" >"$TMP/paired.log" 2>&1 || true

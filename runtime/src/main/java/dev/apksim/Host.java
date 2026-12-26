@@ -525,7 +525,6 @@ public class Host {
         }
         NativeVsync.clock(last, SystemClock.uptimeMillis());
         looperNanos += System.nanoTime() - looperStart - (hw.recordNanos - recordedBefore);  // recordIfRunning's part
-        if (Plugins.ACTIVE) Plugins.onCycle(SimClock.currentTimeMillis(), SystemClock.elapsedRealtime());
         updateActivityStack();
         // Something started the app (perhaps an activity that is gone already): from here on it is as any launch.
         if (background && !AppInfo.noActivity() && (!stack.isEmpty() || lastFinished != null)) {
@@ -1903,7 +1902,6 @@ public class Host {
   }
 
   private static void exit(int code, String reason) {
-    if (Plugins.ACTIVE) Plugins.onShutdown();
     Exits.log(code, reason);
     SlotDevice.flush();
     ClassCache.flush();
