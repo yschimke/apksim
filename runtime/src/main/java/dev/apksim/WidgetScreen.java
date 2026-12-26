@@ -205,7 +205,7 @@ final class WidgetScreen {
     if (id == 0) return;
     String name;
     try {
-      name = app.getResources().getResourceEntryName(id);
+      name = Nodes.isResourceId(id) ? app.getResources().getResourceEntryName(id) : "0x" + Integer.toHexString(id);
     } catch (Resources.NotFoundException e) {
       name = "0x" + Integer.toHexString(id);
     }
