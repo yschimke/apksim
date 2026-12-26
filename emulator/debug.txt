@@ -1,0 +1,100 @@
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation version
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=1, data="4"
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation add-tile --ecn component dev.apksim.wearapp/dev.apksim.wearapp.CounterTile
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=1, data="Index=[0]"
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation add-tile --ecn component dev.apksim.wearapp/dev.apksim.wearapp.CounterTile
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=1, data="Index=[0]"
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SYSUI --es operation show-tile --ei index 0
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SYSUI flg=0x400000 (has extras) }
+Broadcast completed: result=1
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SYSUI --es operation show-tile --ei index 99
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SYSUI flg=0x400000 (has extras) }
+Broadcast completed: result=1
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SYSUI --es operation show-tile
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SYSUI flg=0x400000 (has extras) }
+Broadcast completed: result=3, data="An index is required."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation add-tile --ecn component dev.apksim.wearapp/.NoTile
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="add-tile failed. java.lang.IllegalArgumentException: Requested tile provider does not exist."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation add-tile
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=3, data="A component name is required."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation remove-tile --ecn component dev.apksim.wearapp/dev.apksim.wearapp.CounterTile
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=1, data="Tile(s) removed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation remove-tile --ecn component dev.apksim.wearapp/dev.apksim.wearapp.CounterTile
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=1, data="Tile(s) removed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation frobnicate
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=3, data="Unrecognized operation frobnicate"
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation show-tile --ei index 0
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=3, data="Unrecognized operation show-tile"
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-watchface --ecn component dev.apksim.watchface/dev.apksim.watchface.PlainFace
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="set-watchface failed. com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SYSUI --es operation show-watchface
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SYSUI flg=0x400000 (has extras) }
+Broadcast completed: result=1
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-watchface --ecn component dev.apksim.watchface/.NoFace
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="set-watchface failed. com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-complication --ecn component dev.apksim.watchface/dev.apksim.watchface.ClockComplication --ecn watchface dev.apksim.watchface/dev.apksim.watchface.PlainFace --ei slot 101 --ei type 4
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="set-complication failed. com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-complication --ecn component dev.apksim.watchface/dev.apksim.watchface.ClockComplication --ecn watchface dev.apksim.watchface/dev.apksim.watchface.PlainFace --ei slot 7 --ei type 4
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="set-complication failed. com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-complication --ecn component dev.apksim.watchface/dev.apksim.watchface.ClockComplication --ecn watchface dev.apksim.watchface/dev.apksim.watchface.PlainFace --ei slot 101 --ei type 7
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="set-complication failed. com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-complication --ecn component dev.apksim.watchface/dev.apksim.watchface.ClockComplication --ecn watchface dev.apksim.watchface/dev.apksim.watchface.PlainFace --ei slot 101 --ei type 99
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="set-complication failed. com.google.wear.services.watchfaces.FavoriteOperationException: Watch face package is not installed."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation unset-complication --ecn component dev.apksim.watchface/dev.apksim.watchface.ClockComplication
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=1, data="Favorite Id=[1]"
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation unset-complication --ecn component dev.apksim.watchface/dev.apksim.watchface.ClockComplication
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=1, data="Favorite Id=[1]"
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation unset-watchface
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="unset-watchface failed. java.lang.IllegalStateException: Switched watch face is not set."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation unset-watchface
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=2, data="unset-watchface failed. java.lang.IllegalStateException: Switched watch face is not set."
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-watchface --es watchFaceId dev.apksim.formatface
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SURFACE flg=0x400000 (has extras) }
+Broadcast completed: result=1, data="Favorite Id=[4] Runtime=[2]"
+
+$ adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SYSUI --es operation show-watchface
+Broadcasting: Intent { act=com.google.android.wearable.app.DEBUG_SYSUI flg=0x400000 (has extras) }
+Broadcast completed: result=1
+
