@@ -615,6 +615,7 @@ final class PageScripts {
         function text(n, o) {
           const p = n.parentElement || n.getRootNode().host, s = p && getComputedStyle(p);
           if (!s || s.visibility !== 'visible') return [];
+          if (p.localName === 'details' && !p.hasAttribute('open')) return [];  // Chromium has rectangles for it still
           let t = /^(pre|break-spaces)/.test(s.whiteSpace) ? n.data : squeeze(n.data);
           if (!t.trim()) return [];
           const range = n.ownerDocument.createRange();

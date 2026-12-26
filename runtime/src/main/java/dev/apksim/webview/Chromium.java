@@ -427,9 +427,10 @@ final class Chromium implements Engine {
   }
 
   @Override public void call(long id, long token, String script, boolean watch, boolean touch) {
-    with(id, p -> p.input(token, done -> {
-      if (!touch) {
-        p.evaluate(script, watch, false, r -> done.accept(r.text()));
+    with(id, p -> p.input(token, !watch, done -> {
+      // A click in the accessibility tree is a gesture of its own, independent of the last swipe.
+      if (!touch || watch) {
+        p.evaluate(script, watch, p.gesture(touch), r -> done.accept(r.text()));
         return;
       }
       // As webview.m: a swipe's end is no touch to the page once the page scrolls by it.
@@ -439,7 +440,7 @@ final class Chromium implements Engine {
   }
 
   @Override public void tap(long id, long token, String script, float x, float y) {
-    with(id, p -> p.input(token, done -> p.evaluate(script, false, p.gesture(true), r -> {
+    with(id, p -> p.input(token, true, done -> p.evaluate(script, false, p.gesture(true), r -> {
       String answer = r.text();
       if (!answer.isEmpty() && !answer.contains("\"click\":true")) done.accept(answer);
       else p.click(x, y, () -> done.accept(answer));
@@ -796,6 +797,7 @@ final class Chromium implements Engine {
     private boolean tall;      // a view that asks the page for its height has less than that: the page has the view's
     private boolean blank;     // stopped before its body: Chromium draws nothing of it
     private final List<Runnable> afterLook = new ArrayList<>();
+    private boolean standing;  // `looking` is no picture but stand()
     private boolean relayout;  // in afterLook: the page still has its old size
 
     Page(long id) {
@@ -1018,7 +1020,11 @@ final class Chromium implements Engine {
         relayout = true;
         return;
       }
-      send("Emulation.setDeviceMetricsOverride", json("width", css(openWidth > 0 ? openWidth : width), "height", openHeight && !tall ? 1 : css(height),
+      metrics(openHeight && !tall ? 1 : css(height));
+    }
+
+    private void metrics(int high) {
+      send("Emulation.setDeviceMetricsOverride", json("width", css(openWidth > 0 ? openWidth : width), "height", high,
           "deviceScaleFactor", (double) density, "mobile", false), null);
     }
 
@@ -2094,18 +2100,47 @@ final class Chromium implements Engine {
 
     /** One after another, in the order Java sent them; `go` answers once. */
     void input(long token, Consumer<Consumer<String>> go) {
+      input(token, false, go);
+    }
+
+    /** `at`: it is for a place in the page, which must be in the page's window: Chromium finds nothing outside it, and drops a click there. */
+    private void input(long token, boolean at, Consumer<Consumer<String>> go) {
       inputs.add(() -> {
-        boolean[] answered = {false};
-        go.accept(answer -> {
-          if (gone || answered[0]) return;
-          answered[0] = true;
-          inputRunning = false;
-          emit(Mac.EV_INPUT, id, token, inputs.isEmpty() ? ++inputDone : 0, 0, answer);
-          changed();
-          nextInput();
-        });
+        if (at && openHeight && !tall) stand(go, token);
+        else run(go, token);
       });
       nextInput();
+    }
+
+    /** With the view's height for as long as the input takes, where the page is laid out for next to none. As a look: no other size and no facts meanwhile. */
+    private void stand(Consumer<Consumer<String>> go, long token) {
+      if (looking != 0) {
+        afterLook.add(() -> stand(go, token));
+        return;
+      }
+      long mine = looking = ++looks;
+      standing = true;
+      metrics(css(height));
+      run(done -> go.accept(answer -> {
+        if (looking == mine) {
+          standing = false;
+          metrics(openHeight && !tall ? 1 : css(height));
+          looked();
+        }
+        done.accept(answer);
+      }), token);
+    }
+
+    private void run(Consumer<Consumer<String>> go, long token) {
+      boolean[] answered = {false};
+      go.accept(answer -> {
+        if (gone || answered[0]) return;
+        answered[0] = true;
+        inputRunning = false;
+        emit(Mac.EV_INPUT, id, token, inputs.isEmpty() ? ++inputDone : 0, 0, answer);
+        changed();
+        nextInput();
+      });
     }
 
     private void nextInput() {
@@ -2120,7 +2155,7 @@ final class Chromium implements Engine {
     }
 
     void click(float x, float y, Runnable then) {
-      if (looking != 0 && density != browser.density) {  // see Browser.density
+      if (looking != 0 && !standing && density != browser.density) {  // see Browser.density
         afterLook.add(() -> click(x, y, then));
         return;
       }

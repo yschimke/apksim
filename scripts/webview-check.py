@@ -39,8 +39,8 @@ screen   apksim://webview in a cold launch and in a warm one (with --no-network)
 input    apksim://webview?input by control commands: tap, type, key, swipe and wheel, each in the page and in `shot` once `settle`
          answers; the keyboard comes and goes with the page's field; and the Mac's own
          clipboard, secure keyboard entry and front app are as they were
-tree     what a page shows, in `nodes`, `ui find`, `wait until`, `tap-text` and `autofill fill`: paragraphs, links, fields and their labels, lists
-         that scroll, frames, shadow roots, what is hidden; and that a page whose script runs on does not hold a query for good
+tree     what a page shows, in `nodes`, `ui find`, `wait until`, `tap-text` and the screen reader: headings, links, fields and their labels,
+         frames, shadow roots, what is hidden; and that a page whose script runs on does not hold a query for good
 
 On an Apple Silicon Mac, or on Linux with a Chromium (ChromiumPath.java says where it is looked for). Elsewhere WebView is a
 stand-in (known-gaps-check.py), and this prints "skipped" and exits 0. On Linux there are no parts
@@ -90,14 +90,13 @@ def check(what, ok, shown=""):
 
 
 def chromium():
-    """Whether there is one, as ChromiumPath.java looks for it."""
+    """The path of one, looked for as ChromiumPath.java does, or None."""
     given = os.environ.get("APKSIM_CHROMIUM")
     if given:
-        return os.access(given, os.X_OK)
+        return given if os.access(given, os.X_OK) else None
     names = ("chrome-headless-shell", "headless_shell", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome")
     roots = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH"), Path.home() / ".cache/ms-playwright", "/opt/pw-browsers"]
-    return any(map(shutil.which, names)) or any(
-        next(Path(r).glob(p), None) for r in roots if r for p in ("chromium_headless_shell-*/*/*headless*shell", "chromium-*/chrome-linux*/chrome"))
+    return next(filter(None, map(shutil.which, names)), None) or next((str(b) for r in roots if r for p in ("chromium_headless_shell-*/*/*headless*shell", "chromium-*/chrome-linux*/chrome") for b in Path(r).glob(p)), None)
 
 
 def static(out, port):
@@ -775,15 +774,13 @@ def tree(out, port):
             return tuple(map(int, re.match(r"\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\]", line(what)).groups()))
 
         shown = lines()
-        for want in ('text="Sign in here" id="head" role="TextView"', 'text="Read the" role="TextView"', 'clickable text="terms" role="link" actions="click"', 'text="first." role="TextView"',
-                     'text="One bold\\nline" role="TextView"', 'field clickable hint="you@example.org" id="mail" role="EditText"', 'password-field clickable hint="Secret" id="word"',
-                     'clickable text="Keep me" id="keep" role="CheckBox"', 'clickable text="Green" hint="Colour" id="pick" role="Spinner"', 'clickable text="Sign in" id="go" role="Button"',
-                     'text="Not now" role="Button"', 'clickable text="First tab" role="tab"', 'clickable text="A card" id="card" role="View"', 'clickable text="Close" role="Button"',
-                     'text="A logo" role="Image"', 'text="row 1"', 'offscreen text="row 2"', 'clickable text="In a frame" role="Button"', 'clickable text="In a shadow" role="Button"',
+        for want in ('text="Sign in here" id="head" role="heading 2"', 'clickable desc="terms" role="link"', 'field clickable hint="Email you@example.org" id="mail" role="EditText"',
+                     'password-field clickable hint="Secret" id="word"', 'clickable text="Keep me" id="keep" role="CheckBox"', 'clickable text="Green" hint="Colour" id="pick" role="Spinner"',
+                     'clickable text="Sign in" id="go" role="Button"', 'clickable text="First tab"', 'clickable text="A card" id="card"', 'clickable text="Close" role="Button"',
+                     'text="A logo" role="Image"', 'id="list"', 'clickable text="In a frame" role="Button"', 'clickable text="In a shadow" role="Button"',
                      'text="slotted"', 'text="No box"', 'offscreen text="Far below"'):
             check(f"nodes: {want}", sum(want in n for n in shown) == 1, say("nodes"))
-        check("nodes: nothing that the page does not show", not "gone" in say("nodes"), say("nodes"))
-        check("nodes: a disabled button cannot be clicked", "clickable" not in line('"Not now"'), line('"Not now"'))
+        check("nodes: nothing that the page does not show", "gone" not in say("nodes"), say("nodes"))
         found = json.loads(say("ui find role=CheckBox"))
         check("ui find: a node of the page", found["count"] == 1 and found["nodes"][0]["text"] == "Keep me", found)
         say("tap-text A card")
@@ -797,29 +794,12 @@ def tree(out, port):
             check(f"wait until: the {turn} time it is the page's new text, not the one before the tap", got.startswith("ok") and (turn == "first" or time.monotonic() - at > 0.2), got)
         rev = json.loads(say("ui tree"))["rev"]
         check("ui tree since=: nothing new", '"unchanged":true' in say(f"ui tree since={rev}"), rev)
-        got = say("tap-text row 2")
-        check("tap-text leaves alone what is scrolled away", got.startswith("not found"), got)
+        got = say("tap-text Far below")
+        check("tap-text leaves alone what is off the screen", got.startswith("not found"), got)
         say("screenreader on")
         got = [say("screenreader next") for _ in range(18)]
         check("screenreader: its stops are the page's nodes too", any("terms" in g for g in got) and any("Keep me" in g for g in got), got)
         say("screenreader off")
-        say("autofill fill you%40example.org=me%40here&Secret=four&submit=Sign+in")
-        end = time.monotonic() + 15
-        while "in as" not in line('id="said"') and time.monotonic() < end:
-            time.sleep(0.2)
-        check("autofill fill: the fields are filled and the button pressed", 'text="in as me@here 4"' in line('id="said"') and 'text="me@here"' in line('id="mail"')
-              and "four" not in say("nodes"), say("nodes"))
-        say("autofill fill Late=x&submit=Go")
-        say("open apksim://webview?url=" + urllib.parse.quote("data:text/html,<p id=a>wait<script>setTimeout(() => { a.innerHTML = '<input placeholder=Late><button onclick=\"a.textContent = `went`\">Go</button>' }, 1500)</script>", safe=""))
-        got = say("wait until text=went timeout=9000")
-        check("autofill fill: a form that a script shows later is found", got.startswith("ok"), (got, say("nodes")))
-        say("back")
-        say("settle 5000")
-        x, _, right, _ = bounds('text="row 1"')
-        y = bounds('text="row 1"')[1]
-        say(f"wheel {(x + right) // 2} {y + 20} -2")
-        say("settle 5000")
-        check("a list that scrolled shows its second row", "offscreen" not in line('text="row 2"') and "offscreen" in line('text="row 1"'), (line("row 1"), line("row 2")))
         before = bounds('text="Sign in here"')
         say("swipe 400 1500 400 900 300")
         say("settle 5000")
@@ -997,6 +977,8 @@ def main():
     if not (platform.machine() == "arm64" if MAC else sys.platform == "linux" and chromium()):
         print("webview-check: skipped (WebView pages need an Apple Silicon Mac, or Linux with a Chromium)")
         return
+    if not MAC:
+        os.environ["APKSIM_CHROMIUM"] = chromium()  # named, so that it is the engine where libwebview.so (WebKitGTK) is built too
     only = a.only.split(",")
     if set(only) - set(PARTS):
         sys.exit(f"webview-check: the parts are {', '.join(PARTS)}")

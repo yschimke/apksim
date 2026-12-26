@@ -344,6 +344,8 @@ What differs from webview.m, and why:
   `<body>` is never drawn at all: a transparent picture stands for it (`blank`).
 - **A view that asks the page for its height** is laid out 1 CSS pixel high, as on a Mac, but Chromium has no second viewport to scroll in: a page longer than the view
   gets the view's height once it has said how long it is (`tall`).
+  Chromium finds nothing outside its window, so a touch, a wheel or a tap gives the page the view's height for as long as it takes
+  (`Chromium.stand`): the page sees a `resize` before and after.
 - **The focus.** A page without a window keeps the browser's focus, whatever DevTools says: `PAGE_TOO` tells the page itself (`hasFocus()`, `blur`, `focus`).
 - **Keys** come with the Mac's numbers and names, which `Keys` turns into Chromium's. Editing commands are `document.execCommand`, and paste is an event with the
   device's clipboard: the browser's own clipboard is not read.
