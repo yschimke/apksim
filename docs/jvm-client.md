@@ -31,6 +31,7 @@ try (ApksimInstance app = ApksimLaunch.of(Path.of("/opt/apksim/apksim"), Path.of
   the app's package and the activity on top.
 - **The device's shell.** `shell("am", "start", "-W", "-n", "com.example/.DetailActivity", "--es", "id", "7")` runs a command as `adb shell` does, with no
   adb: `am`, `pm`, `settings`, `input`, `dumpsys` ([adb device](https://apksim.dev/latest/adb-device/) has the list). Each argument arrives as it is, spaces and quotes too. A command that fails is a status, not an exception.
+  The result has the output as bytes, `text()` as text, and `truncated()` when the command printed more than the 256 KB that arrive.
 - **The app's log.** `ApksimLaunch.log(line -> ...)` gets each line of the app's log, with its level, time, thread, tag and message, as
   `adb logcat` would show it. `output` gets what the launcher and the app print, which is mostly the launcher's own. A crash's stack trace has arrived when `onExit()`
   completes. It starts as soon as the control port is open, a moment before the app; on a slow computer the first lines can be missing. A restarted app's log follows. Without `log` the app keeps no log for the client.
