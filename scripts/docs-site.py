@@ -96,6 +96,7 @@ RELEASE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 # Internal docs, spikes, and historical plans under docs/ hidden from the website across all versions.
 # They stay in docs/ in git, and any links to them rewrite to GitHub.
 DOCS_HIDDEN = {
+    "fork.md",
     "ios-simulator-parity.md",
     "corpus.md",
     "compatibility-plan.md",

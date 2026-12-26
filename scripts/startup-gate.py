@@ -122,15 +122,15 @@ class Install:
     def stop_standbys(self):
         subprocess.run([self.launcher, "--stop-standbys"], env=self.env, capture_output=True)  # (a second or so)
 
-    def launch(self, apk, mode, cwd, plugin_args=()):
+    def launch(self, apk, mode, cwd):
         if mode == "memory":
-            return self.launch_memory(apk, cwd, plugin_args=plugin_args)
+            return self.launch_memory(apk, cwd)
         env = dict(self.env)
-        if mode == "cold" or plugin_args:
+        if mode == "cold":
             env["APKSIM_STANDBY"] = "0"
         env["APKSIM_T0"] = str(int(time.time() * 1000))
         try:
-            p = subprocess.run([self.launcher, "--headless", "--no-network", "--exit-after-first-frame", *plugin_args, apk],
+            p = subprocess.run([self.launcher, "--headless", "--no-network", "--exit-after-first-frame", apk],
                                capture_output=True, text=True, env=env, cwd=cwd, timeout=180)
         except subprocess.TimeoutExpired as e:
             return None, f"timed out\n{(e.stderr or b'')[-2000:]}"
@@ -138,28 +138,24 @@ class Install:
         if p.returncode != 0 or "first-frame" not in marks:
             return None, f"exit {p.returncode}\n{p.stderr[-2000:]}"
         # A warm launch must have been taken by a standby, or it measured a cold start.
-        if mode == "warm" and not plugin_args and "handoff" not in marks:
+        if mode == "warm" and "handoff" not in marks:
             return None, "launched cold: no standby took it\n" + p.stderr[-2000:]
         return marks, None
 
-    def launch_memory(self, apk, cwd, plugin_args=()):
+    def launch_memory(self, apk, cwd):
         """A warm launch held still for MEMORY_HOLD s past its first frame, past the instance's idle trim (Host.Memory,
         3 s still), then quit. Marks (MB): `standby footprint`, the ready standby's before it takes the launch (what the
         next one costs while it waits, beside the instance), `idle footprint`, the instance's, and `with standby`,
         their sum: what one app open costs on a Mac."""
-        standby = 0.0
-        if not plugin_args:
-            try:
-                standby = footprint_mb(int(open(self.sock + ".pid").read().strip()))
-            except (OSError, ValueError):
-                standby = None
-            if standby is None:
-                return None, "no standby to measure"
+        try:
+            standby = footprint_mb(int(open(self.sock + ".pid").read().strip()))
+        except (OSError, ValueError):
+            standby = None
+        if standby is None:
+            return None, "no standby to measure"
         port = free_port()
         env = dict(self.env, APKSIM_T0=str(int(time.time() * 1000)))
-        if plugin_args:
-            env["APKSIM_STANDBY"] = "0"
-        p = subprocess.Popen([self.launcher, "--headless", "--no-network", "--control", str(port), *plugin_args, apk],
+        p = subprocess.Popen([self.launcher, "--headless", "--no-network", "--control", str(port), apk],
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env, cwd=cwd)
         err, frame = [], threading.Event()
 
@@ -455,9 +451,7 @@ def main():
     ap.add_argument("--summary", help="append the Markdown report here (GITHUB_STEP_SUMMARY)")
     ap.add_argument("--base-name")
     ap.add_argument("--head-name", default="this build")
-    ap.add_argument("--plugins", default="", help="comma-separated plugin IDs or jar paths passed via --plugin")
     a = ap.parse_args()
-    plugin_args = tuple(x for p in a.plugins.split(",") if p.strip() for x in ("--plugin", p.strip()))
     cfg = json.load(open(a.config))
     runs, alpha, metrics = a.runs or cfg["runs"], cfg.get("alpha", 0.01), cfg["metrics"]
     accept = cfg.get("accept")
@@ -475,7 +469,7 @@ def main():
     def ready_all():
         # A warm launch is followed by the next standby booting (seconds of CPU): no launch starts while any standby of
         # either install is still booting (those of measure_together's two launches boot together).
-        if not plugin_args and ("warm" in modes or "memory" in modes):
+        if "warm" in modes or "memory" in modes:
             for s in sides.values():
                 if not s.standby_ready(deaths):
                     print(f"startup-gate: {s.name}'s standby did not come up (log: {s.sock}.log)", file=sys.stderr)
@@ -491,7 +485,7 @@ def main():
 
     def measure(side, mode, record=True):
         idle = ready_all()
-        note(side, mode, idle, record, *sides[side].launch(apk, mode, cwd, plugin_args=plugin_args))
+        note(side, mode, idle, record, *sides[side].launch(apk, mode, cwd))
 
     def measure_together(mode, record=True):
         # Both sides at once: for launches whose time does not count.
@@ -501,7 +495,7 @@ def main():
             return
         idle = ready_all()
         with concurrent.futures.ThreadPoolExecutor(len(sides)) as pool:
-            done = list(pool.map(lambda s: s.launch(apk, mode, cwd, plugin_args=plugin_args), sides.values()))
+            done = list(pool.map(lambda s: s.launch(apk, mode, cwd), sides.values()))
         for side, result in zip(sides, done):
             note(side, mode, idle, record, *result)
 

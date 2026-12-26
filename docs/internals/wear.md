@@ -1,4 +1,4 @@
-# Wear OS Platform Compatibility (`com.google.wear.*`, `dev.apksim.wear.*`, `gms-wearable`)
+# Wear OS Platform Compatibility (`com.google.wear.*`, `dev.apksim.wear.*`)
 
 Issue #1052 extends `apksim`'s Wear OS support so unmodified Wear OS APKs run and can be tested in CI
 with zero startup or memory regression on ordinary phone launches and standby JVMs.
@@ -9,8 +9,7 @@ with zero startup or memory regression on ordinary phone launches and standby JV
   Wear launch flags / commands) and never loaded on phone launches or standby JVMs.
 - `com.google.wear.*` platform library stand-ins live in `apksim.jar` (automatically keyed by
   `ClassCache.keyPart` and preferred over compile-only stubs bundled in APKs) and load strictly on demand.
-- GMS Wearable Data Layer (`gms-wearable`) lives in `plugins/gms-wearable/` and is built outside
-  `work/lib/` into `work/plugins/gms-wearable/gms-wearable.jar` (`scripts/build-plugin.sh gms-wearable`).
+- The Wearable Data Layer is `experimental/gms-wearable`, outside `work/apksim.jar` (wearable.md).
 
 ## Subsystems
 
@@ -29,16 +28,8 @@ with zero startup or memory regression on ordinary phone launches and standby JV
 7. **Watch state and weather (`dev.apksim.wear.WatchState`, `Weather`):** `sensor worn`, `watch`, `watch step-goal N` and
    `watch weather ...` (control-commands.md, wear-weather.md).
 8. **The watch's own screens behind an app (`WearHome`, `--launcher`):** wear-home.md.
-9. **Paired phone↔watch GMS Wearable Data Layer (`plugins/gms-wearable`):**
-   `--plugin gms-wearable` implements real GMS `IGmsServiceBroker.getService` (tx 46) → `IWearableService`
-   SafeParcelable Binder IPC (`NodeClient`, `MessageClient`, `DataClient`, `IWearableListener`) and registers
-   synthetic `com.google.android.gms` with the GMS signing certificate. By default, the mobile (`phone`) `apksim`
-   hosts a project-scoped Unix domain socket broker at `/tmp/apksim-wear-<user>/<project>-<hash>.sock` (derived
-   from the project root so separate checkouts never collide, outside `$HOME` for macOS `sandbox-exec`, and
-   under macOS's 104-byte `sun_path` limit) and the watch `apksim` connects/reconnects automatically. Override
-   with `--plugin-opt gms-wearable.pair=NAME`, an explicit Unix path (`broker=/path/to.sock`), TCP mode
-   (`brokerListen=tcp:PORT` / `broker=tcp:HOST:PORT` or `tcp`), or `off` to disable.
-   `--experimental-gms-wearable` (wearable.md) answers far more of the client (data items with assets, capabilities, channels,
-   listener services). The plugin is kept for what that has not: instances of a project pair by themselves, pairing over
-   TCP, and the `wearable` control command. Use one of them, not both.
+9. **A paired phone (`--experimental-gms-wearable`):** wearable.md. `RemoteInteractionsManager` is the Wear SDK's side of opening an
+   activity on the phone: `RemoteActivityHelper.availabilityStatus` is available while a phone is connected, as the pilot tells it
+   (`WearableActivities.peersChanged`), and its `startRemoteActivity` goes by the helper's own broadcast. With this SDK the
+   helper (1.2.0) hands it only the link and its categories, so the node it was given is lost (read in the library, not tried on a watch).
 10. **Fixture & CI verification:** `testapks/wear-platform-fixture/` + `scripts/wear-platform-check.sh`, besides `testapks/wearapp` + `scripts/wear-check.sh`.

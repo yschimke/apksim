@@ -7,23 +7,19 @@ startup time, or memory to ordinary launches or standby JVMs.
 ## Guardrails
 
 1. **No extra core dependencies:** `work/lib/` and `work/runtime/lib/` never hold plugin jars or their
-   private dependencies. Installed plugins live in `work/plugins/<id>/<id>.jar` (with optional private
-   dependencies in `work/plugins/<id>/lib/*.jar`) or at an explicit jar path.
+   private dependencies. A plugin is a jar anywhere, with private dependencies
+   in `lib/*.jar` beside it.
 2. **Zero overhead when disabled:** No `ServiceLoader` or directory scanning runs on ordinary launches.
    Every core hook site guards on `Plugins.ACTIVE` (`static final boolean`, `false` unless `-Dapksim.plugins`
    is non-empty).
-3. **Explicit activation:** `--plugin <id|/path/to/plugin.jar>` (repeatable) and
-   `--plugin-opt <id>.<key>=<value>`, or explicit `plugins = id1, id2` in `defaults.conf`. Unknown plugin
-   IDs or jars missing `META-INF/apksim-plugin.properties` fail fast with exit code 2 before JVM startup.
+3. **Explicit activation:** `--plugin FILE.jar` (repeatable) and `--plugin-opt <id>.<key>=<value>`. A file that is not there
+   or has no `META-INF/apksim-plugin.properties` fails with exit code 2 before the JVM starts.
 4. **Standby isolation:** Any `--plugin` launch forces a cold launch (`WARM_OK=""`), never attaches to an
    ordinary standby JVM, and never spawns one.
-5. **Independent benchmarks:** `scripts/bench.py` and `scripts/startup-gate.py` accept `--plugins <id,...>`,
-   with dedicated `scripts/plugin-startup-gate.json` and `scripts/plugin-footprint-gate.json` configs.
 
 ## SPI (`dev.apksim.plugin`)
 
-- `ApksimPlugin`: `id()`, `order()`, `onInstall(PluginContext)`, `onAppCreated(PluginContext)`,
-  `onCall(className, method, args)`, `onCycle(wallNowMs, elapsedNowMs)`, `onReset()`, `onShutdown()`.
+- `ApksimPlugin`: `id()`, `order()`, `onInstall(PluginContext)`, `onCall(className, method, args)`, `onReset()`.
 - `PluginContext`:
   - `addSystemService(name, supplier)` — lazy Binder lookup via `LazyBinderServices.onMiss`, in place of an empty one that Robolectric has
     under the name (`credential`)
@@ -31,9 +27,6 @@ startup time, or memory to ordinary launches or standby JVMs.
     platform services such as Wear Health Services and Wear Weather) and surfaced in
     `ShadowSimPackageManager.queryIntentServices` / `resolveService`. With a component it outlasts a test
     (`ExternalBinders.registerLasting`)
-  - `addStartServiceHandler(handler)` — external `startService` routing in `BackgroundWork`
-  - `addBroadcastInterceptor(interceptor)` — broadcast interception in `TestActivities.ShadowSimContextImpl`
-  - `addContentProvider(authority, provider)` — registers external providers in `ShadowContentResolver`
   - `addActivityResultHandler(handler)` — activities outside the app that it starts, for a result or not, in a test run
     too (`ExternalBinders.registerActivities`)
   - `addPackage(info, activities, services)` — synthetic package/component visibility, with the package's providers and granted
@@ -52,23 +45,19 @@ startup time, or memory to ordinary launches or standby JVMs.
   - `share(file)` — a `content://` address by which the app reads a file of the host's (`PickedFiles`)
   - `openConnection(url)` — a connection of the plugin's that is recorded, replayed and slowed down as the app's (`Net`)
   - `testRun()` — whether this is `--instrument`, whose activities and services Robolectric only records
-  - `deviceRole()`, `scenePeerSocket()`, `application()`, `stateDir()`, `options()`, `currentTimeMillis()`
+  - `application()`, `options()`, `currentTimeMillis()`
 
 ## Descriptor (`META-INF/apksim-plugin.properties`)
 
 ```properties
 id=my-plugin
 class=com.example.MyPlugin
-# Optional escape hatches:
-frameworkShadows=false
-shadows=android.foo.Bar=com.example.ShadowBar:0
+# Optional: classes the app itself uses.
 appPackages=com.example.sharedlib
 # Framework methods whose calls the plugin hears of:
 calls=android.telephony.TelephonyManager.getImei,android.provider.Settings$Secure.getString
 ```
 
-When `frameworkShadows=true`, the launcher opts that launch out of `android-all-flat.jar` and
-`-Dapksim.singleShadowMap=true` so `SimRunner.addLazyShadows` can register the plugin's shadows.
 When `appPackages=...` is set, `AppClasses.open` serves matching `.class` bytes from the plugin's
 `URLClassLoader` to APK DEX code. They are then the only copy: list every package of the plugin's that they use, and give the
 plugin's own class (in `class=`) none of those packages, since it is loaded before.
@@ -92,12 +81,11 @@ interfaces are the same ones, so a service plugin built against either runs on b
 ## Who uses it
 
 android-simulator (`simulator/apksim-plugins/` there) builds plugins against this package and hands them to apksim with
-`--plugin`: the stand-ins for Google Play services that were in `experimental/gms-*` and `plugins/` here, as one plugin; and
+`--plugin`: the stand-ins for Google Play services, Firebase's messages (`fcm`) among them, as one plugin; and
 its tools that look into an app (`strictmode`, `leaks`, `ui theme`), in the runtime here for a while.
 A car's host is in the runtime (car-apps.md), whose `car` command comes before a plugin's of that name, and so is the XR headset
-(xr.md). Here are also aglose's own two pilots, for the location client and the Wearable Data Layer, and `plugins/gms-wearable`,
-which pairs a phone and a watch by itself (wear.md).
-A hook goes in here when such a plugin needs it.
+(xr.md). Here are aglose's own two pilots, for the location client and the Wearable Data Layer.
+A hook goes in here when such a plugin needs it, and out when none does.
 
 ## Verification
 

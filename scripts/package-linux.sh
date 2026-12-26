@@ -8,7 +8,7 @@
 # --testapp names the test app that ships beside the release: its hash goes in, and `apksim --train` without an APK
 # downloads and checks it, as on a Mac. The startup cache is not in the tarball: it fits one folder, so it is built
 # where the tarball is unpacked (docs/linux-docker.md "Without Docker").
-# --with adds the files of DIR, laid out as in an install (work/plugins/ID/ID.jar), which the image does not have.
+# --with adds the files of DIR, laid out as in an install (work/runtime/wear-tile-host.apk), which the image does not have.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 usage() { echo "usage: package-linux.sh IMAGE VERSION [OUTDIR] [--testapp APK] [--with DIR]" >&2; exit 2; }

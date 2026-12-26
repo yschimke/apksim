@@ -16,7 +16,7 @@
 #      - a conflicting listener targeting pair-a's live socket refuses to delete/overwrite it and pair-a still works
 #   5. Fresh unpaired launch: count=0 and INBOX empty (no leaked peers or messages).
 #   6. The same clients under --instrument.
-#   7. Data between a phone instance and a watch under --instrument, in three watch runs (PairedTest), none of its tests skipped.
+#   7. Data between a phone instance and a watch under --instrument, in four watch runs (PairedTest), none of its tests skipped.
 #   8. Two connections with one node id: the second is turned away and its lines are dropped.
 #   9. The receiver of a file leaves before all of it is sent: sendFile fails.
 # Sections 1, 2 and 6 also cover a client called from Application.onCreate.
@@ -319,12 +319,16 @@ paired() {
   start paired-phone --experimental-gms-wearable \
     --jvm "-Dapksim.experimental.wearablePeer=listen:$SOCK_P" "$2"
   wait_up paired-phone
-  local run tests
+  local run tests start
   # Tests of one run share the service and its connection to the phone.
-  for run in servicesAreWoken "channelsToThePeer dataItemsGoBothWays capabilitiesOfThePeer" again; do
+  for run in servicesAreWoken activitiesOnThePeer "channelsToThePeer dataItemsGoBothWays capabilitiesOfThePeer" again; do
+    # This test has an activity opened here too. Not on a watch: with the Wear SDK of 37 the helper leaves the start to
+    # it, and does not give it the node. scripts/wear-platform-check.sh has that way.
+    start=()
+    [[ "$run" != activitiesOnThePeer ]] || start=(--start-activities)
     tests="$(printf ',dev.apksim.wearablefixture.PairedTest#%s' $run)"
     "$ROOT/apksim" --instrument "$3" -e class "${tests#,}" -e peer phone-1 \
-      --experimental-gms-wearable --jvm "-Dapksim.experimental.wearablePeer=connect:$SOCK_P" "$2" >"$TMP/paired.log" 2>&1 || true
+      ${start[@]+"${start[@]}"} --experimental-gms-wearable --jvm "-Dapksim.experimental.wearablePeer=connect:$SOCK_P" "$2" >"$TMP/paired.log" 2>&1 || true
     grep -qE "^OK \($(wc -w <<<"$run" | tr -d ' ') tests?\)" "$TMP/paired.log" && [[ "$(skipped "$TMP/paired.log")" == 0 ]] \
       || { cat "$TMP/paired.log" "$TMP/paired-phone.log"; echo "FAIL: $1: $run" >&2; exit 1; }
     echo "OK: $1: $run"
