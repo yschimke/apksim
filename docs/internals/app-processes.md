@@ -69,6 +69,18 @@ Processes then call each other directly.
   draws, never one that a frame may still be rasterized from (`AwayActivity.Picture.show`), and unmaps the file as the stand-in is destroyed. The other process lets go of it with its last activity (`AwayActivities.ended`). A frame is for the activity in front as it is recorded (`AwayActivities.drawn`), not as it is ready, and says whether what is below shows, by the theme the activity has then. So a no-history activity that starts one there finishes with its first picture, if that covers it (`AwayActivity.covers`). It also says which others of the process are in it and whether they cover what is below, as one of them may never have a frame of its own (`AwayActivity.ready`). There is one dim layer, as in one process: a picture has its process's in it, so that one hears when a window above dims (`AwayActivity.dimmer`). One that a newer one overtakes is dropped, never the last. Until the first one the activity below stays in view, paused, and a launch has had no first frame yet (`Host.awaitsPicture`: `--shot`, `--exit-after-first-frame`), and it shows
   around a dialog.
 - Their input: Back, keys, text and the wheel go to the process as the window's own events (`Host.goesAway`), touches as the stand-in's view gets them. A frame also says where the activity's windows take touches (`Host.awayTakes`: nowhere with `FLAG_NOT_TOUCHABLE` or before its first picture, only inside with `FLAG_NOT_TOUCH_MODAL`): others go to what is below the stand-in, and windows with `FLAG_WATCH_OUTSIDE_TOUCH` hear of them (`Host.OUTSIDE`; those of the process that gets the touch from that process itself). In the process, what is asked after input waits until that input is done (`Host.awayActivities`), so an activity has all that was typed as it pauses. Keys do not: a device gives no window below the focused activity the focus either (`DisplayContent.mFindFocusedWindow`).
+- The commands that read or act on what is shown (`AwayCommands.theirs`: `nodes`, `tap-text`, `ui`, `ui-tree`, `viewtree`, `windows`, `insets`, `a11y`,
+  `recreate`) go to the process whose activity is in front (`Host.awayTop`), behind the input sent to it, and its loop answers as it answers a
+  client. `wait until` and `wait-tree` go there with the time that is left, and end here when that process has not answered `Host.AWAY_LATE_NANOS` after it (`settle` too). When the screen passes to another process before the answer, the
+  command is asked again of that one, or here (`AwayCommands.inFront`). `settle` waits here for the first picture, asks the other process, whose last
+  picture must have gone out too, and then waits for that to be drawn here. `ui tree`'s revisions are far apart from process to process
+  (`Inspect.ownRevisions`), so that a client which follows the screen never takes one for the other's. A new command that looks at views goes in `AwayCommands.READS`.
+- The display (`DeviceControls.tellDisplay`): after `rotate`, `size`, `device`, `fold`, `skin` or a drag of the window's edge each process is told what it is now
+  (`display-as`, one command for all of it), and one that starts later has it before its first activity.
+- The system bars: each turn the other process compares what its front window asks for (hidden bars, dark icons, behaviour) with what it last told, and
+  the stand-in's window asks for the same (`SystemBars.ask`), so the default process draws and swipes them as for any activity. A swipe that brings them back is a touch, which both get.
+- A permission request goes to the default process as the stand-in's own (`Permissions.askThere`): the prompt, the `permission` command and the launch's
+  policy answer it, and all processes have what it grants.
 - What a process asked of the others before it ends itself goes out first (`sendPending`).
 - `Process.killProcess` of another of the app's processes, `getRunningAppProcesses` (preserving each peer's reported
   importance and process state: the default process's current `Host.processState()` — republished when the default
@@ -82,7 +94,7 @@ guarantees across processes, with a third process of a full name, early process-
 initializer, constructor and `attachBaseContext`, sibling importances in `getRunningAppProcesses` / `getMyMemoryState`
 (including `home`, child reattach while behind home, `resume`, `lock` and `unlock` transitions, and an activity of a child in front),
 a kill, the device changed while they run and before one starts, and no process left behind. Activities there: results both ways, launch modes, a dialog, a kill, the colours on the
-screen, touches with one and two fingers, the wheel, text, keys, Home, another theme and Back. Not covered there: the limit of four ends within
+screen, touches with one and two fingers, the wheel, text, keys, Home, another theme and Back, the commands that read the screen, the display, the bars and a permission. Not covered there: the limit of four ends within
 a minute, cookies, Health Connect and `--network replay`. In the same leg, `scripts/vpn-live-check.sh` checks
 that `SHARED` carries `apksim.vpn=false` to the `vpn-fixture` app's `:vpn` service. Without it the child starts a real
 tunnel even when the launch disabled VPN support.
@@ -95,10 +107,8 @@ with the first are counted in both.
 
 **Not done.**
 - The picture of a process has all its visible activities, so a stand-in below another of its process draws nothing (`AwayActivity.inAnother`). With a see-through activity of another process between two of them, the upper one's picture has the lower one in it, and hides the one between.
-- Of an activity in another process: `nodes`, `tap-text`, `ui tree` and `wait` look at the default process's windows, and `settle` does not wait
-  for it. Its size stays the one the process started with (`rotate`, `size`, `device`, `fold`), and `setRequestedOrientation` is not heard. The system
-  bars and the keyboard that apksim draws follow the stand-in's window. A permission it asks for is answered in its process: with
-  `--permissions ask` the `permission` command does not reach it, and what is granted there is not granted in the others.
+- Of an activity in another process: `screenreader`, `debug layout`, the saved sign-in and the events of `events` see the default process's windows alone. The keyboard that apksim
+  draws (`keyboard soft on`) does not come up for its text fields; typing works.
   `getTaskId`, `isTaskRoot` and `getAppTasks` there see that process's activities alone. The history of a touch (`getHistorySize`) is not passed on.
 - `process-death` makes an activity of another process anew without its saved state.
 - ProcessPhoenix's activity runs in the default process, whose end it brings about (`Restarts`).
@@ -108,8 +118,7 @@ with the first are counted in both.
   changing its extras, does not reach the copies other processes were given, and an old copy sent back brings the old extras.
 - A notification detached from its foreground service (`STOP_FOREGROUND_DETACH`) still goes when the service's process ends. One
   over 8 MB as a Parcel stays in its process, with a line in the log.
-- Changes to the device that do not go through the default process's commands: another display (`device`, `size`, `rotate`,
-  `fold`), `mic`, `watch`, `ble`, `health`, network rules, `screenreader`, `memory`, a setting or radio the app itself
+- Changes to the device that do not go through the default process's commands: `mic`, `watch`, `ble`, `health`, network rules, `screenreader`, `memory`, a setting or radio the app itself
   changes (`Settings.System.putInt`, `BluetoothAdapter.disable()`).
 - `Application.onConfigurationChanged` and a service's: apksim calls neither in any process, only the activities'. The
   resources have the new configuration. The launch's theme, locale and font scale come after `Application.onCreate`, also in
