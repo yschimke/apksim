@@ -81,10 +81,20 @@ final class ServicePlugins {
     }
 
     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-      if (name.startsWith("android.") || name.startsWith("dev.apksim.plugin.")) {
+      if (name.startsWith("dev.apksim.plugin.") || platform(name)) {
         return ApksimPlugin.class.getClassLoader().loadClass(name);
       }
       return super.loadClass(name, resolve);
+    }
+
+    /**
+     * What android.jar has beside the JDK's packages. The three under `android.` are libraries', so they come with whoever uses them:
+     * androidx.wear.watchface has some of android.support still.
+     */
+    private static boolean platform(String name) {
+      if (name.startsWith("android.support.") || name.startsWith("android.arch.") || name.startsWith("android.databinding.")) return false;
+      return name.startsWith("android.") || name.startsWith("dalvik.") || name.startsWith("org.json.") || name.startsWith("org.xmlpull.")
+          || name.startsWith("javax.microedition.khronos.");
     }
   }
 
