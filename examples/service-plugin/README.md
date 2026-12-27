@@ -41,7 +41,9 @@ and runs both on a headless launch and in a four-test suite. Neither JAR include
 Pass `--plugin FILE.jar` once per plugin in installation order. IDs and service components
 must be unique among the selected plugins. The first matching service wins. Bundle private
 dependencies in each JAR. Manifest `Class-Path` entries are rejected. The loader shares
-the JDK, Android and plugin API types. It does not add plugin classes to the APK class path.
+the JDK, the plugin API and what `android.jar` has, `org.json` and `org.xmlpull` included.
+`android.support` is a library, so bundle it too. The loader does not add plugin classes to
+the APK class path.
 
 Only use trusted local JARs. They execute inside the simulator process with its access
 to the app and host resources. Separate class loaders do not sandbox code. Keep the
