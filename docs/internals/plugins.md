@@ -99,7 +99,7 @@ apksim keeps which tile is shown, the `tile` command, input, screenshots, and th
 `com.google.android.wearable.watchface.category.RUNTIME_WATCH_FACE_SERVICE` and androidx's `WatchFaceControlService`; androidx's
 `WatchFaceRuntimeService` is the class to extend. A plugin adds both with `addPackage` and `addBoundService(component, matcher, handler)`, whose matcher
 has to look at the intent's package as Android does. `watchface show FACE.apk` takes the app's own runtime if it is one, else that of
-any other package (wear-watch-faces.md). The tile host's client talks to it as to any face, so this needs the tile host.
+any other package (wear-watch-faces.md), and FACE.apk can be the app itself (`--no-activity`, as it has none). The tile host's client talks to it as to any face, so this needs the tile host.
 A plugin whose service comes from `loadApk` creates it itself: `attach`, `onCreate`, then `onBind`, as the check's plugin does.
 
 `scripts/renderer-plugin/Renderers.java` is a small plugin with each of these, made of nothing but this repository's own parts. `scripts/renderer-plugin-check.sh` runs it.
