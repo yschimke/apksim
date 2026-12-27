@@ -19,6 +19,7 @@ import dev.apksim.art.ServicePlugins.Binding;
 import dev.apksim.art.ServicePlugins.Name;
 import dev.apksim.art.ServicePlugins.Request;
 import dev.apksim.art.ServicePlugins.Service;
+import dev.apksim.plugin.ActivityHandler;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.BoundServiceHandler;
 import dev.apksim.plugin.PluginContext;
@@ -260,6 +261,10 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
       check();
       if (portable == null) portable = new PortableArtRegistry(host, this);
       return portable;
+    }
+
+    @Override public void addActivity(Predicate<Intent> matcher, ActivityHandler handler) {
+      throw new UnsupportedOperationException("addActivity needs the default engine");
     }
   }
 
