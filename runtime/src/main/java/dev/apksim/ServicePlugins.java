@@ -8,6 +8,7 @@ import android.content.pm.ResolveInfo;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.BoundServiceHandler;
 import dev.apksim.plugin.PluginContext;
+import dev.apksim.plugin.TileRenderer;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -106,6 +107,7 @@ final class ServicePlugins {
   }
 
   static synchronized void closeAll() {
+    TileRenderers.clear();
     while (!active.isEmpty()) {
       try {
         active.removeLast().close();
@@ -132,6 +134,15 @@ final class ServicePlugins {
 
     @Override public URLConnection openConnection(URL url) throws IOException {
       return dev.apksim.net.Net.openConnection(url);
+    }
+
+    @Override public void addTileRenderer(TileRenderer renderer) {
+      checkInstall();
+      TileRenderers.add(renderer);
+    }
+
+    @Override public android.content.Context loadApk(Path apk) throws IOException {
+      return SystemApks.load(app, apk);
     }
 
     private void checkInstall() {

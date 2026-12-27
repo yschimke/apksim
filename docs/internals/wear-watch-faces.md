@@ -40,8 +40,8 @@ in `watchface`, until it is built again.
 
 ## Faces in the Watch Face Format
 Such a face is an APK with XML and pictures and no code. A watch draws it with a runtime, an app of its own with a wallpaper service
-(category `RUNTIME_WATCH_FACE_SERVICE`) that is told the face's package. apksim has no such runtime. It runs one as it runs any other app, if you have one that
-you may use here. The fixture has a small one of its own, `FormatFace`, which draws no more than the background and a bar:
+(category `RUNTIME_WATCH_FACE_SERVICE`) that is told the face's package. apksim has no such runtime. It runs one as it runs any other app, or as a
+plugin's package beside the app (plugins.md "Renderers"), if you have one that you may use here. The fixture has a small one of its own, `FormatFace`, which draws no more than the background and a bar:
 ```bash
 (cd testapks/wearapp && ../composeapp/gradlew :watchface:assembleDebug :formatface:assembleDebug)
 ./apksim --headless --device watch --no-activity --control 7400 testapks/wearapp/watchface/build/outputs/apk/debug/watchface-debug.apk
@@ -69,6 +69,7 @@ python3 scripts/drive.py 7400 "watchface show $PWD/testapks/wearapp/formatface/b
 - The Watch Face Format, in the same check: `FormatFace`, a stand-in for Google's runtime, draws `testapks/wearapp/formatface`, which has no code, and a copy of it with another
   colour and the same size and time. By hand, with Google's runtime (334500020), Google's samples SimpleDigital, SimpleAnalog (15 frames a second, its hands and ring in ambient), Flavors (its three settings),
   Weather (what `watch weather` sets, and a change to it while the face shows: wear-weather.md), PhotosMulti, and Complications with each of the watch's own sources, also after a change of the language.
+- A runtime that a plugin brings, with the fixture's `FormatFace` as one: `scripts/renderer-plugin-check.sh`.
 
 ## Not done
 - Complications of other apps, and those of the watch that wear-complications.md lists as not done: their slots stay empty.

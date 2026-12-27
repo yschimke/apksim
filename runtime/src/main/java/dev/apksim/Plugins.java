@@ -5,6 +5,7 @@ import static org.robolectric.Shadows.shadowOf;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.ContentProvider;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
@@ -18,6 +19,7 @@ import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.BoundServiceHandler;
 import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
+import dev.apksim.plugin.TileRenderer;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -283,6 +285,7 @@ public final class Plugins {
     SYSTEM_SERVICES.clear();
     COMMANDS.clear();
     LOCATION_OBSERVERS.clear();
+    TileRenderers.clear();
   }
 
   /** Lazy system Binder lookup from {@link LazyBinderServices#onMiss(String)}. */
@@ -449,6 +452,16 @@ public final class Plugins {
       public void addCommand(String name, CommandHandler handler) {
         if (name == null || handler == null) throw new IllegalArgumentException("name and handler required");
         COMMANDS.put(name, handler);
+      }
+
+      @Override
+      public void addTileRenderer(TileRenderer renderer) {
+        TileRenderers.add(renderer);
+      }
+
+      @Override
+      public Context loadApk(Path apk) throws IOException {
+        return SystemApks.load(app, apk);
       }
 
       @Override

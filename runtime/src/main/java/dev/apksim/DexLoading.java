@@ -283,13 +283,14 @@ final class DexLoading {
   }
 
   /**
-   * Whether the file is the app's APK, its test APK, one of its splits or the tile host ({@link WearTiles}): the system's
+   * Whether the file is the app's APK, its test APK, one of its splits or a part of the system ({@link SystemApks}): the system's
    * files on a device, which an app can read (class path scanners open them as a DexFile) and never write. Here they
    * are the user's files, writable.
    */
   private static boolean installedApk(String sourceName) {
+    if (SystemApks.has(Path.of(sourceName))) return true;
     List<Path> apks = new ArrayList<>(Splits.splitPaths());
-    for (String property : new String[] {"apksim.apk", "apksim.testApk", "apksim.tileHost"}) {
+    for (String property : new String[] {"apksim.apk", "apksim.testApk"}) {
       String apk = System.getProperty(property);
       if (apk != null) apks.add(Path.of(apk));
     }
