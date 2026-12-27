@@ -164,6 +164,13 @@ jobs:
             "Unpack a tarball and run \`apksim-fork-$VERSION-linux-x64/apksim --headless --control 7400 APP.apk\`. It needs no Docker and no JDK. It also holds the Data Layer pilot (\`--experimental-gms-wearable\`) and the Wear tile host (\`--tile\`)." \
             "" \
             "The first launches are slower until \`apksim --train --headless APP.apk\` has built a startup cache on the machine it runs on." > notes.md
+          # GitHub refuses this job's token a tag on a commit whose workflows are not main's, as when a change to them landed during
+          # the build. That newer commit is published after its own CI.
+          git fetch -q --depth 1 "https://github.com/$GH_REPO.git" main
+          if ! git diff --quiet FETCH_HEAD HEAD -- .github/workflows; then
+            echo "::notice::Not published: main has changed .github/workflows since $SHA. The next commit to pass CI is."
+            exit 0
+          fi
           # GitHub adds the pull requests since the last one.
           since=()
           [[ -z "$PREVIOUS" ]] || since=(--generate-notes --notes-start-tag "$PREVIOUS")
