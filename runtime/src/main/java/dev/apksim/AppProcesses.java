@@ -182,6 +182,7 @@ final class AppProcesses {
     Told t = told;
     if (t == null) return;
     ProcessDevice.ready();
+    Inspect.ownRevisions();
     try {
       attachTo(t);
     } catch (RemoteException e) {
@@ -314,7 +315,7 @@ final class AppProcesses {
    */
   private static final Set<String> SHARED = Set.of("device", "fold", "deviceKind", "deviceProfile", "skinShape", "skin",
       "skinsDir", "skinsShared", "appearance", "locale", "timezone", "fontScale", "permissions", "serial", "features",
-      "skipLibraries", "bluetooth", "wifi", "cellular", "wifiSignal", "animScale", "nativeFallthrough", "logcat", "classCache",
+      "skipLibraries", "statusBar", "navBar", "bluetooth", "wifi", "cellular", "wifiSignal", "animScale", "nativeFallthrough", "logcat", "classCache",
       "baselineProfile", "compatTable", "providerFailures", "networkProfile", "networkHost", "networkTrust", "debugInfo",
       "crashes", "vpn", "network", "networkMatch", "networkUnmatched", "networkIgnoreQuery", "networkIgnoreHeader", "networkLoose",
       "networkReplayTiming", "networkReplayMark", "networkRedact", "audio", "mute", "virtualAudio", "aaudio", "video", "camera",
@@ -1535,6 +1536,27 @@ final class AppProcesses {
           AwayActivity a = AwayActivity.of(token);
           if (a != null) a.finished(code, result);
         });
+      }
+      case AwayActivities.PERMISSIONS -> {
+        int number = data.readInt();
+        String[] permissions = data.createStringArray();
+        main.post(() -> {
+          AwayActivity a = AwayActivity.of(token);
+          if (a != null) Permissions.askedBy(a, number, permissions);
+        });
+      }
+      case AwayActivities.BARS -> {
+        int[] asked = data.createIntArray();
+        main.post(() -> {
+          AwayActivity a = AwayActivity.of(token);
+          if (a != null) SystemBars.ask(a.getWindow().getDecorView(), asked);
+        });
+      }
+      case AwayActivities.ANSWER -> {
+        int number = data.readInt();
+        String reply = data.readString();
+        boolean failed = data.readInt() != 0;
+        main.post(() -> AwayCommands.answered(number, reply, failed));
       }
       case AwayActivities.BACK -> main.post(() -> {
         AwayActivity a = AwayActivity.of(token);
