@@ -17,4 +17,10 @@ public interface PluginContext {
 
   /** The matcher also answers service discovery. Only a bind calls the handler. */
   void addBoundService(ComponentName component, Predicate<Intent> matcher, BoundServiceHandler handler);
+
+  /**
+   * Draws the app's tiles and Wear widgets in place of apksim's own renderer. Renderers are asked in the order they were added, those of
+   * all the launch's plugins.
+   */
+  void addTileRenderer(TileRenderer renderer);
 }
