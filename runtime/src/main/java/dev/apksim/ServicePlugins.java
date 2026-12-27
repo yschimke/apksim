@@ -15,12 +15,14 @@ import android.os.Parcel;
 import dev.apksim.plugin.ActivityHandler;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.BoundServiceHandler;
+import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -28,7 +30,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -64,6 +68,8 @@ final class ServicePlugins {
   static final ThreadLocal<Activity> SENDING = new ThreadLocal<>();
   /** What an activity was rebuilt as (process-death), for the answers it waits for. Main thread only. */
   private static final Map<ActivityController<?>, ActivityController<?>> rebuilt = new WeakHashMap<>();
+  /** By plugin id. */
+  private static final Map<String, CommandHandler> commands = new ConcurrentHashMap<>();
 
   private ServicePlugins() {}
 
@@ -149,7 +155,7 @@ final class ServicePlugins {
         if (type.getClassLoader() != loader) throw new IllegalArgumentException("reserved plugin class");
         ApksimPlugin plugin = type.asSubclass(ApksimPlugin.class).getConstructor().newInstance();
         active.add(plugin);
-        Context context = new Context(app, components, spec.lasting);
+        Context context = new Context(spec.id, app, components, spec.lasting);
         try {
           plugin.onInstall(context);
         } finally {
@@ -263,9 +269,25 @@ final class ServicePlugins {
     }
   }
 
+  /** {@code plugin ID [ARGS...]}: what the plugin answers. Main thread. */
+  static String command(String[] args) throws Exception {
+    CommandHandler handler = args.length < 2 ? null : commands.get(args[1]);
+    if (handler == null) return Answers.failed("error: usage: plugin ID [ARGS...], where ID is one of " + new TreeSet<>(commands.keySet()));
+    String answer;
+    try {
+      answer = handler.run(Arrays.copyOfRange(args, 2, args.length));
+    } catch (Error e) {  // a class missing from the JAR, say: the command's failure, not a crash of the app
+      e.printStackTrace();
+      return Answers.failed("error: " + e);
+    }
+    if (answer == null) return "ok";
+    return answer.startsWith("error: ") || answer.startsWith("usage: ") ? Answers.failed(answer) : answer;
+  }
+
   static synchronized void closeAll() {
     activities.clear();
     rebuilt.clear();
+    commands.clear();
     while (!active.isEmpty()) {
       try {
         active.removeLast().close();
@@ -276,6 +298,7 @@ final class ServicePlugins {
   }
 
   private static final class Context implements PluginContext {
+    private final String id;
     private final Application app;
     private final Set<ComponentName> components;
     private final Set<ComponentName> own = new HashSet<>();
@@ -283,7 +306,8 @@ final class ServicePlugins {
     private final Thread owner = Thread.currentThread();
     private boolean installing = true;
 
-    Context(Application app, Set<ComponentName> components, boolean lasting) {
+    Context(String id, Application app, Set<ComponentName> components, boolean lasting) {
+      this.id = id;
       this.app = app;
       this.components = components;
       this.lasting = lasting;
@@ -319,6 +343,11 @@ final class ServicePlugins {
     @Override public void addActivity(Predicate<Intent> matcher, ActivityHandler handler) {
       checkInstall();
       activities.add(new Outside(Objects.requireNonNull(matcher), Objects.requireNonNull(handler)));
+    }
+
+    @Override public void addCommand(CommandHandler handler) {
+      checkInstall();
+      if (commands.putIfAbsent(id, Objects.requireNonNull(handler)) != null) throw new IllegalStateException("one command per plugin");
     }
   }
 }

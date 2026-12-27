@@ -34,6 +34,8 @@ and runs both on a headless launch and in a four-test suite. Neither JAR include
    Installation runs after the app attaches its base context and before its providers
    and `Application.onCreate`. Match only intents meant for your service. Discovery
    calls the matcher. Binding also calls the handler, which can return null to refuse.
+   `addCommand` answers a [control command](../../runtime/src/main/java/dev/apksim/plugin/CommandHandler.java),
+   for what a person or a test makes the service do: `ctl.py plugin ID ARGS`, `adb shell apksim plugin ID ARGS`.
 4. To answer a screen of another app that yours starts, such as a sign-in, call `addActivity`.
    The matcher sees each start of an activity that isn't the app's own, permission requests
    aside. The handler gets the
@@ -93,5 +95,5 @@ Omit `--engine art` to use that JAR with the default runtime after building it. 
 `work/art-plugin.jar` beside `work/art.jar` when deploying ART. It supplies the host adapter
 only on launches with plugins. Do not bundle either API or adapter classes in the plugin.
 Plugins are trusted host code. Android-specific plugins may need APIs outside the adapter's
-package, intent and Binder subset, and `addActivity` is refused there. Run `python3 scripts/art_plugin_check.py` with both
+package, intent and Binder subset, and `addActivity` and `addCommand` are refused there. Run `python3 scripts/art_plugin_check.py` with both
 runtimes built to check binding, transactions, teardown, reconnection and failed installs.
