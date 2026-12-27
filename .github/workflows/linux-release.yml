@@ -1,41 +1,65 @@
 # Publishes this fork's Linux build as a GitHub release: a tarball per architecture that runs without Docker or a JDK
 # (scripts/package-linux.sh), so that another project can pin it by tag and SHA-256.
-# - packaging/fork-linux-release holds the version. A push to main that changes it publishes `linux-VERSION`: the
-#   tarballs, LICENSE and SHA256SUMS. It is a prerelease, never marked latest, and an existing tag is never replaced.
+# - Each time ci.yml passes on main, its commit is published as `linux-YYYY.MM.DD` (UTC), or `linux-YYYY.MM.DD.N` for the
+#   day's later ones (scripts/fork-linux-version.sh): the tarballs, LICENSE and SHA256SUMS. A commit whose CI failed is not,
+#   nor one that changes only the docs since the last release. It is a prerelease, never marked latest, and a tag is
+#   never replaced.
+# - A manual run publishes main as it is, without waiting for its CI.
 # - Beside what aglose's image has, a tarball holds the experimental pilots (--experimental-gms-wearable) and the tile
 #   host (--tile).
-# - On an agent/ branch the same change builds and checks the tarballs without publishing.
-# - x64 is published even when arm64 fails.
+# - On an agent/ branch that changes how it is made, the tarballs are built and checked without publishing.
+# - Both architectures or none: who pins a release needs both.
 name: linux-release
 on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
   push:
-    branches: [main, 'agent/**']
-    paths: ['packaging/fork-linux-release', '.github/workflows/linux-release.yml']
+    branches: ['agent/**']
+    paths: ['scripts/fork-linux-version.sh', 'scripts/package-linux*', '.github/workflows/linux-release.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: linux-release-${{ github.ref }}
+  # (A run for a branch of a fork that is called main too must not wait here in place of main's.)
+  group: linux-release-${{ github.ref }}-${{ github.event.workflow_run.event || 'own' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
-    if: github.repository != 'aglose/apksim'
+  # What to publish, and as what. A workflow_run has main's newest commit as github.sha, not the one that CI passed for.
+  version:
+    if: >-
+      github.repository != 'aglose/apksim' && (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 5
     outputs:
+      sha: ${{ steps.version.outputs.sha }}
       version: ${{ steps.version.outputs.version }}
+      previous: ${{ steps.version.outputs.previous }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0  # the tags, and what changed since the last one
           persist-credentials: false
       - id: version
-        run: |
-          V="$(cat packaging/fork-linux-release)"
-          [[ "$V" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "not a version: $V" >&2; exit 1; }
-          echo "version=$V" >> "$GITHUB_OUTPUT"
+        run: scripts/fork-linux-version.sh
+
+  build:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/linux-build
         with:
           flatten: 'false'
@@ -56,7 +80,7 @@ jobs:
           retention-days: 3
 
   tarball:
-    needs: build
+    needs: [version, build]
     strategy:
       fail-fast: false
       matrix:
@@ -66,10 +90,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
-      VERSION: fork-${{ needs.build.outputs.version }}
+      VERSION: fork-${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.version.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -99,19 +124,22 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [build, tarball]
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' }}
+    needs: [version, tarball]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      SHA: ${{ needs.version.outputs.sha }}
+      VERSION: ${{ needs.version.outputs.version }}
+      PREVIOUS: ${{ needs.version.outputs.previous }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.version.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -121,18 +149,19 @@ jobs:
       - run: |
           set -euo pipefail
           tag="linux-$VERSION"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "$tag is already published: change packaging/fork-linux-release for a new one"
-            exit 0
-          fi
-          [[ -f "release/apksim-fork-$VERSION-linux-x64.tar.gz" ]] || { echo "no x64 tarball" >&2; exit 1; }
+          for arch in x64 arm64; do
+            [[ -f "release/apksim-fork-$VERSION-linux-$arch.tar.gz" ]] || { echo "no $arch tarball" >&2; exit 1; }
+          done
           cp LICENSE release/
           (cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS)
           printf '%s\n' \
-            "The Linux build of the $GITHUB_REPOSITORY fork at $GITHUB_SHA, built by \`linux-release.yml\`. **This is not a release of [aglose/apksim](https://github.com/aglose/apksim)**, whose releases are there." \
+            "The Linux build of the $GITHUB_REPOSITORY fork at $SHA, built by \`linux-release.yml\`. **This is not a release of [aglose/apksim](https://github.com/aglose/apksim)**, whose releases are there." \
             "" \
             "Unpack a tarball and run \`apksim-fork-$VERSION-linux-x64/apksim --headless --control 7400 APP.apk\`. It needs no Docker and no JDK. It also holds the Data Layer pilot (\`--experimental-gms-wearable\`) and the Wear tile host (\`--tile\`)." \
             "" \
             "The first launches are slower until \`apksim --train --headless APP.apk\` has built a startup cache on the machine it runs on." > notes.md
-          gh release create "$tag" release/* --target "$GITHUB_SHA" --title "Linux build $VERSION (fork)" --notes-file notes.md \
-            --prerelease --latest=false
+          # GitHub adds the pull requests since the last one.
+          since=()
+          [[ -z "$PREVIOUS" ]] || since=(--generate-notes --notes-start-tag "$PREVIOUS")
+          gh release create "$tag" release/* --target "$SHA" --title "Linux build $VERSION (fork)" --notes-file notes.md \
+            --prerelease --latest=false "${since[@]}"

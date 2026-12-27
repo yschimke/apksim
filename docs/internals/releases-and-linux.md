@@ -279,9 +279,13 @@ getting the client's change onto `main`. A pull request builds the jar and publi
 
 ## The fork's Linux build
 `.github/workflows/linux-release.yml` (it does nothing in aglose/apksim) publishes a prerelease `linux-VERSION` with a
-tarball for x64 and one for arm64, so another project can pin this fork by tag and SHA-256. To publish, get a change of
-`packaging/fork-linux-release` (the version, a date) onto `main`. On an `agent/` branch the same change builds and checks
-the tarballs only. They are the image's files (`package-linux.sh`) plus the plugins, the experimental ones and the tile
+tarball for x64 and one for arm64, so another project can pin this fork by tag and SHA-256. It does so by itself: each time
+`ci.yml` passes on `main`, that commit is published, as `linux-YYYY.MM.DD` or, for a day's later ones, `linux-YYYY.MM.DD.N`
+(`scripts/fork-linux-version.sh`). A commit whose CI failed is not published, nor one that changes only the docs since the last
+release (`ci-changes.sh`'s `code`). Pushes that come during a run of `ci.yml` share the next one, so they share a release. A
+manual run publishes `main` without waiting for its CI. On an `agent/` branch a change of the workflow or its scripts builds
+and checks the tarballs only. Nothing removes old releases (about 850 MB each): an older version of whoever pins one still
+downloads it. They are the image's files (`package-linux.sh`) plus the plugins, the experimental ones and the tile
 host (`--with DIR`); `package-linux-check.sh` runs one offline from a read-only folder and compares its pixels with the
 image's. There is no startup cache in it: `apksim --train --headless APK` builds one where it is unpacked. The CJK
 fonts (about 107 MB unpacked) stay in, since without them such text would draw differently.
