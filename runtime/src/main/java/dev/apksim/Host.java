@@ -763,6 +763,11 @@ public class Host {
           answer(late.cmd);
         }
         if (LazySystemServices.isLoaded("alarm")) TimeZones.ShadowSimAlarmManager.fireWallClockAlarms();
+        if (AppProcesses.on && !AppProcesses.other()) {
+          AwayActivity front = awayTop();
+          awayInFront = front != null;
+          AwayCommands.inFront(front);
+        }
         Control.Pending cmd;
         while ((cmd = heldQuery != null ? heldQuery : Control.QUEUE.poll()) != null) {
           // A query of a screen that builds its accessibility tree only once asked (Flutter's) waits for it, and what came after with it.
@@ -770,7 +775,7 @@ public class Host {
           if (heldQuery != null) break;
           // Logged so a scripted session can be followed afterwards. Not each move of a drag (a browser sends one per
           // frame) or the redraws a stream asks for, and not what is typed (CommandLog).
-          if (!(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move")) && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync")) System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), CommandLog.shown(cmd.args));
+          if (!(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move")) && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync") && !(AppProcesses.on && cmd.args[0].equals("ui"))) System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), CommandLog.shown(cmd.args));
           if (cmd.args[0].equals("settle")) {
             // Answered later, from the loop, once the UI is quiet (or it gives up).
             Settle next;
@@ -812,7 +817,8 @@ public class Host {
             continue;
           }
           // Also behind an event this turn dispatched: what it posted runs below (Back on the root activity hides the app).
-          if (startsActivity(cmd.args) && (!pendingScript.isEmpty() || drag != null || lastInput == start)) {
+          if ((startsActivity(cmd.args) || cmd.args[0].equals("tap-text") && awayInFront
+              || AppProcesses.on && AppProcesses.other() && AwayCommands.theirs(cmd.args)) && (!pendingScript.isEmpty() || drag != null || lastInput == start)) {
             afterInput.add(new AfterInput(cmd, System.nanoTime()));
             pendingScript.add(new SimWindow.Event(AFTER_INPUT, 0, 0, 0));
             continue;
@@ -1004,14 +1010,18 @@ public class Host {
               System.nanoTime() - looperStart, w, h, top == null ? null : AwayActivity.className(top));
         }
         if (events != null) events.sample(focusedActivity(), roots);
+        if (AppProcesses.on && AppProcesses.other() && (!vsyncWanted() || System.nanoTime() - barsCheckedNanos > 50_000_000L)) {
+          barsCheckedNanos = System.nanoTime();
+          AwayActivities.bars(roots);
+        }
         if (settle != null) settle.roots = roots;
         if (settle != null && settle.check(firstFrame ? "no first frame yet" : busy(looper, roots),
             !firstFrame && pendingScript.isEmpty() && drag == null,
             looper.isIdle() && !anyNeedsLayout(roots))) settle = null;
-        if (waitTree != null && waitTree.check(roots,
+        if (waitTree != null && !awaits(waitTree.pending, waitTree::left, waitTree.deadline) && waitTree.check(roots,
             !firstFrame && pendingScript.isEmpty() && drag == null,
             looper.isIdle() && !anyNeedsLayout(roots))) waitTree = null;
-        if (waitUntil != null && waitUntil.check(roots, frames, controls.hidden())) waitUntil = null;
+        if (waitUntil != null && !awaits(waitUntil.pending, waitUntil::left, waitUntil.deadline()) && waitUntil.check(roots, frames, controls.hidden())) waitUntil = null;
         // Nothing to do until a message is due or something arrives: sleep (idleWait) rather than poll every 2 ms.
         boolean still = !firstFrame && settle == null && waitTree == null && drag == null && pendingScript.isEmpty()
             && !SimWindow.holdsEvent() && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted()
@@ -1056,6 +1066,11 @@ public class Host {
 
   /** Runs a control command and answers its client. */
   private void answer(Control.Pending cmd) {
+    AwayActivity a = AppProcesses.on && AwayCommands.theirs(cmd.args) ? awayTop() : null;
+    if (a != null) {
+      AwayCommands.ask(a, cmd, cmd.args, finishes(cmd), AwayCommands.acts(cmd.args) ? () -> cmd.fail("error: the screen changed before it was done") : () -> answer(cmd));
+      return;
+    }
     String reply;
     boolean hostOwned = Watchdog.hostOwned(cmd.args[0]);
     if (hostOwned) Watchdog.hold();
@@ -1107,6 +1122,11 @@ public class Host {
       this.pending = pending;
       this.deadline = started + maxMs * 1_000_000L;
       this.initialBody = initialBody;
+    }
+
+    /** The command for the time that is left. */
+    String[] left() {
+      return new String[] {"wait-tree", String.valueOf(Math.max(1, (deadline - System.nanoTime()) / 1_000_000))};
     }
 
     boolean check(List<View> roots, boolean inputDone, boolean layoutIdle) {
@@ -1198,6 +1218,13 @@ public class Host {
     boolean idleFrameLoop;
     /** The windows of the last loop turn, to name what wants a frame when the answer is given. */
     List<View> roots = List.of();
+    /** The activity in front, another process's, once that one is quiet: only its last picture may still have to be drawn. */
+    AwayActivity quiet;
+    /** {@link #inputAt} as that process was asked: with input since, it is asked again. */
+    long quietInput;
+    /** What that process said beside the time. */
+    String theirs = "";
+    boolean answered;
 
     Settle(Control.Pending p) {
       pending = p;
@@ -1212,6 +1239,23 @@ public class Host {
     /** Called every loop turn with what keeps the UI busy (null when nothing does); true once answered. */
     boolean check(String busy, boolean inputDone, boolean layoutIdle) {
       long now = System.nanoTime();
+      if (AppProcesses.on) {
+        if (answered) return true;
+        AwayActivity a = controls.hidden() ? null : awayTop();
+        if (a != quiet || inputAt != quietInput) quiet = null;
+        if (a != null && quiet == null) {
+          if (AwayCommands.has(pending)) {
+            if (now - start < maxNanos + AWAY_LATE_NANOS) return false;
+            AwayCommands.late(pending);
+            return true;
+          }
+          if (inputDone && a.drawn()) {
+            askAway(a, now);
+            return false;
+          }
+          if (busy == null) busy = "the activity's process has not drawn it yet";
+        }
+      }
       if (busy == null && quietSince != 0 && frames != framesAtQuiet) busy = "a frame was drawn";
       if (busy != null) {
         reason = busy;
@@ -1259,10 +1303,10 @@ public class Host {
       } else if (quietSince == 0) {
         quietSince = now;
         framesAtQuiet = frames;
-      } else if (now - quietSince >= quietNanos) {
+      } else if (now - quietSince >= (quiet != null ? Math.min(quietNanos, 20_000_000L) : quietNanos)) {
         if (!rasterDirty) hw.withLatestFrame(b -> {});  // the last frame's raster has finished: `shot` reads it
         pending.finish("settled in " + (now - start) / 1_000_000 + " ms"
-            + (idleFrameLoop ? " (a frame loop runs that draws nothing: a Compose Popup polling its position, say)" : "") + (controls.hidden() ? " (app in background: `resume` brings it back)" : ""));
+            + (idleFrameLoop ? " (a frame loop runs that draws nothing: a Compose Popup polling its position, say)" : "") + (quiet != null ? theirs : "") + (controls.hidden() ? " (app in background: `resume` brings it back)" : ""));
         return true;
       }
       if (now - start > maxNanos) {
@@ -1275,6 +1319,57 @@ public class Host {
       }
       return false;
     }
+
+    /** {@code settle} for the time that is left, by the process whose activity is in front. */
+    private void askAway(AwayActivity a, long now) {
+      quietSince = 0;
+      quietInput = inputAt;
+      String[] args = pending.args.length > 1 ? pending.args.clone() : new String[2];
+      args[0] = "settle";
+      args[1] = String.valueOf(Math.max(1, (maxNanos - (now - start)) / 1_000_000));
+      AwayCommands.ask(a, pending, args, (reply, failed) -> {
+        if (failed) {
+          pending.fail(reply);
+          answered = true;
+          return;
+        }
+        quiet = a;
+        int note = reply.indexOf(" (");
+        theirs = note < 0 ? "" : reply.substring(note);
+      }, () -> {});
+    }
+  }
+
+  /** How long after its time a waiting command that another process has still gets that one's own answer, which says what it waited for. */
+  private static final long AWAY_LATE_NANOS = 2_000_000_000L;
+
+  /** Whether another process, whose activity is in front, has the waiting command P: it is told ARGS, with the time that is left until DEADLINE. */
+  private boolean awaits(Control.Pending p, java.util.function.Supplier<String[]> args, long deadline) {
+    if (!AppProcesses.on || AppProcesses.other()) return false;
+    long over = System.nanoTime() - deadline;
+    if (AwayCommands.has(p)) {
+      if (over < AWAY_LATE_NANOS) return true;
+      AwayCommands.late(p);
+      if (waitTree != null && waitTree.pending == p) waitTree = null;
+      if (waitUntil != null && waitUntil.pending == p) waitUntil = null;
+      return true;
+    }
+    AwayActivity a = controls.hidden() ? null : awayTop();
+    if (a == null) return false;
+    if (over < 0 && (!pendingScript.isEmpty() || drag != null)) return true;  // it goes there behind the input, unless that outlasts it
+    AwayCommands.ask(a, p, args.get(), (reply, failed) -> {
+      finishes(p).is(waitUntil != null && waitUntil.pending == p ? waitUntil.whole(reply) : reply, failed);
+      if (waitTree != null && waitTree.pending == p) waitTree = null;
+      if (waitUntil != null && waitUntil.pending == p) waitUntil = null;
+    }, () -> {});
+    return true;
+  }
+
+  private static AwayCommands.Answer finishes(Control.Pending p) {
+    return (reply, failed) -> {
+      if (failed) p.fail(reply);
+      else p.finish(reply);
+    };
   }
 
   private static boolean anyNeedsLayout(List<View> roots) {
@@ -1300,6 +1395,7 @@ public class Host {
   /** What keeps the UI from being quiet for a screenshot, or null. */
   private String busy(ShadowLooper looper, List<View> roots) {
     if (drawingElsewhere != null) return drawingElsewhere;
+    if (AppProcesses.on && AppProcesses.other() && AwayActivities.sending()) return "its picture is on the way to the app's default process";
     if (!pendingScript.isEmpty() || drag != null) return "input queued";
     if (vsyncWanted()) {
       // A vsync pending is a frame wanted, unless vsyncs have kept coming for HORIZON_MS without drawing anything: a
@@ -1841,7 +1937,7 @@ public class Host {
     if (!next.isZero()) sleepMs = Math.min(sleepMs, next.toMillis() - nowMs - elapsedMs);
     // A sensor listener on another looper runs when the clock reaches its tick, which only this loop moves.
     sleepMs = Math.min(sleepMs, Sensors.nextOtherLooperMs());
-    if (waitUntil != null) sleepMs = Math.min(sleepMs, waitUntil.nextCheckMs());
+    if (waitUntil != null && !(awayInFront && AwayCommands.has(waitUntil.pending))) sleepMs = Math.min(sleepMs, waitUntil.nextCheckMs());
     if (sleepMs < 3) return false;
     // So does any other delayed message of another looper (ShadowLooperTimers); one posted from here on shortens the sleep.
     long pollStart = System.nanoTime(), longestMs = sleepMs, latest = pollStart + sleepMs * 1_000_000L;
@@ -2787,6 +2883,10 @@ public class Host {
         AppProcesses.forwardActivities();  // what its onCreate started, as the asker is the one on top
         continue;
       }
+      if (ask.what() == AwayActivities.COMMAND) {
+        AwayActivities.command(ask);
+        continue;
+      }
       if (ask.what() == AwayActivities.INPUT) {
         pendingScript.add(ask.input());
         continue;
@@ -2824,6 +2924,7 @@ public class Host {
             if (ask.order()[0] == 1 && isStopped(to.get())) to.restart();  // between onStart and onResume, as below
             results.fromElsewhere(ask.a(), ask.b(), ask.intent());
           }
+          case AwayActivities.ANSWER_PERMISSIONS -> Permissions.answeredThere(app, ask.a(), ask.order());
           case AwayActivities.LEAVE -> to.userLeaving();
           case AwayActivities.FINISH -> to.get().finish();
           case AwayActivities.DIM -> AwayActivities.dimmedAbove(to, ask.order()[0] == 1);
@@ -2901,6 +3002,29 @@ public class Host {
     if (h != null && !a.isFinishing() && !h.controls.backToHome(a)) a.finish();
   }
 
+  /** Whether the activity in front is another process's, as of the loop's last turn. For other threads. */
+  static volatile boolean awayInFront;
+
+  /** In the default process: the stand-in that has the screen, with no window of this process's over it, or null. */
+  private AwayActivity awayTop() {
+    if (AppProcesses.other() || stack.isEmpty() || !(stack.peek().get() instanceof AwayActivity)) return null;
+    return awayOf(keyTarget(rootViews()));
+  }
+
+  /** The stand-in whose window ROOT is, or null. */
+  private static AwayActivity awayOf(View root) {
+    return root != null && TestActivities.activityOf(root) instanceof AwayActivity a && a.getWindow().peekDecorView() == root ? a : null;
+  }
+
+  /** Whether an activity of A's process still has the screen. Main thread. */
+  static boolean stillInFront(AwayActivity a) {
+    AwayActivity now = current == null ? null : current.awayTop();
+    return now != null && now.process().equals(a.process());
+  }
+
+  /** In another process: when the bars were last compared with what the default one was told. */
+  private long barsCheckedNanos;
+
   /** Whether E is for an activity another process runs, where it then goes as it is. Touches go to it as to any window. */
   private boolean goesAway(SimWindow.Event e) {
     switch (e.type()) {
@@ -2909,8 +3033,8 @@ public class Host {
         return false;
       }
     }
-    View root = e.type() == SimWindow.WHEEL && !Device.current().watch() ? wheelTarget(rootViews()) : keyTarget(rootViews());
-    if (root == null || !(TestActivities.activityOf(root) instanceof AwayActivity a) || a.getWindow().peekDecorView() != root) return false;
+    AwayActivity a = e.type() == SimWindow.WHEEL && !Device.current().watch() ? awayOf(wheelTarget(rootViews())) : awayTop();
+    if (a == null) return false;
     if (e.type() == SimWindow.KEY && !isBack(e) && controls.systemKey((int) e.value())) return true;
     a.input(e.type(), e.x(), e.y(), e.value());
     return true;
@@ -4895,6 +5019,11 @@ public class Host {
   private void menuCommand(int tag) {
     String cmd = DeviceControls.menuCommand(tag);
     if (cmd == null) return;
+    AwayActivity away = AppProcesses.on && AwayCommands.theirs(cmd.split(" ")) ? awayTop() : null;
+    if (away != null) {
+      AwayCommands.ask(away, new Control.Pending(cmd.split(" ")), cmd.split(" "), (reply, failed) -> System.err.println("[apksim] menu: " + cmd + " -> " + reply), () -> {});
+      return;
+    }
     try {
       System.err.println("[apksim] menu: " + cmd + " -> " + runCommand(cmd.split(" ")));
       // A click on its banner brings the app back from the home or lock screen, as one anywhere else there does.
