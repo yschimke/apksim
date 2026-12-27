@@ -123,6 +123,54 @@ grep -q '^OK (5 tests)' "$out/run.log"
 # which blocks the rest: the Wi-Fi settings.
 test "$(grep -c 'screen asked from' "$out/run.log")" -eq 25
 app=testapks/manifest-fixture/manifest-fixture.apk
+# Control commands: over the control port, and from a test's shell.
+"$JDK/bin/javac" --release 22 -cp "$cp" -d "$out/commands" scripts/service-plugin/Commands.java
+mkdir "$out/commands/META-INF"
+printf 'api=1\nid=commands\nclass=check.Commands\n' > "$out/commands/META-INF/apksim-plugin.properties"
+"$JDK/bin/jar" cf "$out/commands.jar" -C "$out/commands" .
+port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+run --plugin "$out/commands.jar" --control "$port" --activity dev.apksim.manifestfixture.OtherActivity &  # it stays
+python3 - "$port" > "$out/answers" <<'PY'
+import socket, sys, time
+for _ in range(300):  # the port opens before the app's first frame
+    try:
+        c = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+        break
+    except OSError:
+        time.sleep(0.1)
+f = c.makefile("rw")
+def ask(command):
+    f.write(command + "\n")
+    f.flush()
+    return f.readline().rstrip("\n")
+ask("settle")
+for command in ("calls", "null"):
+    print(ask("plugin commands " + command))
+for command in ("plugin commands calls", "plugin commands fail", "plugin commands", "plugin nobody", "plugin"):
+    print(ask("checked " + command))
+for command in ("throw", "missing"):
+    print(ask("checked plugin commands " + command).split(":")[0])
+ask("swipe 300 900 300 600 400")
+print(ask("plugin commands lifts"))  # after the input sent before it
+ask("quit")
+PY
+wait $!
+diff - "$out/answers" <<'END'
+calls 1
+ok
+ok calls 3
+failed error: on purpose
+failed usage: calls|lifts|null|fail|throw|missing
+failed error: usage: plugin ID [ARGS...], where ID is one of [commands]
+failed error: usage: plugin ID [ARGS...], where ID is one of [commands]
+failed error
+failed error
+lifts 1
+END
+grep -q 'plugin commands (5 characters)' "$out/run.log"  # an argument could be a token
+run --plugin "$out/commands.jar" --instrument testapks/manifest-fixture/manifest-fixture-commands-test.apk
+grep -q '^OK (2 tests)' "$out/run.log"
+test "$(grep -c 'commands closed' "$out/run.log")" -eq 2
 run --jvm '-Xlog:class+load=info' --exit-after-first-frame
 if grep -E 'class,load.*(dev.apksim.ServicePlugins|dev.apksim.plugin\.|example.Greeting|check\.)' "$out/run.log"; then
   echo "ordinary launch loaded plugin classes" >&2; exit 1
