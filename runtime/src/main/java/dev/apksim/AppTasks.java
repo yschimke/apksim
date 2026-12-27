@@ -162,7 +162,7 @@ final class AppTasks {
         // The field, as an app's getIntent may be an override that needs its onCreate, which has not run.
         Intent own = ReflectionHelpers.getField(a, "mIntent");
         base = own == null ? null : new Intent(own);
-        baseClass = a.getClass().getName();
+        baseClass = AwayActivity.className(a);
       }
       started = true;
       BY_RECORD.put(record, current);
