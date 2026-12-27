@@ -9,6 +9,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 includes the key that admits a connection to another app's Binder server. `ControlCheck` and
 `scripts/control-echo-check.py` cover this, including `checked system bound`.
 
+`plugin ID [ARGS...]` is a `--plugin` JAR's own command (`PluginContext.addCommand`, external-binders.md "Local service plugins").
+
 Control commands: `tap x y`, `swipe x1 y1 x2 y2 [ms]` (a finger moving over ms of the app's time and of real time, whichever takes longer, 300 by default as `input swipe`, lifting in the same turn as the last move (#948) so the release
 velocity flings as on a device; Host's `Drag` follows the clock, not a count of queued events: the app's clock, which also stamps each move, and after a turn that took long
 the moves missed meanwhile go out as the event's history, 8 ms apart, as a device's do; before 2026-11-13 it held
@@ -581,7 +583,7 @@ check) uses temporary slots and holds a lock across processes in checkout, insta
 `scripts/ctl.py list` / `ctl.py [@PID|@PORT|@APKNAME] CMD [ARGS] [';' CMD...]` finds running instances by themselves
 (each writes `work/tmp/<pid>/control.port`, and `launch.info` with APK, device and launch owner); `--control auto` takes a free port.
 `ctl.py` (for a chain of commands) and `drive.py` print the length instead of the text of `type`, `type64`, `autofill fill`,
-`devpush` (not its package), the last word (the extras) of `system deliver|result|bind|broadcast`, a `key` that types, `clipboard set` and `auth`: the instance's
+`devpush` (not its package), `plugin` (not its ID), the last word (the extras) of `system deliver|result|bind|broadcast`, a `key` that types, `clipboard set` and `auth`: the instance's
 own log line (`CommandLog`) hides the same ones. A `key` that types (`CommandLog.typingKey`: letters, digits, symbols, Space, the number pad,
 Shift and Alt; the flight recorder's rule for a password field too) is `key (1 characters)`, its modifiers left out, since a password also comes a key at a
 time: UiAutomation's `injectInputEvent` (Maestro's `inputText`) and `adb shell input keyevent` (issue 1129). A line a key tells the length, as `type` does.

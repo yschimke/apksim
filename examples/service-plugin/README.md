@@ -34,6 +34,8 @@ and runs both on a headless launch and in a four-test suite. Neither JAR include
    Installation runs after the app attaches its base context and before its providers
    and `Application.onCreate`. Match only intents meant for your service. Discovery
    calls the matcher. Binding also calls the handler, which can return null to refuse.
+   `addCommand` answers a [control command](../../runtime/src/main/java/dev/apksim/plugin/CommandHandler.java),
+   for what a person or a test makes the service do: `ctl.py plugin ID ARGS`, `adb shell apksim plugin ID ARGS`.
 4. To answer a screen of another app that yours starts, such as a sign-in, call `addActivity`.
    The matcher sees each start of an activity that isn't the app's own, permission requests
    aside. The handler gets the
