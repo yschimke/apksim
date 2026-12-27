@@ -74,6 +74,8 @@ final class ActivityResults {
   // the system started for another app's request, with the token their result goes back under.
   private final Map<Integer, Request> elsewhere = new java.util.HashMap<>();
   private final Map<ActivityController<? extends Activity>, Integer> forOther = new IdentityHashMap<>();
+  /** The tokens of those whose activity handed the request on to a plugin's stand-in (ServicePlugins.forward). */
+  private final java.util.Set<Integer> handedOn = new java.util.HashSet<>();
   private int nextId = 1;
   private Request picking;
   private int pickTicket = -1;
@@ -151,8 +153,21 @@ final class ActivityResults {
 
   /** Answers other apps' requests RESULT_CANCELED, as when the activities they started go away (restart, rebuild). */
   void cancelForOthers() {
-    for (int token : forOther.values()) SystemLink.result(token, Activity.RESULT_CANCELED, null);
+    handedOn.addAll(forOther.values());
     forOther.clear();
+    for (int token : List.copyOf(handedOn)) answerOther(token, Activity.RESULT_CANCELED, null);
+  }
+
+  /** The token of another app's request that CHILD forwards (FLAG_ACTIVITY_FORWARD_RESULT) and no longer answers, or null. */
+  Integer handOn(ActivityController<?> child) {
+    Integer token = forOther.remove(child);
+    if (token != null) handedOn.add(token);
+    return token;
+  }
+
+  /** The answer to a request handed on, unless it was cancelled meanwhile. */
+  void answerOther(int token, int code, Intent data) {
+    if (handedOn.remove(token)) SystemLink.result(token, code, data);
   }
 
   /** An activity started here for another app's request: its result goes back to the system under {@code token}. */
