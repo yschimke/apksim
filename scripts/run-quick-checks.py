@@ -18,6 +18,7 @@ CHECKS = [
     ("throughput.py check", [sys.executable, "scripts/throughput-check.py"]),
     ("Every image check has a CI leg", ["scripts/ci-leg.sh", "--check"]),
     ("What a change makes CI run", ["scripts/ci-changes-check.sh"]),
+    ("Version of the fork's Linux build", ["scripts/fork-linux-version-check.sh"]),
     ("The Flutter fixture's build in CI", ["scripts/ci-flutter-apk.sh", "--check"]),
     ("Fork Mac routing", [sys.executable, "scripts/check-fork-routing.py"]),
     ("Self-hosted runner hook check", [sys.executable, "scripts/runner-hook-check.py"]),
