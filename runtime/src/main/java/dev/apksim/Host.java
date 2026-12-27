@@ -393,6 +393,7 @@ public class Host {
       shadowOf((Activity) made.get()).setCallingActivity(old.getCallingActivity());
       controls.permissions().rebuilt(c, made);
       controls.results().rebuilt(c, made);
+      if (Main.HAS_PLUGINS) ServicePlugins.rebuilt(c, made);
       List<ActivityController<? extends Activity>> records = new ArrayList<>(slot.stack);
       records.replaceAll(r -> r == c ? made : r);
       slot.stack.clear();

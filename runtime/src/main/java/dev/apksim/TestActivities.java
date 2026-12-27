@@ -914,6 +914,21 @@ public final class TestActivities {
     @Override
     public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int flagsMask, int flagsValues,
         int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
+      if (!Main.HAS_PLUGINS) {
+        sendForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+        return;
+      }
+      Activity before = ServicePlugins.SENDING.get();
+      ServicePlugins.SENDING.set(realActivity);
+      try {
+        sendForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
+      } finally {
+        ServicePlugins.SENDING.set(before);
+      }
+    }
+
+    private void sendForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int flagsMask, int flagsValues,
+        int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
       if (fillIn == null || !(sender instanceof org.robolectric.fakes.RoboIntentSender robo)) {
         super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
         return;
@@ -2208,6 +2223,11 @@ public final class TestActivities {
     @Override
     protected Instrumentation.ActivityResult execStartActivity(Context who, IBinder contextThread, IBinder token,
         Activity target, Intent intent, int requestCode, Bundle options) {
+      Activity from = target != null ? target : Main.HAS_PLUGINS ? ServicePlugins.SENDING.get() : null;
+      if (Main.HAS_PLUGINS && !testRun()) {
+        Cameras.checkCapturePermission(who, intent);
+        if (ServicePlugins.startActivity(from, null, intent, requestCode)) return null;
+      }
       // Host shows a notice for general Settings. Wi-Fi and package-scoped requests have no stand-in, so
       // callers can catch ActivityNotFoundException (issue 504). Tests keep recorded starts.
       if (!testRun() && requestCode < 0 && intent.getComponent() == null
@@ -2217,7 +2237,11 @@ public final class TestActivities {
         throw new android.content.ActivityNotFoundException("No Activity found to handle " + intent);
       }
       Cameras.checkCapturePermission(who, intent);
+      int blocked = Main.HAS_PLUGINS ? ServicePlugins.blocked(self) : 0;
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
+      if (Main.HAS_PLUGINS && testRun() && r == null && ServicePlugins.blocked(self) == blocked) {
+        ServicePlugins.startActivity(from, null, intent, requestCode);
+      }
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       AppTasks.requested(intent, who);
       if (testRun() && requestCode < 0) {
@@ -2234,7 +2258,13 @@ public final class TestActivities {
     protected Instrumentation.ActivityResult execStartActivity(Context who, IBinder contextThread, IBinder token,
         String target, Intent intent, int requestCode, Bundle options) {
       Cameras.checkCapturePermission(who, intent);
+      Activity from = who instanceof Activity a ? a : null;
+      if (Main.HAS_PLUGINS && !testRun() && ServicePlugins.startActivity(from, target, intent, requestCode)) return null;
+      int blocked = Main.HAS_PLUGINS ? ServicePlugins.blocked(self) : 0;
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
+      if (Main.HAS_PLUGINS && testRun() && r == null && ServicePlugins.blocked(self) == blocked) {
+        ServicePlugins.startActivity(from, target, intent, requestCode);
+      }
       Restarts.started(intent);
       AppTasks.requested(intent, who);
       Permissions.asked(who, target, intent, requestCode);

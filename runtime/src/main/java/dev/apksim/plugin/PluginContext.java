@@ -17,4 +17,11 @@ public interface PluginContext {
 
   /** The matcher also answers service discovery. Only a bind calls the handler. */
   void addBoundService(ComponentName component, Predicate<Intent> matcher, BoundServiceHandler handler);
+
+  /**
+   * Answers the app's starts of an activity that is not its own, with startActivityForResult or without a result. The matcher sees every
+   * such start but permission requests and those that a test blocks or stubs, and the first handler that matches has it. A matcher that throws doesn't
+   * match. For PackageManager to know the activity, name it in {@link PackageInfo#activities} of a package added.
+   */
+  void addActivity(Predicate<Intent> matcher, ActivityHandler handler);
 }
