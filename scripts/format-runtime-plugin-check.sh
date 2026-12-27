@@ -68,6 +68,10 @@ expect() {
   got="$(drive "$@" | tee -a "$out/control.log")"
   grep -Fq -- "$text" <<<"$got" || { printf 'format-runtime-plugin-check: %s: no "%s" in\n%s\n' "$what" "$text" "$got" >&2; tail -30 "$out/runtime.log" >&2; exit 1; }
 }
+if ! cmp -s "$1" "$3"; then
+  got="$(drive "watchface show $in/wear.apk" 2>&1 | tee -a "$out/control.log" || true)"
+  grep -Fq 'that is the app itself, which is not in the Watch Face Format' <<<"$got" || { echo "format-runtime-plugin-check: the app was taken for a face: $got" >&2; exit 1; }
+fi
 expect "another package's runtime" '-> ok dev.apksim.formatface' "watchface show $in/face.apk"
 ok=
 for _ in $(seq 1 30); do
