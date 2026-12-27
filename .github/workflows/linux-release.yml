@@ -24,8 +24,12 @@ permissions:
   contents: read
 
 concurrency:
-  # (A run for a branch of a fork that is called main too must not wait here in place of main's.)
-  group: linux-release-${{ github.ref }}-${{ github.event.workflow_run.event || 'own' }}
+  # One at a time, as each picks its version from the tags. A run that will publish nothing has a group of its own: of those
+  # that wait GitHub keeps only the newest, so it would take the place of one that will.
+  # A waiting run that another replaces is not lost: that one publishes, or the next green push does.
+  group: >-
+    linux-release-${{ github.ref }}-${{ (github.event_name != 'workflow_run' ||
+    (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')) && 'publish' || github.run_id }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
