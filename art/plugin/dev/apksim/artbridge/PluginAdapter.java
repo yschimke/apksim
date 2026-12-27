@@ -21,6 +21,7 @@ import dev.apksim.art.ServicePlugins.Service;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.BoundServiceHandler;
 import dev.apksim.plugin.PluginContext;
+import dev.apksim.plugin.TileRenderer;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -200,6 +201,10 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
         }
       }
       for (Call c : reconnect) bindClient(c.intent, c.executor, c.client);
+    }
+
+    @Override public void addTileRenderer(TileRenderer renderer) {
+      throw new UnsupportedOperationException("the standalone interpreter shows no tiles, so no plugin can draw them");
     }
   }
 
