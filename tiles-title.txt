@@ -1,0 +1,1 @@
+A plugin can draw the app's tiles and Wear widgets
