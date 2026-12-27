@@ -24,6 +24,7 @@ done
 grep -oE "Processes: (PASS|FAIL|DONE).*" "$LOG" | sed 's/^Processes: //'
 FAILED=0
 grep -qE "Processes: DONE ([0-9]+)/\1$" "$LOG" || { FAILED=1; echo "--- log"; tail -40 "$LOG"; }
+kill -0 "$PID" 2>/dev/null || { echo "app-processes-check: FAILED, the app has ended"; exit 1; }
 PORT="$(sed -nE 's/^\[apksim\] control port ([0-9]+).*/\1/p' "$LOG" | head -1)"
 reaches() {  # NAME, COMMAND, what the fixture's line must have, which line (CAMERA in :remote)
   python3 "$HERE/drive.py" "$PORT" "$2" > /dev/null
@@ -101,6 +102,95 @@ if [[ "$(grep -c "remote\] .*control .*network 3g$" "$LOG")" -ge 2 ]]; then echo
 else FAILED=1; echo "FAIL conditions after airplane mode: $(grep "remote\] .*control .*network" "$LOG" | tail -5)"; fi
 if grep -q "SHELL in dev.apksim.processes:remote sent" "$LOG"; then echo "PASS --broadcast reaches the other process"
 else FAILED=1; echo "FAIL --broadcast did not reach the other process"; fi
+# An activity that runs in :web, on the app's screen: its picture, and what the user does there.
+am() { echo "tabshell full $(printf "am start -n dev.apksim.processes/.$1" | base64 | tr -d '\n')"; }
+web() {  # NAME, COMMAND ("" for none), what a line of the fixture's activity must say after it
+  local from; from="$(wc -l < "$LOG")"
+  [ -z "$2" ] || python3 "$HERE/drive.py" "$PORT" "$2" > /dev/null
+  for _ in $(seq 1 240); do
+    tail -n "+$((from + 1))" "$LOG" | grep -qF "Processes: WEB $3" && { echo "PASS $1"; return; }
+    sleep 0.25
+  done
+  FAILED=1; echo "FAIL $1:"; tail -n "+$((from + 1))" "$LOG" | grep "Processes: WEB" | tail -5
+}
+colour() {  # of FILE's pixel at X, Y
+  PYTHONPATH="$HERE" python3 -c 'import sys; from png_pixels import read_png; print("%02x%02x%02x" % read_png(sys.argv[1])[2](int(sys.argv[2]), int(sys.argv[3]))[:3])' "$CONFIG/$1.png" "$2" "$3"
+}
+pixel() {  # NAME, X, Y, the colour there
+  local at
+  for _ in $(seq 1 40); do
+    python3 "$HERE/drive.py" "$PORT" "shot $CONFIG/web.png" > /dev/null
+    at="$(colour web "$2" "$3")"
+    [[ "$at" == "$4" ]] && { echo "PASS $1"; return; }
+    sleep 0.25
+  done
+  FAILED=1; echo "FAIL $1: $at, not $4"
+}
+python3 "$HERE/drive.py" "$PORT" "settle" "shot $CONFIG/main.png" > /dev/null
+MAIN="$(colour main 20 1700)"
+web "an activity of another process starts" "$(am WebActivity)" "WebActivity resumed"
+pixel "and is on the screen" 400 900 3366cc
+answers "it is the one in front" "stack" "dev.apksim.processes.WebActivity=resumed; dev.apksim.processes.MainActivity=stopped"
+web "a tap reaches it" "tap 300 900" "WebActivity touch ACTION_UP 1 at 300,900"
+web "two fingers do" "pinch 400 900 100 300" "WebActivity touch ACTION_POINTER_UP(0) 2 at 250,900"
+web "the wheel does" "wheel 400 900 2" "WebActivity wheel 2.0"
+web "typed text does" "type hé 1" "WebActivity text hé 1"
+web "a key does" "key DEL" "WebActivity text hé "
+web "Home stops it, and its process is then in the background" "home" "WebActivity is behind, importance 400"
+web "and the way back resumes it" "resume" "WebActivity resumed"
+web "another theme makes it anew there, with what was typed" "appearance light" "WebActivity text hé "
+web "Back ends it" "back" "WebActivity destroyed"
+pixel "and the one below is on the screen" 20 1700 "$MAIN"
+web "a dialog of another process opens" "$(am WebDialog)" "WebDialog resumed"
+pixel "and is on the screen" 411 800 3366cc
+DIALOG="$(colour web 20 1700) $(colour web 20 10)"  # there, and behind the status bar
+if [[ "$DIALOG" != *000000* && "$DIALOG" != "$MAIN"* ]]; then echo "PASS with the one below, dimmed, around it"
+else FAILED=1; echo "FAIL around the dialog: $DIALOG, the one below is $MAIN"; fi
+web "Back ends that" "back" "WebDialog destroyed"
+python3 "$HERE/drive.py" "$PORT" "$(am WebActivity)" "wait 1500" "$(am WebDialog)" "wait 1500" "home" "wait 1000" "resume" "wait 1500" > /dev/null
+web "a dialog over another activity of that process is on top after Home and back" "tap 411 800" "WebDialog touch ACTION_UP 1 at 411,800"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" "back" "settle" > /dev/null
+FROM="$(wc -l < "$LOG")"
+web "one that takes long to pause starts" "$(am "WebActivity --es do slow")" "WebActivity resumed"
+web "and one of the default process over it" "$(am AnswerActivity)" "AnswerActivity created"
+first() {  # NAME, two lines of the activities: which one came first since FROM
+  LAST="$(tail -n "+$((FROM + 1))" "$LOG" | grep -oE "$2|$3" | head -2 | tr '\n' ' ')"
+  if [[ "$LAST" == "$2 $3 "* ]]; then echo "PASS $1"; else FAILED=1; echo "FAIL $1: $LAST"; fi
+}
+first "which is made once the first has paused" "WebActivity paused" "AnswerActivity created"
+python3 "$HERE/drive.py" "$PORT" "wait 1500" "back" "settle" > /dev/null
+python3 "$HERE/drive.py" "$PORT" "$(am HereDialog)" "wait 500" "$(am "WebActivity --es do slow")" "wait 1500" > /dev/null
+FROM="$(wc -l < "$LOG")"
+web "the one below resumes when it ends" "back" "HereDialog resumed"
+first "once it has paused" "WebActivity paused" "HereDialog resumed"
+python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "$(am WebActivity)" "wait 1500" > /dev/null
+web "a dialog of the default process takes the focus from it" "$(am HereDialog)" "WebActivity focus false"
+web "and gives it back" "back" "WebActivity focus true"
+python3 "$HERE/drive.py" "$PORT" "$(am "AnswerActivity --es stay 1")" "wait 1000" > /dev/null
+web "one over the default process's puts that in the background" "$(am WebActivity)" "AnswerActivity is behind, importance 400"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
+web "a process whose activity in front has finished is in the background" "$(am "WebActivity --es do finish")" "WebActivity is gone, importance 400"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" "back" "settle" "$(am "WebActivity --es do slow")" "wait 1500" > /dev/null
+FROM="$(wc -l < "$LOG")"
+python3 "$HERE/drive.py" "$PORT" "home" "resume" "$(am HereDialog)" "wait 1500" > /dev/null
+LAST="$(tail -n "+$((FROM + 1))" "$LOG" | grep -oE "WebActivity (paused|resumed)|HereDialog resumed" | tr '\n' ' ')"
+if [[ "$LAST" == "WebActivity paused WebActivity resumed WebActivity paused HereDialog resumed "* ]]; then echo "PASS a start waits for the last pause, not for the stop before it"
+else FAILED=1; echo "FAIL the pause after a slow stop: $LAST"; fi
+web "touches go through a window that takes none" "$(am "WebDialog --es do through")" "WebDialog resumed"
+web "to the default process's below" "tap 411 800" "HereDialog touch ACTION_UP"
+web "and the wheel does" "wheel 411 800 2" "HereDialog wheel 2.0"
+python3 "$HERE/drive.py" "$PORT" "type solid" "settle" > /dev/null
+web "until it takes them" "tap 411 800" "WebDialog touch ACTION_UP 1 at 411,800"
+python3 "$HERE/drive.py" "$PORT" "type beside" "settle" > /dev/null
+web "one that is not touch modal leaves those beside it" "tap 100 200" "HereDialog touch ACTION_UP"
+web "and has its own" "tap 411 800" "WebDialog touch ACTION_UP 1 at 411,800"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" "back" "settle" "back" "settle" "$(am WebDialog)" "wait 1000" "type hidden" > /dev/null
+pixel "a window that hides itself leaves the one below" 20 1700 "$MAIN"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" "$(am HereDialog)" "wait 500" > /dev/null
+FROM="$(wc -l < "$LOG")"
+web "a redirect of another process leads back to the one below" "$(am "WebActivity --es do redirect")" "HereDialog resumed"
+first "which hears of it before it resumes" "HereDialog new intent" "HereDialog resumed"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
 OTHERS="$(sed -nE 's/^\[apksim\] process .* started, pid ([0-9]+),.*/\1/p' "$LOG")"
 kill "$PID" 2>/dev/null
 wait "$PID" 2>/dev/null
@@ -111,4 +201,20 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 if [[ -n "$LEFT" ]]; then FAILED=1; echo "FAIL processes left after the app ended:$LEFT"; else echo "PASS no process is left after the app ended"; fi
+# An app that starts with an activity of another process: its first frame has that one's picture, and the same start again finds it.
+APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --control auto --data-slots processcheck \
+  --activity dev.apksim.processes.WebActivity --shot "$CONFIG/first.png" "$APK" > "$LOG" 2>&1 &
+PID=$!
+for _ in $(seq 1 240); do [ -s "$CONFIG/first.png" ] && break; sleep 0.25; done
+sleep 2  # it is in front by now, also where the picture was taken too early
+PORT="$(sed -nE 's/^\[apksim\] control port ([0-9]+).*/\1/p' "$LOG" | head -1)"
+FIRST="$(colour first 400 900)"
+if [[ "$FIRST" == 3366cc ]]; then echo "PASS the first frame of a launch has the picture of another process"
+else FAILED=1; echo "FAIL the first frame: $FIRST"; fi
+web "text that starts it again is typed" "type again" "WebActivity text again"
+python3 "$HERE/drive.py" "$PORT" "wait 1000" > /dev/null
+MADE="$(grep -c "WEB WebActivity created" "$LOG")"
+if [ "$MADE" = 1 ]; then echo "PASS the same start again finds its task"; else FAILED=1; echo "FAIL $MADE were made"; fi
+kill "$PID" 2>/dev/null
+wait "$PID" 2>/dev/null
 if [[ "$FAILED" == 0 ]]; then echo "app-processes-check: ALL PASSED"; else echo "app-processes-check: FAILED"; exit 1; fi
