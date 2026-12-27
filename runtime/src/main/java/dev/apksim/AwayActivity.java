@@ -323,6 +323,25 @@ public final class AwayActivity extends Activity {
     });
   }
 
+  String process() {
+    return process;
+  }
+
+  void answerPermissions(int number, int[] results) {
+    tell(AwayActivities.ANSWER_PERMISSIONS, d -> {
+      d.writeInt(number);
+      d.writeIntArray(results);
+    });
+  }
+
+  /** A control command for the process it runs in, whose answer comes back with NUMBER ({@link AwayCommands}). */
+  void command(int number, String[] command) {
+    tell(AwayActivities.COMMAND, d -> {
+      d.writeInt(number);
+      d.writeStringArray(command);
+    });
+  }
+
   @Override
   public void onBackPressed() {
     input(SimWindow.BACK, 0, 0, 0);
