@@ -282,7 +282,8 @@ getting the client's change onto `main`. A pull request builds the jar and publi
 tarball for x64 and one for arm64, so another project can pin this fork by tag and SHA-256. It does so by itself: each time
 `ci.yml` passes on `main`, that commit is published, as `linux-YYYY.MM.DD` or, for a day's later ones, `linux-YYYY.MM.DD.N`
 (`scripts/fork-linux-version.sh`, with a quick check). A commit whose CI failed is not published, nor one that changes only the docs since the last
-release (`ci-changes.sh`'s `code`). Pushes that come during a run of `ci.yml` share the next one, so they share a release. A
+release (`ci-changes.sh`'s `code`). Nor is one while `main`'s workflows are newer than its own, as GitHub
+refused that (403, 2026-12-27): the next commit to pass CI is published with its changes. Pushes that come during a run of `ci.yml` share the next one, so they share a release. A
 manual run publishes `main` without waiting for its CI. On an `agent/` branch a change of the workflow or its scripts builds
 and checks the tarballs only.
 The tarballs are the image's files (`package-linux.sh`) plus the plugins, the experimental ones and the tile

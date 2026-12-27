@@ -16,6 +16,11 @@ cp="work/plugin-api.jar:${ANDROID_JAR:-work/runtime/android-all-flat.jar:${sandb
 "$JDK/bin/javac" --release 22 -cp "$cp" -d "$out/service" "$sample/Greeting.java"
 "$JDK/bin/jar" cf "$out/service.jar" -C "$out/service" . -C "$sample" META-INF
 "$JDK/bin/javac" --release 22 -cp "$cp" -d "$out/client" scripts/service-plugin/Probe.java
+# Classes of a library's in packages that Android has too, or seems to.
+mkdir "$out/library"
+echo 'package org.json; class XML {}' > "$out/library/XML.java"
+echo 'package android.support; class Bundled {}' > "$out/library/Bundled.java"
+"$JDK/bin/javac" --release 22 -d "$out/client" "$out/library/"*.java
 mkdir "$out/client/META-INF"
 probe() {
   printf 'api=%s\nid=probe\nclass=check.Probe\n' "$1" > "$out/client/META-INF/apksim-plugin.properties"
