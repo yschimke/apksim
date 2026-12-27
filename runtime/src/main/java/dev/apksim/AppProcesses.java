@@ -183,6 +183,7 @@ final class AppProcesses {
     Told t = told;
     if (t == null) return;
     ProcessDevice.ready();
+    Inspect.ownRevisions();
     try {
       attachTo(t);
     } catch (RemoteException e) {
@@ -1543,6 +1544,27 @@ final class AppProcesses {
           AwayActivity a = AwayActivity.of(token);
           if (a != null) a.finished(code, result);
         });
+      }
+      case AwayActivities.PERMISSIONS -> {
+        int number = data.readInt();
+        String[] permissions = data.createStringArray();
+        main.post(() -> {
+          AwayActivity a = AwayActivity.of(token);
+          if (a != null) Permissions.askedBy(a, number, permissions);
+        });
+      }
+      case AwayActivities.BARS -> {
+        int[] asked = data.createIntArray();
+        main.post(() -> {
+          AwayActivity a = AwayActivity.of(token);
+          if (a != null) SystemBars.ask(a.getWindow().getDecorView(), asked);
+        });
+      }
+      case AwayActivities.ANSWER -> {
+        int number = data.readInt();
+        String reply = data.readString();
+        boolean failed = data.readInt() != 0;
+        main.post(() -> AwayCommands.answered(number, reply, failed));
       }
       case AwayActivities.BACK -> main.post(() -> {
         AwayActivity a = AwayActivity.of(token);
