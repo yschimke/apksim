@@ -81,5 +81,21 @@ next is refused there (`ExternalBinders.notLasting`).
   to reset them. A Binder the app kept belongs to the earlier instance, so state both need goes in a static.
 - It is a choice of the plugin's, and not the rule for all, so that the others start every test with fresh statics whatever `close` does.
 
-`scripts/build.sh` writes the three API interfaces to `work/plugin-api.jar` for plugin authors. See the
+**Other apps' activities (`PluginContext.addActivity`).** A sign-in or payment screen is an activity of another app, so its start was
+cancelled in a running app, and only recorded in a test run. `ServicePlugins.startActivity` takes such a start where Robolectric's
+Instrumentation gets it (`TestActivities`), because only there is it known which activity or fragment asked. The plugin's handler runs on the
+main thread after the call. Its answer goes to `onActivityResult`, or to the ActivityResult API over it.
+- A start that names or resolves to an activity of the app is never offered. A test run still records the start, and a blocking
+  `ActivityMonitor` of the test, or Espresso's `intending`, comes first.
+- `startIntentSenderForResult` is answered too. Robolectric's `PendingIntent` does not say which activity sends it, so
+  `ServicePlugins.SENDING` does. A `PendingIntent.send()` has nobody to answer.
+- Both intents go through a `Parcel`, as between two processes, so each side reads a library's `Parcelable` as its own copy of the class.
+- The handler and the answer wait until no activity is inside a lifecycle transition (`ActivityController.whenSettled`).
+- Permission requests, activity starts too, stay with `--permissions` and the dialog.
+- The answer finds the activity after a `recreate` or `process-death` too.
+- An answer after the plugins are closed is dropped, so a test hears nothing of the one before.
+- Not done: the app's activity stays resumed behind the stand-in, where a device would pause or stop it, and an answer
+  while the app is in the background comes at once, not on its return. A platform fragment's `startIntentSenderForResult` is not offered, and the app's other processes (`--processes declared`) have no plugins.
+
+`scripts/build.sh` writes the API's interfaces to `work/plugin-api.jar` for plugin authors. See the
 [example](../../examples/service-plugin/) for the format, build and `scripts/service-plugin-check.sh`.

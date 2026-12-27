@@ -34,7 +34,12 @@ and runs both on a headless launch and in a four-test suite. Neither JAR include
    Installation runs after the app attaches its base context and before its providers
    and `Application.onCreate`. Match only intents meant for your service. Discovery
    calls the matcher. Binding also calls the handler, which can return null to refuse.
-4. Release listeners, threads and other resources in `close`. It can run after partial
+4. To answer a screen of another app that yours starts, such as a sign-in, call `addActivity`.
+   The matcher sees each start of an activity that isn't the app's own, permission requests
+   aside. The handler gets the
+   intent, the activity that asked, to show a dialog over, and a `Result` to call once, now or
+   later. [Screens.java](../../scripts/service-plugin/Screens.java) is a small one.
+5. Release listeners, threads and other resources in `close`. It can run after partial
    installation or off the main thread. Each instrumentation test gets a new instance and
    class loader, unless it is lasting (below). Process termination by force cannot guarantee cleanup.
 
