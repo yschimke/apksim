@@ -24,12 +24,12 @@ final class AwayActivities {
   private AwayActivities() {}
 
   /** What a stand-in asks. */
-  static final int START = 1, STATE = 2, NEW_INTENT = 3, RESULT = 4, INPUT = 5, LEAVE = 6, FINISH = 7, ARRANGE = 8;
+  static final int START = 1, STATE = 2, NEW_INTENT = 3, RESULT = 4, INPUT = 5, LEAVE = 6, FINISH = 7, ARRANGE = 8, COMMAND = 9, ANSWER_PERMISSIONS = 10;
   /** What goes back. */
-  static final int FRAME = 20, FINISHED = 21, BACK = 22, PAUSED = 26;
+  static final int FRAME = 20, FINISHED = 21, BACK = 22, ANSWER = 23, BARS = 24, PERMISSIONS = 25, PAUSED = 26;
 
-  /** {@code a}, {@code b}: a STATE's state and the number of the pause it is, a RESULT's request and code. {@code order}: an ARRANGE's stand-ins, bottom first, each before its state. */
-  record Ask(int what, int token, Intent intent, int a, int b, SimWindow.Event input, int[] order) {}
+  /** {@code a}, {@code b}: a STATE's state and the number of the pause it is, a RESULT's request and code, a COMMAND's number, an ANSWER_PERMISSIONS' number. {@code order}: an ARRANGE's stand-ins, bottom first, each before its state, or an ANSWER_PERMISSIONS' results. */
+  record Ask(int what, int token, Intent intent, int a, int b, SimWindow.Event input, int[] order, String[] command) {}
 
   private static final ConcurrentLinkedQueue<Ask> ASKED = new ConcurrentLinkedQueue<>();
 
@@ -45,23 +45,25 @@ final class AwayActivities {
     }
   }
 
-  /** Main thread. */
-  private static final Map<ActivityController<?>, Here> HERE = new WeakHashMap<>();
+  /** Changed on the main thread. */
+  private static final Map<ActivityController<?>, Here> HERE = java.util.Collections.synchronizedMap(new WeakHashMap<>());
   /** The stand-in whose activity is in front, which this process's frames are for; 0 while none is in view. */
   static volatile int front;
 
   /** On a binder thread. */
   static void ask(int what, int token, Parcel d) {
     ASKED.add(switch (what) {
-      case START, NEW_INTENT -> new Ask(what, token, AppProcesses.intent(d), 0, 0, null, null);
-      case STATE -> new Ask(what, token, null, d.readInt(), d.readInt(), null, null);
+      case START, NEW_INTENT -> new Ask(what, token, AppProcesses.intent(d), 0, 0, null, null, null);
+      case STATE -> new Ask(what, token, null, d.readInt(), d.readInt(), null, null, null);
       case RESULT -> {
         int request = d.readInt(), code = d.readInt();
-        yield new Ask(what, token, AppProcesses.intent(d), request, code, null, null);
+        yield new Ask(what, token, AppProcesses.intent(d), request, code, null, null, null);
       }
-      case INPUT -> new Ask(what, token, null, 0, 0, new SimWindow.Event(d.readInt(), d.readFloat(), d.readFloat(), d.readFloat()), null);
-      case ARRANGE -> new Ask(what, token, null, 0, 0, null, d.createIntArray());
-      default -> new Ask(what, token, null, 0, 0, null, null);
+      case INPUT -> new Ask(what, token, null, 0, 0, new SimWindow.Event(d.readInt(), d.readFloat(), d.readFloat(), d.readFloat()), null, null);
+      case ARRANGE -> new Ask(what, token, null, 0, 0, null, d.createIntArray(), null);
+      case COMMAND -> new Ask(what, token, null, d.readInt(), 0, null, null, d.createStringArray());
+      case ANSWER_PERMISSIONS -> new Ask(what, token, null, d.readInt(), 0, null, d.createIntArray(), null);
+      default -> new Ask(what, token, null, 0, 0, null, null, null);
     });
     Host.wake();
   }
@@ -146,6 +148,45 @@ final class AwayActivities {
     if (token != 0) AppProcesses.tellAway(null, BACK, token, d -> {});
   }
 
+  private static int[] bars;
+  private static int barsOf;
+
+  /** The bars as the app wants them in the window in front, for the default process, which draws them. Each loop turn. */
+  static void bars(java.util.List<android.view.View> roots) {
+    int token = front;
+    if (token == 0) return;
+    int[] asked = SystemBars.asked(roots);
+    if (asked == null || token == barsOf && java.util.Arrays.equals(asked, bars)) return;
+    bars = asked;
+    barsOf = token;
+    AppProcesses.tellAway(null, BARS, token, d -> d.writeIntArray(asked));
+  }
+
+  /** Done as any control command, in Host's loop. */
+  static void command(Ask ask) {
+    if (!ask.command[0].equals(AwayCommands.UI_DUMP)) {
+      submit(ask);
+      return;
+    }
+    Thread t = new Thread(() -> {  // it waits first, as the shell's own does (AdbShell), and takes no client's `settle` away
+      try {
+        ShadowSimUiAutomation.liveSettle(1000);
+      } finally {
+        submit(ask);
+      }
+    }, "apksim-ui-dump");
+    t.setDaemon(true);
+    t.start();
+  }
+
+  private static void submit(Ask ask) {
+    Control.submit(new Control.Pending(ask.command, (reply, failed) -> AppProcesses.tellAway(null, ANSWER, ask.token, d -> {
+      d.writeInt(ask.a);
+      d.writeString(reply);
+      d.writeInt(failed ? 1 : 0);
+    })));
+  }
+
   // ---------------------------------------------------------------- frames
 
   /** Guards what follows. */
@@ -158,12 +199,23 @@ final class AwayActivities {
   private static int[] next;  // token, index, width, height
   private static int[] nextTakes;
   private static Thread sender;
+  /** Files of another size, to be deleted once the frame that is on its way is there. */
+  private static final java.util.List<Path> OLD = new java.util.ArrayList<>();
+
+  private static void delete(Path file) {
+    try {
+      Files.deleteIfExists(file);
+    } catch (IOException e) {
+      // it goes with the scratch folder
+    }
+  }
 
   /** From the raster thread. The last frame always goes out; one that a newer one overtakes does not. */
   static void frame(int token, ByteBuffer pixels, int w, int h, int[] takes) {
     synchronized (OUT) {
       long size = 4L * w * h;
       if (w != width || h != height) {
+        Path old = file;
         try {
           file = Files.createTempFile(Storage.scratch(), "screen", ".raw");
           try (FileChannel c = FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
@@ -173,6 +225,8 @@ final class AwayActivities {
           System.err.println("[apksim] the screen cannot go to the app's default process: " + e);
           return;
         }
+        if (reading >= 0) OLD.add(old);  // the default process may be about to open it
+        else if (old != null) delete(old);
         width = w;
         height = h;
         reading = -1;
@@ -187,6 +241,13 @@ final class AwayActivities {
         sender.start();
       }
       OUT.notifyAll();
+    }
+  }
+
+  /** Whether a picture has yet to reach the default process. */
+  static boolean sending() {
+    synchronized (OUT) {
+      return next != null || reading >= 0;
     }
   }
 
@@ -209,6 +270,8 @@ final class AwayActivities {
       AppProcesses.showAway(f[0], path, f[1], f[2], f[3], takes);
       synchronized (OUT) {
         if (path.equals(file.toString())) reading = -1;
+        OLD.forEach(AwayActivities::delete);
+        OLD.clear();
       }
     }
   }

@@ -191,6 +191,66 @@ FROM="$(wc -l < "$LOG")"
 web "a redirect of another process leads back to the one below" "$(am "WebActivity --es do redirect")" "HereDialog resumed"
 first "which hears of it before it resumes" "HereDialog new intent" "HereDialog resumed"
 python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
+
+# The commands that read the screen: the process that has it answers.
+python3 "$HERE/drive.py" "$PORT" "$(am WebActivity)" > /dev/null
+answers "settle waits for its first picture" "settle" "settled in"
+answers "nodes are those of the other process" "nodes" 'clickable text="More" role="Button"'
+answers "ui find looks there" "ui find text=More" '"count":1'
+answers "ui tree is its" "ui tree" '"activity":"dev.apksim.processes.WebActivity"'
+answers "viewtree writes its views" "viewtree $CONFIG/views" "ok, "
+if grep -q "Button" "$CONFIG/views"; then echo "PASS where it was asked to"; else FAILED=1; echo "FAIL no buttons in viewtree's file"; fi
+answers "uiautomator dumps it" "tabshell full $(printf 'uiautomator dump /sdcard/web.xml' | base64)" "ok 0"
+answers "tap-text taps there" "tap-text More" "tapped "
+answers "settle waits for what comes of it" "settle" "settled in"
+answers "which is there then" "nodes" 'text="More of '
+answers "tap-text says what is not there" "tap-text Nowhere" "not found: Nowhere"
+REV="$(python3 "$HERE/drive.py" "$PORT" "ui rev" | grep -oE '"rev":[0-9]+' | cut -d: -f2)"
+if [ "${#REV}" -gt 9 ]; then echo "PASS its ui revisions are far from the default process's"; else FAILED=1; echo "FAIL ui rev: $REV"; fi
+answers "it leads to an activity of the default process" "tap-text Elsewhere" "tapped "
+answers "wait sees that come" "wait until text=In dev.apksim.processes timeout=8000" "ok "
+answers "ui tree is that one's, whole" "ui tree since=$REV" "AnswerActivity"
+python3 "$HERE/drive.py" "$PORT" "back" > /dev/null
+answers "wait-tree sees the way back" "wait-tree 5000" "WebActivity"
+python3 "$HERE/drive.py" "$PORT" "$(am "WebActivity --es do slow")" "settle" "tap 88 1510" > /dev/null
+answers "tap-text goes behind a tap that the other process has yet to do" "tap-text Tapped" "tapped "
+python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
+
+# The display.
+web "a turn of the display reaches it" "rotate right" "WebActivity is 1782x822 turned 1"
+python3 "$HERE/drive.py" "$PORT" "settle" > /dev/null
+pixel "and is on the screen" 1700 300 3366cc
+web "a turn back does" "rotate left" "WebActivity is 822x1782 turned 0"
+web "another size does" "size 500x700" "WebActivity is 1000x1400 turned 0"
+web "a folding device does" "device pixel-10-pro-fold" "WebActivity is 2076x2152 turned 0"
+web "and its cover display" "fold closed" "WebActivity is 1079x2364 turned 0"
+web "one that ends its process starts" "$(am "WebActivity --es do kill")" "WebActivity created in"
+for _ in $(seq 1 80); do  # both of its activities go; one that is in front would be brought there, not started
+  python3 "$HERE/drive.py" "$PORT" "activity" | grep -q MainActivity && break
+  sleep 0.25
+done
+web "a process that starts then has that display" "$(am WebActivity)" "WebActivity is 1079x2364 turned 0"
+web "the phone again" "device phone" "WebActivity is 822x1782 turned 0"
+
+# The system bars, and a permission.
+bars() { python3 "$HERE/drive.py" "$PORT" "$1" "settle" > /dev/null; answers "$2" "sysbars" "$3"; }
+bars "tap-text Bars" "the bar it hides goes, and the icons are as dark as it asks" "nav=0 darkStatus=1"
+bars "swipe 400 1770 400 1500 300" "a swipe brings it back" "nav=48 darkStatus=1"
+bars "tap-text Bars" "and it can hide it again" "nav=0 darkStatus=1"
+bars "back" "the icons are then as the one below has them" "darkStatus=0"
+python3 "$HERE/drive.py" "$PORT" "$(am WebActivity)" "settle" "permission revoke CAMERA" "tap 88 1510" "wait until text=More absent timeout=8000" > /dev/null
+answers "wait goes to it behind a tap" "nodes" 'text="More of '
+WAITED="$(date +%s%N)"
+python3 "$HERE/drive.py" "$PORT" "swipe 400 900 400 700 5000" > /dev/null &
+SWIPE=$!
+sleep 0.5
+answers "but not for longer than it may" "wait until text=Nowhere timeout=1000" "timed out after 1"
+WAITED=$((($(date +%s%N) - WAITED) / 1000000))
+if [ "$WAITED" -lt 4000 ]; then echo "PASS while a long swipe goes on"; else FAILED=1; echo "FAIL it took $WAITED ms"; fi
+wait "$SWIPE"
+python3 "$HERE/drive.py" "$PORT" "settle" > /dev/null
+web "a permission it asks for is answered" "tap-text Camera" "WebActivity asked 7 android.permission.CAMERA 0 0"
+answers "and is the app's" "permission status" "CAMERA"
 OTHERS="$(sed -nE 's/^\[apksim\] process .* started, pid ([0-9]+),.*/\1/p' "$LOG")"
 kill "$PID" 2>/dev/null
 wait "$PID" 2>/dev/null

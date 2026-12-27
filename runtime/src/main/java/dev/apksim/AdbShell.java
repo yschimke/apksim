@@ -2468,13 +2468,14 @@ final class AdbShell {
       else if (o.equals("--windows")) windows = true;
       else if (!o.startsWith("-")) file = o;
     }
-    if (!TestActivities.testRun() && !Looper.getMainLooper().isCurrentThread()) ShadowSimUiAutomation.liveSettle(1000);
+    if (!TestActivities.testRun() && !Looper.getMainLooper().isCurrentThread() && !Host.awayInFront) ShadowSimUiAutomation.liveSettle(1000);
     if (!Looper.getMainLooper().isCurrentThread()) {
       while (onMain(() -> LateTrees.waking(Host.rootViews()))) Thread.sleep(10);
     }
     boolean c = compressed;
     boolean w = windows;
-    String xml = onMain(() -> UiDump.xml(c, w));
+    String xml = Host.awayInFront ? control(AwayCommands.UI_DUMP, String.valueOf(c), String.valueOf(w)) : null;
+    if (xml == null || !xml.startsWith("<")) xml = onMain(() -> UiDump.xml(c, w));
     if (xml == null) {
       print("ERROR: null root node returned by UiTestAutomationBridge.\n");
       return 1;
