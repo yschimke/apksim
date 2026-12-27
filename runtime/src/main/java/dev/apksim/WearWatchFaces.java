@@ -309,6 +309,20 @@ final class WearWatchFaces {
     }
   }
 
+  /** The app's own package, installed already, when it is a face: one run with nothing beside it, whose runtime is a plugin's. */
+  private static String itself(Application app, Path apk) {
+    String name = app.getPackageName();
+    try {
+      app.getPackageManager().getProperty(FORMAT_VERSION, name);
+      if (Files.mismatch(apk, Path.of(app.getApplicationInfo().sourceDir)) == -1) return name;
+    } catch (PackageManager.NameNotFoundException e) {
+      throw new IllegalArgumentException("that is the app itself, which is not in the Watch Face Format: no <property> " + FORMAT_VERSION);
+    } catch (IOException e) {
+      throw new IllegalArgumentException("cannot compare " + apk + " with the app: " + e);
+    }
+    throw new IllegalArgumentException("another build of " + name + ", which is the app that runs: start apksim with this one");
+  }
+
   /** Makes the package manager know the face's APK, which has resources and no code: its package. */
   private static String install(Application app, Path apk) {
     PackageInfo info = null;
@@ -318,7 +332,7 @@ final class WearWatchFaces {
       System.err.println("[apksim] " + apk + ": " + e);
     }
     if (info == null) throw new IllegalArgumentException("not an APK that can be read: " + apk);
-    if (info.packageName.equals(app.getPackageName())) return info.packageName;  // installed already: a face run as the app, its runtime a plugin's
+    if (info.packageName.equals(app.getPackageName())) return itself(app, apk);
     info.applicationInfo.sourceDir = info.applicationInfo.publicSourceDir = apk.toString();
     info.applicationInfo.flags |= ApplicationInfo.FLAG_INSTALLED;
     ShadowPackageManager packages = Shadows.shadowOf(app.getPackageManager());
