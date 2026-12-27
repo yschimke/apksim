@@ -22,6 +22,13 @@ public final class Probe implements ApksimPlugin {
       Class.forName("example.Greeting");
       throw new AssertionError("sibling implementation visible");
     } catch (ClassNotFoundException expected) {}
+    // Android's classes are the runtime's; what a library has under the same names' packages is this JAR's.
+    for (String name : List.of("android.view.View", "dalvik.system.PathClassLoader", "org.json.JSONObject", "org.xmlpull.v1.XmlPullParser")) {
+      if (Class.forName(name).getClassLoader() != Context.class.getClassLoader()) throw new AssertionError(name + " is not the runtime's");
+    }
+    for (String name : List.of("org.json.XML", "android.support.Bundled")) {
+      if (Class.forName(name).getClassLoader() != Probe.class.getClassLoader()) throw new AssertionError(name + " is not the plugin's");
+    }
     Context app = context.application();
     var pm = app.getPackageManager();
     if (pm.getPackageInfo("example.greeting", 0).getLongVersionCode() != 1) throw new AssertionError("version");
