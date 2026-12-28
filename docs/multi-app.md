@@ -459,7 +459,8 @@ the Mac's shell, with the same protocol to the apps, so everything under "Across
 - `watch` keeps the connection and gets the state at each change (an empty line every 5 s without one).
 - `stream [QUALITY] [bars]` and `framewatch FILE` are the frames of the app in front, on one connection whichever app that is; while
   none is, the last frame stays. `logwatch` is every app's log as one, and `audiowatch [opus]` every
-  app's sound, behind the others or not, its tracks numbered anew. Video and the other feeds are asked of an app's own port, which
+  app's sound, behind the others or not, its tracks numbered anew. `micwatch`
+  is the device's one microphone: it says when any app records, and what is sent goes to the apps that do. Video and the other feeds are asked of an app's own port, which
   `state` lists.
 - With `--control-token-file` this port and the apps' own take only connections that first send `auth TOKEN`.
 

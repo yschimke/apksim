@@ -1,5 +1,6 @@
 package fixture;
 
+import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -23,6 +24,7 @@ public class Checks {
         Field f = Class.forName("java.lang.invoke.MethodHandle").getDeclaredField("artFieldOrMethod");
         offset = (Long) unsafe.getMethod("objectFieldOffset", Field.class).invoke(u, f);
       } catch (ReflectiveOperationException e) {
+        Log.e("HiddenApis", "Initialize error", e); // taken out too: no such class here
         throw new ExceptionInInitializerError(e);
       }
     }
@@ -71,6 +73,7 @@ public class Checks {
         a = (Long) unsafe.getMethod("objectFieldOffset", Field.class)
             .invoke(u, Class.forName("java.lang.invoke.MethodHandle").getDeclaredField("artFieldOrMethod"));
       } catch (ReflectiveOperationException e) {
+        Log.e("HiddenApis", "Initialize error", e); // taken out too: no such class here
         throw new ExceptionInInitializerError(e);
       }
     }
@@ -132,6 +135,7 @@ public class Checks {
     return same("instance method", Library.invoke(Target.class, t, "text", 3, null), "7:null")
         + same("static method", Library.invoke(Target.class, null, "twice", 21), 42)
         + same("renamed", Renamed.a(Target.class, null, "twice", new Object[] {8}), 16)
+        + same("forName, of a class in this DEX file alone", Library.invoke(Class.class, null, "forName", "fixture.Checks$Target"), Target.class)
         + same("getDeclaredMethod", twice.invoke(null, 5), 10)
         + same("getDeclaredConstructor", ((Target) Library.getDeclaredConstructor(Target.class, int.class).newInstance(6)).n, 6)
         + same("getDeclaredMethods", Library.getDeclaredMethods(Target.class).size() >= 4, true)

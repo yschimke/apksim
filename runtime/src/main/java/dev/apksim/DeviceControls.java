@@ -2106,7 +2106,13 @@ final class DeviceControls {
     });
     if (home != null) {
       if (launcher() && home instanceof WearHome == Device.current().watch()) home.show(home.screen());  // drawn anew for the new size, language or font scale
-      else show();  // another kind of device
+      else {  // another kind of device: the app is in front, or that device's home screen when there is none
+        if (stack.isEmpty()) {
+          home.leave();
+          home = null;
+        }
+        show();
+      }
     }
     return n[0];
   }

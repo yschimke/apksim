@@ -22,8 +22,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -240,6 +242,16 @@ public final class HeadlessShell {
         if (w[0].equals("audiowatch")) {
           out.println("ok audiowatch");
           new SoundFeed(out, line).serve(in);
+          return;
+        }
+        if (w[0].equals("micwatch")) {
+          int mic = options.lastIndexOf("--mic");
+          if (mic < 0 || options.get(mic + 1).equals("off")) {
+            out.println("error: no microphone (start with --mic synthetic, live or FILE.wav)");
+            continue;
+          }
+          out.println("ok micwatch");
+          new MicFeed(out).serve(in);
           return;
         }
         if (w[0].equals("stream") || w[0].equals("framewatch")) {
@@ -473,13 +485,16 @@ public final class HeadlessShell {
       this.command = command;
     }
 
-    /** What the client gets for an app's line. Under this feed's lock. */
+    /** What the client gets for an app's line, or null for nothing. Under this feed's lock. */
     String line(int generation, String line) {
       return line;
     }
 
     /** An app's connection has been opened. Under this feed's lock. */
     void opened(Socket s) throws IOException {}
+
+    /** An app's connection has ended. Under this feed's lock. */
+    void ended(int generation) {}
 
     @Override
     void update() {
@@ -511,7 +526,8 @@ public final class HeadlessShell {
             lines.readLine();  // its ok
             for (String line; (line = lines.readLine()) != null; ) {
               synchronized (this) {
-                out.println(line(generation, line));
+                String told = line(generation, line);
+                if (told != null) out.println(told);
               }
             }
           } catch (IOException e) {
@@ -519,6 +535,7 @@ public final class HeadlessShell {
           }
           synchronized (this) {
             open.remove(generation, s);
+            ended(generation);
           }
         }).start();
       }
@@ -568,6 +585,59 @@ public final class HeadlessShell {
           // it ended
         }
       }
+    }
+  }
+
+  /**
+   * `micwatch`: the device's one microphone. It records while any app does, and what the client sends goes to each app that
+   * records then.
+   */
+  private final class MicFeed extends AllFeed {
+    // Guarded by this:
+    private final Set<Integer> recording = new HashSet<>();
+    private Boolean told;
+
+    MicFeed(PrintStream out) {
+      super(out, "micwatch");
+      synchronized (this) {
+        out.println(tell());
+      }
+    }
+
+    /** The line for the client when it has not been told yet, or null. */
+    private String tell() {
+      boolean now = !recording.isEmpty();
+      if (told != null && told == now) return null;
+      told = now;
+      return now ? "mic recording" : "mic idle";
+    }
+
+    @Override
+    String line(int generation, String line) {
+      if (line.equals("mic recording")) recording.add(generation);
+      else if (line.equals("mic idle")) recording.remove(generation);
+      else return line;  // what was wrong with one sent
+      return tell();
+    }
+
+    @Override
+    void ended(int generation) {
+      recording.remove(generation);
+      String changed = tell();
+      if (changed != null) out.println(changed);
+    }
+
+    @Override
+    synchronized void heard(String line) {
+      boolean sound = line.startsWith("pcm ");
+      open.forEach((generation, s) -> {
+        if (sound && !recording.contains(generation)) return;
+        try {
+          say(s, line);
+        } catch (IOException e) {
+          // it ended
+        }
+      });
     }
   }
 

@@ -43,8 +43,8 @@ As on a watch (wear-home.md "Why a window and not an activity"): the app sees wh
 ActivityLifecycleCallbacks and ProcessLifecycleOwner know of no other activity. The property is `apksim.home` for both.
 
 ## Checked
-`scripts/phone-home-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`: each of the above but the last activity's end, which was tried by
-hand. Test app: `res/xml/shortcuts.xml`, `ShortcutsActivity`, and the widgets of app-widgets.md. No phone or emulator was compared, and no Mac was used.
+`scripts/phone-home-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`: each of the above but the last activity's end and
+changes of `device`. Those were tried by hand; `wear-home-check.sh` has one, from a watch to a phone with an app open. Test app: `res/xml/shortcuts.xml`, `ShortcutsActivity`, and the widgets of app-widgets.md. No phone or emulator was compared, and no Mac was used.
 
 ## Not done
 - Recents: one stack holds every task.

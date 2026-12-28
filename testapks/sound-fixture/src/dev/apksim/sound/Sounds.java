@@ -19,6 +19,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.IOException;
 import java.util.Arrays;
 
 /**
@@ -29,7 +30,7 @@ import java.util.Arrays;
 public class Sounds extends Activity {
   private static final String[] WAYS = {
     "track", "wav", "mp3", "ogg", "opus", "m4a", "movie", "loop", "pause", "resume", "seek", "speed", "quiet", "stop", "next", "webm", "early", "seek-fast", "effect", "effect-mp3",
-    "effects-loop", "effects-pause", "effects-resume", "effects-stop", "fast", "record"
+    "effects-loop", "effects-pause", "effects-resume", "effects-stop", "fast", "record", "memo", "memo-stop"
   };
 
   private final Handler handler = new Handler();
@@ -37,6 +38,7 @@ public class Sounds extends Activity {
   private MediaPlayer player;
   private SoundPool pool;
   private int stream;
+  private MediaRecorder memo;
 
   @Override
   protected void onCreate(Bundle saved) {
@@ -117,6 +119,8 @@ public class Sounds extends Activity {
       case "effects-resume" -> pool.autoResume();
       case "effects-stop" -> pool.stop(stream);
       case "record" -> record();
+      case "memo" -> memo();
+      case "memo-stop" -> memoStop();
       default -> say("unknown: " + way);
     }
   }
@@ -151,7 +155,7 @@ public class Sounds extends Activity {
     player.setLooping(loop);
     player.setVolume(volume, volume);
     long start = SystemClock.elapsedRealtime();
-    player.setOnCompletionListener(p -> say("completed after " + (SystemClock.elapsedRealtime() - start) + " ms"));
+    player.setOnCompletionListener(p -> say("completed after " + (SystemClock.elapsedRealtime() - start) + " ms, at " + p.getCurrentPosition() + " of " + p.getDuration()));
     player.start();
     handler.postDelayed(() -> {
       if (player != null && player.isPlaying()) Log.i("Sound", "position after 500 ms: " + player.getCurrentPosition());
@@ -191,6 +195,38 @@ public class Sounds extends Activity {
   /** Hears a second of the microphone, and says how loud it was. */
   private void record() {
     requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, 1);
+  }
+
+  /** A voice memo, which `memo-stop` ends and plays. */
+  private void memo() {
+    try {
+      memo = new MediaRecorder(this);
+      memo.setAudioSource(MediaRecorder.AudioSource.MIC);
+      memo.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+      memo.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+      memo.setAudioSamplingRate(44100);
+      memo.setOutputFile(getFilesDir() + "/memo.m4a");
+      memo.prepare();
+      memo.start();
+      say("memo begins, amplitude " + memo.getMaxAmplitude());
+    } catch (IOException | RuntimeException e) {
+      say("memo: " + e);
+    }
+  }
+
+  private void memoStop() {
+    int peak = memo.getMaxAmplitude();
+    memo.stop();
+    memo.release();
+    try {
+      MediaPlayer p = new MediaPlayer();
+      p.setDataSource(getFilesDir() + "/memo.m4a");
+      p.prepare();
+      p.start();
+      say("memo of " + p.getDuration() + " ms, amplitude " + peak);
+    } catch (IOException e) {
+      say("memo: " + e);
+    }
   }
 
   @Override

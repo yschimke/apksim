@@ -458,7 +458,7 @@ to its handler (the main thread's without one), as a device; Robolectric called 
 adds through Robolectric's shadow are still told from inside its call, not on the handler.
 
 ## Microphone
-`--mic off|synthetic|FILE.wav` (`Microphone`, `ShadowSimAudioRecord`; -Dapksim.mic, warm launches too) declares
+`--mic off|synthetic|live|FILE.wav` (`Microphone`, `ShadowSimAudioRecord`; -Dapksim.mic, warm launches too) declares
 android.hardware.microphone and lists a built-in microphone in `getDevices`. AudioRecord then hears `synthetic`, a pattern
 of whole numbers a test computes for itself, or a 16-bit PCM WAV file: its channels mixed into one, resampled by linear
 interpolation to the recorder's rate, heard once and followed by silence. The Mac sandbox keeps the runtime from reading
@@ -475,9 +475,33 @@ startRecording() begins the input again. Robolectric's `ShadowAudioRecord` is fi
 place and asks it for its source: one set with `setSource` wins, and without `--mic` everything is as below.
 
 Checked: `AudioRecordProbeTest#syntheticMicrophoneEndToEndAcceptance` and `MicrophoneTest` (`-e mic synthetic -- --mic
-synthetic`; ci-tests.sh). Not done: `MediaRecorder` (its AAC track is still silence, getMaxAmplitude 0) and AAudio or
+synthetic`; ci-tests.sh). Not done: AAudio or
 OpenSL ES input, `SpeechRecognizer`, `getTimestamp`, marker and period callbacks, `getRoutedDevice`, `getMicrophones`, a
 permission revoked while recording.
+
+`micwatch` (`MicWatch`) is a control connection for a program with a sound of its own, such as a page or a window that has
+the person's microphone. It is told `mic recording` and `mic idle` (the state now first), so it can ask the person only when
+an app records, and sends `pcm RATE BASE64`: 16-bit little-endian PCM of one channel, 8 to 192 kHz. From the first such line
+until `end`, or until it hangs up, and for as long as what it sent lasts, every recorder hears that instead of `--mic`'s input; a later program takes over from
+an earlier one. `--mic live` is silence until then. The answer to a wrong line is a line of its own; right ones get
+none. Pieces are heard one after the other from the moment the first came, so what is sent in tenths of a second is heard a tenth
+late. A recorder that has caught up waits for a late piece, half a second at most: then it gets silence for what is
+missing, and the next piece is heard from when it comes. Pieces that a stall held back and that then come all at once are heard at their
+own pace, so the sound stays that much later until the program ends it. Ten seconds are kept for an app that reads late, and what comes more than ten seconds ahead is dropped. A lower rate
+hears the mean of the samples between two of its own, so that a voice at 48 kHz aliases less at 16. With `os --headless` it is
+the device's one microphone: `mic recording` while any app records, and the sound goes to the apps that do.
+
+`MediaRecorder` hears the same input (`video/MicTrack`): a thread reads it as it is heard and encodes AAC-LC, at 64 kbit/s a
+channel when the app sets no rate, and `getMaxAmplitude` is the loudest sample since the last call (0 for the first, as
+on a device). What is heard during `pause()` is left out. As on a device `setAudioSource` throws without RECORD_AUDIO, but
+only with `--mic`; without it, at more than 48 kHz, with `--audio off` and in an image without the AAC encoder, the track is silence as
+before (with `--mic` a line on stderr says so). The encoder's lead-in stays in the file, as MediaCodec's does. It hears in real time, as an AudioRecord does: in a test run whose simulated clock
+jumps ahead, the rest of the track is silence. A recorder that a test leaves running is stopped before the next. Not done: AMR, ADTS and Ogg files (`prepare` still
+throws), `setMaxDuration` and `setMaxFileSize`.
+
+Checked: `scripts/sound-check.py` sends 700 Hz at 44.1 kHz; the fixture's 16 kHz AudioRecord counts 700 Hz at the level sent, and
+its MediaRecorder's memo, played back, is 700 Hz for as long as it was sent, then silence. The AudioRecord half on an
+`os --headless` device too.
 
 Without `--mic` (issue 1013): `AudioRecordProbeTest` in the test app records the no-input baseline
 (`FEATURE_MICROPHONE` is false, `GET_DEVICES_INPUTS` is empty, `AudioRecord` falls through to Robolectric's

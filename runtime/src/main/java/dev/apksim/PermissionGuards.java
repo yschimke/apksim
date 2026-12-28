@@ -28,7 +28,7 @@ public final class PermissionGuards {
    */
   private static volatile boolean telephonyShadowsReady;
 
-  static boolean granted(String permission) {
+  public static boolean granted(String permission) {
     Application app = app();
     if (app == null) return false;
     return app.checkPermission(permission, Process.myPid(), Process.myUid()) == PackageManager.PERMISSION_GRANTED;
