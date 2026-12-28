@@ -314,6 +314,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `/sys/devices/apksim-test/state` ("sysfs: 1") with a Reread button.
 
 ## System state an app reads
+
+- **What a list of installed apps reads** (`health/ShadowSimPackageManager`): each `ApplicationInfo.storageUuid` is the
+  internal volume's, set in `addPackage`, which every installed package goes through; `PackageInfo.gids` is null unless
+  `GET_GIDS` asks for it. Both were wrong for Obtainium's list. `InstalledPackagesTest`. Not done: the other fields that
+  Robolectric fills in without their flag (`requestedPermissions`, `permissions`, `reqFeatures`), and
+  `getPackagesHoldingPermissions`, which answers with the stored objects.
+
 Values every device has and Robolectric leaves at zero, null or an exception, found by the device-difference probe (docs/conformance.md).
 Each is a lazy shadow (`SimRunner.BASE_SHADOWS`) that works the answer out in the call, so a launch pays nothing for one nobody asks; what a test sets
 through Robolectric's shadow, or the app through the framework, wins. In test runs and running instances alike. `DeviceStateTest` and `AppTaskTest` state

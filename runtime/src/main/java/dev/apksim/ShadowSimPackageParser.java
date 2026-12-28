@@ -9,6 +9,7 @@ import android.content.pm.PackageParser;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
 import android.os.Build;
+import android.os.storage.StorageManager;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -87,14 +88,15 @@ public class ShadowSimPackageParser {
   /**
    * What PackageManagerService fills in when it installs a parsed package, here before anything makes a copy of it:
    * the process names (the parser leaves the application's null without an {@code android:process}, and with it those of
-   * the components that name none) and FLAG_INSTALLED. Robolectric sets them on the ApplicationInfo it registers with
-   * the package manager, which is the app's own object unless the framework had a reason to copy it: with
-   * {@code <meta-data>} on the application, the app's getApplicationInfo() had neither (issue 896).
+   * the components that name none), FLAG_INSTALLED and the volume the app is on. Robolectric sets the first two on the
+   * ApplicationInfo it registers with the package manager, which is the app's own object unless the framework had a reason
+   * to copy it: with {@code <meta-data>} on the application, the app's getApplicationInfo() had neither (issue 896).
    */
   private static void addInstalled(PackageParser.Package pkg) {
     ApplicationInfo app = pkg.applicationInfo;
     if (app == null) return;
     app.flags |= ApplicationInfo.FLAG_INSTALLED;
+    if (app.storageUuid == null) app.storageUuid = StorageManager.UUID_DEFAULT;
     if (app.processName == null) app.processName = pkg.packageName;
     for (PackageParser.Activity a : pkg.activities) inProcess(a.info, app);
     for (PackageParser.Activity r : pkg.receivers) inProcess(r.info, app);
