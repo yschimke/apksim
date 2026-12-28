@@ -393,6 +393,7 @@ public class Host {
       shadowOf((Activity) made.get()).setCallingActivity(old.getCallingActivity());
       controls.permissions().rebuilt(c, made);
       controls.results().rebuilt(c, made);
+      if (Main.HAS_PLUGINS) ServicePlugins.rebuilt(c, made);
       List<ActivityController<? extends Activity>> records = new ArrayList<>(slot.stack);
       records.replaceAll(r -> r == c ? made : r);
       slot.stack.clear();
@@ -1090,7 +1091,8 @@ public class Host {
     String reply;
     boolean hostOwned = Watchdog.hostOwned(cmd.args[0]);
     if (hostOwned) Watchdog.hold();
-    if (startsActivity(cmd.args) || cmd.args[0].equals("restart")) Updates.stopAsked = false;
+    // Not for a plugin's, which may only ask something: a stopped app stays stopped.
+    if (startsActivity(cmd.args) && !cmd.args[0].equals("plugin") || cmd.args[0].equals("restart")) Updates.stopAsked = false;
     try {
       reply = cmd instanceof RawScreencap shot && copyDisplay(shot) ? "ok" : runCommand(cmd.args);
     } catch (Crashes.AppCrash crash) {
@@ -2005,7 +2007,9 @@ public class Host {
   private final ArrayDeque<AfterInput> afterInput = new ArrayDeque<>();
 
   private static boolean startsActivity(String[] a) {
-    return a[0].equals("open") || Plugins.ACTIVE && Plugins.changesApp(a) || a.length > 1 && (a[0].equals("system") && (a[1].equals("deliver") || a[1].equals("activate"))
+    // A plugin's `plugin` command too, as only the plugin knows what it does.
+    return a[0].equals("open") || Main.HAS_PLUGINS && a[0].equals("plugin") || Plugins.ACTIVE && Plugins.changesApp(a)
+        || a.length > 1 && (a[0].equals("system") && (a[1].equals("deliver") || a[1].equals("activate"))
         || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
         || a[0].equals("car") && a[1].equals("show")
         || a[0].equals("widget") && List.of("show", "add", "configure", "pin").contains(a[1])
@@ -5723,6 +5727,7 @@ public class Host {
       }
       default -> {
         String r = controls.run(a);
+        if (Main.HAS_PLUGINS && a[0].equals("plugin")) r = ServicePlugins.command(a);
         if (r != null) return r;
         if (Plugins.ACTIVE) {
           r = Plugins.runCommand(a);

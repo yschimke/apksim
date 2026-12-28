@@ -2765,6 +2765,7 @@ final class AdbShell {
         return "ok";
       }
       default -> {
+        if (Main.HAS_PLUGINS && a[0].equals("plugin")) return onMain(() -> ServicePlugins.command(a));
         String r = Plugins.ACTIVE ? onMain(() -> Plugins.runCommand(a)) : null;
         return r != null ? r : "error: " + a[0] + " is not available in a test run";
       }

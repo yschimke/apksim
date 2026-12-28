@@ -6,6 +6,7 @@ import android.app.Application;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
@@ -261,6 +262,12 @@ public final class ExternalBinders {
         }
         if (info.providers != null) for (ProviderInfo provider : info.providers) spm.addOrUpdateProvider(provider);
         if (info.requestedPermissions != null) grant(existing, info);
+        if (info.activities != null) {
+          for (ActivityInfo a : info.activities) {
+            if (a.packageName == null) a.packageName = info.packageName;
+            spm.addOrUpdateActivity(a);
+          }
+        }
       }
     }
     if (activities != null) {

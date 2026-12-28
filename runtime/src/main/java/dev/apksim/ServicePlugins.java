@@ -1,12 +1,21 @@
 package dev.apksim;
 
+import static org.robolectric.Shadows.shadowOf;
+
+import android.app.Activity;
 import android.app.Application;
+import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Parcel;
+import dev.apksim.plugin.ActivityHandler;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.BoundServiceHandler;
+import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
 import dev.apksim.plugin.TileRenderer;
 import java.io.IOException;
@@ -15,6 +24,7 @@ import java.net.URLClassLoader;
 import java.net.URLConnection;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -22,8 +32,16 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.jar.JarFile;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.util.ReflectionHelpers;
 
 /** Explicit local service JARs. No class path changes, scanning or plugin code on an ordinary launch. */
 final class ServicePlugins {
@@ -35,6 +53,23 @@ final class ServicePlugins {
   private static final Map<String, Loader> lasting = new HashMap<>();
   /** The services each of those registered for the test before. */
   private static final Map<String, Set<ComponentName>> lastingServices = new HashMap<>();
+
+  /** Not a record: one is never equal to that of the test before, even when a lasting plugin registers the same objects again. */
+  private static final class Outside {
+    final Predicate<Intent> matcher;
+    final ActivityHandler handler;
+
+    Outside(Predicate<Intent> matcher, ActivityHandler handler) {
+      this.matcher = matcher;
+      this.handler = handler;
+    }
+  }
+
+  private static final List<Outside> activities = new CopyOnWriteArrayList<>();
+  /** What an activity was rebuilt as (process-death), for the answers it waits for. Main thread only. */
+  private static final Map<ActivityController<?>, ActivityController<?>> rebuilt = new WeakHashMap<>();
+  /** By plugin id. */
+  private static final Map<String, CommandHandler> commands = new ConcurrentHashMap<>();
 
   private ServicePlugins() {}
 
@@ -90,8 +125,8 @@ final class ServicePlugins {
     }
 
     /**
-     * Whether NAME is one of android.jar's beside the JDK's packages (but org.apache.http). The three under `android.` are libraries', so they
-     * come with whoever uses them: androidx.wear.watchface has some of android.support still.
+     * Whether NAME is one of Android's beside the JDK's packages (but org.apache.http). The three under `android.` are libraries', so they
+     * come with whoever uses them.
      */
     private static boolean platform(String name) {
       if (name.startsWith("android.support.") || name.startsWith("android.arch.") || name.startsWith("android.databinding.")) return false;
@@ -120,7 +155,7 @@ final class ServicePlugins {
         if (type.getClassLoader() != loader) throw new IllegalArgumentException("reserved plugin class");
         ApksimPlugin plugin = type.asSubclass(ApksimPlugin.class).getConstructor().newInstance();
         active.add(plugin);
-        Context context = new Context(app, components, spec.lasting);
+        Context context = new Context(spec.id, app, components, spec.lasting);
         try {
           plugin.onInstall(context);
         } finally {
@@ -140,8 +175,120 @@ final class ServicePlugins {
     }
   }
 
+  /**
+   * Whether a plugin stands in for the activity that INTENT starts, which is then another app's. The plugin gets it after the call, and Host
+   * never does. A test run records the start all the same, for the test to read. Without FROM there is nobody to answer, though Robolectric sends a PendingIntent with request code 0.
+   */
+  static boolean startActivity(Activity from, String target, Intent intent, int requestCode) {
+    // Asking for permissions is an activity too, which --permissions and apksim's dialog answer (Permissions).
+    if (activities.isEmpty() || "android.content.pm.action.REQUEST_PERMISSIONS".equals(intent.getAction())) return false;
+    Application app = RuntimeEnvironment.getApplication();
+    ComponentName c = intent.getComponent();
+    String owner = c != null ? c.getPackageName() : null;
+    if (owner == null) {
+      ResolveInfo r = app.getPackageManager().resolveActivity(intent, 0);
+      if (r != null && r.activityInfo != null) owner = r.activityInfo.packageName;
+    }
+    if (app.getPackageName().equals(owner) || DesktopIpc.hasPackage(owner)) return false;
+    for (Outside o : activities) {
+      Intent started = received(intent, o.handler.getClass().getClassLoader());
+      try {
+        if (!o.matcher.test(started)) continue;
+      } catch (Exception | Error e) {  // one that reads the data of a start without any, say
+        System.err.println("[apksim] service plugin activity matcher failed, taken as no match: " + e);
+        continue;
+      }
+      // The controller, as the activity may be recreated before the answer. A child of an ActivityGroup has none.
+      ActivityController<?> asking = from == null ? null : TestActivities.controller(from);
+      new Handler(Looper.getMainLooper()).post(() -> ActivityController.whenSettled(() -> start(o, current(asking, from), started, (code, data) -> {
+        Activity a = current(asking, from);
+        if (a == null || requestCode < 0 || a.isDestroyed()) return;
+        Runnable dispatch = () -> shadowOf(a).internalCallDispatchActivityResult(target, requestCode, code, data);
+        if (DesktopIpc.active) DesktopIpc.withPackage(a.getPackageName(), dispatch);
+        else dispatch.run();
+      })));
+      return true;
+    }
+    return false;
+  }
+
+  /** The activity of ASKING as it is now, FROM itself when that has no controller. */
+  private static Activity current(ActivityController<?> asking, Activity from) {
+    while (rebuilt.containsKey(asking)) asking = rebuilt.get(asking);
+    return asking == null ? from : (Activity) asking.get();
+  }
+
+  /** INTENT as another app gets it, its extras made anew by LOADER: the app and a plugin may each have a copy of a library's Parcelable. */
+  private static Intent received(Intent intent, ClassLoader loader) {
+    Parcel parcel = Parcel.obtain();
+    try {
+      intent.writeToParcel(parcel, 0);
+      parcel.setDataPosition(0);
+      Intent copy = Intent.CREATOR.createFromParcel(parcel);
+      copy.setExtrasClassLoader(loader);
+      return copy;
+    } finally {
+      parcel.recycle();
+    }
+  }
+
+  /** process-death, or a relaunch on the shared desktop: the activity of WAS lives on as that of NOW. */
+  static void rebuilt(ActivityController<?> was, ActivityController<?> now) {
+    if (!activities.isEmpty()) rebuilt.put(was, now);
+  }
+
+  /**
+   * How many starts the test's blocking ActivityMonitors have taken. Such a start opens nothing, but Instrumentation returns null for it as for
+   * any other when no result is wanted or given.
+   */
+  static int blocked(Instrumentation instrumentation) {
+    List<Instrumentation.ActivityMonitor> monitors = ReflectionHelpers.getField(instrumentation, "mActivityMonitors");
+    int hits = 0;
+    if (monitors != null) for (Instrumentation.ActivityMonitor m : List.copyOf(monitors)) if (m.isBlocking()) hits += m.getHits();
+    return hits;
+  }
+
+  /** RESULT gets one answer, on the main thread, unless the plugins are closed by then. */
+  private static void start(Outside o, Activity from, Intent intent, ActivityHandler.Result result) {
+    if (!activities.contains(o)) return;
+    AtomicBoolean answered = new AtomicBoolean();
+    ActivityHandler.Result once = (code, data) -> {
+      if (!activities.contains(o)) return;
+      Intent sent = data == null ? null : received(data, (from != null ? from : RuntimeEnvironment.getApplication()).getClassLoader());
+      if (!answered.compareAndSet(false, true)) return;
+      // Not inside onCreate or another transition, whose sleep runs the main queue in a test run.
+      new Handler(Looper.getMainLooper()).post(() -> ActivityController.whenSettled(() -> {
+        if (activities.contains(o)) result.set(code, sent);
+      }));
+    };
+    try {
+      o.handler.onStart(from, intent, once);
+    } catch (Exception | Error e) {  // a class missing from the JAR, say: the start's failure, not a crash of the app
+      System.err.println("[apksim] service plugin activity failed: " + e);
+      once.set(Activity.RESULT_CANCELED, null);
+    }
+  }
+
+  /** {@code plugin ID [ARGS...]}: what the plugin answers. Main thread. */
+  static String command(String[] args) throws Exception {
+    CommandHandler handler = args.length < 2 ? null : commands.get(args[1]);
+    if (handler == null) return Answers.failed("error: usage: plugin ID [ARGS...], where ID is one of " + new TreeSet<>(commands.keySet()));
+    String answer;
+    try {
+      answer = handler.run(Arrays.copyOfRange(args, 2, args.length));
+    } catch (Error e) {  // a class missing from the JAR, say: the command's failure, not a crash of the app
+      e.printStackTrace();
+      return Answers.failed("error: " + e);
+    }
+    if (answer == null) return "ok";
+    return answer.startsWith("error: ") || answer.startsWith("usage: ") ? Answers.failed(answer) : answer;
+  }
+
   static synchronized void closeAll() {
     TileRenderers.clear();
+    activities.clear();
+    rebuilt.clear();
+    commands.clear();
     while (!active.isEmpty()) {
       try {
         active.removeLast().close();
@@ -152,6 +299,7 @@ final class ServicePlugins {
   }
 
   private static final class Context implements PluginContext {
+    private final String id;
     private final Application app;
     private final Set<ComponentName> components;
     private final Set<ComponentName> own = new HashSet<>();
@@ -159,7 +307,8 @@ final class ServicePlugins {
     private final Thread owner = Thread.currentThread();
     private boolean installing = true;
 
-    Context(Application app, Set<ComponentName> components, boolean lasting) {
+    Context(String id, Application app, Set<ComponentName> components, boolean lasting) {
+      this.id = id;
       this.app = app;
       this.components = components;
       this.lasting = lasting;
@@ -179,7 +328,7 @@ final class ServicePlugins {
 
     private void checkInstall() {
       if (Thread.currentThread() != owner || !installing) {
-        throw new IllegalStateException("register services only during onInstall");
+        throw new IllegalStateException("register only during onInstall");
       }
     }
 
@@ -205,6 +354,16 @@ final class ServicePlugins {
     @Override public void addTileRenderer(TileRenderer renderer) {
       checkInstall();
       TileRenderers.add(renderer);
+    }
+
+    @Override public void addActivity(Predicate<Intent> matcher, ActivityHandler handler) {
+      checkInstall();
+      activities.add(new Outside(Objects.requireNonNull(matcher), Objects.requireNonNull(handler)));
+    }
+
+    @Override public void addCommand(CommandHandler handler) {
+      checkInstall();
+      if (commands.putIfAbsent(id, Objects.requireNonNull(handler)) != null) throw new IllegalStateException("one command per plugin");
     }
   }
 }

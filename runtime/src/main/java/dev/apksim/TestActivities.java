@@ -2270,6 +2270,11 @@ public final class TestActivities {
     @Override
     protected Instrumentation.ActivityResult execStartActivity(Context who, IBinder contextThread, IBinder token,
         Activity target, Intent intent, int requestCode, Bundle options) {
+      Activity from = target != null ? target : ShadowSimActivity.sending;
+      if (Main.HAS_PLUGINS && !testRun()) {
+        Cameras.checkCapturePermission(who, intent);
+        if (ServicePlugins.startActivity(from, null, intent, requestCode)) return null;
+      }
       // Host shows a notice for general Settings. Wi-Fi and package-scoped requests have no stand-in, so
       // callers can catch ActivityNotFoundException (issue 504). Tests keep recorded starts.
       if (!testRun() && requestCode < 0 && intent.getComponent() == null
@@ -2283,11 +2288,14 @@ public final class TestActivities {
       // Robolectric sends a PendingIntent.getActivity's start with request code 0 and no activity to answer: that is no start
       // for a result, but for startIntentSenderForResult's. Tests see the start as Robolectric records it.
       int asked = target == null && ShadowSimActivity.sending == null && !testRun() ? -1 : requestCode;
+      int blocked = Main.HAS_PLUGINS ? ServicePlugins.blocked(self) : 0;
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, asked, options);
+      if (Main.HAS_PLUGINS && testRun() && r == null && ServicePlugins.blocked(self) == blocked) {
+        ServicePlugins.startActivity(from, null, intent, requestCode);
+      }
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       AppTasks.requested(intent, who);
       if (testRun() && r == null && ExternalBinders.hasActivities()) {
-        Activity from = target != null ? target : ShadowSimActivity.sending;
         post(() -> ExternalBinders.startActivity(from, intent, (code, data) -> {
           if (from != null && requestCode >= 0) {
             org.robolectric.Shadows.shadowOf(from).internalCallDispatchActivityResult(null, requestCode, code, data);
@@ -2308,8 +2316,14 @@ public final class TestActivities {
     protected Instrumentation.ActivityResult execStartActivity(Context who, IBinder contextThread, IBinder token,
         String target, Intent intent, int requestCode, Bundle options) {
       Cameras.checkCapturePermission(who, intent);
+      Activity from = who instanceof Activity a ? a : null;
+      if (Main.HAS_PLUGINS && !testRun() && ServicePlugins.startActivity(from, target, intent, requestCode)) return null;
       if (Glasses.on()) Glasses.asked(intent, who);  // before Host can take the start
+      int blocked = Main.HAS_PLUGINS ? ServicePlugins.blocked(self) : 0;
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
+      if (Main.HAS_PLUGINS && testRun() && r == null && ServicePlugins.blocked(self) == blocked) {
+        ServicePlugins.startActivity(from, target, intent, requestCode);
+      }
       Restarts.started(intent);
       AppTasks.requested(intent, who);
       Permissions.asked(who, target, intent, requestCode);

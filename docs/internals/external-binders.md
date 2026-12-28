@@ -75,10 +75,10 @@ of unfinished binds across tests, unless they say `lasting=true` (below).
 
 `Main` checks the selected JARs' descriptors before app code. `TestActivities` installs them at the same
 point as the pilots, skipping the runner probe. Each JAR gets its own loader with the platform loader as
-parent. API types and Android's (`android`, `dalvik`, EGL's and GL's interfaces, and by name those that
-`android.jar` has of `org.json` and `org.xmlpull`) come from the runtime, but not `android.support`, `android.arch` and
-`android.databinding`: they are libraries', and without that rule a plugin with
-androidx.wear.watchface got the app's copy of some of its classes. `SimRunner.resetState` clears bindings, then closes
+parent. API types and Android's (`android`, `dalvik`, EGL's and GL's interfaces, and by name those the
+runtime has of `org.json` and `org.xmlpull`) come from the runtime, but not `android.support`, `android.arch` and
+`android.databinding`: they are libraries', and without that rule a plugin that bundles
+some of them got the app's copy instead. `SimRunner.resetState` clears bindings, then closes
 plugins and their loaders in reverse order, but for the loader of a `lasting=true` plugin. `Standby.onHalt` covers the process exit paths that skip JVM
 shutdown hooks. Trusted plugins must stop their own work and avoid putting state in shared classes.
 
@@ -92,6 +92,29 @@ next is refused there (`ExternalBinders.notLasting`).
 - Reset between tests as for any plugin: the instance, its registrations and packages, and `close`. Only its statics stay, and `close` has
   to reset them. A Binder the app kept belongs to the earlier instance, so state both need goes in a static.
 - It is a choice of the plugin's, and not the rule for all, so that the others start every test with fresh statics whatever `close` does.
+
+**Other apps' activities (`PluginContext.addActivity`).** A sign-in or payment screen is an activity of another app, so its start was
+cancelled in a running app, and only recorded in a test run. `ServicePlugins.startActivity` takes such a start where Robolectric's
+Instrumentation gets it (`TestActivities`), because only there is it known which activity or fragment asked. The plugin's handler runs on the
+main thread after the call. Its answer goes to `onActivityResult`, or to the ActivityResult API over it.
+- A start that names or resolves to an activity of the app is never offered. A test run still records the start, and a blocking
+  `ActivityMonitor` of the test, or Espresso's `intending`, comes first.
+- `startIntentSenderForResult` is answered too. Robolectric's `PendingIntent` does not say which activity sends it, so
+  `ShadowSimActivity.sending` does. A `PendingIntent.send()` has nobody to answer.
+- Both intents go through a `Parcel`, as between two processes, so each side reads a library's `Parcelable` as its own copy of the class.
+- The handler and the answer wait until no activity is inside a lifecycle transition (`ActivityController.whenSettled`).
+- Permission requests, activity starts too, stay with `--permissions` and the dialog.
+- The answer finds the activity after a `recreate` or `process-death` too.
+- An answer after the plugins are closed is dropped, so a test hears nothing of the one before.
+- Not done: the app's activity stays resumed behind the stand-in, where a device would pause or stop it, and an answer
+  while the app is in the background comes at once, not on its return. A platform fragment's `startIntentSenderForResult` is not offered, and the app's other processes (`--processes declared`) have no plugins.
+
+**Control commands (`PluginContext.addCommand`).** What a developer does with a simulated service (deliver this push message, decline the next
+payment) is a control command, `plugin ID [ARGS...]`. Under the plugin's id, as a name of its own could be one that apksim gets later, and in a
+test run would have hidden apksim's own that only a running app answers. `Host.runCommand` answers it, and `AdbShell.testRunControl` in a test
+run, both on the main thread, and it goes with its plugin before the next test. As apksim cannot know what a plugin's command does, it runs
+after the input sent before it (`Host.afterInput`), as `open` does, and counts as a write under `claim`. An exception, or a class missing from
+the JAR, is a failed answer and not a crash of the app. Not done: the flight recorder does not keep these commands, so a replay does not repeat them.
 
 `scripts/build.sh` writes the API's interfaces to `work/plugin-api.jar` for plugin authors. See the
 [example](../../examples/service-plugin/) for the format, build and `scripts/service-plugin-check.sh`.
