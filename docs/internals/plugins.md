@@ -102,7 +102,7 @@ has to look at the intent's package as Android does. `watchface show FACE.apk` t
 any other package (wear-watch-faces.md), and FACE.apk can be the app itself (`--no-activity`, as it has none). The tile host's client talks to it as to any face, so this needs the tile host.
 A plugin whose service comes from `loadApk` creates it itself: `attach`, `onCreate`, then `onBind`, as the check's plugin does.
 
-`scripts/renderer-plugin/Renderers.java` is a small plugin with each of these, made of nothing but this repository's own parts. `scripts/renderer-plugin-check.sh` runs it.
+`scripts/renderer-plugin/Renderers.java` is a small plugin that draws tiles and a widget, made of nothing but this repository's own parts. `scripts/renderer-plugin-check.sh` runs it; `scripts/format-runtime-plugin-check.sh` is the one with a face's runtime.
 
 Not done: a renderer in the app's other processes, `loadApk` with split APKs, and a runtime whose service starts others of its own package.
 

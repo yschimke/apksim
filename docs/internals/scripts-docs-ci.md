@@ -1490,8 +1490,6 @@ phone. A broadcast's reply leaves the app behind the home screen, an activity's 
 and `scripts/format-runtime-plugin-check.sh WEAR.apk APK FORMATFACE.apk OUT [IMAGE]` the latter with a plugin's runtime (4 s; it compiles
 `scripts/format-runtime-plugin/` first, so it needs a JDK, with the image too);
 `wear-watch-face-pixels.py` reads its screenshots. `WEAR_HOME=1` picks it on the watch itself (wear-home.md) instead.
-`scripts/renderer-plugin-check.sh WEARAPP.apk WATCHFACE.apk FORMATFACE.apk OUT [IMAGE]` (part `wear`, 10 s) has a plugin draw the fixture's tiles, widget and
-Watch Face Format face (plugins.md "Renderers"). It compiles `scripts/renderer-plugin/` first, so it needs a JDK.
 
 `scripts/wear-debug-surface-check.sh WEARAPP.apk WATCHFACE.apk OUT [IMAGE]` sends Wear OS's `DEBUG_SURFACE` and `DEBUG_SYSUI` broadcasts with
 adb (wear-home.md), last in part `wear`. It needs adb, which the arm64 job does not have, and is skipped there.
@@ -1505,9 +1503,6 @@ not exported, what is refused, and the log.
 `scripts/saved-data-check.py [APK]` (by hand, test app, 20 s) saves an app's preferences, a row in WorkManager's open database, a file on /sdcard, a Settings
 value and a permission with `data save`, starts another launch from them with `--data-from`, force-stops it, has it restart itself, and tries what is refused and a copy that fails; then `data backup`
 by the test app's rules and agent (`TestBackupAgent`), and a new phone started from it.
-
-`scripts/wear-debug-surface-check.sh WEARAPP.apk WATCHFACE.apk OUT [IMAGE]` sends Wear OS's `DEBUG_SURFACE` and `DEBUG_SYSUI` broadcasts with
-adb (wear-home.md), last in part `wear`. It needs adb, which the arm64 job does not have, and is skipped there.
 
 `scripts/build-tile-host.sh` builds the tile host APK (wear-tiles.md) and `scripts/wear-tile-check.sh APK OUT [IMAGE]` drives the
 fixture's tiles and widget with it, after the complications; `wear-tile-pixels.py` reads its two screenshots. The `minified` job builds the

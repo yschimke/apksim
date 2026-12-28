@@ -75,6 +75,10 @@ if [[ "$LAST" == *"$WANT"* ]]; then echo "PASS a process that starts then has th
 else FAILED=1; echo "FAIL a process that starts then has: $LAST"; fi
 reaches "the theme, locale and font scale" "ping" "remote dark fr-FR font=1.2 $WANT" "$DEVICE"
 reaches "and the battery" "ping" " battery=12 " "$DEVICE"
+for _ in $(seq 1 40); do  # the new process is told of them one by one, as this looks
+  [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" -lt 2 ] || break
+  sleep 0.25
+done
 if [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" = 2 ] && [ "$(grep -c "remote\] .*control .*biometrics auto$" "$LOG")" = 1 ]; then
   echo "PASS and not an automatic match that an unenroll ended"
 else FAILED=1; echo "FAIL biometrics: $(grep "biometrics" "$LOG" | tail -8)"; fi

@@ -4,16 +4,13 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
-import android.content.res.ApkAssets;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
-import android.content.res.Resources;
 import android.graphics.Color;
 import android.os.Binder;
 import android.os.Bundle;
@@ -383,12 +380,10 @@ public final class WearTiles {
 
     HostTile(Context activity, ComponentName tile, int id, boolean widget, int container) throws Exception {
       if (hostLoader == null) {
-        String apk = hostApk().toString();
-        hostAssets = new AssetManager.Builder().addApkAssets(ApkAssets.loadFromPath(apk)).build();
-        hostLoader = new dalvik.system.PathClassLoader(apk, SystemLoader.get());
+        hostAssets = SystemApks.assets(hostApk());
+        hostLoader = SystemApks.loader(hostApk());
       }
-      Resources app = activity.getResources();
-      Context renderer = new HostContext(activity, new Resources(hostAssets, app.getDisplayMetrics(), app.getConfiguration()));
+      Context renderer = SystemApks.context(activity, hostAssets, hostLoader);
       Consumer<String> failed = why -> System.err.println("[apksim] tile " + tile.flattenToShortString() + ": " + why);
       Class<?> type = hostLoader.loadClass(widget ? "dev.apksim.tilehost.WidgetView" : "dev.apksim.tilehost.TileView");
       try {
@@ -476,39 +471,6 @@ public final class WearTiles {
     @Override
     public String status() throws Exception {
       return String.valueOf(call("status"));
-    }
-  }
-
-  /** The activity's context with the tile host's resources and classes, which protolayout's renderer looks up by id. */
-  private static final class HostContext extends ContextWrapper {
-    private final Resources resources;
-    private final Resources.Theme theme;
-
-    HostContext(Context base, Resources resources) {
-      super(base);
-      this.resources = resources;
-      theme = resources.newTheme();
-      theme.applyStyle(android.R.style.Theme_DeviceDefault, true);
-    }
-
-    @Override
-    public Resources getResources() {
-      return resources;
-    }
-
-    @Override
-    public AssetManager getAssets() {
-      return resources.getAssets();
-    }
-
-    @Override
-    public Resources.Theme getTheme() {
-      return theme;
-    }
-
-    @Override
-    public ClassLoader getClassLoader() {
-      return hostLoader;
     }
   }
 

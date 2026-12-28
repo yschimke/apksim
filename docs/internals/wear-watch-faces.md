@@ -83,7 +83,6 @@ python3 scripts/drive.py 7400 "watchface show $PWD/testapks/wearapp/formatface/b
 - By hand: `kill-restore` brings the face back, with its default style and sources.
 - The Watch Face Format, in the same check: `FormatFace`, the fixture's runtime, draws `testapks/wearapp/formatface`, which has no code, and a copy of it with another
   colour and the same size and time. A recording that begins with the first is replayed.
-- A runtime that a plugin brings, with the fixture's `FormatFace` as one: `scripts/renderer-plugin-check.sh`.
 - `scripts/format-runtime-plugin-check.sh`: the same face, with `FormatFace` as a plugin's package beside the tile fixture, which has no runtime. With FORMATFACE.apk as the first argument too, the face is the app.
 
 ## Not done
