@@ -2012,6 +2012,8 @@ public class Host {
         || a[0].equals("launcher") && a[1].equals("open")
         || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action") || a[1].equals("reply")
             || a[1].equals("ongoing") && a.length > 2));
+        || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
+        || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action") || a[1].equals("reply")));
   }
 
   /** How long, on the app's clock, a `drag` stays still at its end before lifting, so it does not fling. */
