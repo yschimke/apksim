@@ -39,6 +39,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.fail
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -567,6 +568,188 @@ class CameraTest {
         colours > 4
       }
     }
+  }
+
+  /** android.hardware.Camera, the API before Camera2, sees the same two cameras, and needs the permission to open one. */
+  @Suppress("DEPRECATION")
+  @Test fun theOldCameraApiListsTheSameCameras() {
+    assertEquals(if (mode == "fake") 2 else 0, android.hardware.Camera.getNumberOfCameras())
+    if (mode != "fake") return
+    val info = android.hardware.Camera.CameraInfo()
+    val seen = (0..1).map { android.hardware.Camera.getCameraInfo(it, info); info.facing to info.orientation }
+    assertEquals(listOf(0 to 90, 1 to 270), seen)
+    shell("pm revoke ${context.packageName} ${Manifest.permission.CAMERA}")
+    assertThrows(RuntimeException::class.java) { android.hardware.Camera.open(0) }
+    shell("pm grant ${context.packageName} ${Manifest.permission.CAMERA}")
+    val camera = android.hardware.Camera.open(0)
+    try {
+      // One client at a time, and it only takes the sizes it lists.
+      assertThrows(RuntimeException::class.java) { android.hardware.Camera.open(0) }
+      val parameters = camera.parameters
+      assertTrue(parameters.supportedPreviewSizes.any { it.width == 640 && it.height == 480 })
+      parameters.setPreviewSize(641, 480)
+      assertThrows(RuntimeException::class.java) { camera.parameters = parameters }
+      assertThrows(RuntimeException::class.java) { camera.takePicture(null, null, null) }
+    } finally { camera.release() }
+    assertThrows(RuntimeException::class.java) { camera.parameters }
+    android.hardware.Camera.open().release()
+  }
+
+  /** Its preview callbacks (asked for each time, and into the app's buffers), focus and a picture, on the opening thread's Looper. */
+  @Suppress("DEPRECATION")
+  @Test fun theOldCameraApiGivesFramesFocusAndAPicture() {
+    assumeTrue(mode == "fake")
+    shell("pm grant ${context.packageName} ${Manifest.permission.CAMERA}")
+    var camera: android.hardware.Camera? = null
+    handler.post { camera = android.hardware.Camera.open(0) }
+    waitFor("the camera") { camera != null }
+    val c = camera!!
+    try {
+      c.parameters = c.parameters.apply { setPreviewSize(640, 480); setPictureSize(1280, 720); setRotation(90) }
+      c.setPreviewTexture(SurfaceTexture(7))
+      val threads = CopyOnWriteArrayList<Thread>()
+      val frames = CopyOnWriteArrayList<ByteArray>()
+      c.setPreviewCallback { data, _ -> threads.add(Thread.currentThread()); frames.add(data) }
+      c.startPreview()
+      waitFor("preview frames") { frames.size >= 4 }
+      assertEquals(640 * 480 * 3 / 2, frames[0].size)
+      assertFalse("every frame differs", frames[0].contentEquals(frames[3]))
+      assertEquals(setOf(handler.looper.thread), threads.toSet())
+
+      c.setPreviewCallback(null)
+      val own = ByteArray(640 * 480 * 3 / 2)
+      val given = CopyOnWriteArrayList<ByteArray>()
+      c.addCallbackBuffer(own)
+      c.setPreviewCallbackWithBuffer { data, _ -> given.add(data) }
+      waitFor("a frame in the app's buffer") { given.size == 1 }
+      assertTrue(given[0] === own)
+      SystemClock.sleep(150)
+      assertEquals("no buffer, no frame", 1, given.size)
+
+      // YV12: the luma alike, then V and U in planes of their own.
+      c.setPreviewCallbackWithBuffer(null)
+      c.parameters = c.parameters.apply { previewFormat = Formats.YV12 }
+      var planar: ByteArray? = null
+      c.setOneShotPreviewCallback { data, _ -> planar = data }
+      waitFor("a YV12 frame") { planar != null }
+      assertEquals(640 * 480 * 3 / 2, planar!!.size)
+      // The sweeping bar and the clock differ between the frames, nothing else does.
+      val y = 640 * 480
+      val same = (0 until 320 * 240).count { planar!![y + it] == own[y + 2 * it] && planar!![y + 320 * 240 + it] == own[y + 2 * it + 1] }
+      assertTrue("$same of ${320 * 240} colours alike", same > 320 * 240 / 2)
+
+      var focused: Boolean? = null
+      c.autoFocus { ok, _ -> focused = ok }
+      waitFor("focus") { focused == true }
+
+      var shutter = false
+      var jpeg: ByteArray? = null
+      c.takePicture({ shutter = true }, null) { data, _ -> jpeg = data }
+      waitFor("a picture") { jpeg != null }
+      assertTrue(shutter)
+      val picture = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg!!.size)
+      assertEquals(1280 to 720, picture.width to picture.height)
+      val exif = android.media.ExifInterface(java.io.ByteArrayInputStream(jpeg))
+      assertEquals(6, exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 0))
+      c.startPreview()
+    } finally { c.release() }
+  }
+
+  /** The preview in a TextureView stands upright, turned as the app says, and the front camera's is a mirror. */
+  @Suppress("DEPRECATION")
+  @Test fun theOldCameraApiShowsItsPreview() {
+    assumeTrue(mode == "fake")
+    shell("pm grant ${context.packageName} ${Manifest.permission.CAMERA}")
+    androidx.test.core.app.ActivityScenario.launch(androidx.activity.ComponentActivity::class.java).use { scenario ->
+      lateinit var view: android.view.TextureView
+      scenario.onActivity {
+        view = android.view.TextureView(it)
+        it.setContentView(view, android.view.ViewGroup.LayoutParams(240, 320))
+      }
+      waitFor("the view's SurfaceTexture") { view.isAvailable }
+      for (id in 0..1) {
+        val camera = android.hardware.Camera.open(id)
+        try {
+          camera.parameters = camera.parameters.apply { setPreviewSize(640, 480) }
+          camera.setDisplayOrientation(90)
+          camera.setPreviewTexture(view.surfaceTexture)
+          camera.startPreview()
+          // Grey bars first and blue last, a black mark at the top.
+          val (grey, blue) = if (id == 0) 10 to 230 else 230 to 10
+          var seen = ""
+          waitFor("camera $id's preview, last $seen") {
+            var picture: Bitmap? = null
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { picture = view.bitmap }
+            val p = picture!!
+            val at = listOf(p.getPixel(grey, 300), p.getPixel(blue, 300), p.getPixel(120, 16), p.getPixel(120, 304))
+            seen = at.joinToString { Integer.toHexString(it) }
+            fun r(c: Int) = c shr 16 and 255
+            fun g(c: Int) = c shr 8 and 255
+            fun b(c: Int) = c and 255
+            r(at[0]) > 150 && g(at[0]) > 150 && r(at[1]) < 60 && g(at[1]) < 60 && b(at[1]) > 150 &&
+              r(at[2]) + g(at[2]) + b(at[2]) < 90 && g(at[3]) > 120
+          }
+        } finally { camera.release() }
+      }
+    }
+  }
+
+  /** MediaRecorder.setCamera, which starts the preview an app stopped. */
+  @Suppress("DEPRECATION")
+  @Test fun theOldCameraApiRecords() {
+    assumeTrue(mode == "fake")
+    shell("pm grant ${context.packageName} ${Manifest.permission.CAMERA}")
+    val movie = java.io.File(context.cacheDir, "old-camera.mp4")
+    val recorder = android.media.MediaRecorder()
+    val camera = android.hardware.Camera.open(1)
+    // The recorder's own preview display, where the camera has none.
+    val shown = CopyOnWriteArrayList<Long>()
+    val texture = SurfaceTexture(false).apply { setDefaultBufferSize(640, 480) }
+    texture.setOnFrameAvailableListener({ it.updateTexImage(); shown.add(it.timestamp) }, handler)
+    val display = Surface(texture)
+    try {
+      camera.unlock()
+      recorder.setCamera(camera)
+      recorder.setVideoSource(android.media.MediaRecorder.VideoSource.CAMERA)
+      recorder.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+      recorder.setVideoEncoder(android.media.MediaRecorder.VideoEncoder.H264)
+      recorder.setVideoSize(640, 480)
+      recorder.setOutputFile(movie.path)
+      recorder.setPreviewDisplay(display)
+      recorder.prepare()
+      recorder.start()
+      Thread.sleep(700)
+      assertTrue("${shown.size} pictures in the recorder's preview", shown.size > 5)
+      recorder.stop()
+      camera.reconnect()
+      var frame = false
+      camera.setOneShotPreviewCallback { _, _ -> frame = true }
+      waitFor("the preview goes on") { frame }
+      // Sound alone afterwards, by the same recorder, with the camera still open.
+      recorder.reset()
+      recorder.setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+      recorder.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+      recorder.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+      recorder.setOutputFile(java.io.File(context.cacheDir, "old-camera.m4a").path)
+      recorder.prepare()
+      recorder.start()
+      Thread.sleep(200)
+      recorder.stop()
+    } finally {
+      recorder.release()
+      camera.release()
+      display.release()
+      texture.release()
+    }
+    val reader = android.media.MediaExtractor()
+    try {
+      reader.setDataSource(movie.path)
+      assertEquals(640, reader.getTrackFormat(0).getInteger(android.media.MediaFormat.KEY_WIDTH))
+      reader.selectTrack(0)
+      var samples = 1
+      while (reader.advance()) samples++
+      assertTrue("$samples pictures", samples > 5)
+    } finally { reader.release() }
   }
 
   /**

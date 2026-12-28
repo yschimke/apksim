@@ -293,7 +293,8 @@ Recording and synchronisation (issue 940):
   releases to it. `H264Encoder` encodes them, timed from `start`: a picture's time counts on `System.nanoTime`'s clock or `SystemClock`'s,
   whichever it is nearer to, and one from before `start` is dropped with a line on stderr (MediaCodecSource's `skip-frames-before`). Pause time is taken out. The
   simulated microphone does not reach MediaRecorder ("Microphone" below), so an audio track is AAC-LC silence (mono or stereo), generated at stop from the elapsed recording time.
-  An audio recording still says so through `KnownGaps`. No legacy Camera, file rollover or size
+  An audio recording still says so through `KnownGaps`. `setCamera` (`android.hardware.Camera`) records that camera's
+  frames ("The API before Camera2" below). No file rollover or size
   and duration callbacks. `ShadowSimCamcorderProfile` gives both profile APIs the fake cameras' listed
   sizes up to 1080p, 30 fps, H.264 and AAC. No high-speed or time-lapse profiles.
 - `ShadowSimMediaSync` leaves the audio queue, writes and callbacks to the framework. Its clock follows
@@ -565,13 +566,25 @@ surfaceCreated, or twice. A view first laid out in the window's draw gets its su
 none until they are shown. Not done: a device destroys the surface of a hidden view or a stopped activity's window, and here it stays until the
 view leaves its window; a callback removed before that or while hidden, and added again, hears of it again, as it would there.
 `replaced-class-check.sh` (SurfaceActivity; ReplacedClassesTest for the Surface in a test run). A TextureView's listener is told in `draw()`, as on a device.
+The API before Camera2 (`ShadowSimLegacyCamera`): `android.hardware.Camera` lists the same two cameras. Robolectric's
+shadow replaces the class's public methods, lists none and sends no frame, so Open Camera, whose default is this API,
+showed a black preview. Ours answers only the natives, and what an app calls is Android's own code: frames, focus,
+shutter and pictures go through `postEventFromNative` to the Looper the camera was opened on. `FakeCamera`'s thread
+draws them (`LEGACY`): the preview into a SurfaceHolder's Surface or a SurfaceTexture, turned by
+`setDisplayOrientation` and mirrored for the front camera; preview callbacks in NV21 or YV12, one shot, repeating or
+into the app's own buffers (a frame without one is dropped); a JPEG of the picture size with the `rotation` parameter as
+its EXIF orientation; a focus after 3 frames; `MediaRecorder.setCamera`, which starts a stopped preview, as the
+camera service does, and shows it in the recorder's `setPreviewDisplay` when that was given. `open` needs CAMERA and refuses a camera open already, and `setParameters` refuses a size, format
+or focus mode the camera does not list. Without `--camera fake` it lists no camera, as before. Checked with Open Camera
+(preview, photo, video, front camera) and `CameraTest`. Not done: zoom, flash, face detection, metering areas, taking a
+camera from Camera2 or the other way round, a MediaRecorder that opens the camera itself (`setVideoSource(CAMERA)` alone).
 `camera pattern|image PATH|off` and Features > Camera (Image File... opens the file panel) switch the source; `camera`
 alone reports it. In test runs it is reachable through `executeShellCommand("apksim camera ...")` until the next setup.
 serve accepts `--camera off|fake` as an app option and `camera pattern|off` from a tab. Not done: the Mac's webcam, a
 looping video file, CameraX VideoCapture, reprocessing, the flight
 recorder (no frames recorded). `CameraTest` (`-e camera fake|off` with `--camera fake|off`; CI runs both) covers
 detection, the permission, Camera2 into an ImageReader (layout, changing frames, orientation, results), a recorder's and an encoder's Surface, and CameraX's
-Preview and ImageAnalysis on `apksim://camera`.
+Preview and ImageAnalysis on `apksim://camera`, and the API before Camera2 (its list, permission, callbacks, focus, picture, recording).
 
 ## Per-instance costs (frame rate, video, audio, animations)
 Launch options for what a journey may not need, each per instance and accepted by a warm launch (`Features.java`,
@@ -611,4 +624,4 @@ the app opens one, WebRTC only in APKs that have it, network hooks one static re
   `scripts/audio-tap-check.py`, `serve-audio-check.py`), or Opus packets, `o ...` lines, for a listener that sent
   `audiowatch opus` (`OpusTap`, `OpusEncoder`, `Resampler`: serve-and-beam.md "Opus"). On the Linux image the tracks run on `video/VirtualOut`, a clock with no sound device (issue 545): the head moves at the track's rate from `play()`, writes take what fits the buffer and a blocking one waits for room, so the tap and a player's pacing see the Mac's timing; running instances only (test runs and `--audio off` keep Robolectric's); `-Dapksim.virtualAudio=true` uses it on a Mac; `scripts/check-virtual-out.sh` (CI). The image's AAC/MP3 decoders are libavcodec's (issue 548), so a player's compressed audio reaches the tap too.
 - `Cameras`, `camera/` (`FakeCamera`, `Scene`, `ShadowSimCameraCaptureSession`, `ShadowSimImageReader`,
-  `ShadowSimCameraManager`): the simulated cameras (`--camera fake`, see "Camera").
+  `ShadowSimCameraManager`, `ShadowSimLegacyCamera`): the simulated cameras (`--camera fake`, see "Camera").

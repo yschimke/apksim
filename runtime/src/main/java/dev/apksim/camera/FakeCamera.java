@@ -250,6 +250,8 @@ public final class FakeCamera {
   }
 
   private static final Map<CameraDevice, DeviceState> DEVICES = new ConcurrentHashMap<>();
+  /** The open {@code android.hardware.Camera}s that were ever previewed. */
+  private static final java.util.Set<ShadowSimLegacyCamera> LEGACY = ConcurrentHashMap.newKeySet();
   private static final AtomicInteger SEQUENCES = new AtomicInteger();
   private static volatile ScheduledExecutorService thread;
 
@@ -422,6 +424,15 @@ public final class FakeCamera {
     onCameraThread(() -> ended(s));
   }
 
+  static void add(ShadowSimLegacyCamera camera) {
+    LEGACY.add(camera);
+    start();
+  }
+
+  static void remove(ShadowSimLegacyCamera camera) {
+    LEGACY.remove(camera);
+  }
+
   private static void onCameraThread(Runnable r) {
     // Twice: the thread may have just stopped itself, all cameras closed (stopIfIdle), and a new one then starts.
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -442,7 +453,7 @@ public final class FakeCamera {
    * request starts a new one.
    */
   private static synchronized void stopIfIdle(long gen) {
-    if (gen != generation || !DEVICES.isEmpty() || thread == null) return;
+    if (gen != generation || !DEVICES.isEmpty() || !LEGACY.isEmpty() || thread == null) return;
     thread.shutdown();
     thread = null;
   }
@@ -478,6 +489,7 @@ public final class FakeCamera {
     }
     DEVICES.clear();
     SESSIONS.clear();
+    LEGACY.clear();
     outputs.clear();
     pattern();
   }
@@ -516,6 +528,8 @@ public final class FakeCamera {
     final Map<SurfaceTexture, Bitmap[]> previews = new WeakHashMap<>();
     final Map<SurfaceTexture, Integer> previewNext = new WeakHashMap<>();
     long sceneFrame;
+    /** Strictly increasing, as a DeviceState's: the simulated clock may stand still. */
+    long legacyTimestamp;
     int displayRotation;
   }
 
@@ -569,7 +583,20 @@ public final class FakeCamera {
         frame(gen, device, seq, request, frameNumber, timestamp, monotonic, wall, lastOfSequence);
         states(d);
       }
-      if (DEVICES.isEmpty()) stopIfIdle(gen);
+      for (ShadowSimLegacyCamera camera : LEGACY) {
+        if (stale(gen)) return;
+        // Released while its preview was being started on another thread: remove() came before add().
+        if (!camera.open()) {
+          LEGACY.remove(camera);
+          continue;
+        }
+        WORKER.get().legacyTimestamp = Math.max(now, WORKER.get().legacyTimestamp + 1);
+        if (camera.frame(WORKER.get().sceneFrame, wall, WORKER.get().legacyTimestamp, monotonic)) {
+          WORKER.get().sceneFrame++;
+          frames.incrementAndGet();
+        }
+      }
+      if (DEVICES.isEmpty() && LEGACY.isEmpty()) stopIfIdle(gen);
     } catch (Throwable t) {
       System.err.println("[apksim] camera: " + t);
     }
@@ -601,7 +628,7 @@ public final class FakeCamera {
     return !"0".equals(cameraId);
   }
 
-  private static int sensorOrientation(String cameraId) {
+  static int sensorOrientation(String cameraId) {
     return front(cameraId) ? 270 : 90;
   }
 
@@ -620,10 +647,7 @@ public final class FakeCamera {
   private static void deliver(Surface target, String cameraId, long n, long wall, long timestamp, long monotonic, int jpegOrientation) {
     dev.apksim.video.InputSurface input = dev.apksim.video.InputSurface.of(target);
     if (input != null) {
-      int w = input.width(), h = input.height();
-      outputs.put("encoder@" + Integer.toHexString(System.identityHashCode(target)), w + "x" + h);
-      if (input.room()) VideoSurfaces.publish(input.texture, raw(w, h, imageRotation(cameraId), n, wall), monotonic);
-      else dropped.incrementAndGet();
+      encode(target, input, cameraId, n, wall, monotonic);
       return;
     }
     ImageReader reader = ShadowSimImageReader.readerOf(target);
@@ -660,6 +684,25 @@ public final class FakeCamera {
     int sw = stream != null ? stream[0] : PREVIEW_W, sh = stream != null ? stream[1] : PREVIEW_H;
     int pw = surfaceView && sideways ? sw : sh, ph = surfaceView && sideways ? sh : sw;
     int turn = surfaceView ? 0 : (sensorOrientation(cameraId) - imageRotation(cameraId) + 360) % 360;
+    show(texture, pw, ph, turn, front(cameraId), n, wall, timestamp);
+  }
+
+  /**
+   * A frame of android.hardware.Camera's preview, [size] as the sensor holds it. Whatever shows it, the camera turns it
+   * by [degrees] (Camera.setDisplayOrientation), a front camera's after mirroring it.
+   */
+  static void preview(Surface target, String cameraId, int[] size, int degrees, long n, long wall, long timestamp) {
+    SurfaceTarget consumer = SurfaceTarget.of(target);
+    if (consumer == null || !consumer.open()) return;
+    boolean sideways = degrees % 180 != 0, front = front(cameraId);
+    int turn = front ? degrees + imageRotation(cameraId) : degrees - imageRotation(cameraId);
+    // Scene turns and then mirrors: a mirrored picture's turn is the other way round.
+    turn = Math.floorMod(front ? -turn : turn, 360);
+    show(consumer.texture(), sideways ? size[1] : size[0], sideways ? size[0] : size[1], turn, front, n, wall, timestamp);
+  }
+
+  private static void show(SurfaceTexture texture, int pw, int ph, int turn, boolean mirror, long n, long wall, long timestamp) {
+    Worker w = WORKER.get();
     outputs.put("preview@" + Integer.toHexString(System.identityHashCode(texture)), pw + "x" + ph);
     // Three pictures per preview, used in turn: the view may still be drawing the last one.
     Bitmap[] pool = w.previews.computeIfAbsent(texture, k -> new Bitmap[3]);
@@ -668,13 +711,24 @@ public final class FakeCamera {
       pool[i] = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888);
     }
     Bitmap picture = pool[i];
-    w.scene.draw(new Canvas(picture), pw, ph, turn, front(cameraId), n, wall);
+    w.scene.draw(new Canvas(picture), pw, ph, turn, mirror, n, wall);
     VideoSurfaces.publish(texture, picture, timestamp);
     previews.incrementAndGet();
   }
 
-  /** The scene as the sensor's buffer holds it, w x h, drawn once per frame and size (camera thread only). */
+  /** A frame for an encoder's or a recorder's Surface, at its size. */
+  static void encode(Surface target, dev.apksim.video.InputSurface input, String cameraId, long n, long wall, long monotonic) {
+    int w = input.width(), h = input.height();
+    outputs.put("encoder@" + Integer.toHexString(System.identityHashCode(target)), w + "x" + h);
+    if (input.room()) VideoSurfaces.publish(input.texture, raw(w, h, cameraId, n, wall), monotonic);
+    else dropped.incrementAndGet();
+  }
 
+  static Bitmap raw(int w, int h, String cameraId, long n, long wall) {
+    return raw(w, h, imageRotation(cameraId), n, wall);
+  }
+
+  /** The scene as the sensor's buffer holds it, w x h, drawn once per frame and size (camera thread only). */
   private static Bitmap raw(int w, int h, int rotation, long n, long wall) {
     long key = (long) w << 32 | h;
     Worker worker = WORKER.get();
@@ -755,6 +809,10 @@ public final class FakeCamera {
       synchronized (e.getValue()) {
         if (e.getValue().repeating != null) streaming++;
       }
+    }
+    for (ShadowSimLegacyCamera camera : LEGACY) {
+      open++;
+      if (camera.streaming()) streaming++;
     }
     Source s = source;
     return "source " + (s.kind().equals("image") ? "image " + s.path() : s.kind()) + ", " + FPS + " fps"

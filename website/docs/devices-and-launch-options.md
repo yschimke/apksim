@@ -386,6 +386,8 @@ a front one (`1`) in `CameraManager`.
     640x480 and 320x240. `--camera-sizes WxH[,WxH...]` lists exactly the sizes named instead.
 - **Frames:** opening a camera needs the `CAMERA` permission. Camera2 sessions and CameraX (`Preview`,
     `ImageAnalysis`, `ImageCapture`) get 30 fps frames of a moving test pattern, or of the still `IMAGE`.
+- **The older API:** `android.hardware.Camera` lists the same two cameras, with previews, preview callbacks, focus and
+    pictures. Zoom and flash are unsupported.
 - **Taking a photo with another app:** `ACTION_IMAGE_CAPTURE` (`ActivityResultContracts.TakePicture`) shows a
     "Take photo / Cancel" dialog over the app and also accepts the `pick` command: `pick` uses the still image at its
     own size (or the camera's largest size turned to the display), `pick FILE` uses an image and `pick cancel` cancels.

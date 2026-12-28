@@ -7,6 +7,7 @@ import android.view.Surface;
 import dev.apksim.Descriptors;
 import dev.apksim.Microphone;
 import dev.apksim.PermissionGuards;
+import dev.apksim.camera.ShadowSimLegacyCamera;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
@@ -32,6 +33,7 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   private H264Encoder encoder;
   private volatile MicTrack mic;
   private InputSurface surface, persistent;
+  private ShadowSimLegacyCamera legacy;
   /** The app's monotonic clock at start(), and at the last resume(): see {@link #timeUs(long)}. */
   private long startedNanos;
   private boolean toldEarly;
@@ -74,9 +76,11 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
     if (!sound && !video) throw new IllegalStateException("no source");
     if (sound && getAudioEncoder() != 0 && getAudioEncoder() != MediaRecorder.AudioEncoder.AAC)
       throw new UnsupportedOperationException("MediaRecorder needs AAC");
-    if (video && (getVideoSource() != MediaRecorder.VideoSource.SURFACE ||
+    // setCamera's (android.hardware.Camera); a recorder that would open one itself is not done.
+    legacy = video && getVideoSource() != MediaRecorder.VideoSource.SURFACE ? ShadowSimLegacyCamera.of(getCamera()) : null;
+    if (video && (getVideoSource() != MediaRecorder.VideoSource.SURFACE && legacy == null ||
         (getVideoEncoder() != 0 && getVideoEncoder() != MediaRecorder.VideoEncoder.H264)))
-      throw new UnsupportedOperationException("MediaRecorder needs a Surface and H.264");
+      throw new UnsupportedOperationException("MediaRecorder needs a Surface or setCamera, and H.264");
     try {
       if (fd == null && path == null) throw new IOException("no output file");
       writer = new Mp4Writer(fd == null ? path : Descriptors.path(fd), getOutputFormat() == MediaRecorder.OutputFormat.THREE_GPP);
@@ -133,6 +137,7 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
     started = SystemClock.elapsedRealtimeNanos();
     startedNanos = System.nanoTime();
     super.start();
+    if (legacy != null) legacy.record(getSurface(), getPreviewDisplay());
     if (mic != null) mic.start();
   }
 
@@ -275,6 +280,8 @@ public class ShadowSimMediaRecorder extends ShadowMediaRecorder {
   }
 
   private void clear() {
+    if (legacy != null) legacy.record(null, null);
+    legacy = null;
     if (mic != null) try { mic.stop(); } catch (IOException ignored) {}
     mic = null;
     if (surface != null && surface == persistent) surface.leave(taker);
