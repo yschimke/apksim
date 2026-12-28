@@ -6,6 +6,7 @@ import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLObjectHandle;
 import android.opengl.EGLSurface;
+import dev.apksim.HostOs;
 import dev.apksim.video.EglWindow;
 import dev.apksim.video.InputSurface;
 import dev.apksim.video.SurfaceTarget;
@@ -148,11 +149,16 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     }
     try (Arena a = Arena.ofConfined()) {
       Gl.Copy attribs = Gl.array(a, pbufferConfig(attribList, attribOffset), 0);
-      MemorySegment out = a.allocate(ValueLayout.ADDRESS, Math.max(1, configSize));
+      int room = HostOs.MAC ? Math.max(1, configSize) : CONFIGS;
+      MemorySegment out = a.allocate(ValueLayout.ADDRESS, room);
       MemorySegment n = a.allocate(ValueLayout.JAVA_INT);
       boolean r = ok(Gl.call("eglChooseConfig", "IPPPIP", ptr(dpy), attribs.seg(),
-          configs == null ? MemorySegment.NULL : out, configSize, n));
+          HostOs.MAC && configs == null ? MemorySegment.NULL : out, HostOs.MAC ? configSize : room, n));
       int count = n.get(ValueLayout.JAVA_INT, 0);
+      if (!HostOs.MAC && r) {
+        count = singleSample(a, dpy, out, count);
+        if (configs != null) count = Math.min(count, configSize);
+      }
       if (numConfig != null) numConfig[numConfigOffset] = count;
       if (configs != null) {
         for (int i = 0; i < Math.min(count, configSize); i++) {
@@ -162,6 +168,26 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
       }
       return r;
     }
+  }
+
+  /** Room for all of Mesa's configs, as in nativegl.c. */
+  private static final int CONFIGS = 512;
+
+  /**
+   * Moves the configs of [out]'s [count] that have one sample to its front, and answers how many they are. Mesa has
+   * multisampled configs for a pbuffer and cannot draw into one: a black picture, and GL_INVALID_OPERATION from glReadPixels.
+   * An app that asks for four samples (libGDX does) hears that there is no such config, as on a device without them, and takes
+   * one sample. Native EGL does the same (single_sample, nativegl.c).
+   */
+  private static int singleSample(Arena a, EGLDisplay dpy, MemorySegment out, int count) {
+    MemorySegment samples = a.allocate(ValueLayout.JAVA_INT);
+    int kept = 0;
+    for (int i = 0; i < count; i++) {
+      MemorySegment config = out.getAtIndex(ValueLayout.ADDRESS, i);
+      if (!ok(Gl.call("eglGetConfigAttrib", "IPPIP", ptr(dpy), config, 0x3031 /* EGL_SAMPLES */, samples))) continue;
+      if (samples.get(ValueLayout.JAVA_INT, 0) <= 1) out.setAtIndex(ValueLayout.ADDRESS, kept++, config);
+    }
+    return kept;
   }
 
   /**
