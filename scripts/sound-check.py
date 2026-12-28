@@ -100,6 +100,13 @@ class Device:
         good = abs(hz - pitch) < pitch * 0.03 and seconds - 0.25 < length < seconds + 0.15
         check(what or way, good, f"{hz:.0f} Hz for {length:.2f} s, peak {peak} (should be {pitch} Hz for {seconds} s)")
 
+    def said(self):
+        """The app's log from now on."""
+        lines, log = self.connect(), []
+        check("logwatch", self("logwatch", lines) == "ok logwatch")
+        threading.Thread(target=lambda: log.extend(lines), daemon=True).start()
+        return log
+
     def quit(self):
         self("quit")
         try:
@@ -135,11 +142,14 @@ def ways(d):
     d.play("seek")
     hz, _, length = d.heard(3)
     check("seekTo(1500) leaves 1.5 s", abs(hz - 900) < 40 and 1.2 < length < 1.9, f"{hz:.0f} Hz for {length:.2f} s")
+    log = d.said()
     d.play("mp3")
     d.heard(1)
     d.play("speed")
     hz, _, length = d.heard(2.5, 0.3)
     check("a speed of 2", abs(hz - 1200) < 60 and length < 1.4, f"{hz:.0f} Hz")
+    m = said(log, r"completed after \d+ ms, at (\d+) of (\d+)", 5)
+    check("which ends at the sound's end", bool(m) and m[1] == m[2], m and m[0])
     d.play("early")
     hz, _, _ = d.heard(1, 0.2)
     check("a speed set before prepare", abs(hz - 900) < 40, f"{hz:.0f} Hz")
@@ -214,9 +224,7 @@ def said(log, pattern, seconds):
 
 
 def microphone(d, memo=True):
-    voice, lines, log = Voice(d), d.connect(), []
-    check("logwatch", d("logwatch", lines) == "ok logwatch")
-    threading.Thread(target=lambda: log.extend(lines), daemon=True).start()
+    voice, log = Voice(d), d.said()
     voice.wait("mic idle")
     d.play("record")
     voice.wait("mic recording")
