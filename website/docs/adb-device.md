@@ -39,13 +39,18 @@ tools work against it.
 - **Tiles, watch faces and complications:** on a watch started with `--launcher`, from a source checkout with `scripts/build-tile-host.sh`, `am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation` with
     `version`, `add-tile`, `remove-tile`, `set-watchface`, `unset-watchface`, `set-complication` or `unset-complication`, and `DEBUG_SYSUI` with `show-tile` or `show-watchface`. They take a watch's
     extras and answer `result=1`, or `result=2` (failed) or `result=3` (an extra is missing) with the reason. Without `--launcher` the answer is `result=0`.
-- **Packages and settings:** `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `pm set-app-links` and `pm get-app-links` (and `set-app-links-user-selection`, `set-app-links-allowed`, `reset-app-links`; nothing is verified against `assetlinks.json`), `pm install` and `adb install` of another build of the running app (below) or of an instrumentation-only APK (with `-g` the app's runtime permissions are granted), `wm size|density`, `settings get|put`, `cmd uimode night`, `getprop`.
+- **Packages and settings:** `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `pm set-app-links` and `pm get-app-links` (and `set-app-links-user-selection`, `set-app-links-allowed`, `reset-app-links`; nothing is verified against `assetlinks.json`), `pm install` and `adb install` of another build of the running app (below) or of an instrumentation-only APK (with `-g` the app's runtime permissions are granted), `wm size|density`, `settings get|put`, `cmd uimode night`, `getprop`, `setprop` (reaches `android.os.SystemProperties` as well as `getprop`, and is kept across `adb install -r`, `am force-stop`, and `--instrument` test resets, though not across an app restarting its own process or secondary `--processes declared` JVMs).
 - **Content providers:** `content query|insert|update|delete|call|read|gettype --uri URI` with `--projection`, `--where`, `--sort` and `--bind`. As on a device, a provider that is not exported refuses it; the `content` control command asks as the app.
 - **Bluetooth:** `svc bluetooth enable|disable`, `cmd bluetooth_manager enable|disable|wait-for-state:STATE_ON`, `settings put global bluetooth_on 0|1`, `dumpsys bluetooth_manager`; the app gets `ACTION_STATE_CHANGED` as on a device.
 - **`dumpsys`:** `activity activities|top` (the stack's `ActivityRecord`s and their states, `mResumedActivity`), `window windows` (`Window #N` with `mFrame`, `mCurrentFocus`), `package PKG` (version, SDK levels, permissions and whether they are granted), `alarm`, `jobscheduler` (what the app scheduled) and `notification` (`NotificationRecord`s with their titles and texts), in the layout a device prints, so scripts that grep a device's dump work here. Only what the simulator holds is in them; `dumpsys -l` lists the services.
 - **Files:** `ls/cat/rm/mkdir`, `run-as`, and `adb push/pull` of the app's data folder, `/sdcard` and `/data/local/tmp`. A push replaces the file only after all the data arrives. If two pushes target the same path, the last successful rename wins. `/sdcard` and what `settings put` sets are kept with the app's data slot across launches, as a device keeps them across app restarts. MediaStore lists a pushed image, video or sound to an app that [may read other apps' media](devices-and-launch-options.md).
 - **Logs and forwarding:** `logcat` (with filters, `-v` formats such as `long`, `epoch`, `uid` and `UTC`, and binary `-B`), so Android Studio's Logcat window shows the app's log; `log -t TAG MESSAGE` to write a line; `adb forward` to a `LocalServerSocket`.
 - **Anything else:** `adb shell apksim CMD` runs any [control command](automation.md).
+
+`adb exec-out screencap` returns a 16-byte header followed by RGBA pixels. The four little-endian 32-bit fields
+are width, height, format (1) and dataspace (0). Use `-p` or a filename ending in `.png` for PNG.
+Headless captures include the whole rectangle even on a round watch. With a window, captures include the
+on-screen keyboard and system bars when shown.
 
 The log holds the latest 20,000 lines. Use `adb logcat -t 16` to print the last 16 and exit, or
 `adb logcat -T 16` to keep following new lines. Short updates no longer scan the entire log.
@@ -108,6 +113,10 @@ or restart Studio, if it does not show). Its **Start** runs apksim with that APK
 app opens in apksim's own window, Studio sees `emulator-N` boot and marks the device running, and Logcat, Run of
 that APK and the rest of the adb device work as usual. **Stop** ends the instance (through the console's `kill`, or
 by ending its process). One AVD runs one app: install another, with `--name`, for another app or device.
+
+Run one `apksim avd install` (including repairs) or `apksim avd uninstall` at a time per AVD home, even
+for different names. If the home is busy, retry when the other command finishes. Studio's own edits
+do not take this lock.
 
 The AVD is two entries in `~/.android/avd` (or `$ANDROID_AVD_HOME`): `NAME.ini` and the folder `NAME.avd`, whose
 `user-settings.ini` tells Studio to start a small script in that folder in place of the emulator. Nothing in the
@@ -197,8 +206,12 @@ takes the network offline, and disable ends airplane mode and gives back the con
 - After `stopApp` the screen is empty, as if the launcher had no icons: `pressKey: Home`, `back` and
   `assertNotVisible` work there, and tapping the app's icon does not. The same holds once the app's last activity has
   finished, but a process that `launchApp` or `openLink` started stays until the next stop, as on a device. After a
-  crash, or when the app ends its own process (`System.exit`, a restart), these steps fail until the next `launchApp` or
-  `openLink`.
+  crash, or when the app ends its own process with `System.exit`, these steps fail until the next `launchApp` or
+  `openLink`. An app that [restarts its own process](restart.md) (an alarm for its launcher activity, or a start of it, then
+  an exit) is started again at its launcher activity, without the flow's launch arguments, as a device does. A read
+  (`assertVisible`, a screenshot) that finds the process gone in the restart is asked once of the new one; a tap, text input or
+  other input whose call is lost fails, as whether it was done is not known. Up to three restarts within 60 s are started again; a fourth is a loop: the run says so and
+  the app stays stopped until the next `launchApp` or `openLink`. `stopApp` and `clearState` start the count again.
 - `clearState` or `launchApp` with `clearState: true` also clears the package's private data and its external
   data and media folders. Shared files and device settings survive within the run.
 - `setAirplaneMode` turns the network off or on as `network offline` does; turning it off gives back the network conditions it replaced.

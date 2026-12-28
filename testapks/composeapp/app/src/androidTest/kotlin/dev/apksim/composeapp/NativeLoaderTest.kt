@@ -19,6 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -93,6 +94,43 @@ class NativeLoaderTest {
     assertEquals(12345678901.0, CriticalFixture.floats(1f, 2.0, 3.0, 4.0, 5, 6.0, 7.0, 8.0, 9.0, 0.0, 1f), 0.0)
     val mixed = CriticalFixture.mixed(1, 2, 3, 4, 5, 6, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.5f, -16, 17, 18.5, -19)
     assertEquals(1048270.0, mixed, 0.0)
+  }
+
+  // A @CriticalNative method that cannot be called without JNIEnv* and the class is refused: its function, called with
+  // them, would take them for its arguments. On a Mac 55 arguments are too many; critical-thunk-check.sh forces it on Linux.
+  @Test fun aCriticalNativeThatCannotBeCalledIsRefused() {
+    fun many() = CriticalFixture.many(
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+      11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+      21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+      31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+      41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+      51, 52, 53, 54, 55)
+    fun exported() = CriticalFixture.manyExported(
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+      11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+      21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+      31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+      41, 42, 43, 44, 45, 46, 47, 48, 49, 50,
+      51, 52, 53, 54, 55)
+    val calls = CriticalFixture.manyCalls()
+    if (mac) {
+      for ((name, call) in listOf<Pair<String, () -> Any>>("many" to ::many, "exported" to ::exported, "beside" to CriticalFixture::beside)) {
+        try {
+          fail("$name gave ${call()}")
+        } catch (expected: UnsatisfiedLinkError) {
+        }
+      }
+      assertEquals("the function was called", calls, CriticalFixture.manyCalls())
+      val why = CriticalFixture.manyRefused().orEmpty()
+      assertTrue("RegisterNatives gave: $why", why.startsWith("-1 java.lang.UnsatisfiedLinkError: cannot register the @CriticalNative method many(II"))
+    } else {
+      assertEquals(null, CriticalFixture.manyRefused())
+      val sum = (1L..55L).sumOf { it * it }
+      assertEquals(listOf(sum, sum), listOf(many(), exported()))
+      assertEquals(7, CriticalFixture.beside())
+      assertEquals(calls + 2, CriticalFixture.manyCalls())
+    }
   }
 
   // Exported Java_* functions in direct and transitive DT_NEEDED dependencies are bound when their dependent library is
@@ -1157,6 +1195,14 @@ class NativeLoaderTest {
 
   @Test fun codeWrittenAgainRunsAsLastWritten() = assertEquals("ok", CodeFixture.check("rewrittenCode"))
 
+  // A library that rounds to 16 KB pages and takes execute permission from the one it runs on is told EACCES on a Mac
+  // (issue 1289): the return from mprotect was a SIGBUS. A helper that gives it back before it returns goes on working.
+  @Test fun mprotectDoesNotStripExecuteFromActiveCodePages() {
+    assumeTrue(mac)
+    assertEquals("ok", CodeFixture.check("mprotectSelf"))
+    raw("mprotectSelf")
+  }
+
   // librawfixture.so: what Go's runtime does without the C library (WireGuard, gomobile). Before, its first write to the
   // thread block faulted (one read-only page stood for every thread's), and its own `svc` ended the process with SIGSYS.
   private fun raw(name: String) =
@@ -1172,9 +1218,60 @@ class NativeLoaderTest {
 
   @Test fun rawFutexesWaitAndWake() = raw("futex")
 
+  // Raw PI futexes with userspace fast-path acquisition must agree with raw gettid on the Android main thread.
+  @Test fun rawPiFutexesAgreeWithMainThreadTid() {
+    var said = ""
+    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+      said = RawFixture.check("piFutex", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.path)
+    }
+    assertEquals("ok", said)
+  }
+
+  // timer_create(SIGEV_THREAD_ID) (libc, syscall, and arm64 raw svc) and fcntl(F_SETOWN_EX) with F_OWNER_TID must
+  // deliver signals to the Android main thread rather than the JVM's initial launcher thread.
+  @Test fun timerCreateAndFcntlSetownExDeliverToMainThread() {
+    assumeTrue(!mac)
+    var said = ""
+    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+      said = RawFixture.check("timerTid", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.path)
+    }
+    assertEquals("ok", said)
+  }
+
+  // On arm64 Linux, a signal handler interrupting an intercepted raw syscall (such as a waiting raw PI futex) may
+  // execute raw syscalls of its own without overwriting the outer call's saved registers or stack frame.
+  @Test fun rawSyscallDispatcherIsReentrantAcrossSignals() {
+    assumeTrue(!mac)
+    var said = ""
+    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+      said = RawFixture.check("reentrant", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.path)
+    }
+    assertEquals("ok", said)
+  }
+
+  // Shared PI futexes (without FUTEX_PRIVATE_FLAG) must match across aliased MAP_SHARED mappings of the same backing object.
+  @Test fun sharedPiFutexesMatchAcrossAliasedMappings() {
+    assumeTrue(!mac)
+    var said = ""
+    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+      said = LoaderFixture.checkLibc("piFutexShared", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.path)
+    }
+    assertEquals("ok", said)
+  }
+
   @Test fun rawFileCallsAnswerAsTheKernel() = raw("files")
 
-  @Test fun rawCallsAnswerAsTheKernelNotTheCLibrary() = raw("kernel")
+  // On Linux x86_64 raw `syscall` instructions are not rewritten, so on the Android main thread RAW(__NR_gettid)
+  // sees the kernel's tid while gettid() reports pid; run on a worker thread there (as AndroidJUnitRunner does on a device).
+  @Test fun rawCallsAnswerAsTheKernelNotTheCLibrary() {
+    if (!mac && System.getProperty("os.arch") == "amd64" && System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") }) {
+      var said = ""
+      kotlin.concurrent.thread { said = RawFixture.check("kernel", InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.path) }.join()
+      assertEquals("ok", said)
+    } else {
+      raw("kernel")
+    }
+  }
 
   // Go recovers from a nil dereference by its SIGSEGV handler (fmt prints <nil> for one that way): it must run for a
   // fault in the library's own code, and only for that, as the JVM's implicit null checks are faults too. The Linux

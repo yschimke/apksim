@@ -42,5 +42,5 @@ for (name, place), file in zip(places.items(), sys.argv[2:]):
         # The name: on one line, in the middle of the screen, 6 dp and more above the widget.
         name_at = [(x, y) for y in range(top - 12) for x in range(w) if pixel(x, y) == (255, 255, 255, 255)]
         if not name_at or min(y for _, y in name_at) < 62 or abs(min(x for x, _ in name_at) + max(x for x, _ in name_at) - w) > 6:
-            sys.exit("the name is not where a watch has it above a widget in a tile's place")
+            sys.exit("the name is not where it belongs above a widget in a tile's place")
     print(f"{name} widget screenshot: in its place, with round corners and text")

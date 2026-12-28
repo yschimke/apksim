@@ -28,7 +28,25 @@ they hear started (tests ignored before it are replayed to them), and the argume
 from then on. Only a runner's own onCreate runs (AndroidJUnitRunner's would start a run), after `Instrumentation.init`
 with the test APK's and the target's contexts. A listener that throws stops hearing the run and the run fails (exit
 status), as JUnit drops a failing listener. A suite whose every test is ignored reaches no test setup, so its runner
-and listeners are not set up. Robolectric resets its providers before JUnit reports a test's end, so the Test Storage provider
+and listeners are not set up. A class's `@ClassRule` and `@BeforeClass` run before its first test's setup, so
+`SimRunner.configureSandbox` registers the run's arguments ahead of them (`TestRunnerSetup.registerArguments`): in the
+first class of a process `InstrumentationRegistry.getArguments()` threw there (issue 1311). When that class has such
+fixtures and the runner an onCreate of its own, the first test's environment is set up before them instead of after
+(`SimRunner.setUpAhead`; Robolectric names that test, the first not ignored, as it configures the sandbox for the
+class), so they get the arguments the onCreate passed on, and what it stored through the target context (preferences,
+files, a kept applicationContext) reaches the fixtures and that test, with one Application.onCreate for both, under `--isolate` and in
+workers too. If that setup fails, a `[apksim] setting up the first test ahead` line says so, the fixtures still run, and
+the test fails with it; if the fixtures fail, the environment is torn down before the next class. Later tests, and
+classes, get environments of their own as ever. A request the Application makes in a setup ahead of the fixtures comes before the
+test's start, so `--network replay` does not fail the test for one it has no answer for (as in a `SimForeignRunner`), and
+the Application's log lines there are not in that test's failure bundle. In that first class Application.onCreate now runs
+before `@BeforeClass`, as on a device. JUnit has reported no test by then, so `Instrument.setUpAhead` names it on
+stdout, `INSTRUMENTATION_APKSIM_AHEAD: <class>\t<method>` (escaped as the `APKSIM_DEPS` lines are), and prints the same line
+without a name when the setup is over. `instrument.py` takes that test as the one running in between (`parse_all`): a
+process that dies or hangs there fails it, and the rest run in a new process. One that dies later, in the fixtures, has no
+test to blame, as ever (`instrument-check.py`, the *ahead* scenarios).
+`ClassFixtureArgumentsTest` (ci-tests.sh and `exit-check.py`), `scripts/manifest-fixture-check.sh`.
+Robolectric resets its providers before JUnit reports a test's end, so the Test Storage provider
 (`SimTestStorage`: test_outputfiles, test_runfiles, internal_use and testargs, files under `--test-outputs DIR`,
 default `cache/test-outputs` in the state folder) is registered again before each listener call. The test app's
 `HarnessRunner` adds `RecordingListener` (`RunnerListenersTest`). When `ApkAot` reruns a test to train a cache for the
@@ -42,10 +60,26 @@ each test. `RawListener` keeps a report from another thread out of the middle of
 has a reporter. `instrument.py` asks for just the runner's blocks (`-Dapksim.runnerStatusOnly=true`), since a measurement
 can use the very same keys and status code as a result. `exit-check.py` checks a multiline report from `RunnerListenersTest`.
 
-`-e class a.B#m,a.C`, `notClass`, `package`, `notPackage`, `log true` (list only) work (`Class#method` also selects every parameter of a Parameterized `method[...]`, as androidx's MethodFilter strips the suffix; `Class#method[A]` stays exact; in `class`/`notClass`, `\,` is
+`-e class a.B#m,a.C`, `notClass`, `package`, `notPackage`, `annotation`, `notAnnotation`, `log true` (list only) work (`Class#method` also selects every parameter of a Parameterized `method[...]`, as androidx's MethodFilter strips the suffix; `Class#method[A]` stays exact; in `class`/`notClass`, `\,` is
 a comma inside a name and `\\` a backslash, for Parameterized's `test[0: x, y]`: an apksim extension, which
 `instrument.py` writes when it names tests; any other backslash is literal), and every `-e` reaches
-`InstrumentationRegistry.getArguments()`; `--device tablet` is 2560x1600 at density 2, the emulator's Nexus 10.
+`InstrumentationRegistry.getArguments()`. `annotation` and `notAnnotation` are comma lists of annotation class names,
+read as androidx's `TestRequestBuilder` reads them (issue 1308): a test must carry every `annotation` and no
+`notAnnotation`, on its method or its class (an `@Inherited` one on a superclass counts); a name that is no loadable
+class is logged on stderr and ignored (so such an `annotation` alone runs everything, as on a device; `instrument.py`
+does not show that line for a passing process); and a run they leave empty is `OK (0 tests)` (`instrument.py` exits 1
+for it, as for any run of no tests outside a shard). So is a run that finds no class (`-e package no.such`), with any
+filter but `class`/`notClass`, as androidx's `LenientFilterRequest` leaves a device. The filters judge a suite, and a
+class no runner can be made for, by its tests, as androidx's `AbstractFilter` does, so `notClass`, `annotation`,
+`notAnnotation` or a shard that exclude it take its `initializationError` with it. A `class` that names one of
+its methods (`Class#method`) keeps that error, as androidx's method filter does, so the class still
+fails (`--isolate` and balanced shards leave it out of their listing, as for `-e class` of the whole class). A
+`class`/`notClass` that itself leaves nothing fails with JUnit's "No tests found", with or without an annotation filter.
+`instrument.py` then exits 1 and says `no test matches` with the arguments: under `--isolate` its listing drops that
+entry and does not take it for a left-out class error, and under `--workers` the listing is empty (with `--shards` as
+well, an empty listing passes, as an empty shard does). `size`, `filter`, `tests_regex`, `testFile`, `notTestFile` and `runnerBuilder`
+are not supported and are named on stderr as filtering nothing; the built-in `@Suppress`, `@SdkSuppress` and
+`@RequiresDevice` filters are not done; `--device tablet` is 2560x1600 at density 2, the emulator's Nexus 10.
 Each test gets a fresh Application and data folder (the app's persistent data is not used; the classes of a
 `SimForeignRunner`, below, get one per class), but app statics carry over within a process. `scripts/instrument.py APP TEST [--isolate] [-j N|auto] [--shards N|auto [--timings XML] [--shard I]]
 [--xml FILE] [--record-deps FILE | --affected-by FILE --changed PATH...|--diff REV] [--test-timeout SEC]
@@ -693,8 +727,11 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   `@RunWith` (SimRunners, as ever: each test has an environment of its own) and of a `@RunWith(Suite.class)` itself run outside
   the tests' environments, so preferences, files or permissions they set up are gone when the tests run, and
   `ApplicationProvider` may answer an earlier test's Application or, before the first, the plain one; statics carry
-  over. `-e class` with a suite's name selects none of its classes' tests, and JUnit 3 classes are found only through
-  a suite.
+  over. They do get the run's arguments (`getArguments()`, issue 1311), except a `@RunWith(Suite.class)`'s own and
+  `@BeforeParam` before the first test's environment. `getInstrumentation()` still throws there before the first
+  environment. The first class of a process whose runner has an onCreate of its own is the exception: its fixtures run in the
+  first test's environment ("Instrumentation tests" above), so that test, and only that one, finds what they stored. `-e class` with a suite's name selects none of its classes' tests, and JUnit 3 classes are found only
+  through a suite.
 - JUnit's `@RunWith(Parameterized)` runs inside the test environment, each parameter set as a SimRunner child
   (`SimParameterized`), so a constructor can read the instrumentation's arguments. `@Parameters` is called once;
   `@BeforeParam`/`@AfterParam` run around each set. Not yet: `@Parameters` itself runs before the test environment
@@ -847,6 +884,22 @@ a wait's whole timeout used to pass in a few real milliseconds. The test app's U
 clock. `UiaEngineTest` (CI runs it and the other
 UiAutomator tests with `--uia engine -e uiaEngine true`, on both clocks) checks it, and passes on the API 36 emulator.
 `-Dapksim.uia.trace=true` prints each idle wait, sleep and event.
+
+**Adaptive queries** (`--uia adaptive`, test runs only) use the engine above. `Instrument.RawListener` starts
+and finishes `UiaAdaptive` for each JUnit test. The action index counts injected down events. After a full
+steady wait with only frames left, another query compares live fingerprints twice, draining due Compose
+dispatcher posts first. A changed tree drops confidence, including after an event without input. Both
+UiAutomation and Instrumentation input invalidate the shortcut in `deliver`. Pending delayed work, including
+Choreographer's schedule-callback message, and framework animators keep the full wait.
+`executeAndWaitForEvent` never takes this shortcut. A 512-byte score file in the APK cache is keyed by the
+test APK's `ApkCache.key` and a hash of display name, qualifiers and clock. Concurrent writers replace it
+atomically, so a hint may be lost. No tree or UI text goes into the file. Real-time AndroidX WaitMixin polls
+can wake through `TestActivities.pumpUntil` on an accessibility event when the queue is quiet. During
+animation the next check could fast-forward through a worker's entire budget. An interrupt keeps the
+ordinary sleep semantics. Only an explicitly selected custom
+retry method (`-Dapksim.uia.pollMethod=package.Driver#method`, including Kotlin value-class mangling)
+can shorten its own main-thread sleeps. `UiaAdaptiveTest` checks repeated queries, delayed changes,
+Instrumentation input, poll wakeups, the named method and a profile reloaded in a second process. See docs/uiautomator-engine.md for limits.
 
 Not supported yet: `adb shell am instrument` of a test APK (only of a self-targeting instrumentation, see "adb device"), shell commands that need another process or the Host loop (input, screencap, `am instrument`), and
 test-services shell calls. A test that reaches a

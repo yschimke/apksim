@@ -9,7 +9,8 @@ package dev.apksim.plugin;
  *
  * <p>A jar whose descriptor says {@code api=1} is a service plugin ({@code dev.apksim.ServicePlugins}, docs/internals/plugins.md):
  * one instance per Application, a fresh one for each test, of which only {@link #onInstall} and {@link #close} are
- * called. Any other has one instance for the whole run and hears of the rest.
+ * called. Its classes are loaded anew for each test too, unless the descriptor has lasting=true: then statics stay, and {@link #close}
+ * has to reset them. Any other has one instance for the whole run and hears of the rest.
  */
 public interface ApksimPlugin extends AutoCloseable {
   /** Unique plugin identifier (matches {@code id} in {@code META-INF/apksim-plugin.properties}). */

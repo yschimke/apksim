@@ -152,8 +152,7 @@ shown 'Taps 1'
 expect 'a refresh' 'shown requests=2 renders=3' 'tile refresh' 'settle 10000 300' tile
 expect 'the small container' '-> ok' 'tile show CounterWidgetService small'
 shown 'Type 2 187x72'
-# This document declares the numbers that both clicks send inside the first click. It also has an operation of a watch's that
-# the player leaves out unless it is told of it.
+# This document declares the numbers that both clicks send inside the first click.
 expect 'Rows, whose number is in the other click' '-> tapped' 'tap-text Rows'
 shown 'Round row 0'
 drive back >/dev/null
@@ -172,11 +171,16 @@ shown 'Tile error: its metadata names no container'
 expect 'a container for it' '-> ok' 'tile show LateWidgetService small'
 shown 'Tile error: no answer to the widget request'
 expect 'its status' '.LateWidgetService error: no answer to the widget request' tile
-shown Late
+# The first show never bound its service, so it was added by the second, once.
+shown 'Late added 1'
 expect 'no failure any more' '.LateWidgetService shown requests=1 renders=1' tile
-# One with an operation that a watch does not have is a failure here too.
-expect 'a newer document' '-> ok' 'tile show NewerWidgetService large'
-shown 'its document has Remote Compose operation 175'
+expect 'another, shown in between' '-> ok' 'tile show CounterWidgetService'
+shown 'Taps 1'
+expect 'it again, which is no new one' '-> ok' 'tile show LateWidgetService small'
+shown 'Late added 1'
+# One with an operation that the player does not draw is a failure.
+expect 'a refused document' '-> ok' 'tile show RefusedWidgetService large'
+shown 'its document has Remote Compose operation 57'
 drive quit >/dev/null
 # The green bar is a drawable of the app's, named by the tile and drawn by the host; the buttons are round.
 python3 "$root/scripts/wear-tile-pixels.py" "$out/tile.png" "$out/widget.png" "$out/widget-tile.png"

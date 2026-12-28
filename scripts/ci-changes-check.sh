@@ -20,6 +20,7 @@ want "native/elfloader.c" "code startup arm64 loader flutter"
 want "scripts/native-tmpfile-check.c" "code loader"
 want "native/linux/bionic_linux.c" "code arm64 flutter"
 want "runtime/src/main/java/dev/apksim/Libc.java" "code startup arm64 loader flutter"
+want "runtime/src/main/java/dev/apksim/LinuxVpn.java" "code startup arm64"
 want "runtime/src/main/java/dev/apksim/OsMemory.java" "code startup loader flutter"
 want "testapks/composeapp/app/src/main/kotlin/dev/apksim/composeapp/Settings.kt" "code app"
 # `affected` runs every device test, and instrument.py with all it imports.
@@ -34,6 +35,10 @@ for m in instrument subsystem-audit $(sed -n 's/^import \([a-z]*\)$/\1/p' script
   got="$(GITHUB_OUTPUT=/dev/null scripts/ci-changes.sh --files <<<"scripts/$m.py")"
   [[ "$got" == *affected=true* ]] || { echo "FAIL scripts/$m.py, which instrument.py or suitetimes.py loads, does not run affected" >&2; failed=1; }
 done
+# service-plugin-check.sh runs in the Mac's native job.
+want "runtime/src/main/java/dev/apksim/ServicePlugins.java runtime/src/main/java/dev/apksim/plugin/PluginContext.java" "code startup loader"
+want "scripts/service-plugin/Screens.java" "code startup loader"
+want "testapks/result-fixture/Client.java testapks/result-fixture/test/OutsideTest.java" "code loader"
 want "scripts/share-check.py" "code"
 want "scripts/crash-capture/CrashCapture.java" "code"
 want "scripts/crash-capture/CrashCapture.java runtime/src/main/java/dev/apksim/Crashes.java" "code startup loader"
@@ -45,6 +50,12 @@ want "testapks/flutter-fixture/build.sh" "code arm64 flutter"
 want "scripts/ci-flutter-apk.sh scripts/flutter-check.py" "code arm64 flutter"
 want "runtime/src/main/java/dev/apksim/Host.java" "code startup flutter"
 want "runtime/src/main/java/dev/apksim/video/ShadowSimSurface.java" "code startup loader flutter"
+# VideoToolbox returns pictures in decode order. Only the Mac runs the batch path.
+for f in runtime/src/main/java/dev/apksim/video/{Frames,MediaFacts,MediaInput,Mp4,ShadowSimMediaMetadataRetriever,VideoToolbox}.java; do
+  exists "$f"
+  want "$f" "code startup loader flutter"
+done
+want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/MediaFilesTest.kt" "code loader affected"
 # (The commands its cases use: `open`, `rotate`, `fontscale`, `clipboard`, `keyboard`; `ui tree`.)
 want "runtime/src/main/java/dev/apksim/DeviceControls.java" "code startup flutter"
 want "runtime/src/main/java/dev/apksim/Control.java" "code startup flutter"

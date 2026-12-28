@@ -1,7 +1,5 @@
 package dev.apksim;
 
-import android.os.Bundle;
-import androidx.test.platform.app.InstrumentationRegistry;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -132,8 +130,83 @@ public class SimRunner extends RobolectricTestRunner {
 
   @Override
   public void run(org.junit.runner.notification.RunNotifier notifier) {
-    if (SimForeignRunner.inside()) SimForeignRunner.runHere(this, notifier);
-    else super.run(notifier);
+    if (SimForeignRunner.inside()) {
+      SimForeignRunner.runHere(this, notifier);
+      return;
+    }
+    setUpAhead = TestRunnerSetup.wantedByFixtures(getTestClass().getJavaClass());
+    try {
+      super.run(notifier);
+    } finally {
+      setUpAhead = false;  // (every test is ignored: neither they nor the fixtures ran)
+      if (ahead != null) tearDownAhead();
+    }
+  }
+
+  /** Whether the first test's environment is to be set up before the class's fixtures ({@link TestRunnerSetup#wantedByFixtures}). */
+  private boolean setUpAhead;
+  /** The test whose environment is set up ahead of the class's fixtures, until it starts. */
+  private FrameworkMethod ahead;
+  private org.robolectric.internal.bytecode.Sandbox aheadSandbox;
+  /** What that setup threw: the test's failure. */
+  private Throwable aheadFailure;
+
+  /**
+   * The environment of [method], the first test that runs, ahead of the class's @ClassRule and @BeforeClass: the same
+   * one the test then gets, so what the runner's onCreate sets up there reaches both.
+   */
+  private void setUpAhead(org.robolectric.internal.bytecode.Sandbox sandbox, FrameworkMethod method) {
+    setUpAhead = false;
+    Instrument.setUpAhead(describeChild(method), () -> sandbox.runOnMainThreadWithClassLoader(() -> {
+      try {
+        super.beforeTest(sandbox, method, getBootstrappedMethod(sandbox, method));
+      } catch (Throwable t) {
+        // Here too, not only as the test's failure: the fixtures run next, and one that fails for it is all JUnit reports.
+        logAhead("setting up the first test ahead of its class's fixtures failed: ", t);
+        aheadFailure = t;
+      }
+    }));
+    ahead = method;
+    aheadSandbox = sandbox;
+  }
+
+  @Override
+  protected void beforeTest(org.robolectric.internal.bytecode.Sandbox sandbox, FrameworkMethod method, Method bootstrappedMethod)
+      throws Throwable {
+    if (method != ahead) {
+      super.beforeTest(sandbox, method, bootstrappedMethod);
+      return;
+    }
+    Throwable failure = aheadFailure;
+    ahead = null;
+    aheadSandbox = null;
+    aheadFailure = null;
+    if (failure != null) throw failure;
+    TestRunnerSetup.LISTENERS.environmentReady();  // this test's start, which its setup came before
+  }
+
+  /** The class's fixtures failed, so the test whose environment they had never started: it ends as after a test. */
+  private void tearDownAhead() {
+    FrameworkMethod method = ahead;
+    aheadSandbox.runOnMainThreadWithClassLoader(() -> {
+      try {
+        try {
+          afterTest(method, getBootstrappedMethod(aheadSandbox, method));
+        } finally {
+          finallyAfterTest(method);
+        }
+      } catch (Throwable t) {
+        logAhead("the teardown after a class's failed fixtures failed: ", t);
+      }
+    });
+    ahead = null;
+    aheadSandbox = null;
+    aheadFailure = null;
+  }
+
+  private static void logAhead(String what, Throwable t) {
+    System.err.println("[apksim] " + what + t);
+    t.printStackTrace();
   }
 
   /** The class whose tests this runs. */
@@ -373,7 +446,13 @@ public class SimRunner extends RobolectricTestRunner {
         untracedDevice();
         realViewAnimations();
       }
-      if (TestActivities.testRun()) SystemLimits.testStarting(testName);
+      if (TestActivities.testRun()) {
+        SystemLimits.testStarting(testName);
+        // The last test's UiAutomation and its listener, whatever --uia says, and its engine connection: a toast that the
+        // Application of this test shows must not reach them.
+        ShadowSimUiAutomation.forgetLatest();
+        Uia.forget();
+      }
       // SystemClock's shadow reads it; super publishes it again.
       org.robolectric.config.ConfigurationRegistry.instance = new org.robolectric.config.ConfigurationRegistry(config.map());
       ShadowSimProcess.starting(manifest);
@@ -414,13 +493,7 @@ public class SimRunner extends RobolectricTestRunner {
       // That replaced the log tee failure bundles read (AdbLog): put it back now, not at its watcher's next turn
       // (250 ms), which a short test can outrun.
       if (Bundles.ON) AdbLog.install();
-      Bundle args = new Bundle();
-      String prefix = "apksim.instrument.";
-      for (String k : System.getProperties().stringPropertyNames()) {
-        if (k.startsWith(prefix)) args.putString(k.substring(prefix.length()), System.getProperty(k));
-      }
-      // The arguments the suite's runner passed on, once its onCreate has run (TestRunnerSetup), as on a device.
-      InstrumentationRegistry.registerInstance(InstrumentationRegistry.getInstrumentation(), TestRunnerSetup.arguments(args));
+      TestRunnerSetup.registerArguments();  // (Robolectric registers its instrumentation with none)
       useTestApkContext();
       SimTestStorage.install();
       TestRunnerSetup.beforeFirstTest();
@@ -520,6 +593,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.TimeZones$ShadowSimAlarmManager")) TimeZones.ShadowSimAlarmManager.resetSim();
       if (isLoaded(loader, "dev.apksim.SimServices")) SimServices.reset();
       if (isLoaded(loader, "dev.apksim.AppWidgets")) AppWidgets.reset();
+      if (isLoaded(loader, "dev.apksim.LinuxVpn")) LinuxVpn.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimJobScheduler")) ShadowSimJobScheduler.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimCookieManager")) ShadowSimCookieManager.reset();
       if (isLoaded(loader, "dev.apksim.webview.Mac")) dev.apksim.webview.Mac.reset();
@@ -538,6 +612,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.ExternalBinders")) ExternalBinders.clear();
       if (isLoaded(loader, "dev.apksim.Glasses")) Glasses.reset();
       if (isLoaded(loader, "dev.apksim.xr.XrScene")) dev.apksim.xr.XrScene.clear();
+      if (isLoaded(loader, "dev.apksim.DesktopIpc") && DesktopIpc.active) DesktopIpc.unregisterAll();
       if (Main.HAS_PLUGINS) ServicePlugins.closeAll();
       if (isLoaded(loader, "dev.apksim.wear.HealthServices")) dev.apksim.wear.HealthServices.reset();
       if (isLoaded(loader, "dev.apksim.wear.Weather")) dev.apksim.wear.Weather.reset();
@@ -600,6 +675,7 @@ public class SimRunner extends RobolectricTestRunner {
 
   @Override
   protected void configureSandbox(org.robolectric.internal.bytecode.Sandbox sandbox, FrameworkMethod method) {
+    if (method == ahead) return;  // done for this very test, whose environment is up
     org.robolectric.internal.bytecode.ShadowMap.Builder builder =
         INJECTOR.getInstance(ShadowProviders.class).getBaseShadowMap().newBuilder();
     addLazyShadows(builder);
@@ -608,6 +684,10 @@ public class SimRunner extends RobolectricTestRunner {
     org.robolectric.internal.bytecode.ShadowMap shadowMap = builder.build();
     sandbox.replaceShadowMap(shadowMap);
     sandbox.configure(createClassHandler(shadowMap, sandbox, decorators), getInterceptors());
+    // Before a class's @ClassRule and @BeforeClass, which run ahead of its first test's environment (issue 1311). Not
+    // sooner: Bundle is a framework class, which must initialize inside the configured sandbox.
+    if (TestActivities.testRun()) TestRunnerSetup.registerArguments();
+    if (setUpAhead) setUpAhead(sandbox, method);  // (the class's first test that is not ignored)
   }
 
   /**
@@ -638,6 +718,17 @@ public class SimRunner extends RobolectricTestRunner {
           "dev.apksim.ShadowKnownGaps$ShadowAnnouncedWebView", false);
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.webkit.WebViewFactory",
           "dev.apksim.webview.WebViewShadows$ShadowStandInWebViewFactory", false);
+    }
+    // Inline the check so LinuxVpn stays unloaded for apps that never use VpnService (and on macOS / host Linux).
+    String vpnProp = System.getProperty("apksim.vpn");
+    if (!HostOs.MAC && !Boolean.getBoolean("apksim.beamSandbox") && !"false".equals(vpnProp)
+        && java.nio.file.Files.exists(java.nio.file.Path.of("/dev/net/tun"))
+        && (java.nio.file.Files.exists(java.nio.file.Path.of("/.dockerenv"))
+            || java.nio.file.Files.exists(java.nio.file.Path.of("/run/.containerenv")))) {
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.net.VpnService",
+          "dev.apksim.LinuxVpn$ShadowSimVpnService", false);
+      org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.net.VpnService$Builder",
+          "dev.apksim.LinuxVpn$ShadowSimVpnServiceBuilder", false);
     }
     boolean testRun = System.getProperty("apksim.instrument") != null;
     boolean realTimeClock = Boolean.getBoolean("apksim.realtimeClock");
@@ -721,6 +812,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.app.TabActivity", "dev.apksim.TestActivities$ShadowSimTabActivity", "0"},
       {"android.app.ContextImpl", "dev.apksim.TestActivities$ShadowSimContextImpl", "0"},
       {"android.os.StrictMode", "dev.apksim.TestActivities$ShadowSimStrictMode", "0"},
+      {"android.os.SystemProperties", "dev.apksim.ShadowSimSystemProperties", "0"},
       {"android.opengl.GLES20", "dev.apksim.gl.ShadowSimGLES20", "0"},
       {"android.opengl.GLES30", "dev.apksim.gl.ShadowSimGLES30", "0"},
       {"android.opengl.EGL14", "dev.apksim.gl.ShadowSimEGL14", "0"},
@@ -763,6 +855,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.os.SharedMemory", "dev.apksim.ShadowSimSharedMemory", "0"},
       {"android.os.Parcel", "dev.apksim.ShadowSimParcel", "0"},
       {"android.content.IntentSender", "dev.apksim.ShadowSimIntentSender", "0"},
+      {"android.content.ContentResolver", "dev.apksim.ShadowSimContentResolver", "0"},
       {"android.database.CursorWindow", "dev.apksim.ShadowSimCursorWindow", "1"},
       {"android.os.ParcelFileDescriptor", "dev.apksim.LocalSockets$ShadowSimParcelFileDescriptor", "0"},
       {"android.net.ssl.SSLSockets", "dev.apksim.ShadowSimSSLSockets", "0"},
@@ -807,8 +900,8 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.os.FileObserver", "dev.apksim.ShadowSimFileObserver", "0"},
       {"android.os.Process", "dev.apksim.ShadowSimProcess", "0"},
       {"android.app.NotificationManager", "dev.apksim.ShadowSimNotificationManager", "0"},
-      {"android.content.ContentResolver", "dev.apksim.ProcessDevice$ShadowSimContentResolver", "0"},
       {"android.app.PendingIntent", "dev.apksim.AppProcesses$ShadowSimPendingIntent", "0"},
+      {"android.widget.Toast", "dev.apksim.ShadowSimToast", "0"},
       {"android.app.AlarmManager", "dev.apksim.TimeZones$ShadowSimAlarmManager", "0"},
       {"android.os.PowerManager", "dev.apksim.Thermal$ShadowSimPowerManager", "0"},
       {"android.compat.Compatibility", "dev.apksim.CompatShadows$ShadowSimCompatibility", "0"},
@@ -846,6 +939,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.util.apk.MemoryMappedFileDataSource", "dev.apksim.ApkSignatures$ShadowSimMappedFile", "0"},
       {"android.util.jar.StrictJarFile", "dev.apksim.ApkSignatures$ShadowSimStrictJarFile", "0"},
       {"android.app.ActivityManager", "dev.apksim.ShadowSimActivityManager", "0"},
+      {"android.os.Debug", "dev.apksim.ShadowSimDebug", "0"},
       {"android.app.ActivityManager$AppTask", "dev.apksim.AppTasks$ShadowSimAppTask", "0"},
       {"android.os.StatFs", "dev.apksim.ShadowSimStatFs", "0"},
       {"android.os.BatteryManager", "dev.apksim.ShadowSimBatteryManager", "0"},

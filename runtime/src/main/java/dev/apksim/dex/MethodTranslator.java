@@ -954,7 +954,7 @@ final class MethodTranslator implements Opcodes {
     int words = (regs + 64) >>> 6; // a wide use of the last register names one past it
     liveWords = words;
     liveIn = new long[blockCount * words];
-    if (blockCount <= 1 && tries.isEmpty()) return; // single block with no handlers: no block entry merges or live-out
+    if (blockCount == 0 || (blockCount == 1 && normalSucc[0].length == 0 && tries.isEmpty())) return; // single block with no outgoing edges or handlers: no block entry merges or live-out
     // Per block: reads before any write in it (gen), writes (kill), writes before its first instruction that can throw
     // to a handler (killPre), and those handlers. A handler's live registers join at a throwing instruction, after its
     // own write: so at block entry they are live less what earlier instructions write. Composed, in = gen + (out -
@@ -2322,6 +2322,13 @@ final class MethodTranslator implements Opcodes {
       }
       return c0 <= 1 && c1 <= 1;
     }
+    if (o == 0x26) {
+      if (a[i] != r && (!wide || a[i] != r + 1)) return true;
+      int p = b[i];
+      int width = unit(p + 1);
+      int size = unit(p + 2) | unit(p + 3) << 16;
+      return width > 0 && size <= fillArrayChunkElems(width);
+    }
     int ra = a[i], rb = b[i], rc = c[i];
     if (o == 0x2d || o == 0x2e || (o >= 0x44 && o <= 0x4a)) {
       return !((rb == r || (wide && rb == r + 1)) && (rc == r || (wide && rc == r + 1)));
@@ -2848,13 +2855,18 @@ final class MethodTranslator implements Opcodes {
     mv.visitInsn(POP);
   }
 
+  private static int fillArrayChunkElems(int width) {
+    return Math.max(1, 16000 / width);
+  }
+
   private void emitFillArrayData(int i, int[] s) {
     int p = b[i];
     int width = unit(p + 1);
     int size = unit(p + 2) | unit(p + 3) << 16;
     int bytes = size * width;
     int dataAt = insnsStart + (p + 4) * 2;
-    final int chunkElems = Math.max(1, 16000 / width);
+    final int chunkElems = fillArrayChunkElems(width);
+    if (storeElide != null && size > chunkElems) storeElide.flush();
     for (int at = 0; at < size; at += chunkElems) {
       int n = Math.min(chunkElems, size - at);
       char[] cs = new char[n * width];
@@ -3364,6 +3376,85 @@ final class MethodTranslator implements Opcodes {
   private static final Set<String> THREAD_POOLS = Set.of("java/util/concurrent/ThreadPoolExecutor",
       "java/util/concurrent/ScheduledThreadPoolExecutor");
 
+  /** Platform supertypes whose runtime receiver may be an ArrayList or Vector using ART's limit-bounded iterator. */
+  private static final Set<String> ART_ITERABLE_SUPERTYPES = Set.of(
+      "java/lang/Iterable", "java/util/Collection", "java/util/SequencedCollection", "java/util/List",
+      "java/util/AbstractCollection", "java/util/AbstractList", "java/util/ArrayList", "java/util/Vector",
+      "java/util/Stack");
+  private static final Set<String> ART_LIST_SUPERTYPES = Set.of(
+      "java/util/List", "java/util/AbstractList", "java/util/ArrayList", "java/util/Vector", "java/util/Stack");
+  private static final Set<String> ART_LIST_CLASSES = Set.of(
+      "java/util/ArrayList", "java/util/Vector", "java/util/Stack");
+
+  /**
+   * ArrayList and Vector iterators ("Android-changed" in libcore ojluni): hasNext() tests {@code cursor < limit}
+   * captured at creation rather than OpenJDK's {@code cursor != size}. Known Iterable/List supertypes dispatch directly
+   * with a single INVOKESTATIC; app-defined interfaces try ArtListIterators first and fall back to the app's call.
+   */
+  private boolean artListIterator(int opcode, String ownerName, DexFile.MethodRef m, boolean itf) {
+    if (opcode != INVOKEVIRTUAL && opcode != INVOKEINTERFACE && opcode != INVOKESPECIAL) return false;
+    String mn = m.name(), md = m.descriptor();
+    boolean itr = "iterator".equals(mn) && "()Ljava/util/Iterator;".equals(md);
+    boolean litr0 = !itr && "listIterator".equals(mn) && "()Ljava/util/ListIterator;".equals(md);
+    boolean litr1 = !itr && !litr0 && "listIterator".equals(mn) && "(I)Ljava/util/ListIterator;".equals(md);
+    if (!itr && !litr0 && !litr1) return false;
+    Set<String> supertypes = itr ? ART_ITERABLE_SUPERTYPES : ART_LIST_SUPERTYPES;
+    if (opcode == INVOKESPECIAL) {
+      if (itf) return false;
+      String plat = platformOwner(false, ownerName, m);
+      if (plat == null || !ART_LIST_CLASSES.contains(plat)) return false;
+      String helper = itr ? "superIterator" : "superListIterator";
+      String desc = itr ? "(Ljava/util/AbstractList;)Ljava/util/Iterator;"
+          : litr0 ? "(Ljava/util/AbstractList;)Ljava/util/ListIterator;"
+              : "(Ljava/util/AbstractList;I)Ljava/util/ListIterator;";
+      mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/ArtListIterators", helper, desc, false);
+      return true;
+    }
+    if (opcode == INVOKEVIRTUAL) {
+      String plat = platformOwner(true, ownerName, m);
+      if (plat == null || !supertypes.contains(plat)) return false;
+      String helper = itr ? "iterator" : "listIterator";
+      String desc = itr ? "(Ljava/lang/Iterable;)Ljava/util/Iterator;"
+          : litr0 ? "(Ljava/util/List;)Ljava/util/ListIterator;"
+              : "(Ljava/util/List;I)Ljava/util/ListIterator;";
+      mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/ArtListIterators", helper, desc, false);
+      return true;
+    }
+    // INVOKEINTERFACE
+    if (supertypes.contains(ownerName)) {
+      String helper = itr ? "iterator" : "listIterator";
+      String desc = itr ? "(Ljava/lang/Iterable;)Ljava/util/Iterator;"
+          : litr0 ? "(Ljava/util/List;)Ljava/util/ListIterator;"
+              : "(Ljava/util/List;I)Ljava/util/ListIterator;";
+      mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/ArtListIterators", helper, desc, false);
+      return true;
+    }
+    if (ownerName.startsWith("java/")) return false;
+    String helper = itr ? "tryIterator" : "tryListIterator";
+    String desc = itr ? "(Ljava/lang/Object;)Ljava/util/Iterator;"
+        : litr0 ? "(Ljava/lang/Object;)Ljava/util/ListIterator;"
+            : "(Ljava/lang/Object;I)Ljava/util/ListIterator;";
+    Label hit = new Label(), done = new Label();
+    mv.visitInsn(litr1 ? DUP2 : DUP);
+    mv.visitMethodInsn(INVOKESTATIC, "dev/apksim/ArtListIterators", helper, desc, false);
+    mv.visitInsn(DUP);
+    mv.visitJumpInsn(IFNONNULL, hit);
+    mv.visitInsn(POP);
+    mv.visitMethodInsn(opcode, ownerName, mn, md, itf);
+    mv.visitJumpInsn(GOTO, done);
+    mv.visitLabel(hit);
+    if (litr1) {
+      mv.visitInsn(DUP_X2);
+      mv.visitInsn(POP);
+      mv.visitInsn(POP2);
+    } else {
+      mv.visitInsn(SWAP);
+      mv.visitInsn(POP);
+    }
+    mv.visitLabel(done);
+    return true;
+  }
+
   /**
    * ThreadPoolExecutor.setCorePoolSize, on a pool or on an app's subclass of one (Picasso's), or a super call of it: a
    * size above the pool's maximum, which ART takes and the JDK refuses, is set by {@code dev.apksim.ThreadPools}. Any
@@ -3630,6 +3721,7 @@ final class MethodTranslator implements Opcodes {
       return;
     }
     if (corePoolSize(opcode, ownerName, m, itf)) return;
+    if (artListIterator(opcode, ownerName, m, itf)) return;
     if (opcode == INVOKEVIRTUAL && "javax/crypto/Cipher".equals(ownerName) && "init".equals(m.name())
         && ("(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V".equals(m.descriptor())
             || "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;Ljava/security/SecureRandom;)V".equals(m.descriptor()))) {

@@ -2,11 +2,13 @@ package dev.apksim.client;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -292,8 +294,8 @@ public final class ApksimInstance implements AutoCloseable {
     Path file = folder.resolve("shot-" + shots.incrementAndGet() + ".png");
     String answer = command("shot " + file);
     if (!answer.startsWith("ok")) throw new ApksimCommandException("shot", answer);
-    try {
-      return Files.readAllBytes(file);
+    try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {  // the app can write there too
+      return in.readAllBytes();
     } finally {
       Files.deleteIfExists(file);
     }
@@ -502,6 +504,14 @@ public final class ApksimInstance implements AutoCloseable {
   }
 
   private static void delete(Path folder) {
+    if (Files.isSymbolicLink(folder)) {  // what the app put in its place: the link alone, not the files it leads to
+      try {
+        Files.deleteIfExists(folder);
+      } catch (IOException e) {
+        // As below.
+      }
+      return;
+    }
     try (DirectoryStream<Path> files = Files.newDirectoryStream(folder)) {
       for (Path file : files) Files.deleteIfExists(file);
       Files.deleteIfExists(folder);

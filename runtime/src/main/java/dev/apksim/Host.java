@@ -6,7 +6,10 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Application;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -35,7 +38,13 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.IntSupplier;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -91,6 +100,360 @@ public class Host {
   private long turnNanos;
 
   private final ArrayDeque<ActivityController<? extends Activity>> stack = new ArrayDeque<>();
+  private volatile DesktopTasks desktop;
+  private final Set<String> crashingPackages = ConcurrentHashMap.newKeySet();
+  private Throwable lastThrown;
+  private String lastThrownPkg;
+
+  static DesktopTasks desktop() {
+    Host h = current;
+    return h == null ? null : h.desktop;
+  }
+
+  static boolean desktopActive() {
+    return desktop() != null;
+  }
+
+  static int desktopTaskId(int slotId) {
+    DesktopTasks d = desktop();
+    if (d == null) return -1;
+    DesktopTasks.TaskSlot s = d.slots.get(slotId);
+    return s == null ? -1 : s.taskId;
+  }
+
+  static boolean desktopIsDynamic(int slotId) {
+    DesktopTasks d = desktop();
+    if (d == null) return false;
+    DesktopTasks.TaskSlot s = d.slots.get(slotId);
+    return s != null && s.dynamic;
+  }
+
+  static void focusDesktopTask(int taskId) {
+    Host h = current;
+    if (h == null || h.desktop == null) return;
+    DesktopTasks.TaskSlot slot = h.desktop.slotByTaskId(taskId);
+    if (slot == null || slot.stack.isEmpty()) return;
+    h.desktop.raise(slot);
+    if (h.controls != null && h.controls.away()) h.controls.taskToFront();
+    h.desktop.publish();
+  }
+
+  /** Called from a background thread's UEH ({@link Crashes.KillApplication}) to tear down one desktop package on main. */
+  static void crashDesktopPackage(String pkg, Thread t, Throwable e) {
+    Host h = current;
+    if (h == null || h.desktop == null || pkg == null) return;
+    if (!h.crashingPackages.add(pkg)) return;
+    android.os.Handler async = android.os.Handler.createAsync(Looper.getMainLooper());
+    async.post(() -> h.containDesktopCrash(pkg, t, e, true));
+    wake();
+  }
+
+  // Called by the source-checkout desktop plugin after its guest launcher activities are attached.
+  static void installDesktop(List<ActivityController<?>> guests, BiFunction<String, Intent, ActivityInfo> resolve,
+      BiFunction<ActivityInfo, Intent, ActivityController<?>> create, BiConsumer<Map<Integer, Activity>, Integer> update,
+      IntSupplier focus, Runnable reset) {
+    Host h = current;
+    h.desktop = new DesktopTasks(h.stack, guests, resolve, create, update, focus, reset);
+    h.controls.desktop = h.desktop;
+    h.desktop.publish();
+  }
+
+  /** Orders all visible windows across desktop slots (bottom slot first, focused slot last), keeping translucent children over their paused parents. */
+  static void desktopWindowsInOrder(List<Integer> slotOrder) {
+    Host h = current;
+    if (h == null || h.desktop == null) return;
+    h.desktop.lastOrder = List.copyOf(slotOrder);
+    List<Activity> bottomFirst = new ArrayList<>();
+    for (int slotId : slotOrder) {
+      DesktopTasks.TaskSlot slot = h.desktop.slots.get(slotId);
+      if (slot == null) continue;
+      for (var it = slot.stack.descendingIterator(); it.hasNext(); ) {
+        Activity a = it.next().get();
+        if (a != null && !isStopped(a) && !a.isFinishing() && !a.isDestroyed()) bottomFirst.add(a);
+      }
+    }
+    windowsInOrder(bottomFirst);
+    h.desktop.notifyShellTasks();
+  }
+
+  static void recordDesktopCaller(Intent intent, Context who) {
+    if (Main.HAS_PLUGINS) DesktopTasks.requested(intent, who);
+  }
+
+  static String packageOfView(View v) {
+    if (v == null || !DesktopIpc.active) return null;  // asked for each frame and input event
+    Activity a = TestActivities.activityOf(v);
+    if (a != null) return a.getPackageName();
+    Context c = v.getContext();
+    return c == null ? null : c.getPackageName();
+  }
+
+  private static Throwable unwrapCrash(Throwable t) {
+    return t instanceof Crashes.AppCrash && t.getCause() != null ? t.getCause() : t;
+  }
+
+  private static void recordThrown(String pkg, Throwable t) {
+    Host h = current;
+    if (h == null || !Looper.getMainLooper().isCurrentThread()) return;
+    Throwable u = unwrapCrash(t);
+    if (h.lastThrown != u) {
+      h.lastThrown = u;
+      h.lastThrownPkg = pkg;
+    }
+  }
+
+  private <T> T withPkgCall(String pkg, DesktopIpc.ThrowingSupplier<T> action) throws Exception {
+    if (desktop == null || pkg == null) return action.get();
+    try {
+      return DesktopIpc.withPackage(pkg, action);
+    } catch (Throwable t) {
+      recordThrown(pkg, t);
+      throw t;
+    }
+  }
+
+  private void withPkg(String pkg, Runnable action) {
+    if (desktop == null || pkg == null) {
+      action.run();
+      return;
+    }
+    try {
+      DesktopIpc.withPackage(pkg, action);
+    } catch (Throwable t) {
+      recordThrown(pkg, t);
+      throw t;
+    }
+  }
+
+  private static void withPkgStatic(String pkg, Runnable action) {
+    Host h = current;
+    if (h == null || h.desktop == null || pkg == null) {
+      action.run();
+      return;
+    }
+    h.withPkg(pkg, action);
+  }
+
+  /**
+   * Isolates and tears down a single crashed package in shared-JVM desktop mode so sibling apps and
+   * tasks stay alive. Falls back to {@link Crashes#mainThreadDied} only when zero live activities remain.
+   */
+  private void containDesktopCrash(String pkg, Thread t, Throwable e, boolean alreadyLogged) {
+    if (desktop == null) {
+      Crashes.mainThreadDied(e);
+      return;
+    }
+    try {
+      if (!alreadyLogged) Crashes.logForPackage(t, e, pkg);
+      System.err.println("[apksim] desktop app crashed: " + pkg + " (" + e + "): isolating and tearing down package");
+
+      ActivityResults results = controls.results();
+      try {
+        controls.permissions().cancelFor(pkg);
+      } catch (Throwable ignored) {}
+
+      List<DesktopTasks.TaskSlot> toRearrange = new ArrayList<>();
+      List<ActivityController<? extends Activity>> calleesToCancel = new ArrayList<>();
+      List<Activity> destroyedActivities = new ArrayList<>();
+      for (DesktopTasks.TaskSlot slot : new ArrayList<>(desktop.slots.values())) {
+        ActivityController<? extends Activity> oldTop = slot.stack.peek();
+        List<ActivityController<? extends Activity>> removedFromSlot = new ArrayList<>();
+        for (var it = slot.stack.iterator(); it.hasNext(); ) {
+          ActivityController<? extends Activity> c = it.next();
+          Activity a = c.get();
+          if (a != null && pkg.equals(a.getPackageName())) {
+            it.remove();
+            removedFromSlot.add(c);
+            destroyedActivities.add(a);
+          }
+        }
+        if (removedFromSlot.isEmpty()) continue;
+        desktop.changed = true;
+        for (ActivityController<? extends Activity> c : removedFromSlot) {
+          try {
+            results.cancelRequester(c);
+          } catch (Throwable ignored) {}
+          calleesToCancel.add(c);
+          try {
+            DesktopIpc.withPackage(pkg, () -> {
+              moveTo(c, 0);
+            });
+          } catch (Throwable ignored) {}
+          try {
+            DesktopIpc.withPackage(pkg, () -> {
+              destroyActivity(c);
+            });
+          } catch (Throwable ignored) {}
+        }
+        if (slot.dynamic && slot.stack.isEmpty()) {
+          desktop.removeSlot(slot.slotId);
+        } else if (!slot.stack.isEmpty() && slot.stack.peek() != oldTop) {
+          toRearrange.add(slot);
+        }
+      }
+
+      for (View v : rootViews()) {
+        Activity owner = TestActivities.activityOf(v);
+        String vPkg = packageOfView(v);
+        if (pkg.equals(vPkg) || (owner != null && destroyedActivities.contains(owner))) {
+          try {
+            DesktopCrash.forceDetachWindow(v);
+          } catch (Throwable ignored) {}
+          try {
+            hw.dropWindow(v);
+          } catch (Throwable ignored) {}
+        }
+      }
+
+      if (touchTarget != null && pkg.equals(packageOfView(touchTarget))) {
+        touchTarget = null;
+        fingers.clear();
+      }
+      if ((backGestureCallback != null || backGestureDispatcher != null) && pkg.equals(backGesturePkg)) {
+        backGestureCallback = null;
+        backGestureDispatcher = null;
+        backGesturePkg = null;
+      }
+
+      try {
+        DesktopIpc.teardown(pkg);
+      } catch (Throwable ignored) {}
+      try {
+        DesktopCrash.cleanupPackageRuntime(pkg);
+      } catch (Throwable ignored) {}
+      try {
+        DesktopCrash.recoverMainLooper();
+      } catch (Throwable ignored) {}
+
+      for (ActivityController<? extends Activity> c : calleesToCancel) {
+        try {
+          results.cancelCallee(c);
+        } catch (Throwable ignored) {}
+      }
+      for (DesktopTasks.TaskSlot slot : toRearrange) {
+        if (!slot.stack.isEmpty()) {
+          try {
+            arrange(new ArrayList<>(slot.stack), controls.away());
+          } catch (Throwable ignored) {}
+        }
+      }
+      try {
+        desktop.publish();
+      } catch (Throwable ignored) {}
+      try {
+        DesktopCrash.recoverMainLooper();
+      } catch (Throwable ignored) {}
+
+      if (!desktop.hasLiveActivity()) {
+        Crashes.mainThreadDied(e);
+      }
+    } finally {
+      crashingPackages.remove(pkg);
+    }
+  }
+
+  /**
+   * A desktop activity relaunched for {@code changed} (Activity.recreate(): every bit), or told of it when its manifest
+   * says it handles that. Robolectric's configurationChange attaches the new instance to the JVM's one Application, so a
+   * guest's is made by the plugin, as at a start, with the state and the retained instances of the old one.
+   */
+  private void relaunchDesktop(DesktopTasks.TaskSlot slot, ActivityController<? extends Activity> c, Configuration config,
+      android.util.DisplayMetrics metrics, int changed) {
+    Activity old = c.get();
+    String pkg = old.getPackageName();
+    if (pkg.equals(app.getPackageName())) {
+      withPkg(pkg, () -> c.configurationChange(config, metrics, changed));
+      TestActivities.ShadowSimActivity.replaced(old, c.get());
+      return;
+    }
+    ActivityInfo info = ReflectionHelpers.getField(old, "mActivityInfo");
+    withPkg(pkg, () -> {
+      if (changed != RELAUNCH && (info.getRealConfigChanged() & changed) == changed) {
+        old.getResources().updateConfiguration(config, metrics);
+        ReflectionHelpers.<Configuration>getField(old, "mCurrentConfig").setTo(config);
+        old.onConfigurationChanged(config);
+        View decor = old.getWindow().peekDecorView();
+        if (decor != null && decor.getViewRootImpl() != null) {
+          decor.getViewRootImpl().updateConfiguration(android.view.Display.INVALID_DISPLAY);
+        }
+        return;
+      }
+      ReflectionHelpers.setField(Activity.class, old, "mChangingConfigurations", true);
+      ReflectionHelpers.setField(Activity.class, old, "mConfigChangeFlags", changed);
+      moveTo(c, 0);
+      android.os.Bundle state = new android.os.Bundle();
+      c.saveInstanceState(state);
+      Object retained = ReflectionHelpers.callInstanceMethod(Activity.class, old, "retainNonConfigurationInstances");
+      ActivityController<? extends Activity> made = AppTasks.startInTask(slot.taskId,
+          () -> desktop.create.apply(info, old.getIntent()));
+      for (String kept : new String[] {"mReferrer", "mLastNonConfigurationInstances"}) {
+        ReflectionHelpers.setField(Activity.class, made.get(), kept,
+            kept.equals("mReferrer") ? ReflectionHelpers.getField(old, kept) : retained);
+      }
+      shadowOf((Activity) made.get()).setCallingActivity(old.getCallingActivity());
+      controls.permissions().rebuilt(c, made);
+      controls.results().rebuilt(c, made);
+      if (Main.HAS_PLUGINS) ServicePlugins.rebuilt(c, made);
+      List<ActivityController<? extends Activity>> records = new ArrayList<>(slot.stack);
+      records.replaceAll(r -> r == c ? made : r);
+      slot.stack.clear();
+      slot.stack.addAll(records);
+      destroyActivity(c);
+      TestActivities.ShadowSimActivity.replaced(old, made.get());
+      made.create(state).start().restoreInstanceState(state).postCreate(state).resume().visible();
+    });
+  }
+
+  /** Activity.recreate()'s "changed": no bit an activity can say it handles. */
+  static final int RELAUNCH = 0x80000000;
+
+  static boolean recreateDesktop(ActivityController<?> c) {
+    Host h = current;
+    DesktopTasks.Caller at = h.desktop.findActivity(c.get());
+    if (at == null) return false;
+    Activity a = c.get();
+    h.relaunchDesktop(at.slot(), at.record(), new Configuration(a.getResources().getConfiguration()),
+        a.getResources().getDisplayMetrics(), RELAUNCH);
+    h.desktop.arrange(h.controls.away());
+    return true;
+  }
+
+  /** A configuration change for every app and window on the desktop. Returns how many activities it reached. */
+  static int changeDesktopConfiguration(Configuration config, android.util.DisplayMetrics metrics, int changed) {
+    Host h = current;
+    int n = 0;
+    for (DesktopIpc.AppEntry e : DesktopIpc.entries()) {
+      if (e.app == null || e.app == h.app) continue;  // the primary's was updated with the device's
+      h.withPkg(e.pkg, () -> {
+        e.app.getResources().updateConfiguration(config, metrics);
+        e.app.onConfigurationChanged(config);
+      });
+    }
+    for (DesktopTasks.TaskSlot slot : new ArrayList<>(h.desktop.slots.values())) {
+      for (ActivityController<? extends Activity> c : new ArrayList<>(slot.stack)) {
+        h.relaunchDesktop(slot, c, config, metrics, changed);
+        n++;
+      }
+    }
+    h.desktop.arrange(h.controls.away());
+    return n;
+  }
+
+  private ArrayDeque<ActivityController<? extends Activity>> focusedStack() {
+    return desktop == null ? stack : desktop.focused();
+  }
+
+  /** The package of the desktop's focused window, or null. */
+  static String focusedDesktopPackage() {
+    Activity a = current == null || current.desktop == null ? null : current.focusedActivity();
+    return a == null ? null : a.getPackageName();
+  }
+
+  private Activity focusedActivity() {
+    var top = focusedStack().peek();
+    return top == null ? null : top.get();
+  }
+
   private Application app;
   private int w;
   private int h;
@@ -144,6 +507,24 @@ public class Host {
 
   /** The running Host, for UiAutomation's synchronous injection (see {@link #inputQueued}). */
   private static volatile Host current;
+  private Activity pendingGuide;
+
+  static boolean requestGuide(Activity activity) {
+    Host h = current;
+    if (h == null || h.stack.isEmpty() || h.stack.peek().get() != activity) return false;
+    h.pendingGuide = activity;
+    return true;
+  }
+
+  /** Home took the screen: a request made on leaving pins nothing, and `resume` can come in the same turn. */
+  static void dropGuideRequest() {
+    if (current != null) current.pendingGuide = null;
+  }
+
+  static boolean requestedGuide(Activity activity) {
+    Host h = current;
+    return h != null && h.pendingGuide == activity;
+  }
 
   /**
    * Activity.recreate() of one activity in a running instance (TestActivities.runRecreate): as the `recreate`
@@ -306,6 +687,8 @@ public class Host {
     long exitAfterSettleAt = 0L;
     while (!closed) {
       try {
+        lastThrown = null;
+        lastThrownPkg = null;
         turnWakes = wakeCount.get();  // a wake from here on cuts this turn's idleWait short
         Watchdog.turn(firstFrame);  // the ANR watchdog: this thread answers (--anr-timeout)
         long framesAtTurnStart = frames;
@@ -373,6 +756,7 @@ public class Host {
         }
         if (autofill != null) autofill.tick(Host::rootViews);
         controls.tick();
+        if (DesktopIpc.active) DesktopServices.tick();
         recorder.tick(!firstFrame, frames + dev.apksim.video.VideoSurfaces.publishedCount());
         SlotDevice.tick();
         TimeTick.tick(app);
@@ -383,6 +767,11 @@ public class Host {
           answer(late.cmd);
         }
         if (LazySystemServices.isLoaded("alarm")) TimeZones.ShadowSimAlarmManager.fireWallClockAlarms();
+        if (AppProcesses.on && !AppProcesses.other()) {
+          AwayActivity front = awayTop();
+          awayInFront = front != null;
+          AwayCommands.inFront(front);
+        }
         Control.Pending cmd;
         while ((cmd = heldQuery != null ? heldQuery : Control.QUEUE.poll()) != null) {
           // A query of a screen that builds its accessibility tree only once asked (Flutter's) waits for it, and what came after with it.
@@ -390,7 +779,7 @@ public class Host {
           if (heldQuery != null) break;
           // Logged so a scripted session can be followed afterwards. Not each move of a drag (a browser sends one per
           // frame) or the redraws a stream asks for, and not what is typed (CommandLog).
-          if (!(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move")) && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync")) System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), CommandLog.shown(cmd.args));
+          if (!(cmd.args[0].equals("touch") && cmd.args.length > 1 && cmd.args[1].equals("move")) && !cmd.args[0].equals("redraw") && !cmd.args[0].equals("vsync") && !(AppProcesses.on && cmd.args[0].equals("ui"))) System.err.printf("[apksim] control %tT %s%n", System.currentTimeMillis(), CommandLog.shown(cmd.args));
           if (cmd.args[0].equals("db")) {
             AppData.db(app, cmd);  // answered from a thread of its own
             continue;
@@ -423,7 +812,7 @@ public class Host {
               continue;
             }
             if (waitTree != null) waitTree.pending.fail("error: replaced by another wait-tree");
-            waitTree = new WaitTree(cmd, maxMs, stack.isEmpty() ? "" : Nodes.tree(AccessibleWindows.reported(rootViews()), false));
+            waitTree = new WaitTree(cmd, maxMs, focusedStack().isEmpty() ? "" : Nodes.tree(AccessibleWindows.reported(rootViews()), false));
             continue;
           }
           if (cmd.args[0].equals("wait")) {
@@ -440,7 +829,8 @@ public class Host {
             continue;
           }
           // Also behind an event this turn dispatched: what it posted runs below (Back on the root activity hides the app).
-          if (startsActivity(cmd.args) && (!pendingScript.isEmpty() || drag != null || lastInput == start)) {
+          if ((startsActivity(cmd.args) || cmd.args[0].equals("tap-text") && awayInFront
+              || AppProcesses.on && AppProcesses.other() && AwayCommands.theirs(cmd.args)) && (!pendingScript.isEmpty() || drag != null || lastInput == start)) {
             afterInput.add(new AfterInput(cmd, System.nanoTime()));
             pendingScript.add(new SimWindow.Event(AFTER_INPUT, 0, 0, 0));
             continue;
@@ -526,12 +916,13 @@ public class Host {
         NativeVsync.clock(last, SystemClock.uptimeMillis());
         looperNanos += System.nanoTime() - looperStart - (hw.recordNanos - recordedBefore);  // recordIfRunning's part
         updateActivityStack();
+        pendingGuide = null;  // an unmatched PiP request (e.g. on Home) cannot pin a later Settings visit
         // Something started the app (perhaps an activity that is gone already): from here on it is as any launch.
         if (background && !AppInfo.noActivity() && (!stack.isEmpty() || lastFinished != null)) {
           background = false;
           emptySince = 0;
         }
-        if (stack.isEmpty() && (controls.hidden() || !controls.away())) {
+        if (focusedStack().isEmpty() && (controls.hidden() || !controls.away())) {
           if (nativeVsync) NativeVsync.callbacks(vsyncNanos(displayVsync, last));
           if (events != null) events.sample(null, List.of());
           if (Inspect.wanted()) Inspect.serve(rootViews(), false, false, 0, w, h, null);  // answered, with no windows
@@ -547,6 +938,10 @@ public class Host {
             if (lingered && !DeviceControls.launcher()) break;
             pace(last, false);
             continue;
+          }
+          if (lastFinished != null && AppInfo.noActivity()) {
+            lastFinished = null;
+            if (SystemLink.linked()) SystemLink.send("empty");
           }
           // Started with no activity (--no-activity), it is a process a device keeps for its services and providers:
           // it stays, before its first activity and after its last, until it is told to quit. Nothing on screen is
@@ -590,7 +985,7 @@ public class Host {
         boolean offVsync = !firstFrame && !ranVsync && vsyncWanted();
         // Its display vsync is used: the next vsync asked for waits for the display's next one (above).
         if (ranVsync && !OFF_VSYNC_FRAMES) frameAtNanos = 0;
-        boolean want = !controls.hidden() && (firstFrame ? laidOut(roots) : needsFrame(roots) && capAllowsFrame());
+        boolean want = !controls.hidden() && (firstFrame ? laidOut(roots) && !awaitsPicture() : needsFrame(roots) && capAllowsFrame());
         if (want && offVsync && !OFF_VSYNC_FRAMES) heldForVsync++;
         else if (want) {
           if (offVsync) offVsyncFrames++;
@@ -598,6 +993,9 @@ public class Host {
           if (firstFrame) {
             firstFrame = false;
             AppClasses.onFirstFrame();
+            // A service may have used its startup trim before loading any UI. Give the first screen
+            // the usual one idle trim too, without repeating it on subsequent switches.
+            memory.firstIdleDone = false;
             ProfileRecorder.firstFrame();
             applyFrameDelay(false);
             Timing.mark("first-frame");
@@ -624,18 +1022,23 @@ public class Host {
         // A `ui tree` asked for from the control channel is captured here, after this turn's frame: the main thread has
         // the rest of the frame interval for it (Inspect).
         if (Inspect.wanted()) {
+          Activity top = focusedActivity();
           Inspect.serve(roots, frames != framesAtTurnStart, !firstFrame && vsyncWanted(),
-              System.nanoTime() - looperStart, w, h, stack.isEmpty() ? null : stack.peek().get().getClass().getName());
+              System.nanoTime() - looperStart, w, h, top == null ? null : AwayActivity.className(top));
         }
-        if (events != null) events.sample(stack.isEmpty() ? null : stack.peek().get(), roots);
+        if (events != null) events.sample(focusedActivity(), roots);
+        if (AppProcesses.on && AppProcesses.other() && (!vsyncWanted() || System.nanoTime() - barsCheckedNanos > 50_000_000L)) {
+          barsCheckedNanos = System.nanoTime();
+          AwayActivities.bars(roots);
+        }
         if (settle != null) settle.roots = roots;
         if (settle != null && settle.check(firstFrame ? "no first frame yet" : busy(looper, roots),
             !firstFrame && pendingScript.isEmpty() && drag == null,
             looper.isIdle() && !anyNeedsLayout(roots))) settle = null;
-        if (waitTree != null && waitTree.check(roots,
+        if (waitTree != null && !awaits(waitTree.pending, waitTree::left, System.nanoTime() >= waitTree.deadline) && waitTree.check(roots,
             !firstFrame && pendingScript.isEmpty() && drag == null,
             looper.isIdle() && !anyNeedsLayout(roots))) waitTree = null;
-        if (waitUntil != null && waitUntil.check(roots, frames, controls.hidden())) waitUntil = null;
+        if (waitUntil != null && !awaits(waitUntil.pending, waitUntil::left, waitUntil.over()) && waitUntil.check(roots, frames, controls.hidden())) waitUntil = null;
         // Nothing to do until a message is due or something arrives: sleep (idleWait) rather than poll every 2 ms.
         boolean still = !firstFrame && settle == null && waitTree == null && drag == null && pendingScript.isEmpty()
             && !SimWindow.holdsEvent() && System.nanoTime() - lastInput > IDLE_AFTER_INPUT_NANOS && Control.QUEUE.isEmpty() && heldQuery == null && !Inspect.wanted()
@@ -648,6 +1051,27 @@ public class Host {
         memory.tick(still && frames == framesAtTurnStart && !vsyncWanted(), firstFrame, hw);
         if (!firstFrame || ShadowChoreographer.getNextVsyncTimeNanos() == 0) pace(last, quiet);
       } catch (Throwable crash) {
+        Throwable unwrapped = unwrapCrash(crash);
+        String activePkg = lastThrown == unwrapped ? lastThrownPkg : null;
+        lastThrown = null;
+        lastThrownPkg = null;
+        if (desktop != null) {
+          String pkg;
+          if (activePkg != null) {
+            String[] attr = new String[1];
+            DesktopIpc.withPackage(activePkg, () -> {
+              attr[0] = DesktopCrash.attribute(Thread.currentThread(), unwrapped);
+            });
+            pkg = attr[0];
+          } else {
+            pkg = DesktopCrash.attribute(Thread.currentThread(), unwrapped);
+          }
+          if (pkg != null) {
+            containDesktopCrash(pkg, Thread.currentThread(), unwrapped, false);
+            NativeVsync.turnThrew();
+            continue;
+          }
+        }
         // App code (a posted Runnable, input, a lifecycle callback, a draw) threw out of the main looper: on a
         // device the main thread dies with it (Crashes). Returns only with -Dapksim.crashes=log.
         Crashes.mainThreadDied(crash);
@@ -659,12 +1083,18 @@ public class Host {
 
   /** Runs a control command and answers its client. */
   private void answer(Control.Pending cmd) {
+    AwayActivity a = AppProcesses.on && AwayCommands.theirs(cmd.args) ? awayTop() : null;
+    if (a != null) {
+      AwayCommands.ask(a, cmd, cmd.args, finishes(cmd), AwayCommands.acts(cmd.args) ? () -> cmd.fail("error: the screen changed before it was done") : () -> answer(cmd));
+      return;
+    }
     String reply;
     boolean hostOwned = Watchdog.hostOwned(cmd.args[0]);
     if (hostOwned) Watchdog.hold();
-    if (startsActivity(cmd.args) || cmd.args[0].equals("restart")) Updates.stopAsked = false;
+    // Not for a plugin's, which may only ask something: a stopped app stays stopped.
+    if (startsActivity(cmd.args) && !cmd.args[0].equals("plugin") || cmd.args[0].equals("restart")) Updates.stopAsked = false;
     try {
-      reply = runCommand(cmd.args);
+      reply = cmd instanceof RawScreencap shot && copyDisplay(shot) ? "ok" : runCommand(cmd.args);
     } catch (Crashes.AppCrash crash) {
       // App code threw in a transition the command ran: a crash, as on a device (below). Answered first, so the
       // client sees why (and, with -Dapksim.crashes=log, is not left waiting).
@@ -713,6 +1143,11 @@ public class Host {
       this.initialBody = initialBody;
     }
 
+    /** The command for the time that is left. */
+    String[] left() {
+      return new String[] {"wait-tree", String.valueOf(Math.max(1, (deadline - System.nanoTime()) / 1_000_000))};
+    }
+
     boolean check(List<View> roots, boolean inputDone, boolean layoutIdle) {
       long now = System.nanoTime();
       if (now >= deadline) {
@@ -724,7 +1159,7 @@ public class Host {
       if (lastCheck != 0 && frames == lastFrameChecked && (now - lastCheck) < 16_000_000L) return false;
       lastCheck = now;
       lastFrameChecked = frames;
-      if (stack.isEmpty()) {
+      if (focusedStack().isEmpty()) {
         pending.finish("none");
         return true;
       }
@@ -754,7 +1189,7 @@ public class Host {
     }
 
     private boolean reply(List<View> roots) {
-      if (stack.isEmpty()) {
+      if (focusedStack().isEmpty()) {
         pending.finish("none");
         return true;
       }
@@ -762,7 +1197,7 @@ public class Host {
     }
 
     private boolean finishWith(String body) {
-      String act = stack.peek().get().getClass().getName();
+      String act = AwayActivity.className(focusedActivity());
       keepSettledTree(Inspect.rev(), act, body);
       pending.finish(act + "\u001d" + body);
       return true;
@@ -802,6 +1237,11 @@ public class Host {
     boolean idleFrameLoop;
     /** The windows of the last loop turn, to name what wants a frame when the answer is given. */
     List<View> roots = List.of();
+    /** The activity in front, another process's, once that one is quiet: only its last picture may still have to be drawn. */
+    AwayActivity quiet;
+    /** What that process said beside the time. */
+    String theirs = "";
+    boolean answered;
 
     Settle(Control.Pending p) {
       pending = p;
@@ -816,6 +1256,19 @@ public class Host {
     /** Called every loop turn with what keeps the UI busy (null when nothing does); true once answered. */
     boolean check(String busy, boolean inputDone, boolean layoutIdle) {
       long now = System.nanoTime();
+      if (AppProcesses.on) {
+        if (answered) return true;
+        AwayActivity a = controls.hidden() ? null : awayTop();
+        if (a != quiet) quiet = null;
+        if (a != null && quiet == null) {
+          if (AwayCommands.has(pending)) return false;
+          if (inputDone && a.drawn()) {
+            askAway(a, now);
+            return false;
+          }
+          if (busy == null) busy = "the activity's process has not drawn it yet";
+        }
+      }
       if (busy == null && quietSince != 0 && frames != framesAtQuiet) busy = "a frame was drawn";
       if (busy != null) {
         reason = busy;
@@ -836,7 +1289,8 @@ public class Host {
               lastTreeSampleNanos = now;
               lastTreeSampleFrames = frames;
               lastTreeSampleChanges = Inspect.rev() - frames;
-              String act = stack.isEmpty() ? "none" : stack.peek().get().getClass().getName();
+              Activity focused = focusedActivity();
+              String act = focused == null ? "none" : AwayActivity.className(focused);
               String body = Nodes.tree(AccessibleWindows.reported(roots), false);
               String sig = act + "\n" + body;
               if (sig.equals(lastTreeSig)) {
@@ -862,10 +1316,10 @@ public class Host {
       } else if (quietSince == 0) {
         quietSince = now;
         framesAtQuiet = frames;
-      } else if (now - quietSince >= quietNanos) {
+      } else if (now - quietSince >= (quiet != null ? Math.min(quietNanos, 20_000_000L) : quietNanos)) {
         if (!rasterDirty) hw.withLatestFrame(b -> {});  // the last frame's raster has finished: `shot` reads it
         pending.finish("settled in " + (now - start) / 1_000_000 + " ms"
-            + (idleFrameLoop ? " (a frame loop runs that draws nothing: a Compose Popup polling its position, say)" : "") + (controls.hidden() ? " (app in background: `resume` brings it back)" : ""));
+            + (idleFrameLoop ? " (a frame loop runs that draws nothing: a Compose Popup polling its position, say)" : "") + (quiet != null ? theirs : "") + (controls.hidden() ? " (app in background: `resume` brings it back)" : ""));
         return true;
       }
       if (now - start > maxNanos) {
@@ -878,6 +1332,46 @@ public class Host {
       }
       return false;
     }
+
+    /** {@code settle} for the time that is left, by the process whose activity is in front. */
+    private void askAway(AwayActivity a, long now) {
+      quietSince = 0;
+      String[] args = pending.args.length > 1 ? pending.args.clone() : new String[2];
+      args[0] = "settle";
+      args[1] = String.valueOf(Math.max(1, (maxNanos - (now - start)) / 1_000_000));
+      AwayCommands.ask(a, pending, args, (reply, failed) -> {
+        if (failed) {
+          pending.fail(reply);
+          answered = true;
+          return;
+        }
+        quiet = a;
+        int note = reply.indexOf(" (");
+        theirs = note < 0 ? "" : reply.substring(note);
+      }, () -> {});
+    }
+  }
+
+  /** Whether another process, whose activity is in front, has the waiting command P: it is told ARGS, with the time that is left. OVER: none is. */
+  private boolean awaits(Control.Pending p, java.util.function.Supplier<String[]> args, boolean over) {
+    if (!AppProcesses.on || AppProcesses.other()) return false;
+    if (AwayCommands.has(p)) return true;
+    AwayActivity a = controls.hidden() ? null : awayTop();
+    if (a == null) return false;
+    if (!over && (!pendingScript.isEmpty() || drag != null)) return true;  // it goes there behind the input, unless that outlasts it
+    AwayCommands.ask(a, p, args.get(), (reply, failed) -> {
+      finishes(p).is(waitUntil != null && waitUntil.pending == p ? waitUntil.whole(reply) : reply, failed);
+      if (waitTree != null && waitTree.pending == p) waitTree = null;
+      if (waitUntil != null && waitUntil.pending == p) waitUntil = null;
+    }, () -> {});
+    return true;
+  }
+
+  private static AwayCommands.Answer finishes(Control.Pending p) {
+    return (reply, failed) -> {
+      if (failed) p.fail(reply);
+      else p.finish(reply);
+    };
   }
 
   private static boolean anyNeedsLayout(List<View> roots) {
@@ -903,6 +1397,7 @@ public class Host {
   /** What keeps the UI from being quiet for a screenshot, or null. */
   private String busy(ShadowLooper looper, List<View> roots) {
     if (drawingElsewhere != null) return drawingElsewhere;
+    if (AppProcesses.on && AppProcesses.other() && AwayActivities.sending()) return "its picture is on the way to the app's default process";
     if (!pendingScript.isEmpty() || drag != null) return "input queued";
     if (vsyncWanted()) {
       // A vsync pending is a frame wanted, unless vsyncs have kept coming for HORIZON_MS without drawing anything: a
@@ -1050,10 +1545,16 @@ public class Host {
     while (nextStart() != null) {
       // Starts not yet acted on belong to the activities being dropped.
     }
-    ActivityController<? extends Activity> top = stack.peek();
     Crashes.app(() -> {
-      if (top != null) top.pause().stop();
-      while (!stack.isEmpty()) destroyActivity(stack.pop());
+      if (desktop != null) {
+        desktop.destroyGuests();
+        controls.desktop = desktop = null;
+      }
+      while (!stack.isEmpty()) {
+        ActivityController<? extends Activity> done = stack.pop();
+        moveTo(done, 0);
+        destroyActivity(done);
+      }
     });
     if (Glasses.on()) Glasses.empty(null);
     controls.results().clear();
@@ -1439,7 +1940,7 @@ public class Host {
     if (!next.isZero()) sleepMs = Math.min(sleepMs, next.toMillis() - nowMs - elapsedMs);
     // A sensor listener on another looper runs when the clock reaches its tick, which only this loop moves.
     sleepMs = Math.min(sleepMs, Sensors.nextOtherLooperMs());
-    if (waitUntil != null) sleepMs = Math.min(sleepMs, waitUntil.nextCheckMs());
+    if (waitUntil != null && !(awayInFront && AwayCommands.has(waitUntil.pending))) sleepMs = Math.min(sleepMs, waitUntil.nextCheckMs());
     if (sleepMs < 3) return false;
     // So does any other delayed message of another looper (ShadowLooperTimers); one posted from here on shortens the sleep.
     long pollStart = System.nanoTime(), longestMs = sleepMs, latest = pollStart + sleepMs * 1_000_000L;
@@ -1506,7 +2007,9 @@ public class Host {
   private final ArrayDeque<AfterInput> afterInput = new ArrayDeque<>();
 
   private static boolean startsActivity(String[] a) {
-    return a[0].equals("open") || Plugins.ACTIVE && Plugins.changesApp(a) || a.length > 1 && (a[0].equals("system") && a[1].equals("deliver")
+    // A plugin's `plugin` command too, as only the plugin knows what it does.
+    return a[0].equals("open") || Main.HAS_PLUGINS && a[0].equals("plugin") || Plugins.ACTIVE && Plugins.changesApp(a)
+        || a.length > 1 && (a[0].equals("system") && (a[1].equals("deliver") || a[1].equals("activate"))
         || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
         || a[0].equals("car") && a[1].equals("show")
         || a[0].equals("widget") && List.of("show", "add", "configure", "pin").contains(a[1])
@@ -1761,7 +2264,7 @@ public class Host {
 
   /** The top activity's window while it is still to have its first layout, else null (also for one the app hides). */
   private View unlaidWindow() {
-    Activity top = stack.isEmpty() ? null : stack.peek().get();
+    Activity top = focusedActivity();
     View decor = top == null || top.getWindow() == null ? null : top.getWindow().peekDecorView();
     return decor != null && decor.getVisibility() == View.VISIBLE && !decor.isLaidOut() ? decor : null;
   }
@@ -1954,21 +2457,31 @@ public class Host {
   private void start(String name, Intent intent) throws Exception {
     Intent started = intent.getComponent() == null
         ? new Intent(intent).setComponent(new ComponentName(System.getProperty("apksim.package"), name)) : intent;
-    String className = AppInfo.activityClass(name);
+    String className = AppProcesses.awayActivity(started.getComponent()) == null ? AppInfo.activityClass(name)
+        : AwayActivity.class.getName();  // it runs in another process of the app's
     boolean stopped = controls.leaveWearHome();
     Crashes.app(() -> {
       Class<? extends Activity> cls = Class.forName(className, true, Host.class.getClassLoader()).asSubclass(Activity.class);
       ActivityController<? extends Activity> top = stack.peek();
-      if (top != null && !stopped) top.pause();
+      if (top != null && !stopped && (desktop == null || top.get().isResumed())) {
+        if (cls == SpecialAccessActivity.class && (intent.getFlags() & Intent.FLAG_ACTIVITY_NO_USER_ACTION) == 0) top.userLeaving();
+        top.pause();
+      }
+      if (cls != AwayActivity.class) AwayActivity.alone = false;
       ActivityController<? extends Activity> c = AppTasks.start(intent, () -> Robolectric.buildActivity(cls, started));
       stack.push(c);
+      if (startingFor != 0) {  // before its onCreate, which may finish it and end the process
+        AwayActivities.started(c, startingFor);
+        controls.results().startedFor(c, startingFor);
+        startingFor = 0;
+      }
       Restarts.beforeCreate(className, started);
       c.setup();
       // One that finished in onCreate (a redirect trampoline that started the real target and finished) never comes
       // up on a device, and the one below is not resumed for it: it gets the pending start's onNewIntent first. Resumed
       // here, an SDK that reads its old intent on resume reported a cancel and finished, and the start then made a
       // second instance (issue 435). updateActivityStack arranges once the pending starts are handled.
-      if (!c.get().isFinishing()) arrange(new ArrayList<>(stack), false);
+      if (!c.get().isFinishing()) arrange(new ArrayList<>(stack), desktop != null && controls.away());
       return null;
     });
   }
@@ -2098,8 +2611,12 @@ public class Host {
    * one): on a device the activity below then stays paused and visible, not stopped.
    */
   static boolean seeThrough(Activity a) {
+    return seeThrough(a.getTheme());
+  }
+
+  static boolean seeThrough(android.content.res.Resources.Theme theme) {
     for (int attr : new int[] {android.R.attr.windowIsTranslucent, android.R.attr.windowIsFloating}) {
-      android.content.res.TypedArray t = a.getTheme().obtainStyledAttributes(new int[] {attr});
+      android.content.res.TypedArray t = theme.obtainStyledAttributes(new int[] {attr});
       try {
         if (t.getBoolean(0, false)) return true;
       } finally {
@@ -2133,29 +2650,38 @@ public class Host {
   private static void arrangeNow(List<? extends ActivityController<?>> topFirst, boolean backgrounded, boolean onlyUp) {
     boolean shown = !backgrounded;
     boolean first = true;
+    boolean away = AppProcesses.other();  // each is as its stand-in in the default process (AwayActivity)
     List<Activity> order = new ArrayList<>();
     for (ActivityController<?> c : topFirst) {
       Activity a = c.get();
       if (a.isFinishing() || a.isDestroyed()) continue;  // finish() ends those
-      order.add(0, a);
-      int target = !shown ? 0 : first ? 2 : 1;
+      boolean guide = shadowOf(a) instanceof TestActivities.ShadowSimActivity sim
+          && sim.guide(order.size() == 1 && order.get(0) instanceof SpecialAccessActivity);
+      order.add(guide ? order.size() : 0, a);
+      if (away) shown = AwayActivities.state(c) != 0;
+      boolean visible = shown || (guide && !backgrounded);
+      int target = away ? AwayActivities.state(c) : !visible ? 0 : first ? 2 : 1;
       first = false;
       int now = state(a);
       if (onlyUp && target <= now) {
         if (shown) shown = seeThrough(a);
         continue;
       }
-      moveTo(c, target);
-      if (shown) {
-        View decor = a.getWindow().peekDecorView();
-        if (decor == null || decor.getViewRootImpl() == null) c.visible();
-        setWindowVisible(a, true);
-        shown = seeThrough(a);
-      } else {
-        setWindowVisible(a, false);
-      }
+      boolean showNow = visible;
+      withPkgStatic(a.getPackageName(), () -> {
+        moveTo(c, target);
+        if (showNow) {
+          View decor = a.getWindow().peekDecorView();
+          if (decor == null || decor.getViewRootImpl() == null) c.visible();
+          setWindowVisible(a, true);
+        } else {
+          setWindowVisible(a, false);
+        }
+      });
+      if (visible && shown) shown = seeThrough(a) || a instanceof AwayActivity stand && !stand.drawn();
     }
     windowsInOrder(order);
+    if (AppProcesses.on && !away) AwayActivity.arranged(order);
   }
 
   /** The activities' windows (bottom first) in that order, and the focus on the top visible one. */
@@ -2230,36 +2756,49 @@ public class Host {
     } catch (android.content.pm.PackageManager.NameNotFoundException e) {
       return false;
     }
-    String className = AppInfo.activityClass(name);
+    return deliverToRunning(stack, null, info, AppInfo.activityClass(name), intent, intent, null);
+  }
+
+  private boolean deliverToRunning(ArrayDeque<ActivityController<? extends Activity>> stack,
+      DesktopTasks.TaskSlot slot, ActivityInfo info, String className, Intent original, Intent opened,
+      String callerPkg) throws Exception {
     ActivityController<? extends Activity> target = null;
     boolean onTop = true;
     for (ActivityController<? extends Activity> c : stack) {  // top first
       if (c.get().isFinishing()) continue;
-      if (c.get().getClass().getName().equals(className)) {
+      if ((slot == null || c.get().getPackageName().equals(info.packageName)) && AwayActivity.className(c.get()).equals(className)) {
         target = c;
         break;
       }
       onTop = false;
     }
     boolean singleTop = info.launchMode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP
-        || (intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
-    if (!(singleTop && onTop && target != null) && AppTasks.bringsToFront(intent, className, info)) {
-      Activity covering = stack.isEmpty() ? null : stack.peek().get();
-      if (covering != null && covering.getClass().getName().equals(WidgetScreen.HOME)) covering.finish();  // its task goes behind the app's
-      controls.taskToFront();
-      return true;
+        || (original.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
+    if (!(singleTop && onTop && target != null)) {
+      if (slot != null) {
+        if (!stack.isEmpty() && DesktopTasks.bringsToFront(slot, original, className, info)) {
+          desktop.raise(slot);
+          controls.taskToFront();
+          return true;
+        }
+      } else if (stack == this.stack && AppTasks.bringsToFront(original, className, info)) {
+        Activity covering = stack.isEmpty() ? null : stack.peek().get();
+        if (covering != null && covering.getClass().getName().equals(WidgetScreen.HOME)) covering.finish();  // its task goes behind the app's
+        controls.taskToFront();
+        return true;
+      }
     }
     if (target == null) return false;
     boolean task = info.launchMode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK
         || info.launchMode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE;
-    boolean clearTop = (intent.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0
+    boolean clearTop = (original.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0
         && (singleTop || info.launchMode != android.content.pm.ActivityInfo.LAUNCH_MULTIPLE);
-    if (clearsTask(intent)) return false;
-    if ((intent.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0 && !clearTop) {
+    if (clearsTask(original)) return false;
+    if ((original.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0 && !clearTop) {
       ActivityController<? extends Activity> last = target;
       Crashes.app(() -> {
         for (ActivityController<? extends Activity> c : stack) {  // top first, down to the target
-          if (!c.get().isFinishing()) c.get().finish();
+          if (!c.get().isFinishing()) withPkg(c.get().getPackageName(), () -> c.get().finish());
           if (c == last) break;
         }
         return null;
@@ -2267,8 +2806,8 @@ public class Host {
       return false;
     }
     if (!task && !clearTop && !(singleTop && onTop)) return false;
-    Intent delivered = intent.getComponent() == null
-        ? new Intent(intent).setComponent(new ComponentName(app.getPackageName(), name)) : intent;
+    Intent delivered = opened.getComponent() == null
+        ? new Intent(opened).setComponent(new ComponentName(info.packageName, info.name)) : opened;
     ActivityController<? extends Activity> running = target;
     ActivityResults results = controls.results();
     controls.leaveWearHome();
@@ -2276,15 +2815,32 @@ public class Host {
       // Those above it go (the finishing ones too: they would be destroyed at this turn's end anyway).
       while (stack.peek() != running) {
         ActivityController<? extends Activity> above = stack.pop();
-        if (!above.get().isFinishing()) above.get().finish();
-        lastFinished = above.get();
-        moveTo(above, 0);
-        destroyActivity(above);
+        String abovePkg = above.get().getPackageName();
+        withPkg(abovePkg, () -> {
+          if (!above.get().isFinishing()) above.get().finish();
+          lastFinished = above.get();
+          moveTo(above, 0);
+          destroyActivity(above);
+        });
         results.finished(above);
       }
       // As ActivityThread: a resumed one is paused around onNewIntent; a stopped one gets it before onRestart.
-      if (running.get().isResumed()) running.pause();
-      running.newIntent(delivered);
+      String runPkg = running.get().getPackageName();
+      withPkg(runPkg, () -> {
+        if (running.get().isResumed()) running.pause();
+        delivered.setExtrasClassLoader(running.get().getClassLoader());
+        if (callerPkg != null) {
+          String previousReferrer = ReflectionHelpers.getField(running.get(), "mReferrer");
+          ReflectionHelpers.setField(Activity.class, running.get(), "mReferrer", callerPkg);
+          try {
+            running.newIntent(delivered);
+          } finally {
+            ReflectionHelpers.setField(Activity.class, running.get(), "mReferrer", previousReferrer);
+          }
+        } else {
+          running.newIntent(delivered);
+        }
+      });
       arrange(new ArrayList<>(stack), controls.away());
       return null;
     });
@@ -2301,6 +2857,11 @@ public class Host {
   static boolean noHistory(Activity a) {
     Intent started = a.getIntent();  // null once an app calls setIntent(null)
     if (started != null && (started.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0) return true;
+    // A guest's secondary activities are local to its manifest, outside the global PackageManager.
+    if (current != null && current.desktop != null) {
+      ActivityInfo info = ReflectionHelpers.getField(a, "mActivityInfo");
+      return info != null && (info.flags & ActivityInfo.FLAG_NO_HISTORY) != 0;
+    }
     try {
       return (a.getPackageManager().getActivityInfo(a.getComponentName(), 0).flags
           & android.content.pm.ActivityInfo.FLAG_NO_HISTORY) != 0;
@@ -2320,19 +2881,183 @@ public class Host {
     return start;
   }
 
+  // The activities another process of the app runs (AwayActivity in the default one, AwayActivities in that one).
+
+  /** In the other process: the stand-in whose activity is being started, 0 for none. */
+  private int startingFor;
+
+  /** In the other process: what the default one's stand-ins ask, in order. Input goes behind what is still queued, as any. */
+  private void awayActivities(ActivityResults results) throws Exception {
+    for (AwayActivities.Ask a; (a = AwayActivities.asked()) != null; ) {
+      AwayActivities.Ask ask = a;
+      if (ask.what() == AwayActivities.START) {
+        startingFor = ask.token();
+        start(ask.intent().getComponent().getClassName(), ask.intent());
+        AppProcesses.forwardActivities();  // what its onCreate started, as the asker is the one on top
+        continue;
+      }
+      if (ask.what() == AwayActivities.COMMAND) {
+        AwayActivities.command(ask);
+        continue;
+      }
+      if (ask.what() == AwayActivities.INPUT) {
+        pendingScript.add(ask.input());
+        continue;
+      }
+      if (ask.what() == AwayActivities.ARRANGE) {
+        for (int i = 0; i < ask.order().length; i += 2) {
+          ActivityController<? extends Activity> c = awayActivity(ask.order()[i]);
+          if (c == null) continue;
+          AwayActivities.state(c, ask.order()[i + 1]);
+          stack.remove(c);
+          stack.push(c);
+        }
+        AwayActivities.arranged(ask.order());
+        arrange(new ArrayList<>(stack), false);
+        continue;
+      }
+      ActivityController<? extends Activity> to = awayActivity(ask.token());
+      if (to == null || to.get().isFinishing()) {  // it has finished, and its stand-in is about to hear
+        if (ask.what() == AwayActivities.STATE) AwayActivities.paused(ask);
+        continue;
+      }
+      Crashes.app(() -> {
+        switch (ask.what()) {
+          case AwayActivities.STATE -> {
+            AwayActivities.state(to, ask.a());
+            arrange(new ArrayList<>(stack), false);
+            AwayActivities.paused(ask);
+          }
+          case AwayActivities.NEW_INTENT -> to.newIntent(ask.intent());
+          case AwayActivities.RESULT -> {
+            if (isStopped(to.get())) to.restart();  // between onStart and onResume, as below
+            results.fromElsewhere(ask.a(), ask.b(), ask.intent());
+          }
+          case AwayActivities.ANSWER_PERMISSIONS -> Permissions.answeredThere(app, ask.a(), ask.order());
+          case AwayActivities.LEAVE -> to.userLeaving();
+          case AwayActivities.FINISH -> to.get().finish();
+          default -> throw new IllegalArgumentException("away " + ask.what());
+        }
+        return null;
+      });
+    }
+  }
+
+  private ActivityController<? extends Activity> awayActivity(int token) {
+    for (ActivityController<? extends Activity> c : stack) if (AwayActivities.token(c) == token) return c;
+    return null;
+  }
+
+  /** In the other process, which is about to end: the stand-ins of the activities that have finished hear their results first. */
+  static void awayFinishing() {
+    Host h = current;
+    if (h == null) return;
+    for (ActivityController<? extends Activity> c : new ArrayList<>(h.stack)) if (c.get().isFinishing()) h.controls.results().answerOther(c);
+  }
+
+  /** In the other process: the number of the stand-in for the activity that starts another one, 0 when a service does. */
+  static int awayAsking() {
+    Host h = current;
+    return h == null ? 0 : AwayActivities.token(h.stack.peek());
+  }
+
+  /**
+   * In the other process: where touches are for the windows of the activity in front (left, top, right, bottom of each),
+   * for its stand-in. Everywhere for one that is touch modal, nowhere for one with FLAG_NOT_TOUCHABLE. Main thread.
+   */
+  static int[] awayTakes() {
+    Host h = current;
+    if (h == null) return AwayActivity.EVERYTHING;
+    List<Integer> places = new ArrayList<>();
+    for (View r : rootViews()) {
+      Activity a = TestActivities.activityOf(r);
+      if (a == null || !HwRenderer.drawn(r) || !AwayActivities.inFront(a)) continue;
+      if (isUntouchable(r)) continue;
+      if (!isTouchThrough(r)) return AwayActivity.EVERYTHING;
+      int[] at = h.position(r);
+      places.addAll(List.of(at[0], at[1], at[0] + r.getWidth(), at[1] + r.getHeight()));
+    }
+    return places.stream().mapToInt(i -> i).toArray();
+  }
+
+  /** In the other process: a number for START's request, which the answer comes back with. */
+  static int awayRequest(ShadowActivity.IntentForResult start) {
+    Host h = current;
+    return h == null || h.stack.isEmpty() ? 0 : h.controls.results().elsewhere(new ActivityResults.Request(h.stack.peek(), start));
+  }
+
+  /** In the default process, main thread: a stand-in has its first picture, so what is below it may stop. */
+  static void awayDrawn() {
+    Host h = current;
+    if (h != null) arrange(new ArrayList<>(h.stack), h.controls.away());
+  }
+
+  /** In the default process, main thread: Back on the activity A stands for, which the launcher's intent started. */
+  static void awayBack(AwayActivity a) {
+    Host h = current;
+    if (h != null && !a.isFinishing() && !h.controls.backToHome(a)) a.finish();
+  }
+
+  /** Whether the activity in front is another process's, as of the loop's last turn. For other threads. */
+  static volatile boolean awayInFront;
+
+  /** In the default process: the stand-in that has the screen, with no window of this process's over it, or null. */
+  private AwayActivity awayTop() {
+    if (AppProcesses.other() || stack.isEmpty() || !(stack.peek().get() instanceof AwayActivity)) return null;
+    return awayOf(keyTarget(rootViews()));
+  }
+
+  /** The stand-in whose window ROOT is, or null. */
+  private static AwayActivity awayOf(View root) {
+    return root != null && TestActivities.activityOf(root) instanceof AwayActivity a && a.getWindow().peekDecorView() == root ? a : null;
+  }
+
+  /** Whether an activity of A's process still has the screen. Main thread. */
+  static boolean stillInFront(AwayActivity a) {
+    AwayActivity now = current == null ? null : current.awayTop();
+    return now != null && now.process().equals(a.process());
+  }
+
+  /** In another process: when the bars were last compared with what the default one was told. */
+  private long barsCheckedNanos;
+
+  /** Whether E is for an activity another process runs, where it then goes as it is. Touches go to it as to any window. */
+  private boolean goesAway(SimWindow.Event e) {
+    switch (e.type()) {
+      case SimWindow.BACK, SimWindow.KEY, SimWindow.CHAR, SimWindow.WHEEL, SimWindow.ROTARY -> { }
+      default -> {
+        return false;
+      }
+    }
+    AwayActivity a = e.type() == SimWindow.WHEEL && !Device.current().watch() ? awayOf(wheelTarget(rootViews())) : awayTop();
+    if (a == null) return false;
+    if (e.type() == SimWindow.KEY && !isBack(e) && controls.systemKey((int) e.value())) return true;
+    a.input(e.type(), e.x(), e.y(), e.value());
+    return true;
+  }
+
   private void updateActivityStack() throws Exception {
     ShadowActivity.IntentForResult start;
     ActivityResults results = controls.results();
     boolean forwards = AppProcesses.other();  // whose activities the app's default process starts
-    if (forwards) AppProcesses.forwardActivities();
+    if (forwards) {
+      AppProcesses.forwardActivities();
+      awayActivities(results);
+      AppProcesses.forwardActivities();  // before one that starts another and finishes (a redirect) says that it has finished
+    }
     while (!forwards && (start = nextStart()) != null) {
+      controls.startedByApp();
+      if (desktop != null) {
+        startDesktop(start);
+        continue;
+      }
       Intent next = start.intent;
-      ActivityController<? extends Activity> onTop = stack.isEmpty() ? null : stack.peek();
+      ComponentName c = next.getComponent();
+      ActivityController<? extends Activity> onTop = stack.peek();
       ActivityController<? extends Activity> asking = Glasses.on() ? Glasses.asking(next, onTop) : onTop;
       Activity requester = asking == null ? null : asking.get();
       boolean forResult = requester != null && start.requestCode >= 0;
       ActivityResults.Request request = forResult ? new ActivityResults.Request(asking, start) : null;
-      ComponentName c = next.getComponent();
       // Delivered by the system for another app (SystemLink): the token its result goes back under.
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
       if (token != 0) next.removeExtra(SystemLink.TOKEN_EXTRA);
@@ -2366,6 +3091,12 @@ public class Host {
           }
           continue;
         }
+      }
+      if (SpecialAccess.handles(c, next.getAction())) {
+        Intent page = SpecialAccess.local(app, next);
+        start(page.getComponent().getClassName(), page);
+        if (forResult) results.started(stack.peek(), request);
+        continue;
       }
       if (!c.getPackageName().equals(System.getProperty("apksim.package"))) {
         if (SystemLink.startable(c)) {
@@ -2403,30 +3134,279 @@ public class Host {
       if (forResult) results.started(stack.peek(), request);
       if (token != 0) results.startedFor(stack.peek(), token);
     }
+    if (desktop == null) {
+      finishActivities(stack);
+    } else {
+      for (var slot : new ArrayList<>(desktop.slots.values())) {
+        finishActivities(slot.stack);
+        if (slot.dynamic && slot.stack.isEmpty()) desktop.removeSlot(slot.slotId);
+      }
+      if (desktop.changed) desktop.publish();
+    }
+  }
+
+  private static Intent prepareDesktopIntent(Intent next, ActivityInfo info, boolean crossApp) {
+    Intent copy;
+    if (crossApp) {
+      android.os.Parcel parcel = android.os.Parcel.obtain();
+      try {
+        next.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        copy = Intent.CREATOR.createFromParcel(parcel);
+      } finally {
+        parcel.recycle();
+      }
+    } else {
+      copy = new Intent(next);
+    }
+    return copy.setComponent(new ComponentName(info.packageName, info.name));
+  }
+
+  private void startDesktop(ShadowActivity.IntentForResult start) throws Exception {
+    Intent next = start.intent;
+    ComponentName c = next.getComponent();
+    DesktopTasks.Asker asker = DesktopTasks.caller(next);
+    Context caller = asker == null ? null : asker.context().get();
+    Activity callerActivity = DesktopTasks.activityOf(caller);
+    DesktopTasks.Caller found = callerActivity == null ? null : desktop.findActivity(callerActivity);
+    DesktopTasks.TaskSlot sourceSlot;
+    ArrayDeque<ActivityController<? extends Activity>> source;
+    ActivityController<? extends Activity> asking;
+    if (found != null) {
+      sourceSlot = found.slot();
+      source = found.stack();
+      asking = found.record();
+    } else {
+      String pkg = asker != null && asker.pkg() != null ? asker.pkg()
+          : c != null ? c.getPackageName() : next.getPackage();
+      sourceSlot = desktop.staticByPkg.getOrDefault(pkg, desktop.focusedSlot());
+      source = sourceSlot.stack;
+      asking = source.peek();
+    }
+    // An unknown caller is no app's: it reaches exported activities only.
+    String callerPkg = asker != null && asker.pkg() != null ? asker.pkg() : "";
+    ActivityResults results = controls.results();
+    boolean forward = (next.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT) != 0;
+    ActivityResults.Request request = found != null && start.requestCode >= 0
+        ? new ActivityResults.Request(asking, start) : null;
+    if (forward && start.requestCode >= 0) {
+      System.err.println("[apksim] refusing FLAG_ACTIVITY_FORWARD_RESULT with requestCode >= 0: " + next);
+      if (request != null) Crashes.app(() -> results.cancel(request));
+      return;
+    }
+    ActivityResults.Request taken = forward && found != null ? results.takePending(asking) : null;
+    ActivityResults.Request forwarded = taken == null ? null
+        : new ActivityResults.Request(taken.record(), next, taken.code(), taken.target());
+    ActivityResults.Request activeRequest = request != null ? request : forwarded;
+
+    ActivityInfo info = desktop.resolve.apply(callerPkg, next);
+    if (info == null) {
+      boolean targetsDesktop = (c != null && desktop.staticByPkg.containsKey(c.getPackageName()))
+          || (next.getPackage() != null && desktop.staticByPkg.containsKey(next.getPackage()));
+      if (targetsDesktop) {
+        System.err.println("[apksim] refusing desktop activity " + next);
+        ActivityResults.Request cancelled = activeRequest;
+        if (cancelled != null) Crashes.app(() -> results.cancel(cancelled));
+        return;
+      }
+      if (activeRequest != null) {
+        results.outside(activeRequest);
+      } else if (android.provider.Settings.ACTION_SETTINGS.equals(next.getAction()) && next.getPackage() == null) {
+        System.err.println("[apksim] Android Settings is unavailable. Use locale fr-FR or launch with --locale fr-FR.");
+        Activity requester = asking == null ? null : asking.get();
+        if (requester != null && !requester.isFinishing() && !requester.isDestroyed()) {
+          new android.app.AlertDialog.Builder(requester, android.R.style.Theme_Material_Light_Dialog_Alert)
+              .setTitle("Device settings")
+              .setMessage("Android Settings is unavailable in this simulator. Use the simulator’s language control "
+                  + "or run locale fr-FR to change the language.")
+              .setPositiveButton(android.R.string.ok, null)
+              .show();
+        }
+      } else if (!"android.content.pm.action.REQUEST_PERMISSIONS".equals(next.getAction()) && !DeviceControls.openOnHost(next)) {
+        System.err.println("[apksim] no activity for " + next);
+      }
+      return;
+    }
+
+    int flags = next.getFlags();
+    int docMode = info.documentLaunchMode;
+    boolean newDoc = (flags & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0;
+    boolean multiTask = (flags & Intent.FLAG_ACTIVITY_MULTIPLE_TASK) != 0;
+    boolean newTask = (flags & Intent.FLAG_ACTIVITY_NEW_TASK) != 0;
+    if (docMode == ActivityInfo.DOCUMENT_LAUNCH_NEVER) {
+      newDoc = false;
+    } else if (docMode == ActivityInfo.DOCUMENT_LAUNCH_ALWAYS) {
+      newDoc = true;
+      newTask = true;
+      multiTask = true;
+    } else if (docMode == ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING) {
+      newDoc = true;
+      newTask = true;
+    } else if (newDoc) {
+      newTask = true;
+    }
+    boolean taskMode = info.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK
+        || info.launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE;
+
+    String targetClass = info.targetActivity == null ? info.name : info.targetActivity;
+    boolean crossApp = !callerPkg.equals(info.packageName);
+    if (crossApp) {
+      DesktopProviders.grantForIntent(callerPkg, info.packageName, next);
+    }
+    Intent opened = prepareDesktopIntent(next, info, crossApp);
+
+    DesktopTasks.TaskSlot homeSlot = desktop.staticByPkg.get(info.packageName);
+    String targetAffinity = info.taskAffinity;
+    DesktopTasks.TaskSlot targetSlot;
+    boolean createdDynamic = false;
+    boolean reuseDocument = false;
+
+    if (newDoc) {
+      if (multiTask) {
+        targetSlot = desktop.createDynamicSlot(info.packageName, targetAffinity, true, opened, targetClass);
+        createdDynamic = true;
+      } else {
+        DesktopTasks.TaskSlot existing = desktop.findDocumentSlot(info.packageName, targetClass, opened);
+        if (existing != null) {
+          targetSlot = existing;
+          reuseDocument = true;
+        } else {
+          targetSlot = desktop.createDynamicSlot(info.packageName, targetAffinity, true, opened, targetClass);
+          createdDynamic = true;
+        }
+      }
+    } else if (newTask && multiTask) {
+      targetSlot = desktop.createDynamicSlot(info.packageName, targetAffinity, false, opened, targetClass);
+      createdDynamic = true;
+    } else if (newTask || taskMode) {
+      if (targetAffinity != null && !targetAffinity.isEmpty()) {
+        DesktopTasks.TaskSlot existing = desktop.findAffinitySlot(targetAffinity);
+        if (existing != null) {
+          targetSlot = existing;
+        } else if (targetAffinity.equals(info.packageName) && homeSlot != null) {
+          targetSlot = homeSlot;
+        } else {
+          targetSlot = desktop.createDynamicSlot(info.packageName, targetAffinity, false, opened, targetClass);
+          createdDynamic = true;
+        }
+      } else {
+        targetSlot = desktop.createDynamicSlot(info.packageName, null, false, opened, targetClass);
+        createdDynamic = true;
+      }
+    } else if (callerActivity == null || source.isEmpty()) {
+      targetSlot = homeSlot != null ? homeSlot : sourceSlot;
+    } else {
+      targetSlot = sourceSlot;
+    }
+
+    var targetTask = targetSlot.stack;
+    boolean wasEmpty = targetTask.isEmpty();
+
+    if (activeRequest != null && (createdDynamic || targetSlot != sourceSlot || taskMode || newTask || newDoc)) {
+      ActivityResults.Request cancelled = activeRequest;
+      activeRequest = null;
+      Crashes.app(() -> results.cancel(cancelled));
+    }
+
+    desktop.changed = true;
+    if (createdDynamic || targetSlot != sourceSlot || wasEmpty || reuseDocument || newTask || taskMode) {
+      desktop.raise(targetSlot);
+    }
+
+    if (activeRequest == null && deliverToRunning(targetTask, targetSlot, info, targetClass, next, opened, callerPkg)) {
+      return;
+    }
+    if (reuseDocument && !clearsTask(next)) {
+      if (controls.away()) controls.taskToFront();
+      return;
+    }
+
+    if (!createdDynamic && wasEmpty) {
+      targetSlot.taskId = AppTasks.nextTaskId();
+      targetSlot.setBase(opened, info.packageName, targetClass, targetAffinity, newDoc);
+      targetSlot.excludedFromRecents = (flags & Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0;
+    }
+
+    boolean isPrimary = info.packageName.equals(app.getPackageName());
+    var previous = targetTask.peek();
+    var cleared = clearsTask(next) ? new ArrayList<>(targetTask) : List.<ActivityController<? extends Activity>>of();
+    ActivityResults.Request finalRequest = activeRequest;
+    DesktopTasks.TaskSlot finalTargetSlot = targetSlot;
+    boolean finalCreatedDynamic = createdDynamic;
+    Crashes.app(() -> {
+      if (previous != null && previous.get().isResumed()) {
+        withPkg(previous.get().getPackageName(), previous::pause);
+      }
+      ActivityController<? extends Activity> child;
+      try {
+        child = withPkgCall(info.packageName, () -> {
+          ActivityController<? extends Activity> made;
+          if (isPrimary) {
+            opened.setExtrasClassLoader(app.getClassLoader());
+            Class<? extends Activity> cls = Class.forName(targetClass, true, Host.class.getClassLoader()).asSubclass(Activity.class);
+            made = AppTasks.startInTask(finalTargetSlot.taskId, () -> Robolectric.buildActivity(cls, opened));
+            Restarts.beforeCreate(targetClass, opened);
+          } else {
+            made = AppTasks.startInTask(finalTargetSlot.taskId, () -> desktop.create.apply(info, opened));
+          }
+          ReflectionHelpers.setField(Activity.class, made.get(), "mReferrer", callerPkg);
+          shadowOf((Activity) made.get()).setCallingActivity(
+              finalRequest == null ? null : finalRequest.requester().getComponentName());
+          targetTask.push(made);
+          if (finalRequest != null) results.started(made, finalRequest);
+          made.setup();
+          return made;
+        });
+      } catch (Throwable t) {
+        if (finalCreatedDynamic && targetTask.isEmpty()) desktop.removeSlot(finalTargetSlot.slotId);
+        throw t;
+      }
+      if (!child.get().isFinishing()) arrange(new ArrayList<>(targetTask), controls.away());
+      for (var old : cleared) {
+        if (!old.get().isFinishing()) withPkg(old.get().getPackageName(), () -> old.get().finish());
+      }
+      if (previous != null && !child.get().isFinishing() && !seeThrough(child.get()) && noHistory(previous.get())
+          && !previous.get().isFinishing()) {
+        withPkg(previous.get().getPackageName(), () -> previous.get().finish());
+      }
+      return null;
+    });
+  }
+
+  private void finishActivities(ArrayDeque<ActivityController<? extends Activity>> stack) {
+    ActivityResults results = controls.results();
+    boolean forwards = AppProcesses.other();
     while (!stack.isEmpty() && stack.peek().get().isFinishing()) {
+      if (desktop != null) desktop.changed = true;
       ActivityController<? extends Activity> done = stack.pop();
       lastFinished = done.get();
+      if (forwards) answerPaused(results, done);
+      String donePkg = done.get().getPackageName();
       ActivityController<? extends Activity> below = stack.peek();
       if (below != null && !controls.away() && results.returnsTo(done, below.get())) {
         // Android delivers between the caller's onStart and onResume. Its result can depend on resources
         // the child releases in onStop or onDestroy. A translucent child has left the caller started.
         try {
           Crashes.app(() -> {
-            if (done.get().isResumed()) done.pause();
-            if (isStopped(below.get())) below.restart();
+            if (done.get().isResumed()) withPkg(donePkg, done::pause);
+            if (isStopped(below.get())) withPkg(below.get().getPackageName(), below::restart);
             results.finished(done);
             // The caller can finish inside its callback. Let the next iteration deliver its
             // own result before resuming the activity underneath it.
             if (!below.get().isFinishing()) arrange(new ArrayList<>(stack), false);
           });
         } finally {
-          moveTo(done, 0);
-          destroyActivity(done);
+          withPkg(donePkg, () -> {
+            moveTo(done, 0);
+            destroyActivity(done);
+          });
           if (!below.get().isFinishing()) ShadowSimWindowManagerImpl.focusTop();
         }
       } else {
-        moveTo(done, 0);  // a clear-task start's old activities may be paused or stopped already
-        destroyActivity(done);
+        withPkg(donePkg, () -> {
+          moveTo(done, 0);  // a clear-task start's old activities may be paused or stopped already
+          destroyActivity(done);
+        });
         results.finished(done);
         if (below != null) arrange(new ArrayList<>(stack), controls.away());
       }
@@ -2438,15 +3418,29 @@ public class Host {
       ActivityController<? extends Activity> c = it.next();
       if (c == stack.peek() || !c.get().isFinishing()) continue;
       it.remove();
-      moveTo(c, 0);  // onStop first: arrange leaves a finishing one as it was (paused, in a hand-off)
-      destroyActivity(c);
+      if (forwards) answerPaused(results, c);
+      withPkg(c.get().getPackageName(), () -> {
+        moveTo(c, 0);  // onStop first: arrange leaves a finishing one as it was (paused, in a hand-off)
+        destroyActivity(c);
+      });
       results.finished(c);
       removed = true;
     }
     // What it covered may now show: under a see-through top, the one below it is paused and visible again (it
     // stayed stopped and hidden until the top finished).
-    if (removed) arrange(new ArrayList<>(stack), controls.away());
+    if (removed) {
+      arrange(new ArrayList<>(stack), controls.away());
+      if (desktop != null) desktop.changed = true;
+    }
     if (Glasses.on()) Glasses.update(results);
+  }
+
+  /** In the other process: DONE's stand-in hears of its end once it is paused, as the caller resumes then, and before its onDestroy, which may end the process. */
+  private static void answerPaused(ActivityResults results, ActivityController<? extends Activity> done) {
+    Crashes.app(() -> {
+      if (done.get().isResumed()) done.pause();
+    });
+    results.answerOther(done);
   }
 
   // ---------------------------------------------------------------- input
@@ -2467,6 +3461,9 @@ public class Host {
     String by = hiddenBy();
     if (by != null) return by.equals("lock") ? ActivityManager.PROCESS_STATE_TOP_SLEEPING : ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
     Host h = current;
+    // Of an app's other processes, whose activities the default one stops (AwayActivities).
+    if (h != null && AppProcesses.other() && !h.stack.isEmpty() && AwayActivities.front == 0) return ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
+    if (AppProcesses.on && AwayActivity.alone) return ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
     if (h != null && !h.stack.isEmpty() || !startsWithoutActivity()) return ActivityManager.PROCESS_STATE_TOP;
     return AppProcesses.other() ? ActivityManager.PROCESS_STATE_SERVICE : ActivityManager.PROCESS_STATE_CACHED_EMPTY;
   }
@@ -2650,9 +3647,10 @@ public class Host {
   private boolean dispatch(SimWindow.Event e, long now, List<Due> missed) {
     settledTreeRev = -1;
     FlightRecorder.input(e, now, missed);
-    if (Updates.stopAsked && !stack.isEmpty() && e.type() != SimWindow.MOVE && e.type() != SimWindow.UP) Updates.stopAsked = false;  // the app is in use again
+    if (Updates.stopAsked && !focusedStack().isEmpty() && e.type() != SimWindow.MOVE && e.type() != SimWindow.UP) Updates.stopAsked = false;  // the app is in use again
     // Show taps: drawn above the app, the event goes on unchanged. A move of a further finger that is not down goes nowhere (below).
     if (TapSpots.on && (e.type() != SimWindow.SECOND_MOVE || fingers.containsKey(fingerId(e)))) TapSpots.event(e);
+    if (AppProcesses.on && !AppProcesses.other() && goesAway(e)) return false;
     switch (e.type()) {
       case SimWindow.DOWN, SimWindow.MOVE, SimWindow.UP, SimWindow.CANCEL -> {
         dispatchTouch(e, now, missed);
@@ -2723,9 +3721,10 @@ public class Host {
    * callback is only invoked, as the framework does. The backEvent helper cannot make EDGE_NONE.
    */
   private boolean dispatchPredictiveBack() {
-    OnBackInvokedCallback top = topBackCallback();
+    View target = keyTarget(rootViews());
+    OnBackInvokedCallback top = topBackCallback(target);
     if (top == null) return false;
-    backInvoked(top);
+    withPkg(packageOfView(target), () -> backInvoked(top));
     return true;
   }
 
@@ -2750,6 +3749,7 @@ public class Host {
   /** Where a back gesture in progress goes (`backgesture start`): a platform callback, androidx's dispatcher, or null. */
   private OnBackInvokedCallback backGestureCallback;
   private Object backGestureDispatcher;
+  private String backGesturePkg;
 
   /**
    * {@code backgesture start X Y left|right | progress X Y P | cancel | commit}: a back swipe as the system's gesture
@@ -2778,20 +3778,27 @@ public class Host {
         if (a.length < 5) return Answers.failed("error: backgesture start X Y left|right");
         // A gesture still in progress (its end never came: the shell went) is cancelled first, as the system does.
         if (backGestureCallback != null || backGestureDispatcher != null) backGesture(new String[] {"backgesture", "cancel"});
-        OnBackInvokedCallback top = topBackCallback();
-        Activity act = stack.isEmpty() ? null : stack.peek().get();
+        View kt = keyTarget(rootViews());
+        OnBackInvokedCallback top = topBackCallback(kt);
+        var task = focusedStack();
+        Activity act = task.isEmpty() ? null : task.peek().get();
+        String targetPkg = kt != null ? packageOfView(kt) : (act != null ? act.getPackageName() : null);
         Object fallback = act == null ? null : ReflectionHelpers.getField(act, "mDefaultBackCallback");
         Object androidx = top == null || !isCompatBackCallback(top) ? null : androidxBackDispatcher(act);
         boolean appTakes;
         if (top instanceof android.window.OnBackAnimationCallback c) {
           backGestureCallback = top;
+          backGesturePkg = targetPkg;
           android.window.BackEvent e = backEvent(a[2], a[3], 0, a[4]);
-          Crashes.app(() -> c.onBackStarted(e));
+          withPkg(targetPkg, () -> Crashes.app(() -> c.onBackStarted(e)));
           appTakes = true;
         } else if (androidx != null && androidxCall(androidx, "hasEnabledCallbacks") == Boolean.TRUE) {
           backGestureDispatcher = androidx;
-          if (androidxCall(androidx, "dispatchOnBackStarted", androidxEvent(androidx, a[2], a[3], 0, a[4])) == null) {
+          backGesturePkg = targetPkg;
+          Object started = withPkgCall(targetPkg, () -> androidxCall(androidx, "dispatchOnBackStarted", androidxEvent(androidx, a[2], a[3], 0, a[4])));
+          if (started == null) {
             backGestureDispatcher = null;  // an app whose androidx was renamed by R8: a plain Back on commit
+            backGesturePkg = null;
           }
           appTakes = true;
         } else {
@@ -2803,17 +3810,18 @@ public class Host {
           appTakes |= act != null && (fallback == null && overridesBack(act) || !isActivityWindowOnTop(act));
         }
         if (backGestureCallback != null || backGestureDispatcher != null) postInputFrames = Math.max(postInputFrames, 4);
-        String target = appTakes ? "app" : stack.size() <= 1 ? "home" : "activity";
+        String target = appTakes ? "app" : task.size() <= 1 ? "home" : "activity";
         return "target=" + target + " animated=" + (backGestureCallback != null || backGestureDispatcher != null ? 1 : 0);
       }
       case "progress" -> {
         if (a.length < 5) return Answers.failed("error: backgesture progress X Y P");
         float p = Math.max(0, Math.min(1, Float.parseFloat(a[4])));
+        String pkg = backGesturePkg;
         if (backGestureCallback instanceof android.window.OnBackAnimationCallback c) {
           android.window.BackEvent e = backEvent(a[2], a[3], p, backEdge);
-          Crashes.app(() -> c.onBackProgressed(e));
+          withPkg(pkg, () -> Crashes.app(() -> c.onBackProgressed(e)));
         } else if (backGestureDispatcher != null) {
-          androidxCall(backGestureDispatcher, "dispatchOnBackProgressed", androidxEvent(backGestureDispatcher, a[2], a[3], p, backEdge));
+          withPkg(pkg, () -> androidxCall(backGestureDispatcher, "dispatchOnBackProgressed", androidxEvent(backGestureDispatcher, a[2], a[3], p, backEdge)));
         } else {
           return "ok";
         }
@@ -2823,24 +3831,28 @@ public class Host {
       case "cancel" -> {
         OnBackInvokedCallback was = backGestureCallback;
         Object d = backGestureDispatcher;
+        String pkg = backGesturePkg;
         backGestureCallback = null;
         backGestureDispatcher = null;
-        if (was instanceof android.window.OnBackAnimationCallback c) Crashes.app(c::onBackCancelled);
-        if (d != null) androidxCall(d, "dispatchOnBackCancelled");
+        backGesturePkg = null;
+        if (was instanceof android.window.OnBackAnimationCallback c) withPkg(pkg, () -> Crashes.app(c::onBackCancelled));
+        if (d != null) withPkg(pkg, () -> androidxCall(d, "dispatchOnBackCancelled"));
         postInputFrames = Math.max(postInputFrames, 4);
         return "ok";
       }
       case "commit" -> {
         OnBackInvokedCallback c = backGestureCallback;
         Object d = backGestureDispatcher;
+        String pkg = backGesturePkg;
         backGestureCallback = null;
         backGestureDispatcher = null;
+        backGesturePkg = null;
         if (c != null || d != null) {
           // Recorded as the Back it is, which a replay sends the same way (dispatchPredictiveBack, or the key to
           // onBackPressed and androidx's dispatcher); the plain Back below is recorded as it is dispatched.
           FlightRecorder.input(new SimWindow.Event(SimWindow.BACK, 0, 0, 0));
-          if (c != null) Crashes.app(c::onBackInvoked);
-          else androidxCall(d, "onBackPressed");
+          if (c != null) withPkg(pkg, () -> Crashes.app(c::onBackInvoked));
+          else withPkg(pkg, () -> androidxCall(d, "onBackPressed"));
         } else {
           pendingScript.add(new SimWindow.Event(SimWindow.BACK, 0, 0, 0));
         }
@@ -3044,7 +4056,8 @@ public class Host {
         // A hidden window (a stopped activity's) is not drawn, so it takes no touches either.
         if (r.getVisibility() != View.VISIBLE || r.getWidth() == 0 || r.getHeight() == 0) continue;
         int[] at = position(r);
-        boolean inside = e.x() >= at[0] && e.x() < at[0] + r.getWidth() && e.y() >= at[1] && e.y() < at[1] + r.getHeight();
+        boolean inside = e.x() >= at[0] && e.x() < at[0] + r.getWidth() && e.y() >= at[1] && e.y() < at[1] + r.getHeight()
+            && (!AppProcesses.on || AwayActivity.takes(r, e.x(), e.y()));
         touchTarget = r;
         if (inside || !isTouchThrough(r)) break;
       }
@@ -3089,9 +4102,13 @@ public class Host {
       m.offsetLocation(-touchDx, -touchDy);
     }
     if (e.type() == SimWindow.DOWN) unbufferedAsked(touchTarget);  // forgets what an earlier gesture's moves asked for
-    touchTarget.dispatchTouchEvent(m);
+    View target = touchTarget;
+    try {
+      withPkg(packageOfView(target), () -> target.dispatchTouchEvent(m));
+    } finally {
+      m.recycle();
+    }
     if (e.type() == SimWindow.DOWN) unbuffered = touchTarget != null && unbufferedAsked(touchTarget);
-    m.recycle();
     if (e.type() == SimWindow.UP || e.type() == SimWindow.CANCEL) touchTarget = null;
   }
 
@@ -3119,15 +4136,18 @@ public class Host {
           ShadowSimInputManagerGlobal.TOUCHSCREEN_ID, 0);
       m.offsetLocation(-at[0], -at[1]);
       m.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-      r.dispatchTouchEvent(m);
-      m.recycle();
+      try {
+        withPkg(packageOfView(r), () -> r.dispatchTouchEvent(m));
+      } finally {
+        m.recycle();
+      }
     }
   }
 
   /** FLAG_NOT_TOUCHABLE: InputDispatcher never targets the window with a pointer event, inside it or not. */
   private static boolean isUntouchable(View root) {
     return root.getLayoutParams() instanceof WindowManager.LayoutParams wl
-        && (wl.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0;
+        && (wl.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0 || AppProcesses.on && AwayActivity.untouchable(root);
   }
 
   /**
@@ -3141,7 +4161,7 @@ public class Host {
     ViewGroup.LayoutParams lp = root.getLayoutParams();
     return lp instanceof WindowManager.LayoutParams wl
         && (wl.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)) != 0;
+            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)) != 0 || AppProcesses.on && AwayActivity.touchThrough(root);
   }
 
   // Two fingers (Option-drag, trackpad pinch and rotate, the `pinch` command): the first finger follows the event,
@@ -3178,7 +4198,15 @@ public class Host {
     if (TapSpots.on) TapSpots.two(e.type(), x1, y1, x2, y2);
     if (e.type() == SimWindow.TOUCH2_DOWN) {
       dispatchTouch(new SimWindow.Event(SimWindow.DOWN, x1, y1, 0), now, List.of());
-      if (touchTarget != null) touchTarget.dispatchTouchEvent(twoFingersAt(MotionEvent.ACTION_POINTER_DOWN, now, x1, y1, x2, y2));
+      if (touchTarget != null) {
+        View target = touchTarget;
+        MotionEvent m = twoFingersAt(MotionEvent.ACTION_POINTER_DOWN, now, x1, y1, x2, y2);
+        try {
+          withPkg(packageOfView(target), () -> target.dispatchTouchEvent(m));
+        } finally {
+          m.recycle();
+        }
+      }
     } else if (touchTarget != null && e.type() == SimWindow.TOUCH2_MOVE) {
       // The missed moves first, as its history (dispatchTouch).
       Due own = new Due(e, now), first = missed.isEmpty() ? own : missed.get(0);
@@ -3190,9 +4218,20 @@ public class Host {
         float[] two = onTouchPanel(secondX(s.event().x()), secondY(s.event().y()));
         m.addBatch(s.at(), pairCoords(one[0] - touchDx, one[1] - touchDy, two[0] - touchDx, two[1] - touchDy), 0);
       }
-      touchTarget.dispatchTouchEvent(m);
+      View target = touchTarget;
+      try {
+        withPkg(packageOfView(target), () -> target.dispatchTouchEvent(m));
+      } finally {
+        m.recycle();
+      }
     } else if (touchTarget != null) {
-      touchTarget.dispatchTouchEvent(twoFingersAt(MotionEvent.ACTION_POINTER_UP, now, x1, y1, x2, y2));
+      View target = touchTarget;
+      MotionEvent m = twoFingersAt(MotionEvent.ACTION_POINTER_UP, now, x1, y1, x2, y2);
+      try {
+        withPkg(packageOfView(target), () -> target.dispatchTouchEvent(m));
+      } finally {
+        m.recycle();
+      }
       dispatchTouch(new SimWindow.Event(SimWindow.UP, x1, y1, 0), now, List.of());
     }
   }
@@ -3223,9 +4262,10 @@ public class Host {
 
   /** One event with every finger that is down; {@code id}: the one a POINTER_DOWN or POINTER_UP is about. */
   private void sendFingers(int action, int id, long now) {
+    View target = touchTarget;
     MotionEvent event = touch(action, id, now, fingers);
     try {
-      touchTarget.dispatchTouchEvent(event);
+      withPkg(packageOfView(target), () -> target.dispatchTouchEvent(event));
     } finally {
       event.recycle();
     }
@@ -3269,6 +4309,12 @@ public class Host {
     return coords;
   }
 
+  /** The topmost window, not an untouchable overlay's. */
+  private static View wheelTarget(List<View> roots) {
+    for (int i = roots.size() - 1; i >= 0; i--) if (!isUntouchable(roots.get(i))) return roots.get(i);
+    return null;
+  }
+
   private void dispatchWheel(SimWindow.Event e, long now, boolean rotary) {
     MotionEvent.PointerProperties props = new MotionEvent.PointerProperties();
     props.id = 0;
@@ -3286,26 +4332,29 @@ public class Host {
         rotary ? InputDevice.SOURCE_ROTARY_ENCODER : InputDevice.SOURCE_MOUSE, 0);
     List<View> roots = rootViews();
     // Rotary input goes to the focused window, as keys do; a mouse wheel to the topmost.
-    View top = rotary ? keyTarget(roots) : null;
-    for (int i = roots.size() - 1; !rotary && i >= 0 && top == null; i--) {
-      if (!isUntouchable(roots.get(i))) top = roots.get(i);  // not an untouchable overlay's
-    }
+    View top = rotary ? keyTarget(roots) : wheelTarget(roots);
     if (top != null) {
-      int[] at = position(top);
+      View target = top;
+      int[] at = position(target);
       m.offsetLocation(-at[0], -at[1]);  // raw on the screen, x and y in the window
       // Robolectric's ShadowInputEvent returns a stored device instead of resolving the event ID.
       // Clear it before the pooled event can be reused for a different source.
-      if (crown) {
-        org.robolectric.shadows.ShadowInputEvent shadow = org.robolectric.shadow.api.Shadow.extract(m);
-        shadow.setDevice(InputDevice.getDevice(m.getDeviceId()));
-        try {
-          top.dispatchGenericMotionEvent(m);
-        } finally {
-          shadow.setDevice(null);
+      try {
+        if (crown) {
+          org.robolectric.shadows.ShadowInputEvent shadow = org.robolectric.shadow.api.Shadow.extract(m);
+          shadow.setDevice(InputDevice.getDevice(m.getDeviceId()));
+          try {
+            withPkg(packageOfView(target), () -> target.dispatchGenericMotionEvent(m));
+          } finally {
+            shadow.setDevice(null);
+          }
+        } else {
+          withPkg(packageOfView(target), () -> target.dispatchGenericMotionEvent(m));
         }
-      } else {
-        top.dispatchGenericMotionEvent(m);
+      } finally {
+        m.recycle();
       }
+      return;
     }
     m.recycle();
   }
@@ -3342,8 +4391,10 @@ public class Host {
    * that no view takes then moves the focus. Not a pasted one (sendChar): an IME's text moves nothing.
    */
   static void sendKeyEvent(View root, KeyEvent k) {
-    if (TouchMode.key(root, k) || root.dispatchKeyEvent(k)) return;
-    if (k.getAction() == KeyEvent.ACTION_DOWN && (k.getFlags() & KeyEvent.FLAG_KEEP_TOUCH_MODE) == 0) moveFocus(root, k);
+    withPkgStatic(packageOfView(root), () -> {
+      if (TouchMode.key(root, k) || root.dispatchKeyEvent(k)) return;
+      if (k.getAction() == KeyEvent.ACTION_DOWN && (k.getFlags() & KeyEvent.FLAG_KEEP_TOUCH_MODE) == 0) moveFocus(root, k);
+    });
   }
 
   /**
@@ -3537,27 +4588,34 @@ public class Host {
    * snapshot run the activity's window keeps the focus while a dialog is on top.
    */
   private void commitText(View root, String text, long now, boolean pasted) {
-    View focused = root.findFocus();
-    View target = focused != null ? focused : root;
-    android.view.inputmethod.InputConnection served = ShadowSimInputMethodManager.serves(target)
-        ? ShadowSimInputMethodManager.connectionTo(target)
-        : target.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
-    // Not served yet though an editor: Compose restarts its input in the frame after the focus.
-    android.view.inputmethod.InputConnection ic = served == null && target.onCheckIsTextEditor()
-        ? target.onCreateInputConnection(new android.view.inputmethod.EditorInfo()) : served;
-    if (ic != null) {
-      android.os.Handler h = ic.getHandler();  // an editor on another thread names it
-      if (h == null || h.getLooper().isCurrentThread()) ic.commitText(text, 1);
-      else h.post(() -> ic.commitText(text, 1));
-      return;
-    }
-    int flags = pasted ? KeyEvent.FLAG_KEEP_TOUCH_MODE : 0;
-    @SuppressWarnings("deprecation")
-    KeyEvent multi = new KeyEvent(now, text, KeyCharacterMap.VIRTUAL_KEYBOARD, flags);
-    sendKeyEvent(root, multi);
+    withPkg(packageOfView(root), () -> {
+      View focused = root.findFocus();
+      View target = focused != null ? focused : root;
+      android.view.inputmethod.InputConnection served = ShadowSimInputMethodManager.serves(target)
+          ? ShadowSimInputMethodManager.connectionTo(target)
+          : target.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+      // Not served yet though an editor: Compose restarts its input in the frame after the focus.
+      android.view.inputmethod.InputConnection ic = served == null && target.onCheckIsTextEditor()
+          ? target.onCreateInputConnection(new android.view.inputmethod.EditorInfo()) : served;
+      if (ic != null) {
+        android.os.Handler h = ic.getHandler();  // an editor on another thread names it
+        if (h == null || h.getLooper().isCurrentThread()) ic.commitText(text, 1);
+        else h.post(() -> ic.commitText(text, 1));
+        return;
+      }
+      int flags = pasted ? KeyEvent.FLAG_KEEP_TOUCH_MODE : 0;
+      @SuppressWarnings("deprecation")
+      KeyEvent multi = new KeyEvent(now, text, KeyCharacterMap.VIRTUAL_KEYBOARD, flags);
+      sendKeyEvent(root, multi);
+    });
   }
 
   // ---------------------------------------------------------------- rendering
+
+  /** Whether the activity in front runs in another process that has not drawn it yet: the app's first frame has it. */
+  private boolean awaitsPicture() {
+    return AppProcesses.on && !stack.isEmpty() && stack.peek().get() instanceof AwayActivity a && !a.isFinishing() && !a.drawn();
+  }
 
   /**
    * Whether the first frame can be drawn: the bottom window that is shown and has a size is laid out. Windows that are
@@ -3612,9 +4670,16 @@ public class Host {
     }
     if (h.controls.hidden() || !root.isDirty() || !HwRenderer.drawn(root)) return;
     long start = System.nanoTime();
-    h.hw.captureCommits(root);
-    root.getViewTreeObserver().dispatchOnDraw();
-    h.hw.record(root);
+    withPkgStatic(packageOfView(root), () -> {
+      h.hw.captureCommits(root);
+      root.getViewTreeObserver().dispatchOnDraw();
+      dev.apksim.video.VideoSurfaces.unseenFrame = h.deferRaster();
+      try {
+        h.hw.record(root);
+      } finally {
+        dev.apksim.video.VideoSurfaces.unseenFrame = false;
+      }
+    });
     h.hw.recordNanos += System.nanoTime() - start;
   }
 
@@ -3751,11 +4816,23 @@ public class Host {
     return capAllowsFrame(lastRenderMs);
   }
 
+  /**
+   * -Dapksim.lazyRaster=true, and nothing shows the screen now: no window, stream, framewatch, recording (`record`, a flight
+   * recording's screen) or shared surface, which are all that take the frames HwRenderer presents. Frames are then
+   * recorded and not drawn; what asks for pixels (`shot`, a screenshot, a new stream) draws the last one then
+   * ({@link #flushRaster}).
+   */
   private boolean deferRaster() {
-    return !firstFrame && Boolean.getBoolean("apksim.lazyRaster")
+    return !firstFrame && Boolean.getBoolean("apksim.lazyRaster") && !MjpegRecorder.recording()
         && !SimWindow.displayAvailable() && !FrameStream.active() && !FlightRecorder.screen
         && !SharedSurface.active() && !SharedFrames.active()
         && !(Device.headset() && dev.apksim.xr.XrScene.spatial());  // the room is drawn with the frame
+  }
+
+  /** The same for a producer of pictures on its own thread (EglWindow), which then need not read each one. False without a Host (a test run). */
+  public static boolean unseen() {
+    Host h = current;
+    return h != null && h.deferRaster();
   }
 
   /** The screen as Host shows it (every window, dim and hidden windows as drawn), or null before a frame exists. Main thread. */
@@ -3784,9 +4861,19 @@ public class Host {
   private void flushRaster() {
     if (!rasterDirty && !hw.isSurfaceTrimmed()) return;
     List<View> roots = rootViews();
+    recordDesktopRoots(roots);
     // Deliver any commits already captured by a traversal whose recording draw() is about to consume.
     hw.draw(roots, this::position, hw.takeCommits(roots));
     rasterDirty = false;
+  }
+
+  private void recordDesktopRoots(List<View> roots) {
+    if (desktop == null) return;
+    for (View r : roots) {
+      if (HwRenderer.drawn(r) && !hw.recorded(r)) {
+        withPkg(packageOfView(r), () -> hw.record(r));
+      }
+    }
   }
 
   private void render(List<View> roots) {
@@ -3796,6 +4883,7 @@ public class Host {
       settledTreeRev = -1;
       lastRenderMs = SystemClock.uptimeMillis();
       dispatchOnDraw(roots);
+      recordDesktopRoots(roots);
       var commits = hw.takeCommits(roots);
       lastDrawn = roots.stream().filter(HwRenderer::drawn).toList();
       if (commits == null && deferRaster()) {
@@ -3823,8 +4911,10 @@ public class Host {
   private void dispatchOnDraw(List<View> roots) {
     for (View r : roots) {
       if (HwRenderer.drawn(r) && !hw.recorded(r) && (r.isDirty() || !lastDrawn.contains(r))) {
-        hw.captureCommits(r);
-        r.getViewTreeObserver().dispatchOnDraw();
+        withPkg(packageOfView(r), () -> {
+          hw.captureCommits(r);
+          r.getViewTreeObserver().dispatchOnDraw();
+        });
       }
     }
   }
@@ -3969,6 +5059,16 @@ public class Host {
     return b.toString();
   }
 
+  /** Keep adb's shot in queue order. A window can add system UI, so leave it to shot --display. */
+  private boolean copyDisplay(RawScreencap shot) {
+    if (SimWindow.displayAvailable()) return false;
+    flushRaster();
+    hw.withLatestFrame(pixels -> shot.copy(pixels, w, h, NativeBitmaps.bgra()));
+    if (shot.bytes == null) return false;
+    if (Boolean.getBoolean("apksim.verbose")) System.err.println("[apksim] screencap: direct RGBA " + w + "x" + h);
+    return true;
+  }
+
   private void saveFrame(String path, boolean display, boolean raw) throws Exception {
     boolean round = !raw && !display && Device.current().watch()
         && app.getResources().getConfiguration().isScreenRound();
@@ -4009,6 +5109,11 @@ public class Host {
   private void menuCommand(int tag) {
     String cmd = DeviceControls.menuCommand(tag);
     if (cmd == null) return;
+    AwayActivity away = AppProcesses.on && AwayCommands.theirs(cmd.split(" ")) ? awayTop() : null;
+    if (away != null) {
+      AwayCommands.ask(away, new Control.Pending(cmd.split(" ")), cmd.split(" "), (reply, failed) -> System.err.println("[apksim] menu: " + cmd + " -> " + reply), () -> {});
+      return;
+    }
     try {
       System.err.println("[apksim] menu: " + cmd + " -> " + runCommand(cmd.split(" ")));
       // A click on its banner brings the app back from the home or lock screen, as one anywhere else there does.
@@ -4153,10 +5258,33 @@ public class Host {
       String part = Plugins.runPart(a);
       if (part != null) return part;
     }
+    // Home icon or Recents. Decide and start on the activity thread in one turn: two taps must not both
+    // queue a launcher, and returning to a task opened by another app must leave its top activity alone.
+    if (a.length == 2 && a[0].equals("system") && a[1].equals("activate")) {
+      if (controls.away()) controls.show();
+      if (focusedStack().isEmpty()) updateActivityStack();  // a preceding system deliver may have just posted its start
+      if (focusedStack().isEmpty()) {
+        String name = System.getProperty(AppInfo.noActivity() ? "apksim.deferredActivity" : "apksim.startActivity");
+        if (name == null) {
+          if (SystemLink.linked()) SystemLink.send("empty");
+          return Answers.failed("error: no launcher activity");
+        }
+        Intent intent = new Intent(Intent.ACTION_MAIN)
+            .addCategory(name.equals(System.getProperty("apksim.launcher")) ? Intent.CATEGORY_LAUNCHER : Intent.CATEGORY_HOME)
+            .setComponent(new ComponentName(app.getPackageName(), name));
+        if (AppInfo.noActivity()) AppClasses.startingLauncher();
+        start(name, intent);
+        if (desktop != null) {
+          desktop.raise(stack);
+          desktop.publish();
+        }
+      }
+      return "ok";
+    }
     switch (a[0]) {
       case "kill-restore" -> { return killRestore(a); }
       case "events", "what-happened" -> {
-        String result = AgentEvents.command(a, stack.isEmpty() ? null : stack.peek().get());
+        String result = AgentEvents.command(a, focusedActivity());
         events = AgentEvents.current();
         return result;
       }
@@ -4365,21 +5493,70 @@ public class Host {
       case "ui" -> {
         // ui [rev | tree | find SELECTOR | node ID | at X Y | names | recompositions | attributes]: the UI hierarchy for an
         // inspector (Inspect; find: Selector). From the control channel, `rev`, `tree` and `at` are answered without waiting for this loop.
-        ClassLoader loader = stack.isEmpty() ? app.getClassLoader() : stack.peek().get().getClass().getClassLoader();
-        return Inspect.command(a, rootViews(), w, h, stack.isEmpty() ? null : stack.peek().get().getClass().getName(), loader);
+        Activity top = focusedActivity();
+        ClassLoader loader = top == null ? app.getClassLoader() : top.getClass().getClassLoader();
+        return Inspect.command(a, rootViews(), w, h, top == null ? null : AwayActivity.className(top), loader);
       }
       case "activity" -> {
-        return stack.isEmpty() ? "none" : stack.peek().get().getClass().getName();
+        Activity top = focusedActivity();
+        return top == null ? "none" : AwayActivity.className(top);
       }
       case "stack" -> {
         // stack: the activity stack from the top, "Class=resumed|paused|stopped|finishing; ..." (adb's dumpsys activity).
-        return Dumpsys.stackLine(stack);
+        if (desktop != null && a.length > 1) {
+          if (a[1].matches("\\d+")) {
+            DesktopTasks.TaskSlot slot = desktop.slotByTaskId(Integer.parseInt(a[1]));
+            return slot == null ? Answers.failed("error: unknown task " + a[1]) : Dumpsys.stackLine(slot.stack);
+          }
+          DesktopTasks.TaskSlot slot = desktop.staticByPkg.get(a[1]);
+          return slot == null ? Answers.failed("error: unknown desktop package") : Dumpsys.stackLine(slot.stack);
+        }
+        return Dumpsys.stackLine(focusedStack());
+      }
+      case "tasks" -> {
+        String filterPkg = a.length > 1 ? a[1] : null;
+        if (desktop == null) {
+          if (stack.isEmpty()) return "none";
+          Activity root = stack.peekLast().get();
+          Activity top = stack.peek().get();
+          if (filterPkg != null && !filterPkg.equals(root.getPackageName())) return "none";
+          return "id=" + AppTasks.id() + " slot=0 pkg=" + root.getPackageName()
+              + " dynamic=0 focused=1 excluded=0 count=" + stack.size()
+              + " affinity=" + root.getPackageName() + " bounds=0,0," + w + "," + h
+              + " base=" + AwayActivity.className(root) + " top=" + AwayActivity.className(top)
+              + " label=" + DesktopTasks.encodeLabel(root.getPackageName());
+        }
+        return desktop.describeTasks(filterPkg);
+      }
+      case "task" -> {
+        if (desktop == null) return Answers.failed("error: no desktop");
+        if (a.length != 3 || !a[2].matches("\\d+")) return Answers.failed("usage: task focus|close TASK_ID");
+        int id = Integer.parseInt(a[2]);
+        return switch (a[1]) {
+          case "focus" -> {
+            DesktopTasks.TaskSlot slot = desktop.slotByTaskId(id);
+            if (slot == null) yield Answers.failed("error: unknown task " + id);
+            desktop.raise(slot);
+            desktop.publish();
+            yield "ok";
+          }
+          case "close" -> {
+            DesktopTasks.TaskSlot slot = desktop.slotByTaskId(id);
+            if (slot == null || !AppTasks.finishTask(id)) yield Answers.failed("error: unknown task " + id);
+            finishActivities(slot.stack);
+            if (slot.dynamic && slot.stack.isEmpty()) desktop.removeSlot(slot.slotId);
+            if (desktop.changed) desktop.publish();
+            yield "ok";
+          }
+          default -> Answers.failed("usage: task focus|close TASK_ID");
+        };
       }
       case "ui-tree" -> {
         // Combined activity + `nodes tree` in one control round-trip (scripts/crawl.py).
         // `ui-tree fast` skips TextTruncation reflection (only needed by font-scale/locale sweeps).
-        if (stack.isEmpty()) return "none";
-        String act = stack.peek().get().getClass().getName();
+        Activity top = focusedActivity();
+        if (top == null) return "none";
+        String act = AwayActivity.className(top);
         boolean checkTruncation = !(a.length > 1 && a[1].equals("fast"));
         if (!checkTruncation && settledTreeRev == Inspect.rev() && settledTreeBody != null
             && System.nanoTime() - settledTreeNanos < SETTLED_TREE_NANOS
@@ -4538,9 +5715,10 @@ public class Host {
         long ahead = SystemClock.uptimeMillis() - clockBaseMs - (System.nanoTime() - clockBaseNanos) / 1_000_000L;
         // footprintMb: the process as the system counts it (Footprint), which Java's heap figure is a fraction of.
         long fp = Footprint.bytes();
-        return String.format("frames=%d heapUsedMb=%d footprintMb=%d cpuMs=%d pid=%d data=%s clockAheadMs=%d lastDown=%s inputMerged=%d gpuFallbacks=%d", frames,
+        return String.format("frames=%d heapUsedMb=%d footprintMb=%d cpuMs=%d pid=%d data=%s clockAheadMs=%d lastDown=%s inputMerged=%d gpuFallbacks=%d drawn=%d glFrames=%s", frames,
             (rt.totalMemory() - rt.freeMemory()) >> 20, fp < 0 ? -1 : fp >> 20, Footprint.cpuMs(),
-            ProcessHandle.current().pid(), dataDir, ahead, lastDown, inputMerged, GpuFallbacks.total());
+            ProcessHandle.current().pid(), dataDir, ahead, lastDown, inputMerged, GpuFallbacks.total(), hw.presented,
+            dev.apksim.video.EglWindow.counts());
       }
       case "redraw" -> {
         // Draws a frame now even if nothing changed (a frame stream that just started needs the current screen).
@@ -4549,6 +5727,7 @@ public class Host {
       }
       default -> {
         String r = controls.run(a);
+        if (Main.HAS_PLUGINS && a[0].equals("plugin")) r = ServicePlugins.command(a);
         if (r != null) return r;
         if (Plugins.ACTIVE) {
           r = Plugins.runCommand(a);

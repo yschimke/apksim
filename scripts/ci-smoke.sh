@@ -714,6 +714,15 @@ echo "Alarms: $soon -> $settled -> $later"
   || { echo "alarms set for a time of day did not fire once, in order, when the clock reached them" >&2; exit 1; }
 drive back 'wait 1000' >/dev/null
 
+# A shown toast is announced to accessibility listeners as a device's is (ShadowSimToast, which Maestro's assertVisible on a
+# toast's text relies on): with the screen reader on, its log has the toast and its text.
+drive 'screenreader on' 'screenreader log clear' 'open apksim://dialogs?toast=1' 'wait 1500' >/dev/null
+toast_log="$(drive 'screenreader log')"
+drive 'screenreader off' back 'wait 500' >/dev/null
+echo "Toast: $toast_log"
+grep -qF 'toast "Opening dialogs"' <<<"$toast_log" \
+  || { echo "a shown toast did not reach the screen reader's log" >&2; exit 1; }
+
 # Sensors (Sensors.java, the test app's apksim://sensors): the device lists an emulator's sensors, each registered
 # listener gets a first event at once (an app awaiting one must not hang), at rest the accelerometer reads gravity on the
 # axis the rotation gives, and `sensor ...` changes what the listeners hear: light and proximity (on-change), the pose.
@@ -991,6 +1000,18 @@ session_gaps
 
 # The fixtures that are not the test app: each its own session (the keyboard and the locale checks need their own APK).
 app_session_fixtures() {
+  cp "$ROOT/testapks/access-fixture/access-fixture.apk" "$OUT/access-fixture.apk"
+  local access_data
+  access_data="$(mktemp -d "$OUT/access-data.XXXXXX")"
+  SESSION_APK=access-fixture.apk SESSION_JVM=-Dapksim.permissions=screen start_session special-access 7464 \
+    -v "$access_data:/opt/apksim/work/cache/data"
+  python3 "$ROOT/scripts/special-access-check.py" "$PORT"
+  drive quit >/dev/null
+  docker wait "$NAME" >/dev/null
+  docker rm "$NAME" >/dev/null
+  SESSION_APK=access-fixture.apk start_session restored 7464 -v "$access_data:/opt/apksim/work/cache/data"
+  python3 "$ROOT/scripts/special-access-check.py" "$PORT" --restored
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
   # The soft keyboard (testapks/keyboard-fixture): an explicit `keyboard show` raises it, and the app's own hide takes it
   # down for good (SoftKeyboard.tick; the show is held only until the keyboard is up).
   cp "$ROOT/testapks/keyboard-fixture/keyboard-fixture.apk" "$OUT/keyboard-fixture.apk"
@@ -1256,6 +1277,19 @@ exit_run restart-once 7 'the app called System.exit(7) on thread' --fresh
 grep -qF 'ms before Runtime.exit(0), restarting its process; launching it again' "$OUT/exit-restart-once.log" \
   && [[ "$(grep -c '^\[apksim\] exit ' "$OUT/exit-restart-once.log")" == 1 ]] \
   || { echo "ExitActivity restart-once: the app was not launched again" >&2; tail -40 "$OUT/exit-restart-once.log" >&2; exit 1; }
+# The commonest restart sets an alarm for the launcher activity and exits (AlarmManager.set + Runtime.exit): the alarm is
+# named like a start just before the exit, and the app is launched again.
+exit_run alarm-once 7 'the app called System.exit(7) on thread' --fresh
+grep -qF 'restarting its process; launching it again' "$OUT/exit-alarm-once.log" \
+  || { echo "ExitActivity alarm-once: the app was not launched again" >&2; tail -40 "$OUT/exit-alarm-once.log" >&2; exit 1; }
+# The alarm's time is the app's: with the wall clock set (--clock) it is still a restart.
+exit_run alarm-once 7 'the app called System.exit(7) on thread' --fresh --clock 2030-06-01T12:00:00Z
+grep -qF 'restarting its process; launching it again' "$OUT/exit-alarm-once.log" \
+  || { echo "ExitActivity alarm-once with --clock: the app was not launched again" >&2; tail -40 "$OUT/exit-alarm-once.log" >&2; exit 1; }
+# An alarm that went off ten minutes ago is no restart: Robolectric keeps it in its list, but the exit stands.
+exit_run alarm-old 8 'the app called System.exit(8) on thread'
+! grep -qF '[apksim] restart:' "$OUT/exit-alarm-old.log" \
+  || { echo "ExitActivity alarm-old: a long-past alarm was taken for a restart" >&2; tail -40 "$OUT/exit-alarm-old.log" >&2; exit 1; }
 # The helper can arrive after the original start timed out. Its own pending launcher must still win.
 exit_run phoenix 7 'the app called System.exit(7) on thread' --fresh
 grep -qF '[apksim] restart: the app started .MainActivity ' "$OUT/exit-phoenix.log" \
@@ -1350,6 +1384,7 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
   [[ -f "$tiles" ]] || tiles="$ROOT/work/runtime/wear-tile-host.apk"
   if [[ -f "$tiles" || "${SMOKE_WEAR:-}" == required ]]; then
     WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-tile-check.sh" "$wear" "$OUT/wear-tile" "$IMAGE"
+    WEAR_TILE_HOST="$tiles" "$ROOT/scripts/renderer-plugin-check.sh" "$wear" "$OUT/wear-renderer-plugin" "$IMAGE"
     WEAR_TILES=1 WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-home-check.sh" "$wear" "$OUT/wear-home-tiles" "$IMAGE"
     # Without the face's APK, the complication check above has said so.
     if [[ -f "$face" || "${SMOKE_WEAR:-}" == required ]]; then
@@ -1357,7 +1392,6 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
       format="${format/watchface\/build/formatface/build}"
       WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-watch-face-check.sh" "$face" "$format" "$OUT/wear-watch-face" "$IMAGE"
       WEAR_HOME=1 WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-watch-face-check.sh" "$face" "$format" "$OUT/wear-watch-face-home" "$IMAGE"
-      WEAR_TILE_HOST="$tiles" "$ROOT/scripts/renderer-plugin-check.sh" "$wear" "$face" "$format" "$OUT/wear-renderer-plugin" "$IMAGE"
       if command -v adb >/dev/null; then  # not in the arm64 job
         WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-debug-surface-check.sh" "$wear" "$face" "$OUT/wear-debug-surface" "$IMAGE"
       elif [[ "${SMOKE_WEAR:-}" == required && "$(uname -m)" == x86_64 ]]; then
@@ -1365,6 +1399,7 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
       else
         echo "wear-debug-surface-check: skipped (no adb)"
       fi
+      WEAR_TILE_HOST="$tiles" "$ROOT/scripts/format-runtime-plugin-check.sh" "$wear" "$face" "$format" "$OUT/wear-format-runtime" "$IMAGE"
     fi
   else
     echo "wear-tile-check, wear-watch-face-check: skipped (no $tiles: scripts/build-tile-host.sh builds it)"
@@ -1478,9 +1513,13 @@ device_net_cache_crossapp() {
     cp "$PEER_APK" "$OUT/peer.apk"
     docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
       /checks/crossapp-check.py apksim app.apk peer.apk
-    # The same two on one device, with apksim's own system process (`apksim os --headless`).
+    # The same two on one device, with apksim's own system process and one control port (`apksim os --headless --control`).
     docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
       /checks/os-headless-check.py apksim app.apk peer.apk
+    # `apksim os --headless` itself as the system process, with a third app.
+    cp "$ROOT/testapks/result-fixture/result-fixture.apk" "$OUT/result-fixture.apk"
+    docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 -e APKSIM=apksim "$IMAGE" \
+      /checks/headless-os-check.py app.apk peer.apk result-fixture.apk
   elif [[ -n "${CI:-}" ]]; then
     echo "ci-smoke: no peer fixture at $PEER_APK: CI builds it (:peer:assembleDebug)" >&2
     exit 1
@@ -1524,7 +1563,22 @@ device_standby_and_pressure() {
   docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint bash "$IMAGE" \
     /checks/check-memory-pressure.sh app.apk apksim
 }
-run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure" "notices-taps::device_notices_then_taps"
+device_vpn() {
+  # Live Linux TUN VpnService: ToyVpn-style packet loop, protect() bypass, foreign-rule refusal, restart/quit cleanup,
+  # and addDisallowedApplication(ownPackage) uidrange exclusion.
+  if [[ -e /dev/net/tun ]]; then
+    docker run --rm --init --cap-add=NET_ADMIN --device /dev/net/tun --platform "$PLATFORM" \
+      -v "$ROOT/testapks/vpn-fixture/vpn-fixture.apk:/work/vpn-fixture.apk:ro" \
+      -v "$ROOT/scripts:/checks:ro" --entrypoint bash "$IMAGE" \
+      /checks/vpn-live-check.sh /work/vpn-fixture.apk apksim
+  elif [[ -n "${CI:-}" ]]; then
+    echo "ci-smoke: /dev/net/tun is absent on this CI runner; cannot run live VPN check" >&2
+    exit 1
+  else
+    echo "ci-smoke: /dev/net/tun is absent on this host; live VPN check skipped" >&2
+  fi
+}
+run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure" "notices-taps::device_notices_then_taps" "vpn::device_vpn"
 fi  # device
 
 if part replay; then
@@ -1562,7 +1616,7 @@ fi  # replay
 
 if part bisect; then
 bisect_snapshots() {
-  BISECTCHECK_PORT=7496 python3 "$ROOT/scripts/bisect-rec-check.py" "$APK" "$OUT/bisect" --image "$IMAGE"  # docs/replay.md
+  BISECTCHECK_PORT=7496 python3 "$ROOT/scripts/bisect-rec-check.py" "$APK" --out-parent "$OUT/bisect" --image "$IMAGE"  # docs/replay.md
   # Screenshot tests in the image (scripts/snapshot.py, docs/snapshots.md), on a small matrix: record goldens, run again
   # against them (the image must give the same pixels), then a spec whose home screen shows something else (one FAB tap)
   # must fail on exactly those captures. Reports in OUT/snapshots/*/report.html.
@@ -1657,6 +1711,12 @@ crawl_lane_evidence() {
   # through --network-host, replayed on a base and a "fixed" launch, the one screen the change reaches walked against a map
   # of the base, and the Markdown with its pictures.
   python3 "$ROOT/scripts/pr-evidence-check.py" "$APK" "$OUT/pr-evidence" --image "$IMAGE" | tee "$OUT/pr-evidence-check.log"
+  # Two separately built APKs signed with the same key (issue 1025): offline recording on base, repeated verify on base
+  # and fixed, and full run/diff/comment on the changed Activity.
+  python3 "$ROOT/scripts/pr-evidence-two-apks-check.py" \
+    "$ROOT/testapks/replay-fix-fixture/replay-fix-base.apk" \
+    "$ROOT/testapks/replay-fix-fixture/replay-fix-fixed.apk" \
+    "$OUT/pr-evidence-two-apks" --image "$IMAGE" | tee "$OUT/pr-evidence-two-apks-check.log"
 }
 CRAWL_LANES=()
 if part crawl || part sweep; then CRAWL_LANES+=("crawl::crawl_lane_main"); fi

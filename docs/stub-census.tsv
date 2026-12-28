@@ -3529,7 +3529,7 @@ android.opengl.Visibility	computeBoundingSphere	([FII[FI)V	unshadowed	public
 android.opengl.Visibility	frustumCullSpheres	([FI[FII[III)I	unshadowed	public
 android.opengl.Visibility	visibilityTest	([FI[FI[CII)I	unshadowed	public
 android.os.Binder	blockUntilThreadAvailable	()V	unshadowed	public
-android.os.Binder	clearCallingIdentity	()J	unshadowed	public
+android.os.Binder	clearCallingIdentity	()J	shadowed-by org.robolectric.shadows.ShadowBinder	public
 android.os.Binder	clearCallingWorkSource	()J	unshadowed	public
 android.os.Binder	flushPendingCommands	()V	unshadowed	public
 android.os.Binder	forceDowngradeToSystemStability	()V	unshadowed	public
@@ -3542,7 +3542,7 @@ android.os.Binder	getThreadStrictModePolicy	()I	unshadowed	public
 android.os.Binder	hasExplicitIdentity	()Z	unshadowed	internal
 android.os.Binder	isDirectlyHandlingTransactionNative	()Z	unshadowed	public
 android.os.Binder	markVintfStability	()V	unshadowed	public
-android.os.Binder	restoreCallingIdentity	(J)V	unshadowed	public
+android.os.Binder	restoreCallingIdentity	(J)V	shadowed-by org.robolectric.shadows.ShadowBinder	public
 android.os.Binder	restoreCallingWorkSource	(J)V	unshadowed	public
 android.os.Binder	setCallingWorkSourceUid	(I)J	unshadowed	public
 android.os.Binder	setExtensionNative	(Landroid/os/IBinder;)V	unshadowed	internal
@@ -3580,9 +3580,9 @@ android.os.Debug	getKernelCmaUsageKb	()J	unshadowed	public
 android.os.Debug	getMemInfo	([J)V	unshadowed	public
 android.os.Debug	getMemoryInfo	(ILandroid/os/Debug$MemoryInfo;)Z	unshadowed	public
 android.os.Debug	getMemoryInfo	(Landroid/os/Debug$MemoryInfo;)V	unshadowed	public
-android.os.Debug	getNativeHeapAllocatedSize	()J	shadowed-by org.robolectric.shadows.ShadowDebug	public
-android.os.Debug	getNativeHeapFreeSize	()J	unshadowed	public
-android.os.Debug	getNativeHeapSize	()J	unshadowed	public
+android.os.Debug	getNativeHeapAllocatedSize	()J	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getNativeHeapFreeSize	()J	shadowed-by dev.apksim.ShadowSimDebug	public
+android.os.Debug	getNativeHeapSize	()J	shadowed-by dev.apksim.ShadowSimDebug	public
 android.os.Debug	getPss	()J	unshadowed	public
 android.os.Debug	getPss	(I[J[J)J	unshadowed	public
 android.os.Debug	getRss	()J	unshadowed	public
@@ -3862,15 +3862,15 @@ android.os.SystemClock	uptimeNanos	()J	shadowed-by dev.apksim.RealTimeClock$Shad
 android.os.SystemProperties	native_add_change_callback	()V	registered-unbound	internal
 android.os.SystemProperties	native_find	(Ljava/lang/String;)J	registered-unbound	internal
 android.os.SystemProperties	native_get	(J)Ljava/lang/String;	registered-unbound	internal
-android.os.SystemProperties	native_get	(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;	shadowed-by org.robolectric.shadows.ShadowSystemProperties	internal
+android.os.SystemProperties	native_get	(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;	shadowed-by dev.apksim.ShadowSimSystemProperties	internal
 android.os.SystemProperties	native_get_boolean	(JZ)Z	registered-unbound	internal
-android.os.SystemProperties	native_get_boolean	(Ljava/lang/String;Z)Z	shadowed-by org.robolectric.shadows.ShadowSystemProperties	internal
+android.os.SystemProperties	native_get_boolean	(Ljava/lang/String;Z)Z	shadowed-by dev.apksim.ShadowSimSystemProperties	internal
 android.os.SystemProperties	native_get_int	(JI)I	registered-unbound	internal
-android.os.SystemProperties	native_get_int	(Ljava/lang/String;I)I	shadowed-by org.robolectric.shadows.ShadowSystemProperties	internal
+android.os.SystemProperties	native_get_int	(Ljava/lang/String;I)I	shadowed-by dev.apksim.ShadowSimSystemProperties	internal
 android.os.SystemProperties	native_get_long	(JJ)J	registered-unbound	internal
-android.os.SystemProperties	native_get_long	(Ljava/lang/String;J)J	shadowed-by org.robolectric.shadows.ShadowSystemProperties	internal
+android.os.SystemProperties	native_get_long	(Ljava/lang/String;J)J	shadowed-by dev.apksim.ShadowSimSystemProperties	internal
 android.os.SystemProperties	native_report_sysprop_change	()V	registered-unbound	internal
-android.os.SystemProperties	native_set	(Ljava/lang/String;Ljava/lang/String;)V	shadowed-by org.robolectric.shadows.ShadowSystemProperties	internal
+android.os.SystemProperties	native_set	(Ljava/lang/String;Ljava/lang/String;)V	shadowed-by dev.apksim.ShadowSimSystemProperties	internal
 android.os.Trace	nativeAsyncTraceBegin	(JLjava/lang/String;I)V	shadowed-by dev.apksim.trace.ShadowSimTrace	internal
 android.os.Trace	nativeAsyncTraceEnd	(JLjava/lang/String;I)V	shadowed-by dev.apksim.trace.ShadowSimTrace	internal
 android.os.Trace	nativeAsyncTraceForTrackBegin	(JLjava/lang/String;Ljava/lang/String;I)V	shadowed-by dev.apksim.trace.ShadowSimTrace	internal

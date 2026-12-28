@@ -1,6 +1,6 @@
 #!/bin/bash
 # The Wear fixture's watch face, its style, taps, complications and ambient mode (docs/internals/wear-watch-faces.md), against the local runtime or a Linux image.
-# And the face without code beside it, which the fixture's FormatFace draws as Google's runtime does those in the Watch Face Format.
+# And the face without code beside it, which the fixture's FormatFace draws as a watch's runtime does those in the Watch Face Format.
 # wear-watch-face-check.sh APK FORMATFACE.apk OUTPUT [IMAGE]   Needs scripts/build-tile-host.sh first, or WEAR_TILE_HOST=FILE.
 # WEAR_HOME=1: the face as the watch's own instead (--launcher, docs/internals/wear-home.md): picked, covered, held and taken away.
 set -euo pipefail
@@ -12,6 +12,7 @@ cp "$2" "$out/format.apk"
 good="${WEAR_TILE_HOST:-$root/work/runtime/wear-tile-host.apk}"
 [[ -f "$good" ]] || { echo "wear-watch-face-check: no tile host at $good" >&2; exit 1; }
 args=(--headless --device watch --permissions grant --control "$port")
+rm -f "$out/late"  # it comes later
 if [[ -n "${WEAR_HOME:-}" ]]; then
   args+=(--launcher)
   cp "$good" "$out/tile-host.apk"
@@ -19,27 +20,45 @@ else
   args+=(--no-activity)
   rm -f "$out/tile-host.apk"  # it comes later
 fi
+rm -f "$out/late"  # so does this one
 drive() { APKSIM_DRIVE_TRIES=900 python3 "$root/scripts/drive.py" "$port" "$@"; }
+# start LOG ARG...: apksim with ARG... in the image or here, once it answers. stop: ends it.
+name=apksim-wear-watch-face-$$ pid= log=runtime.log
 if [[ -n "${4:-}" ]]; then
-  name=apksim-wear-watch-face-$$
-  platform="linux/$(docker image inspect -f '{{.Architecture}}' "$4")"
-  docker run -d --name "$name" --platform "$platform" -p "127.0.0.1:$port:$port" -v "$out:/work" "$4" \
-    "${args[@]}" --control-bind 0.0.0.0 --jvm -Dapksim.tileHost=/work/tile-host.apk wear.apk >/dev/null
-  trap 'docker logs "$name" >"$out/runtime.log" 2>&1 || true; docker rm -f "$name" >/dev/null || true' EXIT
-  shots=/work
+  image=$4 shots=/work platform="linux/$(docker image inspect -f '{{.Architecture}}' "$4")"
+  args+=(--control-bind 0.0.0.0 --jvm -Dapksim.tileHost=/work/tile-host.apk --jvm -Dwatchface.late=/work/late)
 else
-  "${APKSIM:-$root/apksim}" "${args[@]}" --jvm "-Dapksim.tileHost=$out/tile-host.apk" "$out/wear.apk" >"$out/runtime.log" 2>&1 &
-  pid=$!
-  trap 'if kill -0 "$pid" 2>/dev/null; then kill "$pid" || true; fi' EXIT
-  shots=$out
+  image= shots=$out
+  args+=(--jvm "-Dapksim.tileHost=$out/tile-host.apk" --jvm "-Dwatchface.late=$out/late")
 fi
-# Docker's port proxy accepts before the app listens, so wait for an answer rather than a connection.
-answered=
-for _ in $(seq 1 480); do
-  if APKSIM_DRIVE_TRIES=1 python3 "$root/scripts/drive.py" "$port" ping 2>/dev/null | grep -q pong; then answered=1; break; fi
-  sleep 0.25
-done
-[[ -n "$answered" ]] || { echo "Wear app never answered on the control channel" >&2; exit 1; }
+stop() {
+  if [[ -n "$image" ]]; then
+    docker logs "$name" >"$out/$log" 2>&1 || true
+    docker rm -f "$name" >/dev/null || true
+  elif kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" || true
+    wait "$pid" 2>/dev/null || true
+  fi
+}
+start() {
+  log=$1
+  shift
+  if [[ -n "$image" ]]; then
+    docker run -d --name "$name" --platform "$platform" -p "127.0.0.1:$port:$port" -v "$out:/work" "$image" "$@" >/dev/null
+  else
+    "${APKSIM:-$root/apksim}" "$@" >"$out/$log" 2>&1 &
+    pid=$!
+  fi
+  trap stop EXIT
+  # Docker's port proxy accepts before the app listens, so wait for an answer rather than a connection.
+  for _ in $(seq 1 480); do
+    if APKSIM_DRIVE_TRIES=1 python3 "$root/scripts/drive.py" "$port" ping 2>/dev/null | grep -q pong; then return; fi
+    sleep 0.25
+  done
+  echo "wear-watch-face-check: no answer on the control channel ($log)" >&2
+  exit 1
+}
+start runtime.log "${args[@]}" "$shots/wear.apk"
 
 # expect WHAT TEXT CMD...: the commands' answers, which must hold TEXT.
 expect() {
@@ -187,6 +206,32 @@ expect 'two taps' '-> ok' 'tap 227 60' 'wait 200' 'tap 227 60'
 until_it 'asked again' '.ClockComplication LONG_TEXT shown requests=2' watchface
 # The watch's own: one is the last slot's default.
 until_it 'its unread notifications' 'notifications SHORT_TEXT shown text="0"' watchface
+# A slot that the style has off has no source, and one that goes off is no longer asked for. What the user chooses for it is there when it is on.
+ends() {  # ends WHAT TEXT: `watchface` ends in TEXT, a pattern, asked again as until_it does
+  local got=
+  for _ in $(seq 1 60); do
+    got="$(drive watchface | tee -a "$out/control.log")"
+    if [[ "$got" == *$2 ]]; then return; fi
+    sleep 0.25
+  done
+  printf 'wear-watch-face-check: %s: no "%s" at the end of\n%s\n' "$1" "$2" "$got" >&2
+  exit 1
+}
+ends 'a slot that begins off' '; slot 103 off SHORT_TEXT'
+expect 'a style with other slots' '-> ok' 'watchface style slots=count'
+until_it 'one off and one on' '; slot 102 off SHORT_TEXT; slot 103 [' watchface
+ends 'the source of the one that is on' '; slot 103 *: dev.apksim.watchface/.CountComplication SHORT_TEXT shown requests=1 *'
+expect 'a type it has not, for a slot that is off' 'battery has no SMALL_IMAGE' 'watchface set 102 battery SMALL_IMAGE'
+expect 'a source for it' '-> ok' 'watchface set 102 battery'
+expect 'still off' '; slot 102 off SHORT_TEXT; slot 103 [' watchface
+expect 'the first style' '-> ok' 'watchface style slots=unread'
+ends 'off again' '; slot 103 off SHORT_TEXT'
+until_it 'what was chosen' 'battery SHORT_TEXT shown text="100"' watchface
+# Its source's title has what the watch told it: two slots a(ctivated), one d(eactivated), and that one a(ctivated) again.
+expect 'the other style again' '-> ok' 'watchface style slots=count'
+until_it 'what its source was told' 'title="aada"' watchface
+expect 'the first again' '-> ok' 'watchface style slots=unread'
+ends 'off for good' '; slot 103 off SHORT_TEXT'
 expect 'a type it has not' 'battery has no SMALL_IMAGE; it has RANGED_VALUE' 'watchface set 102 battery SMALL_IMAGE'
 expect 'the battery' '-> ok' 'watchface set 102 battery'
 until_it 'its level' 'battery SHORT_TEXT shown text="100"' watchface
@@ -226,8 +271,11 @@ expect 'home, with the battery in a slot' 'settle -> settled' 'watchface set 102
 expect 'the face' '-> ok' 'watchface show PlainFace'
 looks again 004000 0000FF left right bottom
 # A new screen, as after a change of language: the user's choices are still there. The bar is the face's own and is gone.
-expect 'made again' '-> ok' recreate
+expect 'made again, in a style of two settings' '-> ok' 'watchface style slots=count' recreate
+until_it 'the slots of that style' 'slot 102 off SHORT_TEXT; slot 103 [' watchface
 looks recreated 004000 004000 left right bottom
+expect 'the first style' '-> ok' 'watchface style slots=unread'
+until_it 'the battery again' 'slot 102 [182,395][272,440] SHORT_TEXT: battery SHORT_TEXT shown' watchface
 # A display that asks for something else of an ambient screen: the face draws the bar in white for it.
 expect 'burn-in' '-> ok' 'ambient on burnin'
 looks burnin 000000 FFFFFF left right bottom
@@ -250,6 +298,24 @@ PY
 )"
 [[ "$got" == *$'\nok\nerror: no watch face is shown'* || "$got" == *$'\nok\nok' ]] || { printf 'wear-watch-face-check: a style right after remove:\n%s\n' "$got" >&2; exit 1; }
 expect 'taking it away' 'watchface -> no watch face' 'wait 500' watchface
+# A face that tells of itself only once it was taken away: it is released all the same.
+# says TEXT: the app prints it, within 15 s.
+says() {
+  for _ in $(seq 1 60); do
+    if [[ "$shots" == /work ]]; then docker logs "$name" >"$out/runtime.log" 2>&1; fi
+    if grep -Fq -- "$1" "$out/runtime.log"; then return; fi
+    sleep 0.25
+  done
+  echo "wear-watch-face-check: the app never said \"$1\"" >&2
+  exit 1
+}
+touch "$out/late"
+expect 'one that is late' '-> ok' 'watchface show PlainFace'
+says 'late face: made'
+expect 'which nobody knows of yet' '.PlainFace loading' watchface
+expect 'taking it away too soon' '-> ok' 'watchface remove' 'wait 500'
+rm "$out/late"
+says 'late face: released'
 expect 'a new one' '-> ok' 'watchface show .PlainFace'
 looks new 400000 400000 left bottom
 # A face without code, in an APK of its own, and the app's again.
@@ -263,6 +329,11 @@ expect 'ambient' '-> ok' 'ambient on'
 looks format-ambient 000000 00FFFF
 expect 'active' '-> ok' 'ambient off' recreate
 looks format-again 000040 00FFFF
+# A recording that starts with this face, for a replay at the end.
+expect 'a checkpoint' 'checkpoint #' 'rec on input' 'rec checkpoint now' 'wait 1200'
+expect 'a recording' '-> saving' "rec save 1 $shots/face.apkrec"
+until_it 'the recording' ' KB in ' 'rec status'
+expect 'no more of it' '-> ' 'rec off'
 # Built again with another colour, and with the size and the time of the file before.
 python3 - "$out/format.apk" <<'PY'
 import os, struct, sys, zipfile, zlib
@@ -283,4 +354,10 @@ looks format-rebuilt 000040 FF8000
 expect 'the other face' '-> ok' 'watchface show .PlainFace'
 looks last 400000 400000 left bottom
 drive quit >/dev/null
-echo "The fixture's watch face drew, took a style, taps and complications, went ambient and came back; so did one without code"
+# The replay has a data slot of its own, and the copy of the APK in the recorded one is gone since it was built again.
+stop
+start replay.log replay --out "$shots/replay" "${args[@]}" "$shots/face.apkrec"
+until_it 'the face in a replay' 'watchface -> dev.apksim.formatface shown' watchface
+looks replayed 000040 00FFFF
+drive quit >/dev/null
+echo "The fixture's watch face drew, took a style, taps and complications, went ambient and came back; so did one without code, also in a replay"

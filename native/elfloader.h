@@ -97,6 +97,7 @@ Module *elf_loaded(const char *basename);  // of the app's own libraries (bare n
 Module *elf_loaded_in(uint64_t space, const char *name);
 Module *elf_loaded_file(uint64_t space, const char *path);  // already loaded in `space` for the file at `path` (dev/ino)
 Module *elf_module_for(const void *addr);
+int elf_is_code_range(const Module *m, uintptr_t start, uintptr_t end);
 void *elf_find(Module *m, const char *name);
 int elf_local_group(Module *root, Module **group, int max);  // root and its transitive DT_NEEDEDs, breadth first
 void *elf_find_in_group(Module *root, const char *name);  // dlsym(handle, name): root and its DT_NEEDEDs
@@ -114,6 +115,9 @@ uintptr_t raw_thread_pointer(void);
 int raw_ready(void);
 void raw_count(const uint8_t *code, size_t size, int *calls, int *reads, int *cache_types);
 void raw_patch_cache_type(uint8_t *code, size_t size);  // macOS
+#ifdef __APPLE__
+uintptr_t raw_caller_pc(uintptr_t *lr_out);  // executing ELF instruction after svc #0, or 0 if not in a raw syscall
+#endif
 size_t raw_thunks_size(int calls, int reads);
 int raw_patch(uint8_t *code, size_t size, uint32_t **thunks, uint32_t *limit);
 #endif
@@ -124,8 +128,14 @@ int elf_system_lib(const char *basename);
 
 // bionic.c: the Android C library as seen by loaded code.
 void *bionic_lookup(const char *name);
-long bionic_gettid(void);              // the thread's number as Java and /proc have it (macOS)
+long bionic_gettid(void);              // the thread's number as Java and /proc have it
 long bionic_gettid_of(pthread_t t);    // another's; -1: there is none (macOS)
+#ifdef __linux__
+#include <sys/types.h>
+struct timespec;
+pid_t bionic_tid_swap(pid_t tid);      // involution swapping the Android main thread's kernel tid with pid
+long bionic_linux_futex_pi(uint32_t *addr, int operation, const struct timespec *until);
+#endif
 void bionic_pthread_exit(void *value);  // runs what the thread has pushed
 #ifdef __linux__
 void leave_thread(void *value);         // linux/bionic_linux.c: ends a thread of the app's; returns for another's
@@ -149,7 +159,6 @@ void *signals_lookup(const char *name);  // bionic_signals.c, as are these: for 
 void *signals_new_thread(void);          // its state; holds a lock until
 void signals_made(void *state, pthread_t id, int failed);
 void signals_begin(void *state);         // on the thread
-void signals_read(void);                 // after a read of an app's, of any descriptor
 int signal_syscall(long n, long a, long b, long c, long d, long *answer);  // 1: one of its system calls; minus the host's errno
 locale_t bionic_locale(void);          // Android's: Unicode characters, all else as in "C"
 void *libc_lookup(const char *name);   // bionic_libc.c
@@ -181,6 +190,12 @@ void crash_note_engine_install(void);                        // and, for an app 
 void crash_note_engine(void);                                // the line that names the other engine,
 void crash_note_gles(const char *problem);                   // or, once this was called, `apksim gles install`
 void crash_notes_install(void);                              // macOS: say why a library's own system call ended the process
+#ifdef __APPLE__
+void crash_note_wx_rwx(const char *call, const void *caller);
+void crash_note_wx_self(const Module *m, uintptr_t start, uintptr_t end, uintptr_t pc);
+void crash_note_wx_strip(const Module *m, uintptr_t start, uintptr_t end, int prot, const void *caller);
+void crash_note_wx_restore(const Module *m, uintptr_t start, uintptr_t end);
+#endif
 
 // jnigraphics.c: libjnigraphics (AndroidBitmap_*), through dev.apksim.NativeBitmaps. Init takes a JNIEnv *.
 void jnigraphics_init(void *env);

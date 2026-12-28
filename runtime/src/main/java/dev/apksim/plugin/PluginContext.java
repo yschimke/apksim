@@ -23,7 +23,7 @@ import java.util.function.Supplier;
  * Platform and IPC registration hooks exposed to an {@link ApksimPlugin}.
  *
  * <p>A service plugin ({@code api=1}) has {@link #application}, {@link #addPackage(PackageInfo, List)} and
- * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)} and {@link #addTileRenderer}, only during {@code onInstall}, and
+ * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, {@link #addTileRenderer}, {@link #addActivity} and {@link #addCommand(CommandHandler)}, only during {@code onInstall}, and
  * {@link #testRun}, {@link #openConnection}, {@link #postOnMain} and {@link #loadApk}; the others throw UnsupportedOperationException there.
  */
 public interface PluginContext {
@@ -148,5 +148,22 @@ public interface PluginContext {
   /** Current simulated wall-clock time in milliseconds. */
   default long currentTimeMillis() {
     throw new UnsupportedOperationException("currentTimeMillis");
+  }
+
+  /**
+   * Answers the app's starts of an activity that is not its own, with startActivityForResult or without a result. The matcher sees every
+   * such start but permission requests and those that a test blocks or stubs, and the first handler that matches has it. A matcher that throws doesn't
+   * match. For PackageManager to know the activity, name it in {@link PackageInfo#activities} of a package added.
+   */
+  default void addActivity(Predicate<Intent> matcher, ActivityHandler handler) {
+    throw new UnsupportedOperationException("addActivity");
+  }
+
+  /**
+   * Answers the control command {@code plugin ID [ARGS...]}, ID being this plugin's, sent as any other (--control, ctl.py,
+   * {@code adb shell apksim plugin ID ...}) or from a test with UiAutomation.executeShellCommand. Once per plugin.
+   */
+  default void addCommand(CommandHandler handler) {
+    throw new UnsupportedOperationException("addCommand");
   }
 }

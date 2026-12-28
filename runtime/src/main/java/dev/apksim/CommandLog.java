@@ -49,6 +49,10 @@ final class CommandLog {
       case "devpush" -> {
         return a.length > 1 ? "devpush " + a[1] + " (" + (a.length > 2 ? a[2].length() : 0) + " characters)" : all;
       }
+      case "plugin" -> {
+        // Only the plugin knows whether a word is a token.
+        return a.length > 2 ? "plugin " + a[1] + " (" + String.join(" ", Arrays.copyOfRange(a, 2, a.length)).length() + " characters)" : all;
+      }
       case "clipboard" -> {
         // `clipboard set TEXT` copies all the words after `set`; `clipboard` alone reads, and has nothing to hide.
         return a.length > 2 && a[1].equals("set") ? "clipboard set (" + String.join(" ", Arrays.copyOfRange(a, 2, a.length)).length() + " characters)" : all;
@@ -58,6 +62,8 @@ final class CommandLog {
         return a.length > 1 ? "auth (" + (all.length() - 5) + " characters)" : all;
       }
       case "system" -> {
+        // A bound service hands the caller a port and its access key. Keep both out of the log.
+        if (a.length > 3 && a[1].equals("bound")) return "system bound " + a[2] + " (endpoint hidden)";
         boolean extras = a.length > 2 && (a[1].equals("deliver") || a[1].equals("result") || a[1].equals("bind") || a[1].equals("broadcast"));
         if (!extras) return all;
         return String.join(" ", Arrays.copyOf(a, a.length - 1)) + " (" + a[a.length - 1].length() + " characters)";  // an intent's extras

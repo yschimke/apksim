@@ -122,12 +122,12 @@ def socket_pair(port):
         fail("a local socket with a descriptor: " + "; ".join(wrong))
 
 
-def start_server(serial, how="", status=200):
+def start_server(serial, how="", status=200, timeout=60):
     """Started as the Android CLI starts its server: in the background, read until it reports it is listening."""
     proc = subprocess.Popen([ADB, "-s", serial, "shell", f"am instrument -w {how and f'-e how {how} '}{PKG}/.UiServer &"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     # readline() blocks, so a server that never reports (or never prints a whole line) is ended by a timer.
-    timer = threading.Timer(60, proc.kill)
+    timer = threading.Timer(timeout, proc.kill)
     timer.start()
     seen = ""
     while True:
@@ -144,6 +144,24 @@ def start_server(serial, how="", status=200):
     proc.stdout.close()
     if f"INSTRUMENTATION_STATUS_CODE: {status}" not in seen:
         fail(f"am instrument never reported status {status}: {seen.strip()}")
+
+
+def started_over_spinner(serial):
+    """Issue 1272: starting a LiveInstrumentation (UiServer extends MonitoringInstrumentation, whose onStart calls
+    waitForIdleSync) while the app displays an indeterminate ProgressBar must not hang on the app's frame loop."""
+    adb(serial, "shell", "am", "force-stop", PKG)
+    adb(serial, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "apksim://idle-zoo?on=progress")
+    time.sleep(0.5)  # let the spinner get frames going before the instrumentation starts
+    start_server(serial, timeout=30)
+    port = int(adb(serial, "forward", "tcp:0", f"localabstract:{SOCKET}").strip())
+    try:
+        texts = request(port, "texts")
+        if not any(t.startswith("progress: on,") for t in texts):
+            fail(f"server started over spinner did not read IdleZooActivity with progress on: {texts}")
+    finally:
+        adb(serial, "forward", "--remove", f"tcp:{port}", check=False)
+    adb(serial, "shell", "input", "keyevent", "4")  # Back from IdleZooActivity to MainActivity
+    time.sleep(0.5)
 
 
 def stopped_server(serial):
@@ -243,6 +261,27 @@ def stopped_in_accept(serial):
         time.sleep(1)
         if "instrumentation:" not in adb(serial, "shell", "pm", "list", "instrumentation", check=False):
             fail(f"am force-stop of a server that waits in accept ended the app ({how})")
+
+
+def toast_listeners(serial):
+    """A listener on a server's UiAutomation hears the app's toasts while the server runs, and not once it was stopped
+    (`am force-stop`) or if its onCreate failed after it set the listener."""
+    def toasts():
+        adb(serial, "shell", "logcat", "-c")
+        adb(serial, "shell", "am start -W -a android.intent.action.VIEW -d 'apksim://dialogs?toast=1'")
+        time.sleep(1.5)
+        return adb(serial, "shell", "logcat", "-d", "-s", SOCKET + ":I").count("heard: [Opening dialogs]")
+    start_server(serial, "listen")
+    if toasts() != 1:
+        fail("a server's UiAutomation listener did not hear the app's toast once")
+    adb(serial, "shell", "am", "force-stop", PKG)
+    if toasts():
+        fail("a toast reached the listener of a server that am force-stop ended")
+    adb(serial, "shell", "am instrument -w -e how listen-throw " + PKG + "/.UiServer", check=False)
+    if toasts():
+        fail("a toast reached the listener of a server whose onCreate failed")
+    adb(serial, "shell", "am", "force-stop", PKG)
+    main_activity_alone(serial)  # The toast links left the dialogs screen above the Home tab.
 
 
 def stopped_in_status(serial):
@@ -739,18 +778,20 @@ def activity_flags(serial):
     expect(["MainActivity=resumed"], "a clear-task start left the task's earlier activities")
 
 
+def main_activity_alone(serial):
+    """Clear any activities opened by a link and check that only the launcher activity remains."""
+    adb(serial, "shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity", "--activity-new-task", "--activity-clear-task")
+    stack = adb(serial, "shell", "apksim", "stack").strip()
+    if stack != f"{APP}.MainActivity=resumed":
+        fail(f"expected only MainActivity after clearing the task, got {stack[:300]!r}")
+
+
 def deep_links(serial):
     """VIEW links by what their filter takes (issues 1046 and 1058): `open`, `restart`, `am start -d`, and that with
     `-p PACKAGE` or the package as its last argument agree on a filter with DEFAULT alone and one with BROWSABLE too, and all refuse an unmatched host. A
     browser's intent (`-c BROWSABLE`) still needs the BROWSABLE filter. Ends with MainActivity alone, as it began."""
     view = "am start -W -a android.intent.action.VIEW"
     alias, second = f"{APP}.QaLinks", f"{APP}.SecondActivity"
-
-    def alone():
-        adb(serial, "shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity", "--activity-new-task", "--activity-clear-task")
-        stack = adb(serial, "shell", "apksim", "stack").strip()
-        if stack != f"{APP}.MainActivity=resumed":
-            fail(f"deep links: the stack before a link: {stack[:300]!r}")
 
     ways = {
         "open": (lambda u: f"apksim open {u}", f"opening in {alias}"),
@@ -768,7 +809,7 @@ def deep_links(serial):
         for way, (command, opened) in ways.items():
             if link == "nodefault" and way in ("am start -p", "am start PKG"):
                 continue  # (its resolution does not ask for DEFAULT, as a device's does: not what this checks)
-            alone()
+            main_activity_alone(serial)
             out = adb(serial, "shell", command(f"apksim-qa://{link}"), check=False)
             stack = adb(serial, "shell", "apksim", "stack").strip()
             # `open` answers "opening in ...": the start is posted, and a busy machine may run it after the next command.
@@ -783,7 +824,7 @@ def deep_links(serial):
                 fail(f"{way} of apksim-qa://{link}, which no filter takes, was not refused: {out[:300]!r}, stack {stack[:200]!r}")
             if way == "restart":  # a task that the link started: the same link again would only bring it to the front
                 adb(serial, "shell", "apksim", "restart")
-    alone()
+    main_activity_alone(serial)
     out = adb(serial, "shell", "am", "start", "-n", f"{APP}/.NoSuchActivity", check=False)
     if f"Error: Activity class {{{APP}/{APP}.NoSuchActivity}} does not exist." not in out:
         fail(f"am start -n of a class the app lacks was not refused as a device does: {out[:300]!r}")
@@ -1233,6 +1274,9 @@ def update(serial, apk, uiserver):
 
     kept = f"/data/data/{APP}/files/adb-check-update"
     adb(serial, "shell", f"echo kept > {kept}")
+    adb(serial, "shell", "setprop", "debug.apksim.update", "kept")
+    if adb(serial, "shell", "getprop", "debug.apksim.update").strip() != "kept":
+        fail("setprop did not show in getprop before the updates")
     adb(serial, "shell", "pm", "grant", APP, CAMERA)
     adb(serial, "install", "-r", uiserver)
 
@@ -1272,6 +1316,8 @@ def update(serial, apk, uiserver):
         seen.add(now)
         if adb(serial, "shell", "cat", kept).strip() != "kept" or not camera():
             fail(f"{how} lost the app's data or its camera permission")
+        if adb(serial, "shell", "getprop", "debug.apksim.update").strip() != "kept":
+            fail(f"{how} lost a setprop value")
         if first_installed() != since:
             fail(f"{how} changed firstInstallTime from {since} to {first_installed()}")
         if PKG not in adb(serial, "shell", "pm", "list", "instrumentation"):
@@ -1315,6 +1361,8 @@ def update(serial, apk, uiserver):
             fail(f"am start after am force-stop, on {build}: {out.strip()}; the stack is {stack}")
         if adb(serial, "shell", "cat", kept).strip() != "kept" or not camera():
             fail(f"am force-stop lost the app's data or its camera permission, on {build}")
+        if adb(serial, "shell", "getprop", "debug.apksim.update").strip() != "kept":
+            fail(f"am force-stop lost a setprop value, on {build}")
         if path() != now or first_installed() != since or sum("MY_PACKAGE_REPLACED" in l for l in lines) != replaced:
             fail(f"am force-stop installed the app again, on {build}: {path()}, was {now}")
         if PKG not in adb(serial, "shell", "pm", "list", "instrumentation"):
@@ -1385,6 +1433,12 @@ def update(serial, apk, uiserver):
     for p in (log, to_file, shell):
         p.kill()
         p.wait()
+    adb(serial, "shell", "setprop", "debug.apksim.update", "''")
+    if adb(serial, "shell", "getprop", "debug.apksim.update").strip():
+        fail("clearing setprop left debug.apksim.update set")
+    too_long = adb(serial, "shell", "setprop", "debug.apksim.update", "x" * 92, check=False)
+    if "Failed to set property" not in too_long or adb(serial, "shell", "getprop", "debug.apksim.update").strip():
+        fail(f"overlong setprop was not rejected cleanly: {too_long.strip()!r}")
     adb(serial, "shell", "rm", kept, file)
     adb(serial, "uninstall", PKG)
 
@@ -1643,6 +1697,8 @@ def main():
     stopped_in_accept(serial)
     stopped_in_poll(serial)
     stopped_in_status(serial)
+    toast_listeners(serial)
+    started_over_spinner(serial)
     start_server(serial)
 
     info = adb(serial, "shell", "am", "broadcast", "-a", f"{PKG}.GET_INFO")

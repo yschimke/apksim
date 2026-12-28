@@ -17,6 +17,10 @@ public class App extends Application {
   /** The font scale the Application and the service here were last told. */
   static volatile String toldApp = "none", toldService = "none";
   static volatile int trimmed;
+  /** "shown" once an activity of :web says it is. */
+  static volatile String below = "nothing";
+  /** The activities this process's ActivityLifecycleCallbacks heard of. */
+  static final java.util.Set<String> seen = new java.util.concurrent.ConcurrentSkipListSet<>();
   static volatile String remoteAtStart = "not asked";
 
   @Override
@@ -32,6 +36,16 @@ public class App extends Application {
     notificationsAtStart = RemoteService.notifications(this);
     deviceAtStart = device(this);
     super.onCreate();
+    registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
+      @Override public void onActivityPreCreated(android.app.Activity a, Bundle b) { seen.add(a.getClass().getSimpleName()); }
+      @Override public void onActivityCreated(android.app.Activity a, Bundle b) { seen.add(a.getClass().getSimpleName()); }
+      @Override public void onActivityStarted(android.app.Activity a) { }
+      @Override public void onActivityResumed(android.app.Activity a) { }
+      @Override public void onActivityPaused(android.app.Activity a) { }
+      @Override public void onActivityStopped(android.app.Activity a) { }
+      @Override public void onActivitySaveInstanceState(android.app.Activity a, Bundle b) { }
+      @Override public void onActivityDestroyed(android.app.Activity a) { }
+    });
     created++;
     // The other process's provider answers before this process has started: that process starts for it.
     if (getProcessName().equals(getPackageName())) remoteAtStart = ask(this, "remote", "process");
@@ -93,6 +107,16 @@ public class App extends Application {
         .setContentTitle(getProcessName() + " " + n).build());
   }
 
+  static void channel(Context c, String name) {
+    c.getSystemService(android.app.NotificationManager.class).createNotificationChannel(
+        new android.app.NotificationChannel("early", name, android.app.NotificationManager.IMPORTANCE_LOW));
+  }
+
+  static String channel(Context c) {
+    var early = c.getSystemService(android.app.NotificationManager.class).getNotificationChannel("early");
+    return early == null ? "none" : early.getName().toString();
+  }
+
   static String ask(Context c, String provider, String what) {
     Bundle b = c.getContentResolver().call(Uri.parse("content://dev.apksim.processes." + provider), "ask", what, null);
     return b == null ? null : b.getString("answer");
@@ -107,6 +131,9 @@ public class App extends Application {
       case "uid": return String.valueOf(Process.myUid());
       case "mark": return mark;
       case "splits": return java.util.Arrays.toString(c.getApplicationInfo().splitNames);
+      case "web state": return WebActivity.state;
+      case "below": return below;
+      case "shown": return below = "shown";
       case "created": return String.valueOf(created);
       default: return "?";
     }

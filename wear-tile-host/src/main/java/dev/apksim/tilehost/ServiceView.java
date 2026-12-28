@@ -14,6 +14,7 @@ import android.os.SystemClock;
 import android.view.Gravity;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -40,8 +41,8 @@ public abstract class ServiceView extends FrameLayout {
     @Override
     public void onServiceConnected(ComponentName name, IBinder binder) {
       guard(() -> {
-        boolean first = added;
-        added = false;  // once: this is called again when the service comes back
+        boolean first = added != null && added.getAsBoolean();
+        added = null;  // once: this is called again when the service comes back
         connected(binder, first);
         if (removing) {
           answer();  // of the bind
@@ -64,7 +65,7 @@ public abstract class ServiceView extends FrameLayout {
   };
 
   private boolean bound;
-  private boolean added;
+  private BooleanSupplier added;
   /** Not on the screen: bound only to hear that the user took it away. */
   boolean removing;
   boolean entered;
@@ -111,9 +112,12 @@ public abstract class ServiceView extends FrameLayout {
     bind();
   }
 
-  /** As {@link #bind}, for one the user has just added: the service hears of that first. */
-  public void add() {
-    added = true;
+  /**
+   * As {@link #bind}, for one the user has just added: the service hears of that first. ADDED is asked once the service is there,
+   * and until then the user has not added it: whether it is still to hear of it.
+   */
+  public void add(BooleanSupplier added) {
+    this.added = added;
     bind();
   }
 

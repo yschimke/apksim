@@ -57,6 +57,12 @@ final class Inspect {
   /** Everything else that changes what a snapshot says: settings here, a recomposition counted. */
   private static final AtomicLong CHANGES = new AtomicLong();
 
+  /** In another process of the app: a client that follows the screen from one process to the next is not to take a revision of the one for the other's. */
+  static void ownRevisions() {
+    CHANGES.addAndGet(ProcessHandle.current().pid() * 1_000_000_000L);  // under 2^53, which JSON's readers keep exact
+  }
+
+
   /** Host, after each frame it drew. */
   static void frame(long count, List<View> roots) {
     frames = count;
@@ -216,6 +222,7 @@ final class Inspect {
    * at most (`rev`, `tree`, `at`); null for the rest, which run in Host's loop like any command.
    */
   static String fromControl(String[] a) {
+    if (Host.awayInFront) return null;  // another process's views: Host's loop asks it
     String op = a.length > 1 ? a[1] : "";
     try {
       switch (op) {

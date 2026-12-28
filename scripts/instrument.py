@@ -102,7 +102,8 @@ last container to end is written there.
 At its end every run prints what bounded it on stderr, with the same figures on the XML's testsuite as `apksim.run.*`
 properties: slots busy and idle, cores busy, memory, the time before the first test and after the slots ran out of work, the
 longest test, and, when the figures are clear, the limit in one line (accounting.py; docs/parallel.md "What bounded a run").
--e passes am instrument arguments (class, notClass, package, notPackage, and any others the tests read).
+-e passes am instrument arguments (class, notClass, package, notPackage, annotation, notAnnotation, and any others the
+tests read).
 Options after -- go to apksim, e.g. `-- --device tablet`. Exits 1 if any test failed, or if a process did not account
 for its tests (no INSTRUMENTATION_CODE, fewer results than numtests, or a failing exit with no failed test) and no
 test was running to put that on (it died between tests, at startup or at exit): the report then lists a failed
@@ -573,6 +574,9 @@ def run_apksim(app, test, extra_args, apksim_opts, pool=None, handed=()):
                 seconds[t] = now - started.pop(t)
                 marks[t][1] = now
             block = {}
+        elif (t := ahead_test(line)) is not None:
+            progress[0] = time.monotonic()  # (the setup and the fixtures after it get --test-timeout each)
+            note_ahead(marks, t)
     dumped.set()
     early = bool(exit_code) and REAP_EARLY > 0 and not timed_out
     # The process's CPU seconds and peak resident MB: set when it has been reaped (a reaped-early one's, in the background).
@@ -645,6 +649,15 @@ def run_apksim(app, test, extra_args, apksim_opts, pool=None, handed=()):
     r.cpu = cpu  # a list of two: filled in after the fact for a process reaped early
     r.pooled = proc.pooled  # (not when the pool had none left and a cold process ran it)
     return r
+
+
+def note_ahead(marks, t):
+    """Keeps in [marks] the test [t] of an ahead_test line for as long as its setup lasts: a process that ends there ran
+    it, and else its start is where the test itself starts. (It is the process's first: no other mark is without an end.)"""
+    for gone in [k for k, m in marks.items() if m[1] is None]:
+        del marks[gone]
+    if t:
+        marks[t] = [time.time(), None]
 
 
 def wait_cpu(p, timeout=None):
@@ -913,7 +926,7 @@ def parse(raw):
 
 def parse_run(raw):
     """am instrument -r output -> ([(class, method, status, stack)] for each finished test, (class, method) of the test
-    that had started and not finished when the output ends, or None)."""
+    that had started (or was being set up ahead of its class's fixtures) and not finished when the output ends, or None)."""
     return parse_all(raw)[:2]
 
 
@@ -923,8 +936,18 @@ def unfinished(raw):
     return parse_all(raw)[2]
 
 
+def ahead_test(line):
+    """(class, method) of the test whose setup ahead of its class's fixtures starts at this line (Instrument.setUpAhead),
+    () where that setup is over, None for any other line."""
+    if not line.startswith("INSTRUMENTATION_APKSIM_AHEAD:"):
+        return None
+    fields = line.split(":", 1)[1].rstrip("\r\n").removeprefix(" ").split("\t")  # (a parameter's name can end in a space)
+    return tuple(affected.unescape(f) for f in fields) if len(fields) == 2 and all(fields) else ()
+
+
 def parse_all(raw):
     out, block, key, running, started = [], {}, None, None, {}
+    ahead = ()  # the test being set up ahead of its class's fixtures: a process that ends there ends in that test
     for line in raw.splitlines():
         m = re.match(r"INSTRUMENTATION_STATUS: (\w+)=(.*)", line)
         if m:
@@ -932,6 +955,8 @@ def parse_all(raw):
             block[key] = m[2]
         elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
             code = int(line.split(": ")[1])
+            if "class" in block:  # (the setup's end can be missed, after half a line of the app's)
+                ahead = ()
             if code != 1:
                 out.append((block.get("class"), block.get("test"), CODES.get(code, f"code {code}"), block.get("stack", "")))
                 started.pop((block.get("class"), block.get("test")), None)
@@ -941,9 +966,13 @@ def parse_all(raw):
                 started[running] = True
             block, key = {}, None
         elif line.startswith("INSTRUMENTATION_"):
-            key = None
+            key, now = None, ahead_test(line)
+            ahead = () if line.startswith("INSTRUMENTATION_CODE:") else ahead if now is None else now
         elif key:
             block[key] += "\n" + line
+    if ahead:
+        running = ahead
+        started[ahead] = True
     return out, running, list(started)
 
 
@@ -1465,14 +1494,37 @@ def note_ignored(a, listed):
         IGNORED.update((c, m) for c, m, s, _ in listed if s == "ignored")
 
 
+NO_MATCH = "org.junit.runner.manipulation.Filter"  # the class of JUnit's "No tests found matching" error
+
+
+SAID_NO_MATCH = set()  # selections already reported as matching no test
+
+
+def selection(a):
+    """The -e arguments that select tests, as they were given."""
+    keys = ("class", "notClass", "package", "notPackage", "annotation", "notAnnotation")
+    return " ".join(f"-e {k} {v}" for k, v in a.e if k in keys)
+
+
+def say_no_match(a):
+    what = selection(a)
+    if what and what not in SAID_NO_MATCH:
+        SAID_NO_MATCH.add(what)
+        print(f"no test matches {what}", file=sys.stderr)
+
+
 def drop_class_errors(a, tests):
     """As AndroidTestOrchestrator: its runner side drops a listed `initializationError` (JUnitValidator), so such a class
     (a Parameterized one with no parameters) is never run or reported. --keep-class-errors keeps them."""
     if a.keep_class_errors:
         return tests
     dropped = sorted({c for c, m in tests if m == "initializationError"})
-    DROPPED_CLASS_ERRORS.update(dropped)
+    # (apksim's "No tests found" for a -e class that matched nothing is no class's error: a run of it alone still fails)
+    DROPPED_CLASS_ERRORS.update(c for c in dropped if c != NO_MATCH)
     for c in dropped:
+        if c == NO_MATCH:
+            say_no_match(a)
+            continue
         print(f"leaving out {c}#initializationError, as the orchestrator does (--keep-class-errors keeps it)", file=sys.stderr)
     return [t for t in tests if t[1] != "initializationError"]
 
@@ -2392,6 +2444,8 @@ def run(stack):
     if not results and DROPPED_CLASS_ERRORS:
         print("no tests left to run after leaving out initializationError entries", file=sys.stderr)
         sys.exit(0)
+    if not results and a.shards == 1 and (a.isolate or a.workers):  # (not every empty listing has JUnit's error)
+        say_no_match(a)
     sys.exit(1 if failed or (not results and a.shards == 1) else 0)
 
 

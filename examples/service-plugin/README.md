@@ -34,15 +34,39 @@ and runs both on a headless launch and in a four-test suite. Neither JAR include
    Installation runs after the app attaches its base context and before its providers
    and `Application.onCreate`. Match only intents meant for your service. Discovery
    calls the matcher. Binding also calls the handler, which can return null to refuse.
-4. Release listeners, threads and other resources in `close`. It can run after partial
+   `addCommand` answers a [control command](../../runtime/src/main/java/dev/apksim/plugin/CommandHandler.java),
+   for what a person or a test makes the service do: `ctl.py plugin ID ARGS`, `adb shell apksim plugin ID ARGS`.
+   To draw the app's Wear tiles and widgets yourself, call `addTileRenderer`.
+   [Renderers.java](../../scripts/renderer-plugin/Renderers.java) is a small one.
+4. To answer a screen of another app that yours starts, such as a sign-in, call `addActivity`.
+   The matcher sees each start of an activity that isn't the app's own, permission requests
+   aside. The handler gets the
+   intent, the activity that asked, to show a dialog over, and a `Result` to call once, now or
+   later. [Screens.java](../../scripts/service-plugin/Screens.java) is a small one.
+5. Release listeners, threads and other resources in `close`. It can run after partial
    installation or off the main thread. Each instrumentation test gets a new instance and
-   class loader. Process termination by force cannot guarantee cleanup.
+   class loader, unless it is lasting (below). Process termination by force cannot guarantee cleanup.
+
+### Services that outlast a test
+
+An app may keep the client of a service in a static, as Google's libraries do. In a test run that client, and
+the Binder it got from your plugin, are still there in the next test. Add `lasting=true` to the descriptor for
+such a service. Your classes are then loaded once for the whole run, so the Binder goes on working, and a bind
+the end of a test cut off is made again in the next one. Each test still gets a new instance, and packages and
+services are registered anew. Statics stay, so reset them in `close`. Keep what the Binder answers with in a
+static, not in the instance, because the app may hold a Binder of an earlier instance. Set that up before
+`addBoundService`, which may make a waiting bind at once. A matcher may still be asked after `close`.
+Take `context.application()` anew in each `onInstall` and drop it in `close`, as each test has its own. A
+static initializer that throws in one test has failed for the rest of the run.
+[LastingService.java](../../scripts/service-plugin/LastingService.java) is a small one.
 
 Pass `--plugin FILE.jar` once per plugin in installation order. IDs and service components
 must be unique among the selected plugins. The first matching service wins. Bundle private
 dependencies in each JAR. Manifest `Class-Path` entries are rejected. The loader shares
 the JDK, the plugin API and Android's classes, those of `org.json` and `org.xmlpull` included.
-`android.support` is a library, so bundle it too. The loader does not add plugin classes to
+`android.support`, `android.arch` and `android.databinding` are libraries, so bundle them too.
+A bundled `org.json:json` gets Android's `JSONObject`, which has no `toMap()`, for example. Relocate
+that library to keep its own. The loader does not add plugin classes to
 the APK class path.
 
 Only use trusted local JARs. They execute inside the simulator process with its access

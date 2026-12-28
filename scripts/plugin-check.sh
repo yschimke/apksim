@@ -135,7 +135,7 @@ public final class DemoPlugin implements ApksimPlugin {
     });
     ctx.addCommand("demochange", new CommandHandler() {
       @Override
-      public String handle(String[] args) {
+      public String run(String[] args) {
         return "ok";
       }
 
@@ -156,7 +156,7 @@ public final class DemoPlugin implements ApksimPlugin {
     // Answers only once the main thread has run something: on it, it would wait for ever.
     ctx.addCommand("demoslow", new CommandHandler() {
       @Override
-      public String handle(String[] args) throws Exception {
+      public String run(String[] args) throws Exception {
         if (args.length > 1) return "error: demoslow takes nothing";
         java.util.concurrent.CountDownLatch ran = new java.util.concurrent.CountDownLatch(1);
         ctx.postOnMain(ran::countDown);
@@ -171,7 +171,7 @@ public final class DemoPlugin implements ApksimPlugin {
     // apksim's own `size` comes first, whatever thread this one asks for.
     ctx.addCommand("size", new CommandHandler() {
       @Override
-      public String handle(String[] args) {
+      public String run(String[] args) {
         return "the plugin's size";
       }
 

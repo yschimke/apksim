@@ -20,9 +20,8 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 | App data: `db`, `prefs`, `datastore`, `content`, `data`, `--data-from` ([storage-and-device.md](internals/storage-and-device.md)) | aglose, as two or three changes |
 | `apksim os --headless` and the client's `ApksimApp` ([multi-app.md](multi-app.md)) | aglose |
 | Wear SDK: versions, `RemoteInteractionsManager`, `WearSettings`, `WatchFacePushManager` ([wear.md](internals/wear.md)) | aglose, once the watch's own screens are in |
-| Opening an activity on the paired phone or watch ([wearable.md](internals/wearable.md)) | aglose, open there as #1526 |
-| Plugin hooks beyond aglose's service plugins: commands, activity results, `calls`, `appPackages` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. As one lands, the fork's own goes |
-| A plugin's renderer for tiles, Wear widgets and Watch Face Format faces: `addTileRenderer`, `loadApk`, another package's runtime ([plugins.md](internals/plugins.md) "Renderers") | aglose, as two changes: tiles after #1487, faces after #1485 |
+| Plugin hooks beyond aglose's service plugins: commands with names of their own, `calls`, `appPackages` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. `plugin ID ARGS` and activity results are open there as #1610 and #1609: once they have landed, the plugins move to those and the fork's own goes |
+| A plugin's renderer for tiles and Wear widgets, and its runtime for Watch Face Format faces ([plugins.md](internals/plugins.md) "Renderers") | aglose, open there as #1580 and #1579. `loadApk`, which the fork's plugins use for it, goes with them or stays out |
 | Smaller ones: `battery`, `cutout`, `network rule`, a frozen clock, `debug rtl`, screen reader headings and actions, fixes to the native loader | aglose, one small change each |
 | The runtime's libraries fetched from Google's copy of Maven Central first (`build.gradle.kts`) | aglose, ready |
 | WebView on a Chromium, on Linux ([webview.md](internals/webview.md)) | Not decided. aglose's WebKitGTK does the same and comes first here too |

@@ -93,6 +93,9 @@ final class SimWebView {
   private boolean destroyed;
   private Runnable again;    // reload()
   private int loads;
+  private int errorOf = -1;  // the load whose error page is still to come (errorPage)
+  private boolean errorAgain;  // and whether it was a reload
+  private String errorOver;    // and the title the app had last heard, null: it hears the error page's whatever that was
   private String url;
   private String title = "";
   private String documentTitle = "";  // as WebKit last said it
@@ -112,6 +115,7 @@ final class SimWebView {
   private String dataUrl;
   private volatile String coming;  // the address of the load that has not committed yet
   private long comingAs;     // the decision that let the page go there; 0: a load of the app's
+  private boolean opened;    // or one that stands in for the page's own window.open()
   private boolean served;    // it is of a server, not from memory
   /** What the app last gave loadUrl for an address, which reload() and back and forward ask for it with too: names and values. */
   private final Map<String, String[]> headers = new java.util.LinkedHashMap<>() {
@@ -561,7 +565,7 @@ final class SimWebView {
     loads++;
     target = next;
     next = null;
-    failed(to, anew, form);
+    failed(to, anew, form, true);
     started = stopping = false;
     if (page != null) Mac.engine.stop(page.id(), loads, false);
   }
@@ -701,6 +705,7 @@ final class SimWebView {
     asks = data != null && base == null && form == 0 && !call.equals("window.open");  // that one is the page's doing
     sent = asks ? headers.get(written(shownUrl)) : null;
     comingAs = 0;
+    opened = call.equals("window.open");
     served = base == null && (web(scheme(shownUrl)) || testPage(scheme(shownUrl)));
     busy();
     if (Mac.gtk() && form != 0) Mac.armPost(loader().id(), form);
@@ -852,7 +857,7 @@ final class SimWebView {
       busy();
     } else if (main && redirect) {  // the load ends with it, and not once more when WebKit says so
       loading = false;
-      failed(to, () -> open(to), 0);
+      failed(to, () -> open(to), 0, comingAs == 0 && !opened);
       busy();
     }
     decide(goesOn);
@@ -961,11 +966,26 @@ final class SimWebView {
 
   private void fail(String to, int code, String text, boolean main, String method, boolean redirect, boolean gesture) {
     Request r = new Request(Uri.parse(to), main, method, redirect, gesture);
+    // A second refusal can replace the pending error before this runs, or from one of the callbacks below.
+    int load = main && errorOf == loads ? loads : -1;
     Mac.onMain(() -> {
       if (client != null && main) client.onPageStarted(webView, to, null);
       if (client != null) client.onReceivedError(webView, r, new Failure(code, text));
       if (main) finished(to);
+      if (load != -1 && load == loads && errorOf == load && !destroyed) errorPage(to);
     });
+  }
+
+  /** WebView's own page for the load that failed takes its place, after onPageFinished as on a device. */
+  private void errorPage(String of) {
+    errorOf = -1;
+    int load = loads;
+    if (client != null) client.doUpdateVisitedHistory(webView, of, errorAgain);
+    if (load != loads || destroyed) return;
+    String name = ErrorPage.title();
+    title = history.current().title = name;
+    if (!name.equals(errorOver) && chrome != null) chrome.onReceivedTitle(webView, title);
+    if (load == loads && !destroyed && client != null) client.onPageCommitVisible(webView, of);
   }
 
   /** An app may take onPageFinished for the end only with the progress at 100. */
@@ -1090,6 +1110,7 @@ final class SimWebView {
         started = committed = true;
         // Back over a pushState() ends without onPageFinished, over a #place with it. An error page had this one's place: it comes again.
         boolean anew = gone != null, ends = anew || n[3] == 0 || !s[0].equals(pageUrl) && withoutPlace(s[0]).equals(withoutPlace(pageUrl));
+        String previousTitle = title;
         moved(true, n[4], s[0]);
         gone = null;
         pageAgain = again;
@@ -1097,6 +1118,10 @@ final class SimWebView {
         dataUrl = pageDataUrl = null;
         if (anew && client != null) client.onPageStarted(webView, s[0], null);
         if (client != null) client.doUpdateVisitedHistory(webView, s[0], false);
+        // WebKit kept this document behind the error page and will not announce its title again.
+        if (anew && n[2] == loads && !destroyed && chrome != null && !title.equals(previousTitle)) {
+          chrome.onReceivedTitle(webView, getTitle());
+        }
         if (ends) finished(s[0]);
         else if (!unfinished) progress(100);
         busy();
@@ -1120,7 +1145,7 @@ final class SimWebView {
           if (unfinished) finished(s[0]);
         } else {
           loading = undrawn = false;
-          if (coming != null) failed(s[0], form != 0 ? sendsAgain(s[0], form) : () -> open(s[0]), form);
+          if (coming != null) failed(s[0], form != 0 ? sendsAgain(s[0], form) : () -> open(s[0]), form, comingAs == 0 && !opened);
           PageErrors e = PageErrors.of(s[1].equals("net") ? s[2] : s[1], n[2], s[0], since);
           fail(s[0], e.code(), e.text(), true, form != 0 ? "POST" : "GET", false, false);
         }
@@ -1251,17 +1276,23 @@ final class SimWebView {
     if (its) finished(pageAt);
   }
 
-  /** A load that has failed has the page's place, its error page's on a device. `anew` loads it again. */
-  private void failed(String of, Runnable anew, long form) {
+  /** A load that has failed has the page's place, its error page's on a device. `anew` loads it again; `app`: it was the app's, not a link. */
+  private void failed(String of, Runnable anew, long form, boolean app) {
     dropArriving();
-    history.failed(target, of).form = form;
+    PageHistory.Entry now = history.current();
+    // As on a phone: loadUrl() of the address it is at is a reload too, but only reload(), back and forward keep the entry's title.
+    errorAgain = now != null && (target == null ? app && now.text == null && of.equals(now.url) : target == now);
+    errorOver = target == null || pageUrl == null ? null : title;  // without a page yet the title is a restored list's, which the app has not heard
+    errorOf = loads;
+    PageHistory.Entry e = history.failed(target, of);
+    e.form = form;
     target = null;
     again = gone = anew;
     coming = null;
     committed = false;
     url = pageUrl = of;
     dataUrl = pageDataUrl = null;
-    title = "";
+    title = e.title;
   }
 
   private void progress(int p) {
@@ -1827,7 +1858,7 @@ final class SimWebView {
     e.document = ++documents;
     e.text = text;
     e.form = form;
-    e.moved = false;
+    e.moved = e.failed = false;
     return e;
   }
 
@@ -1838,6 +1869,9 @@ final class SimWebView {
     if (e.url == null) {
       e.title = title;
       e.moved = true;
+    } else if (e.failed) {
+      e.title = "";  // its error page's: the page is there now
+      e.failed = false;
     }
     if (e != was || gone != null) title = e.title;  // an entry keeps its own, whatever the document's is by now
     if (!to.equals(e.url)) e.original = to;

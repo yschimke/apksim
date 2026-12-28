@@ -35,7 +35,16 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `ApkAot` hands to `create` should fix it (tried by hand, on a launch cache only).
   DEX files are mapped from the APK (`DexFile` reads a `ByteBuffer`), not copied onto the heap; compressed ones
   (APKs for older Android versions) are inflated once into the APK's cache entry's `dex/` (`ApkCache`) and mapped from there
-  (inflating the test app's 36 MB took ~60 ms a launch). Classes are found by binary search of the DEX's sorted
+  (inflating the test app's 36 MB took ~60 ms a launch). On a miss `AppClasses.cacheInflated` writes the
+  bytes on the inflate worker, maps the complete temporary file read-only through the same open channel and
+  publishes it with an atomic rename. Another writer can replace the name without changing this reader's
+  bytes. Only then is the private inflate buffer released, before a DexFile or a thread's view can reference it.
+  The ZipFile fallback uses the same path for its byte array. A failed write, map or rename leaves the
+  original bytes usable and removes the temporary file when possible. This replaces the asynchronous writer
+  and its exit wait. The writer previously left the original buffers live until process exit. A cache miss
+  now waits for the writes, which can matter on a slower volume. Hits and uncompressed DEX keep their paths.
+  `scripts/apk-cache-check.sh` compares compressed entries with their cached bytes and, outside the image,
+  forces a failed rename on the next launch. Classes are found by binary search of the DEX's sorted
   type_ids (`DexFile.findClassType`), not a map of every class name (~80 ms for 21k classes). `loadAhead` defines
   the classes the app loaded last time (no static initializers, so no app code) on 2 threads while the main thread
   starts the framework: ~100 ms off a launch. Not in a test run (`-Dapksim.loadAhead=true` there for the old
@@ -44,6 +53,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   finishes the class in hand and takes no more, since the list includes later screens' classes, which the app then
   loads when it asks for them. On a build whose first frame comes first, the `translated N of M ... ahead` line (and
   `beam-bench.py`'s `ahead` column) counts only what was done by then.
+- With `--no-activity` the first frame might never come. Starting the workers then defined the previous launch's
+  UI classes for the life of a service, or, on a first launch, speculated from the manifest and baseline profile.
+  `AppClasses.deferAhead` covers DEX initialization, Main's second chance to load ahead and the first translation
+  on demand. While deferred the service still reads and writes translated classes, without keeping a list of
+  requests or adding them to the launch hints. `system activate` starts the workers once before the first launcher
+  in an empty task. An exported activity launched directly loads on demand. After the first frame all further
+  loads stay on demand. A per-APK AOT cache still supplies its classes directly. `-Dapksim.loadAhead=true` keeps
+  eager loading for comparison. `--prepare` and instrumentation keep their own policies.
 - `ApkCache`: the per-APK folder in `STATE/cache` (manifest, extracted `.so` files, inflated DEX), named
   `<file name>-<16 hex>`: CRC32 and Adler32 of the APK's ZIP central directory and its length, so a copy, `touch` or
   re-download of the same build reuses it (keyed by mtime, every rebuild and CI run left another, ~370 MB for a large
@@ -250,6 +267,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   instruction only with debug info), DEX references sit in arrays by index shared across threads' views. That
   halved translation time and allocation; a translator change must leave `translate-all.java`'s output identical
   unless it means to change the bytecode.
+  Two direct-peephole edge cases are checked by dedicated fixtures: `MethodTranslator.computeLiveness` takes the
+  single-block no-liveness shortcut only when block 0 has no outgoing edges (guarding `blockCount == 0`), so a
+  single-block self-loop ending in `goto 0` still sees registers live across the back-edge instead of eliding the
+  loop-carried store (`self-loop.dex`); and `MethodTranslator.usesAtMostOnce` (plus a flush in `emitFillArrayData`)
+  refuses store elision before a multi-chunk `fill-array-data` (`size > max(1, 16000 / width)`), where chunk 2+
+  loads the array slot again and would otherwise read the register's previous value (`fill-array-data.dex`, 4000 vs
+  4001 ints). `translate-all.java` on the test app's debug APK (34,818 classes) is byte-identical before and after.
 - **A line counter (`--coverage`) stays out of a try range whose handler reads an object from a register that holds none
   there** (`MethodTranslator.misleadsHandler`, `coveredTries`). A counter cannot throw, but HotSpot takes its bytecodes for
   ones that can: a GC that finds the method interpreted follows them to the handler with the registers as they are, and
@@ -291,7 +315,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   place (none in MockK 1.14.11 or Mockito 5.11.0). Fixture: `testapks/translator-fixture/advice.dex` (`advice/`:
   `Checks` built with `javac -g` and D8 `--debug` as a library jar is, `Reuse` with D8 `--release`), in which
   `TranslatorCheck.adviceParameters` finds a writable parameter copied at entry (7 without any of this) and a store to
-  a read-only parameter's slot (4 with every parameter kept in place). Not done: D8 `--release` removes the exit advice's
+  a read-only parameter's slot (4 with every parameter kept in place). For `advice.dex`, `TranslatorCheck` also
+  requires the six named advice methods to keep their visible annotations and writable parameter-slot stores (including
+  void `Checks.exit` slot 0). Not done: D8 `--release` removes the exit advice's
   `returned = callable.call()` itself, as nothing reads the parameter after it, so with a test APK dexed that way an
   inline mock is made but its stubs answer null, whatever the translator does. `translate-all.java`: the test app and a
   large app (96,916 classes) identical; in test APKs
@@ -417,6 +443,27 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   - **Checks:** `fixture.Pools` in the translator fixture (R8 and D8; both threw before) and `ThreadPoolTest` in the test
     app, not run on a device. `translate-all.java`: one of the test app's 34,904 classes changes, CameraX's
     `CameraExecutor`, which makes such a call.
+
+- **Limit-bounded `ArrayList` and `Vector` iterators** (`dev.apksim.ArtListIterators`): Android's `ojluni` `ArrayList.Itr`
+  and `Vector.Itr` capture `int limit = size` at iterator creation and test `cursor < limit` in `hasNext()`
+  ("Android-changed" in libcore, preserved from Apache Harmony for app compatibility), whereas OpenJDK tests
+  `cursor != size`. When an app clears, shrinks, or appends to an `ArrayList`/`Vector`/`Stack` during the last element's
+  loop body, Android exits the loop cleanly while OpenJDK enters another `next()` and throws
+  `ConcurrentModificationException`. `MethodTranslator.artListIterator` rewrites `iterator()`, `listIterator()`, and
+  `listIterator(int)` on known `Iterable`/`List` supertypes (`INVOKEVIRTUAL` / `INVOKEINTERFACE`) and `super.` calls on
+  `ArrayList`/`Vector`/`Stack` (`INVOKESPECIAL`) to `ArtListIterators` (single `INVOKESTATIC`, no extra bytecode), and
+  guards app-defined interface calls with `tryIterator`/`tryListIterator` falling back to the app's call. Plain
+  `ArrayList`, `Vector`, and `Stack` take a fast class-equality path; subclasses overriding those methods keep their own
+  overrides (with `super.` still limit-bounded). Reads `AbstractList.modCount`, `ArrayList.elementData`/`size`, and
+  `Vector.elementData`/`elementCount` lazily through `VarHandle` after opening `java.util`, matching `ThreadPools`.
+  Matching Android's libcore source, `ArrayList.Itr.forEachRemaining` reads current `ArrayList.size` (so clearing before
+  `forEachRemaining` returns quietly), while `Vector.Itr.forEachRemaining` uses `limit`.
+  - **Siblings:** `LinkedList.ListItr` (`nextIndex < size`), `HashMap`/`LinkedHashMap` (`next != null`), and `TreeMap`
+    (`next != null`) already match Android's termination check on OpenJDK; `ArrayList` and `Vector` (with `Stack`) are
+    the only `java.util` collections with `ojluni`'s limit-bounded iterator. Calls inside untranslated JDK helpers (such
+    as `Collections.unmodifiableList(arrayList)` and `Collections.synchronizedList`) keep OpenJDK's iterator.
+  - **Checks:** `testapks/translator-fixture/list-iterators.dex` (`scripts/check-translator.sh`, fails before the fix) and
+    `ListIteratorTest` in the test app.
 
 - What the caches leave of a launch (2026-12-12, launch.md "Apps the cache was not trained on"): with a class cache
   and load hints, three corpus apps' warm launches translate nothing on the main thread and define their 2,000-2,600
@@ -587,7 +634,9 @@ with several APKs.
 - **Code.** `AppClasses` maps the DEX files of the base and then of each split, in that order, as the class loader of
   a non-isolated package does (the base's `classes.dex` first); a split's DEX file is named `split_NAME.apk!classes.dex`
   for baseline profiles, and Java resources a split brings are found after the base's. The class cache keys DEX files
-  by CRC as before.
+  by CRC as before. A resource's URL has a device's path, `file:/…/base.apk!/NAME` (the split's file for a split's): libraries
+  read their own APK's path out of it, and `substring` up to a missing `!` threw. The protocol stays `apksim:` where a device
+  has `jar:`, as `URLStreamHandler.setURL` cannot change it. Checked by `JavaResourceTest`.
 - **Libraries.** `ElfLoader` extracts `lib/<abi>/` from the base and then each split into the entry's `lib/`.
 - **adb.** `pm path` lists the base and each split. `adb install-multiple` (`pm install-create/-write/-commit` with
   several APKs, or `pm install-multiple`) of the running app succeeds when every APK is the one it runs (a split for

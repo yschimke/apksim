@@ -6,6 +6,7 @@ import android.app.Application;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
@@ -190,6 +191,16 @@ public final class ExternalBinders {
     }
   }
 
+  /** The lasting services of COMPONENTS are not registered for this test, so a bind no longer waits for them. */
+  static void notLasting(Set<ComponentName> components) {
+    synchronized (LOCK) {
+      if (away == null) return;
+      away.removeIf(e -> components.contains(e.component));
+      cutOff.removeIf(u -> components.contains(u.component));
+      if (away.isEmpty()) away = null;
+    }
+  }
+
   /** When no entry matched: keeps a bind of a lasting service that is not registered again yet. */
   private static int bindLater(Intent intent, Executor executor, ServiceConnection connection) {
     if (!lastingUsed) return NOT_HANDLED;
@@ -251,6 +262,12 @@ public final class ExternalBinders {
         }
         if (info.providers != null) for (ProviderInfo provider : info.providers) spm.addOrUpdateProvider(provider);
         if (info.requestedPermissions != null) grant(existing, info);
+        if (info.activities != null) {
+          for (ActivityInfo a : info.activities) {
+            if (a.packageName == null) a.packageName = info.packageName;
+            spm.addOrUpdateActivity(a);
+          }
+        }
       }
     }
     if (activities != null) {

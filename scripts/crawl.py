@@ -62,8 +62,11 @@ PATIENCE_S = 1.5
 MAX_WARM_RESTARTS = 64
 WAYPOINT_SETTLE = "settle 800 60"
 WAYPOINT_SETTLE_FAST = "settle 800 40 1000 tree 50"
-SCROLL_SETTLE = "settle 450 60"
-SCROLL_SETTLE_FAST = "settle 450 40 1000 tree 40"
+# A real-time `drag` (when `fast-drag` is not used: --base, --sweep, or an older host) sends one move per loop turn
+# (~60 turns for a 300 ms drag plus its zero-fling hold), which can exceed 1.5 s on a busy software-rendered runner.
+# Give it SETTLE_LONG's budget so discover_screen and replays never read a mid-drag tree (missing the scrolled alias).
+SCROLL_SETTLE = "settle 6000 100 1000 tree 100"
+SCROLL_SETTLE_FAST = "settle 6000 40 1000 tree 40"
 FAST_SETTLES = {
     SETTLE: SETTLE_FAST,
     SETTLE_LONG: SETTLE_LONG_FAST,
@@ -1224,8 +1227,8 @@ class Instance(snapshot.Worker):
             elif want is not None and want in unsettled:
                 last_obs = self.wait_waypoint(want, prev_id=prev_wp)
                 self.last_settled = False
-            elif explore_fast and step.startswith("drag "):
-                if not getattr(self, "_has_fast_drag", True):
+            elif step.startswith("drag "):
+                if not (explore_fast and getattr(self, "_has_fast_drag", True)):
                     self.settle(SCROLL_SETTLE)
             elif want is not None and not is_last:
                 ok = self.settle(WAYPOINT_SETTLE)
@@ -1255,8 +1258,9 @@ class Instance(snapshot.Worker):
         if extra:
             self.uncover()
         for step in extra:
-            sc = (None if (explore_fast and getattr(self, "_has_fast_drag", True)) else SCROLL_SETTLE) if step.startswith("drag ") else SETTLE
-            self.step(step, settle_cmd=sc)
+            self.step(step, settle_cmd=None)
+            if not (explore_fast and step.startswith("drag ") and getattr(self, "_has_fast_drag", True)):
+                self.settle(SCROLL_SETTLE if step.startswith("drag ") else SETTLE)
             last_obs = None
         self.say("pick cancel")
         return last_obs
@@ -1390,8 +1394,9 @@ class Instance(snapshot.Worker):
         if extra:
             self.uncover()
         for step in extra:
-            sc = (None if (explore_fast and getattr(self, "_has_fast_drag", True)) else SCROLL_SETTLE) if step.startswith("drag ") else SETTLE
-            self.step(step, settle_cmd=sc)
+            self.step(step, settle_cmd=None)
+            if not (explore_fast and step.startswith("drag ") and getattr(self, "_has_fast_drag", True)):
+                self.settle(SCROLL_SETTLE if step.startswith("drag ") else SETTLE)
         return got
 
 
@@ -2420,6 +2425,8 @@ class Explorer:
         t0 = time.time()
         self.dropped = {}  # an --only id no longer there -> the screen its path arrives at
         self.kept_lost = {}  # an --only id not reached again that a carried screen still leads to -> that screen
+        self.unread_seed = {}  # walked id -> why its view is still the seed's
+        self.unread_controls = set()  # an arrival can supply text even when control discovery fails
         for s in seed["screens"]:
             c = dict(s)
             c["origin"] = "carried"
@@ -2465,6 +2472,15 @@ class Explorer:
         # First the --only screens: each reached by its stored path and observed again.
         results = self.run_on_pool(targets, self.observe_at)
         seeds, kept = {s["id"]: s for s in seed["screens"]}, set()
+        # Another selected path may be the only one that reaches a seed screen. Save those views first
+        # so the screen's own read below wins regardless of --only order or where the workers end up parked.
+        indirect = set()
+        if getattr(self.args, "diff_seed", False):
+            for target, result in zip(targets, results):
+                obs = result.get("obs")
+                if obs and obs["id"] != target["id"] and obs["id"] in seeds and obs["id"] not in indirect:
+                    update_view(self.screens[obs["id"]], obs)
+                    indirect.add(obs["id"])
         now = {t["id"]: t["id"] for t in targets}  # an --only id -> the screen at its position now
         level = []
         # A path that stops partway (its control is gone) ends on a screen above its own: that screen's own path says which
@@ -2478,6 +2494,7 @@ class Explorer:
             if r.get("crash"):
                 self.findings.append(self.crash_finding(r["crash"], screen["path"]))
                 screen["flaky"] = "ended on arrival"
+                self.unread_seed[old] = "the app crashed" if r["crash"]["kind"] == "crash" else "the app ended on arrival"
                 self.explored.add(old)
                 self.screen_event(screen)
                 continue
@@ -2492,12 +2509,12 @@ class Explorer:
                              + ("kept as the seed had it" if keep else "what it reaches stands for it"), screen["path"])
             if obs["id"] in PSEUDO:
                 screen["flaky"] = "the stored path ends the app"
+                self.unread_seed[old] = screen["flaky"]
                 self.explored.add(old)
                 self.screen_event(screen)
                 continue
             if obs["id"] == old:
-                screen.update(activity=obs["activity"], nodes=obs["nodes"], title=title_of(obs["recs"]),
-                              **view_of(obs["recs"]))
+                update_view(screen, obs)
                 if screen not in level:
                     level.append(screen)
                 continue
@@ -2546,6 +2563,10 @@ class Explorer:
             if ns not in level:
                 level.append(ns)
             log(f"[{self.name}] {old} is now {new_id}: its path arrives at another structure")
+        # A failed path counts as explored for continuation, even if the budget stops us before discovery.
+        for sid in self.unread_seed.keys() & indirect:
+            del self.unread_seed[sid]
+            self.unread_controls.add(sid)
         self.walk(level)
         self.keep_lost(seed)
         if not getattr(self.args, "diff_seed", False):
@@ -3001,7 +3022,7 @@ class Explorer:
                 inst.uncover()
                 inst.expect_ok(sc)
                 if not (self.explore_fast and getattr(inst, "_has_fast_drag", True)):
-                    inst.settle(SCROLL_SETTLE if self.explore_fast else SETTLE)
+                    inst.settle(SCROLL_SETTLE)
                 _, scrolled = inst.read_ui()
             except ReplayFailed:
                 break
@@ -3268,7 +3289,7 @@ class Explorer:
                         for step in want_prefix[len(at_prefix):]:
                             inst.expect_ok(step)
                             if not (self.explore_fast and step.startswith("drag ") and getattr(inst, "_has_fast_drag", True)):
-                                inst.settle(SCROLL_SETTLE if self.explore_fast else SETTLE)
+                                inst.settle(SCROLL_SETTLE if step.startswith("drag ") else SETTLE)
                     else:
                         reused = False
                         if (try_restart and not lenient and state_at_s is not None and inst.from_launch_data()
@@ -3281,7 +3302,7 @@ class Explorer:
                                     for step in prep + a["prefix"]:
                                         inst.expect_ok(step)
                                         if not (self.explore_fast and step.startswith("drag ") and getattr(inst, "_has_fast_drag", True)):
-                                            inst.settle(SCROLL_SETTLE if (self.explore_fast and step.startswith("drag ")) else SETTLE)
+                                            inst.settle(SCROLL_SETTLE if step.startswith("drag ") else SETTLE)
                                     state_at_s = inst.data_state(use_cache=not prep and not a["prefix"])
                                     reused = True
                                 else:
@@ -3507,6 +3528,16 @@ class Explorer:
                 results.append(None)
                 continue
             screen = entry["screen"]
+            if getattr(self.args, "diff_seed", False):
+                # Discovery can end after reading the text but before returning any controls.
+                here = entry["here"]
+                matched = here is not None and here["id"] == screen["id"]
+                if matched and screen["id"] in self.unread_controls:  # its own path failed on the first attempt
+                    update_view(screen, here)
+                if entry["failed"] or not matched:
+                    self.unread_controls.add(screen["id"])
+                else:
+                    self.unread_controls.discard(screen["id"])
             acts = entry["acts"]
             aliases = entry["aliases"]
             edges = [entry["edges_by_idx"][i] for i in sorted(entry["edges_by_idx"])]
@@ -3670,6 +3701,10 @@ def texts_list(recs):
 def text_boxes(recs):
     """The bounds [l, t, r, b] of each entry of texts_list(recs), in the same order (issue 630)."""
     return [list(r.box) for r in recs if r.text and "v" in r.flags][:40]
+
+
+def update_view(screen, obs):
+    screen.update(activity=obs["activity"], nodes=obs["nodes"], title=title_of(obs["recs"]), **view_of(obs["recs"]))
 
 
 def view_of(recs):
@@ -4359,8 +4394,10 @@ class SeedCompare:
             return
         doc, args, out = self.doc, self.args, self.out
         ns, bs = self.new.screens[sid], self.base_by_pair[sid]
-        ud = ui_diff(bs, ns, above_fold_only=(getattr(args, "diff_controls", "all") == "none"),
-                     controls=self.read_controls(bs["id"], sid))
+        unread = getattr(self.new, "unread_seed", {}).get(sid)
+        missing_controls = sid in getattr(self.new, "unread_controls", ())
+        ud = None if unread else ui_diff(bs, ns, above_fold_only=(getattr(args, "diff_controls", "all") == "none"),
+                                         controls=not missing_controls and self.read_controls(bs["id"], sid))
         if ud:
             p["ui_diff"] = ud
             summary = format_ui_diff(ud)
@@ -4403,6 +4440,10 @@ class SeedCompare:
                 p["why"] = look
             elif look not in (p.get("why") or ""):
                 p["why"] = (p["why"] + "; " + look) if p.get("why") else look
+        if (unread or missing_controls) and p["status"] == "same":
+            why = (f"{unread} before the screen could be read. Its text is from the seed." if unread
+                   else "the screen was read, but its controls could not be checked.")
+            p.update(status="unknown", why=why + (" " + p["why"] if p.get("why") else ""))
         unstable_pair(p, ns, bs, "seed")
         ev = {k: p[k] for k in ("id", "base", "status", "was", "unstable_in", "why", "ui_diff", "unstable")
               if p.get(k) is not None or k in ("why",)}

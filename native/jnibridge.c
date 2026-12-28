@@ -342,8 +342,12 @@ __asm__(
     ".set i, 0\n.rept " STR(MAX_TRAMPOLINES) "\n  mov x16, #i\n  b _jt_common\n.set i, i+1\n.endr\n");
 extern char jt_stubs[];
 
-static void *native_entry(const char *sig, void *target, int critical) {
+// The code that calls target, or target itself where HotSpot's call needs no changes or has a shape not handled here. NULL,
+// and why: no trampoline left, or a @CriticalNative method of such a shape, whose function must not get HotSpot's call.
+static void *native_entry(const char *sig, void *target, int critical, const char **why) {
   if (!sig || !target) return target;
+  void *as_is = critical ? NULL : target;
+  *why = "apksim cannot pass its arguments";
   int gp = 2, fp = 0, n = 0;  // JNIEnv* and the class or receiver come first.
   uint8_t size[48], sign[48], isfps[48];
   for (const char *p = sig + 1; *p && *p != ')'; p++) {
@@ -362,10 +366,13 @@ static void *native_entry(const char *sig, void *target, int critical) {
         if (*p == 'L') while (*p && *p != ';') p++;
         break;
       case 'L': while (*p && *p != ';') p++; break;
-      default: return target;
+      default: return as_is;
     }
     if (isfp ? fp++ < 8 : gp++ < 8) continue;
-    if (n == 48) return target;
+    if (n == 48) {
+      *why = "apksim passes at most 48 arguments on the stack";
+      return as_is;
+    }
     size[n] = (uint8_t)sz;
     sign[n] = (uint8_t)sg;
     isfps[n] = (uint8_t)isfp;
@@ -397,21 +404,30 @@ static void *native_entry(const char *sig, void *target, int critical) {
     return jt_stubs + 8 * slot;
   }
   pthread_mutex_unlock(&layout_lock);
+  *why = "out of native JNI trampolines";
   return NULL;
 }
 
 // RegisterNatives from ELF code (JNI_OnLoad): methods implemented in the ELF arena get the same trampolines.
 static jint s_register_natives(JNIEnv *env, jclass c, const JNINativeMethod *methods, jint n) {
+  char *critical;
+  if (!critical_list(env, c, methods, n, &critical)) return critical_refuse(env, NULL, "out of memory");
   JNINativeMethod *copy = malloc(sizeof *copy * (size_t)(n > 0 ? n : 1));
-  char *critical = critical_list(env, c, methods, n);
+  if (!copy) {
+    free(critical);
+    return critical_refuse(env, NULL, "out of memory");
+  }
   for (jint i = 0; i < n; i++) {
     copy[i] = methods[i];
     uintptr_t f = (uintptr_t)methods[i].fnPtr;
-    if (f >= elf_arena_lo && f < elf_arena_hi) {
-      copy[i].fnPtr = native_entry(methods[i].signature, methods[i].fnPtr, critical_has(critical, methods[i].name, methods[i].signature));
+    int is_critical = f && critical_has(critical, methods[i].name, methods[i].signature);
+    if (is_critical || (f >= elf_arena_lo && f < elf_arena_hi)) {
+      const char *why;
+      copy[i].fnPtr = native_entry(methods[i].signature, methods[i].fnPtr, is_critical, &why);
       if (!copy[i].fnPtr) {
         free(copy), free(critical);
-        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError"), "out of native JNI trampolines");
+        if (is_critical) return critical_refuse(env, &methods[i], why);
+        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError"), why);
         return JNI_ERR;
       }
     }
@@ -523,76 +539,4 @@ JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeOnLoad(JNIEnv *env, jclas
   run_onload(env, vm, (Module *)handle, loader);
 }
 
-// The module and its transitive DT_NEEDED dependencies, breadth first, for binding exported Java_* symbols.
-JNIEXPORT jlongArray JNICALL Java_dev_apksim_ElfLoader_nativeLocalGroup(JNIEnv *env, jclass c, jlong handle) {
-  Module *group[256];
-  int n = elf_local_group((Module *)handle, group, 256);
-  jlongArray out = (*env)->NewLongArray(env, n);
-  if (!out) return NULL;
-  jlong handles[256];
-  for (int i = 0; i < n; i++) handles[i] = (jlong)group[i];
-  (*env)->SetLongArrayRegion(env, out, 0, n, handles);
-  return out;
-}
-
-// Exported Java_* names, newline-separated, for the Java side to bind.
-JNIEXPORT jstring JNICALL Java_dev_apksim_ElfLoader_nativeJavaSymbols(JNIEnv *env, jclass c, jlong handle) {
-  Module *m = (Module *)handle;
-  size_t start = 1, count = 0;
-  if (m->gnu_hash) {
-    const uint32_t *h = m->gnu_hash;
-    uint32_t nbuckets = h[0], symoff = h[1], bloom = h[2];
-    const uint32_t *buckets = (const uint32_t *)((const uint64_t *)(h + 4) + bloom);
-    const uint32_t *chain = buckets + nbuckets;
-    uint32_t last = 0;
-    for (uint32_t i = 0; i < nbuckets; i++) {
-      if (buckets[i] > last) last = buckets[i];
-    }
-    if (symoff > 1) start = symoff;
-    if (last >= symoff) {
-      while (!(chain[last - symoff] & 1)) last++;
-      count = last + 1;
-    } else {
-      count = symoff;
-    }
-  } else if (m->sysv_hash) {
-    count = m->sysv_hash[1];
-  }
-  typedef struct { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t value, size; } Sym;
-  const Sym *syms = m->symtab;
-  if (!syms || !m->strtab) count = 0;
-  size_t cap = 4096, len = 0;
-  char *out = malloc(cap);
-  out[0] = 0;
-  for (size_t i = start; i < count; i++) {
-    if (!syms[i].shndx) continue;
-    const char *n = m->strtab + syms[i].name;
-    if (strncmp(n, "Java_", 5)) continue;
-    size_t l = strlen(n);
-    if (len + l + 2 > cap) {
-      cap = (len + l + 2) * 2;
-      out = realloc(out, cap);
-    }
-    memcpy(out + len, n, l);
-    len += l;
-    out[len++] = '\n';
-    out[len] = 0;
-  }
-  jstring r = (*env)->NewStringUTF(env, out);
-  free(out);
-  return r;
-}
-
-JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeBind(JNIEnv *env, jclass c, jlong handle, jclass target, jstring jname, jstring jsig, jstring jsym) {
-  const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
-  const char *sig = (*env)->GetStringUTFChars(env, jsig, NULL);
-  const char *sym = (*env)->GetStringUTFChars(env, jsym, NULL);
-  void *fn = elf_find((Module *)handle, sym);
-  if (fn) {
-    JNINativeMethod method = {(char *)name, (char *)sig, fn};
-    (*env)->RegisterNatives(env, target, &method, 1);
-  }
-  (*env)->ReleaseStringUTFChars(env, jname, name);
-  (*env)->ReleaseStringUTFChars(env, jsig, sig);
-  (*env)->ReleaseStringUTFChars(env, jsym, sym);
-}
+#include "jnibind.h"
