@@ -62,6 +62,7 @@ public final class DemoPlugin implements ApksimPlugin {
   private boolean installed;
   private boolean kept;
   private boolean early;
+  private String tooEarly;
   private final java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
 
   /** Told of what the descriptor's `calls` names. */
@@ -154,6 +155,45 @@ public final class DemoPlugin implements ApksimPlugin {
       android.provider.Settings.Global.getString(resolver, "adb_enabled");
       return "heard " + calls + (packages > 0 && id != null ? " and answered" : " and lost an answer") + (early ? ", first before onInstall" : "");
     });
+    try {
+      ctx.command("size");
+    } catch (Exception e) {
+      tooEarly = e.getMessage();
+    }
+    // apksim's own commands and a plugin's, from the main thread alone.
+    ctx.addCommand("democommand", args -> {
+      String[] off = new String[1];
+      Thread other = new Thread(() -> {
+        try {
+          off[0] = ctx.command("size");
+        } catch (Exception e) {
+          off[0] = e.getClass().getSimpleName();
+        }
+      });
+      other.start();
+      other.join();
+      String failed = "none";
+      try {
+        ctx.command("no-such-command");
+      } catch (IllegalStateException e) {
+        failed = e.getMessage();
+      }
+      for (String[] wrong : new String[][] {{"tap", "x", "y"}, {"demoslow"}}) {
+        try {
+          failed += " / " + ctx.command(wrong);
+        } catch (IllegalStateException e) {
+          failed += " / " + e.getMessage();
+        }
+      }
+      return "ran " + ctx.command("size") + ", " + ctx.command("demo").startsWith("ok greeting") + ", " + failed + ", " + off[0] + ", " + tooEarly;
+    });
+    // The Wear SDK answers with a plugin's manager, on a watch.
+    ctx.addWearManager(DemoManager.class.getName(), context -> new DemoManager(context.getPackageName().isEmpty() ? "nobody" : "the app"));
+    ctx.addCommand("demowear", args -> {
+      Object manager = Class.forName("com.google.wear.Sdk").getMethod("getWearManager", android.content.Context.class, Class.class)
+          .invoke(null, ctx.application(), DemoManager.class);
+      return manager == null ? "no manager" : "a manager for " + ((DemoManager) manager).whose;
+    });
     // Answers only once the main thread has run something: on it, it would wait for ever.
     ctx.addCommand("demoslow", new CommandHandler() {
       @Override
@@ -201,6 +241,13 @@ public final class DemoPlugin implements ApksimPlugin {
     ctx.addCommand("ui find", args -> "in place of apksim's own");
   }
 
+  public static final class DemoManager {
+    final String whose;
+
+    DemoManager(String whose) {
+      this.whose = whose;
+    }
+  }
 }
 EOF
 cat > "$TMP/classes/META-INF/apksim-plugin.properties" <<'EOF'
@@ -290,18 +337,23 @@ HOOKS="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'location 12.5 1' 'location no
 CHANGE="$(python3 "$ROOT/scripts/drive.py" "$PORT" demochange 'demochange status' 'demochange now')"
 # The calls it hears of. A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
 STRICT="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demostrict on' 'demostrict read' 'demostrict on' 'demostrict read' 2>&1 || true)"
-PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" democalls demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
+PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" democalls democommand demowear demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
 # In place of a command that only reads, a plugin's is still a write under a write lease.
 LEASE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' claim 2>&1; python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' 'ui stats' 'claim --force' 'claim release' 2>&1 || true)"
 python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
 wait "$SIM_PID" || true
+launch watch.log --device watch
+WATCH="$(python3 "$ROOT/scripts/drive.py" "$PORT" demowear)"
+python3 "$ROOT/scripts/drive.py" "$PORT" quit >/dev/null 2>&1 || true
+wait "$SIM_PID" || true
+grep -q "a manager for the app" <<<"$WATCH" || { echo "FAIL: the Wear SDK did not answer with the plugin's manager: $WATCH" >&2; exit 1; }
 
 [[ "$(grep -c "demochange.*ok" <<<"$CHANGE")" == 3 ]] || { echo "FAIL: demochange did not run: $CHANGE" >&2; exit 1; }
 grep -q "demochange: changesApp: java.lang.ArrayIndexOutOfBounds" "$TMP/run.log" || { echo "FAIL: a changesApp that throws was not reported" >&2; exit 1; }
 echo "$LEASE"
 [ "$(grep -c "in place of apksim's own" <<<"$LEASE")" = 1 ] && grep -q 'ui find x -> error: write lease held' <<<"$LEASE" && grep -q 'ui stats -> {' <<<"$LEASE" || {
   echo "FAIL: a write lease let another client run a plugin's command" >&2; exit 1; }
-for WANT in 'heard [getInstalledPackages[5], getString[' ', android_id]] and answered, first before onInstall' 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
+for WANT in 'heard [getInstalledPackages[5], getString[' ', android_id]] and answered, first before onInstall' 'true, unknown command: no-such-command / error: tap: ' ' / error: this command waits, so it is not for the app'"'"'s main thread, IllegalStateException, error: size: the app is still starting' 'demowear -> no manager' 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
   grep -qF "$WANT" <<<"$PARTS" || { echo "FAIL: no '$WANT' in: $PARTS" >&2; exit 1; }
 done
 grep -q "ok kept=true" <<<"$STRICT" || { echo "FAIL: the app's StrictMode policy judged a plugin's command, or is gone after it: $STRICT" >&2; exit 1; }

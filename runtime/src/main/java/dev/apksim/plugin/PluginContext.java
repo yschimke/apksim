@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -81,6 +82,25 @@ public interface PluginContext {
    */
   default void addCommand(String name, CommandHandler handler) {
     throw new UnsupportedOperationException("addCommand");
+  }
+
+  /**
+   * Runs one of apksim's own control commands, or another plugin's, and returns its answer: {@code command("watchface", "show", file)}. On
+   * the main thread only. One that fails throws IllegalStateException with the answer as its message, and so does each one until the app's first
+   * activity is about to start ("the app is still starting"): in {@link ApksimPlugin#onInstall} and the app's own start there are none. In a test run
+   * there are only the plugins' own. What apksim answers off the main thread, as a command whose {@code background} is true, is not to be had here.
+   */
+  default String command(String... args) throws Exception {
+    throw new UnsupportedOperationException("command");
+  }
+
+  /**
+   * Has the Wear SDK's {@code Sdk.getWearManager} answer an app that asks for {@code className} with what {@code manager} returns for the
+   * app's context, each time it asks. The class is the plugin's own, in a package that its descriptor's {@code appPackages} names, so that the app and
+   * the plugin have the same one. For the managers apksim has itself, apksim's are answered. Only a watch has the Wear SDK.
+   */
+  default void addWearManager(String className, Function<Context, ?> manager) {
+    throw new UnsupportedOperationException("addWearManager");
   }
 
   /** Has {@code renderer} asked for the app's tiles and Wear widgets before apksim's own, after those registered earlier. */

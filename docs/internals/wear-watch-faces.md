@@ -89,7 +89,7 @@ python3 scripts/drive.py 7400 "watchface show $PWD/testapks/wearapp/formatface/b
 - A replay begins with the face's default style and sources, as a restart does: a checkpoint has not what the user chose before it. And a `watchface show FACE.apk`
   after the checkpoint needs the file where it was, as the recording has only its path.
 - Complications of other apps, and those of the watch that wear-complications.md lists as not done: their slots stay empty.
-- A photo of the user's for a face that takes one, the heart rate a face in the Watch Face Format can show (not tried), and installing one from an app (Watch Face Push).
+- A photo of the user's for a face that takes one, the heart rate a face in the Watch Face Format can show (not tried). Installing one from an app (Watch Face Push) is a plugin's: android-simulator's `watch-face-push`, on `addWearManager` and `command` (plugins.md).
 - The watch face side of the Wear SDK's `AmbientManager` has no automatic check. No runtime but the fixture's is tested.
 - A value of a style that is no text is listed as its size, and cannot be chosen.
 - The editor and a face's configuration activity, headless instances (previews), and the accessibility labels a face gives.

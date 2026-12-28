@@ -22,8 +22,8 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 | `apksim os --headless` and the client's `ApksimApp` ([multi-app.md](multi-app.md)) | aglose |
 | Sound of `MediaPlayer` and `SoundPool`, Ogg Vorbis ([media.md](internals/media.md) "Sound of MediaPlayer and SoundPool") | aglose, as three changes; `audiowatch` for all apps goes with `os --headless` |
 | Microphone: `--mic live` with `micwatch`, and `MediaRecorder`'s sound ([media.md](internals/media.md) "Microphone") | aglose, as two changes; `micwatch` for all apps goes with `os --headless` |
-| Wear SDK: versions, `RemoteInteractionsManager`, `WearSettings`, `WatchFacePushManager` ([wear.md](internals/wear.md)) | aglose, once the watch's own screens are in |
-| Plugin hooks beyond aglose's service plugins: commands with names of their own, `calls`, `appPackages` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. `plugin ID ARGS` and activity results are open there as #1610 and #1609: once they have landed, the plugins move to those and the fork's own goes |
+| Wear SDK: versions, `RemoteInteractionsManager`, `WearSettings` ([wear.md](internals/wear.md)) | aglose, once the watch's own screens are in |
+| Plugin hooks beyond aglose's service plugins: commands with names of their own, `command`, `calls`, `appPackages`, `addWearManager` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. `plugin ID ARGS` and activity results are open there as #1610 and #1609: once they have landed, the plugins move to those and the fork's own goes |
 | A plugin's renderer for tiles and Wear widgets, and its runtime for Watch Face Format faces ([plugins.md](internals/plugins.md) "Renderers") | aglose, open there as #1580 and #1579. `loadApk`, which the fork's plugins use for it, goes with them or stays out |
 | Smaller ones: `battery`, `cutout`, `network rule`, a frozen clock, `debug rtl`, screen reader headings and actions, fixes to the native loader | aglose, one small change each |
 | The runtime's libraries fetched from Google's copy of Maven Central first (`build.gradle.kts`) | aglose, ready |

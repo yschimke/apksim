@@ -9,10 +9,12 @@ ANDROID_JAR="$SDK/platforms/android-36/android.jar"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 # Compile against android.jar + work/apksim.jar (for com.google.wear.* / com.google.android.wearable.* compile-only refs)
-javac --release 11 -nowarn -cp "$ANDROID_JAR:$ROOT/work/apksim.jar" -d "$OUT/classes" $(find "$HERE/src" -name "*.java")
+# The plugin's class that the app shares is compiled against too, and is not in the APK.
+javac --release 11 -nowarn -cp "$ANDROID_JAR" -d "$OUT/shared" $(find "$HERE/plugin/dev/apksim/wearplugin/shared" -name "*.java")
+javac --release 11 -nowarn -cp "$ANDROID_JAR:$ROOT/work/apksim.jar:$OUT/shared" -d "$OUT/classes" $(find "$HERE/src" -name "*.java")
 (cd "$OUT/classes" && jar cf "$OUT/in.jar" .)
 mkdir -p "$OUT/dex"
-java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 33 --lib "$ANDROID_JAR" --output "$OUT/dex" "$OUT/in.jar"
+java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 33 --lib "$ANDROID_JAR" --classpath "$OUT/shared" --output "$OUT/dex" "$OUT/in.jar"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$ANDROID_JAR" --manifest "$HERE/AndroidManifest.xml"
 (cd "$OUT/dex" && zip -q -X "$OUT/base.apk" classes.dex)
 cp "$OUT/base.apk" "$HERE/wearapp.apk"

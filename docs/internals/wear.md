@@ -18,7 +18,8 @@ with zero startup or memory regression on ordinary phone launches and standby JV
    `isApiVersionAtLeast`), `AmbientManager` (`createController(Context, AmbientOptions)` +
    `AmbientComponentState`), `RemoteInteractionsManager`, `WearSettings` (`isStatusBarEnabled`,
    `isDynamicColorThemingEnabled`, `isWristDetectionAutoLockingEnabled`), `ComplicationsManager`,
-   `WatchFacePushManager` (what `androidx.wear.watchfacepush` calls; one slot, in memory only: a pushed face is not shown), and `DisplayOffloadService`. `ambient on [burnin] [lowbit]` and `ambient off`
+   and `DisplayOffloadService`. Any other manager is a plugin's (plugins.md, `addWearManager`): `WatchFacePushManager`,
+   which `androidx.wear.watchfacepush` calls, comes from android-simulator's `watch-face-push`, and without it that library fails with a `NoClassDefFoundError`. `ambient on [burnin] [lowbit]` and `ambient off`
    drive both legacy `WearableActivityController` and modern `AmbientManager`.
 2. **Watch settings:** `DeviceSettings` has a watch's `Settings.Global`/`Secure` defaults.
 3. **Shared lazy external Binder seam:** `dev.apksim.ExternalBinders` (from #1051).

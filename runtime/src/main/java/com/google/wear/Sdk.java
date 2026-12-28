@@ -7,7 +7,7 @@ import com.google.wear.services.ambient.AmbientManager;
 import com.google.wear.services.complications.ComplicationsManager;
 import com.google.wear.services.remoteinteractions.RemoteInteractionsManager;
 import com.google.wear.services.tiles.TilesManager;
-import com.google.wear.services.watchfaces.watchfacepush.WatchFacePushManager;
+import dev.apksim.Plugins;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -131,10 +131,8 @@ public final class Sdk {
     if (managerClass == TilesManager.class) {
       return (T) TilesManager.INSTANCE;
     }
-    if (managerClass == WatchFacePushManager.class) {
-      return (T) new WatchFacePushManager(context);
-    }
-    return null;
+    // One that a plugin brings, with its class. By name: this has not to load what an app without plugins has not.
+    return Plugins.ACTIVE ? managerClass.cast(Plugins.wearManager(context, managerClass.getName())) : null;
   }
 
   public static <T> T getWearManager(Class<T> managerClass) {

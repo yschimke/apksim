@@ -74,9 +74,17 @@ echo "final wearapp status: $STATUS_LINE"
 for expected in "sdk=37" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=256" "stem=1" "ambient=true/true/true"; do
   grep -q "$expected" <<<"$STATUS_LINE" || { echo "FAIL: missing '$expected' in: $STATUS_LINE" >&2; exit 1; }
 done
-grep -q "WearApp.*FACES 0 of 1" "$TMP/watch.log" && grep -q "WearApp.*FACES error 2" "$TMP/watch.log" \
-  && grep -q "WearApp.*FACES add error 3" "$TMP/watch.log" \
-  || { echo "FAIL: Watch Face Push did not list the app's slots, removed one that is not there, or took an APK of another name" >&2; exit 1; }
+grep -q "WearApp.*MANAGER has no class" "$TMP/watch.log" || { echo "FAIL: a manager that only a plugin brings, without the plugin" >&2; exit 1; }
+
+echo "==> A plugin brings a manager for the Wear SDK, and the class that the app calls"
+mkdir -p "$TMP/plugin/META-INF"
+"$JDK/bin/javac" -nowarn -Xlint:none --release 22 -d "$TMP/plugin" \
+  -cp "$ROOT/work/apksim.jar:$ROOT/work/runtime/android-all-flat.jar:$(ls "$ROOT"/work/runtime/lib/*.jar | tr '\n' ':')" \
+  $(find "$ROOT/testapks/wear-platform-fixture/plugin" -name '*.java')
+printf 'id=echo\nclass=dev.apksim.wearplugin.EchoPlugin\nappPackages=dev.apksim.wearplugin.shared\n' > "$TMP/plugin/META-INF/apksim-plugin.properties"
+"$JDK/bin/jar" cf "$TMP/echo.jar" -C "$TMP/plugin" .
+JAVA_HOME="$JDK" APKSIM_LOGCAT=1 "$ROOT/apksim" --headless --device watch --exit-after-first-frame --plugin "$TMP/echo.jar" "$WEAR_APK" >"$TMP/plugin.log" 2>&1
+grep -q "WearApp.*MANAGER dev.apksim.wearapp said hello" "$TMP/plugin.log" || { echo "FAIL: the app did not get the plugin's manager" >&2; cat "$TMP/plugin.log" >&2; exit 1; }
 
 echo "==> 3. The phone opens what the watch asks for (RemoteInteractionsManager)"
 PWPORT=17471
