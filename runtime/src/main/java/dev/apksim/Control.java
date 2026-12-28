@@ -140,6 +140,11 @@ final class Control {
           dev.apksim.video.AudioTap.serve(args, in, out);
           return;
         }
+        if (args[0].equals("micwatch")) {
+          // micwatch: this connection says when the app records and feeds its microphone, `pcm RATE BASE64` (MicWatch).
+          MicWatch.serve(in, out);
+          return;
+        }
         if (args[0].equals("relaywatch")) {
           // relaywatch: this connection becomes the tab relay's link, `y ID {json}` lines both ways (dev.apksim.net.TabRelay).
           dev.apksim.net.TabRelay.serve(in, out);

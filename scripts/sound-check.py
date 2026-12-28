@@ -3,9 +3,12 @@
 
     scripts/sound-check.py [LAUNCHER]
 
+And that an app hears what `micwatch` sends to its microphone, with AudioRecord and MediaRecorder.
+
 testapks/sound-fixture plays a steady tone in each way and format, each of its own pitch, so a wrong decoder, rate or
 file is a wrong note. The sound comes from the control port, so no sound device is needed, and the Mac stays silent."""
 import base64
+import math
 import pathlib
 import re
 import socket
@@ -160,6 +163,99 @@ def ways(d):
     check("stop", d.heard(1.2, 0.4)[2] == 0)
 
 
+class Voice:
+    """A program's own sound for the microphone: a tone, sent in the way a browser's page does, a tenth of a second at a time."""
+    RATE = 44100
+
+    def __init__(self, d):
+        self.feed, self.states, self.sending = d.connect(), [], None
+        check("micwatch", d("micwatch", self.feed) == "ok micwatch")
+        threading.Thread(target=lambda: [self.states.append(line.strip()) for line in self.feed], daemon=True).start()
+
+    def wait(self, state, seconds=10):
+        until = time.time() + seconds
+        while (not self.states or self.states[-1] != state) and time.time() < until:
+            time.sleep(0.02)
+        check(f"told of: {state}", bool(self.states) and self.states[-1] == state, self.states)
+
+    def say(self, line):
+        self.feed.write(line + "\n")
+        self.feed.flush()
+
+    def begin(self, pitch):
+        self.sending = threading.Event()
+
+        def send(done=self.sending, n=self.RATE // 10):
+            start = time.time()
+            for i in range(10**9):
+                tone = struct.pack(f"<{n}h", *(round(9000 * math.sin(2 * math.pi * pitch * (i * n + k) / self.RATE)) for k in range(n)))
+                self.say(f"pcm {self.RATE} {base64.b64encode(tone).decode()}")
+                if done.wait(max(0, start + (i + 1) / 10 - time.time())):
+                    return self.say("end")
+
+        self.thread = threading.Thread(target=send, daemon=True)
+        self.thread.start()
+
+    def end(self):
+        self.sending.set()
+        self.thread.join()
+
+
+def said(log, pattern, seconds):
+    until = time.time() + seconds
+    while True:
+        for line in list(log):
+            if m := re.search(pattern, line):
+                return m
+        if time.time() > until:
+            return None
+        time.sleep(0.05)
+
+
+def microphone(d, memo=True):
+    voice, lines, log = Voice(d), d.connect(), []
+    check("logwatch", d("logwatch", lines) == "ok logwatch")
+    threading.Thread(target=lambda: log.extend(lines), daemon=True).start()
+    voice.wait("mic idle")
+    d.play("record")
+    voice.wait("mic recording")
+    voice.begin(700)
+    m = said(log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
+    got = [int(x) for x in m.groups()] if m else None
+    check("AudioRecord hears what is sent", bool(got) and got[0] == 48000 and abs(got[1] - 700) < 5 and abs(got[2] - 9000) < 200, got)
+    voice.wait("mic idle")
+    if memo:
+        d.play("memo")
+        voice.wait("mic recording")
+        time.sleep(1.5)
+        voice.end()  # and then half a second of silence
+        time.sleep(0.5)
+        d.play("memo-stop")
+        voice.wait("mic idle")
+        hz, peak, length = d.heard(3, 0.3)  # without the encoder's lead-in and the tone's hard start
+        m = said(log, r"memo of (\d+) ms, amplitude (\d+)", 5)
+        got = [int(x) for x in m.groups()] if m else None
+        check("MediaRecorder records it", abs(hz - 700) < 15 and 0.9 < length < 1.6, f"{hz:.0f} Hz for {length:.2f} s, peak {peak}")
+        check("and says how long and loud", bool(got) and 1950 < got[0] < 2700 and abs(got[1] - 9000) < 200, got)
+    else:
+        time.sleep(1)  # still sent, while no app records
+        log.clear()
+        d.play("record")
+        voice.wait("mic recording")
+        m = said(log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
+        got = [int(x) for x in m.groups()] if m else None
+        check("and does the next time", bool(got) and abs(got[1] - 700) < 5 and abs(got[2] - 9000) < 200, got)
+        voice.end()
+        log.clear()
+        d.play("record")
+        voice.wait("mic recording")
+        voice.say(f"pcm 8000 {base64.b64encode(struct.pack('<h', 3000) * 32000).decode()}")
+        voice.say("end")
+        m = said(log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
+        got = [int(x) for x in m.groups()] if m else None
+        check("four seconds sent at once are heard to their end", got == [48000, 0, 3000], got)
+
+
 def alone():
     d = Device("--headless", "--control", "auto", "--audio", "mute", "--fresh", str(APK))
     try:
@@ -169,12 +265,23 @@ def alone():
         d.quit()
 
 
+def recording():
+    d = Device("--headless", "--control", "auto", "--audio", "mute", "--fresh", "--data-slots", "mic", "--mic", "live", "--permissions", "grant", str(APK))
+    try:
+        d("settle")
+        microphone(d)
+    finally:
+        d.quit()
+
+
 def shared():
     """The same feed of a device with several apps, which is every app's (`os --headless`)."""
-    d = Device("os", "--headless", "--control", "auto", "--open", str(APK), "--", "--audio", "mute", "--fresh", "--data-slots", "sound")
+    d = Device("os", "--headless", "--control", "auto", "--open", str(APK), "--", "--audio", "mute", "--fresh", "--data-slots", "sound",
+               "--mic", "live", "--permissions", "grant")
     try:
         d("settle")
         d.tone("mp3", 600, 3, "MediaPlayer on a device with several apps")
+        microphone(d, memo=False)
     finally:
         d.quit()
 
@@ -187,7 +294,7 @@ def run(part):
         check(part.__name__, False, repr(e))
 
 
-threads = [threading.Thread(target=run, args=(t,)) for t in (alone, shared)]
+threads = [threading.Thread(target=run, args=(t,)) for t in (alone, recording, shared)]
 for t in threads:
     t.start()
 for t in threads:
