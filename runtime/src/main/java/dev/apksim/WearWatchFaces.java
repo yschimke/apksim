@@ -81,7 +81,7 @@ final class WearWatchFaces {
   /** How long a face has to report itself to its control service's client: as long as a complication has to answer. */
   private static final long LOADING_MS = 20_000;
 
-  /** A face to show: the service to bind, for one in the Watch Face Format the APK it is in (else null), and its name in the answers. */
+  /** A face to show: the service to bind, for one in the Watch Face Format its file among {@link #copies} (else null), and its name in the answers. */
   record Face(ComponentName service, String apk, String name) {
     Bundle extras() {
       Bundle b = new Bundle();

@@ -73,12 +73,12 @@ until_it() {
 }
 rm -f "$out/control.log" "$out/adb.log" "$out/runtime.log"
 
-# Tiles. The app's are Broken, Clock, Counter, Deep and Eager in some order: `tile list` has it.
+# Tiles and widgets. The app's tiles are Broken, Clock, Counter, Deep and Eager in some order, and its widgets follow them: `tile list` has it.
 launch wear.apk --launcher --activity .LifeActivity
 tile=dev.apksim.wearapp/dev.apksim.wearapp.CounterTile
 place="$(drive 'tile list' | tr ';' '\n' | grep -n CounterTile | cut -d: -f1)"
 index=$((place - 1))
-count="$(drive 'tile list' | tr ';' '\n' | grep -c '/')"  # the widgets are among them
+count="$(drive 'tile list' | tr ';' '\n' | grep -c wearapp)"
 sent 'the version' 'result=1, data="2"' 'DEBUG_SURFACE --es operation version'
 sent 'adding a tile' "result=1, data=\"Index=[$index]\"" "DEBUG_SURFACE --es operation 'add-tile' --ecn component '$tile'"
 expect 'the app, still in front' 'launcher -> app' launcher
@@ -114,6 +114,13 @@ expect 'the app from it' '-> tapped' 'settle 10000 300' 'tap-text Open'
 expect 'the app in front' '-> ok' 'wait until textContains=Round present 15000'
 sent 'removing it behind the app' 'result=1, data="Tile(s) removed."' "DEBUG_SURFACE --es operation remove-tile --ecn component $tile"
 expect 'out of the app' 'launcher -> face' back 'settle 10000 300' back 'settle 10000 300' launcher
+# A widget hears of it too, while another one is on the screen.
+widget=dev.apksim.wearapp/dev.apksim.wearapp.CounterWidgetService
+expect 'a widget' '-> ok' 'tile show .CounterWidgetService small' 'wait until textContains=events present 15000'
+expect 'another widget' '-> ok' 'tile show .LateWidgetService' 'settle 10000 300'
+sent 'removing the widget unseen' 'result=1, data="Tile(s) removed."' "DEBUG_SURFACE --es operation remove-tile --ecn component $widget"
+expect 'the other one, still there' 'LateWidgetService' 'wait 500' tile
+expect 'its events, the removal too' '-> ok' 'tile show .CounterWidgetService' 'wait until textContains=ara present 15000'
 sent 'an operation there is not' 'result=3, data="Unrecognized operation frobnicate"' 'DEBUG_SURFACE --es operation frobnicate'
 sent 'one of the other action' 'result=3, data="Unrecognized operation show-tile"' 'DEBUG_SURFACE --es operation show-tile --ei index 0'
 sent 'no such action' 'result=0' 'DEBUG_SOMETHING --es operation version'

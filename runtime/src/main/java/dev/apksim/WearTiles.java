@@ -189,6 +189,7 @@ public final class WearTiles {
       return;
     }
     Integer id = ADDED.remove(tile);
+    ADDING.remove(tile);
     TAKEN.add(tile);
     if (id == null || missing() != null) return;  // the app has not heard of it
     try {

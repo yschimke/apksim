@@ -20,6 +20,7 @@ else
   args+=(--no-activity)
   rm -f "$out/tile-host.apk"  # it comes later
 fi
+rm -f "$out/late"  # so does this one
 drive() { APKSIM_DRIVE_TRIES=900 python3 "$root/scripts/drive.py" "$port" "$@"; }
 # start LOG ARG...: apksim with ARG... in the image or here, once it answers. stop: ends it.
 name=apksim-wear-watch-face-$$ pid= log=runtime.log
