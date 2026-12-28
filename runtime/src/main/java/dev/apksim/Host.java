@@ -5268,8 +5268,18 @@ public class Host {
     }
   }
 
+  /** One that a plugin runs, which the recorder leaves out: a replay has the plugin run it again. Null while there is no Host that takes any. */
+  static String runForPlugin(String[] a) throws Exception {
+    Host h = current;
+    return h == null || h.controls == null ? null : h.answer(a);
+  }
+
   private String runCommand(String[] a) throws Exception {
     FlightRecorder.commandRan(a);
+    return answer(a);
+  }
+
+  private String answer(String[] a) throws Exception {
     if (Plugins.ACTIVE) {
       String part = Plugins.runPart(a);
       if (part != null) return part;

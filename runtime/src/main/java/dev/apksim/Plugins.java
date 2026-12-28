@@ -315,11 +315,16 @@ public final class Plugins {
     StrictMode.ThreadPolicy policy = StrictMode.getThreadPolicy();
     StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.LAX);
     try {
-      String answer = Host.runOnMain(args);
-      if (answer == null) answer = runCommand(args);  // a test run, which has no Host
-      if (answer == null) throw new IllegalStateException("error: " + args[0] + " is not available in a test run");
+      boolean test = TestActivities.testRun();  // which has no Host
+      String answer = test ? runPart(args) : Host.runForPlugin(args);
+      if (test && answer == null) answer = runCommand(args);
+      if (answer == null) throw new IllegalStateException("error: " + args[0] + (test ? " is not available in a test run" : ": the app is still starting"));
       if (Answers.isFailed(answer)) throw new IllegalStateException(answer);
       return answer;
+    } catch (IllegalStateException | Crashes.AppCrash e) {
+      throw e;
+    } catch (Exception e) {
+      throw new IllegalStateException("error: " + args[0] + ": " + AppData.oneLine(e), e);
     } finally {
       StrictMode.setThreadPolicy(policy);
     }

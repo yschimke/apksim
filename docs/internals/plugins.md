@@ -42,7 +42,8 @@ startup time, or memory to ordinary launches or standby JVMs.
     ended an app when a plugin read its accounts from preferences
   - `command(args...)`: runs a control command, apksim's own or a plugin's, and returns its answer: a face that an app installs is shown with
     `command("watchface", "show", FILE)`. On the main thread only, where commands run, and an answer that is an error is thrown as an
-    `IllegalStateException`. A test run has only the plugins' commands
+    `IllegalStateException`. So is one before `Host` takes commands: in `onInstall`, `Application.onCreate` and what those post. A test run has
+    only the plugins' commands. The flight recorder leaves these out, since a replay has the plugin run them again
   - `addWearManager(className, factory)`: a manager of the Wear SDK's that apksim lacks, which `Sdk.getWearManager` then answers on a watch, made
     for each call. The class is the plugin's too, so its package goes in `appPackages`. apksim's own managers come first
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`, and null when there is no location any more. In a test

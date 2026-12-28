@@ -86,8 +86,9 @@ public interface PluginContext {
 
   /**
    * Runs one of apksim's own control commands, or another plugin's, and returns its answer: {@code command("watchface", "show", file)}. On
-   * the main thread only. One that fails throws IllegalStateException with the answer as its message. In a test run there are only the plugins' own,
-   * and what apksim answers off the main thread ({@link #addCommand(String, CommandHandler)}) is not to be had here either.
+   * the main thread only. One that fails throws IllegalStateException with the answer as its message, and so does each one until the app's first
+   * activity is about to start ("the app is still starting"): in {@link ApksimPlugin#onInstall} and the app's own start there are none. In a test run
+   * there are only the plugins' own. What apksim answers off the main thread, as a command whose {@code background} is true, is not to be had here.
    */
   default String command(String... args) throws Exception {
     throw new UnsupportedOperationException("command");
