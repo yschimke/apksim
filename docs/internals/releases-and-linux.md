@@ -310,7 +310,9 @@ test app inside (`work/testapp.apk`, 22 MB): `train.sh` takes that one first, wh
 fork's build does not have. The job launches it from a read-only folder in the sandbox, trains it, and compares the frames.
 It has no Developer ID signature and no ticket from Apple: java keeps Temurin's signature, the native runtime has the
 linker's ad hoc one. What `curl` or another program downloads has no quarantine mark and runs. A browser's download has
-one, and macOS refuses it until `xattr -dr com.apple.quarantine DIR`. To sign it, the `mac-signing` environment's secrets (above) would
+one, `tar` passes it on to every file, and the launch then hangs without a word while macOS shows a dialog about
+`work/runtime/apksim-client` (macOS 26.5). `xattr -d com.apple.quarantine` on the archive before unpacking avoids it; after a
+launch that hung, clearing the folder's marks was not enough while that dialog was open. To sign it, the `mac-signing` environment's secrets (above) would
 be needed in the fork.
 
 ## Notices
