@@ -76,7 +76,9 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
 
   @Override
   void home() {
-    if (!screen.equals(HOME) || window.card != null) show(HOME);
+    WidgetScreen.stay();
+    window.close(true);
+    if (!screen.equals(HOME)) show(HOME);
   }
 
   @Override
@@ -152,8 +154,8 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
     String answer = WidgetScreen.command(app, app::startActivity, line);
     if (!answer.startsWith("error: ") || window == null) return;
     LinearLayout card = card();
-    card.addView(row(answer.substring("error: ".length()), null, null));
-    window.card(null, card, null);
+    card.addView(row(answer.substring(answer.indexOf(' ') + 1), null, null));
+    window.card(null, card, args[0].equals("pin") ? () -> widget("pin", "reject") : null);
   }
 
   /** The app's widgets, to add one. */
@@ -197,7 +199,7 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
     o.obj().key("id").str(s.getId()).key("label").str(Shortcuts.label(app, s));
     if (s.getLongLabel() != null) o.key("longLabel").str(s.getLongLabel());
     if (activity != null) o.key("activity").str(activity.flattenToShortString());
-    o.key("enabled").bool(s.isEnabled()).key("pinned").bool(pinned);
+    o.key("enabled").bool(Shortcuts.enabled(s)).key("pinned").bool(pinned);
     bounds(o, shown, s.getId());
     o.endObj();
   }
@@ -282,9 +284,9 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
 
   private View icon(ShortcutInfo s) {
     View v = icon(Shortcuts.label(app, s), Shortcuts.icon(app, s, true), () -> {
-      if (s.isEnabled()) Shortcuts.start(app, s);
+      if (Shortcuts.enabled(s)) Shortcuts.start(app, s);
     });
-    if (!s.isEnabled()) v.setAlpha(0.4f);
+    if (!Shortcuts.enabled(s)) v.setAlpha(0.4f);
     icons.put(s.getId(), v);
     return v;
   }

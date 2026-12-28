@@ -540,7 +540,7 @@ final class FlightRecorder {
     if (a[0].equals("sensor") && (a.length == 1 || a[1].equals("list"))) return;  // the status query
     if (a[0].equals("cutout") && a.length == 1) return;  // the status query
     if (a[0].equals("debug") && (a.length < 3 || !a[1].equals("rtl"))) return;  // the layout bounds are only drawn over the app
-    if (a[0].equals("launcher") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
+    if (a[0].equals("launcher") && (a.length == 1 || List.of("status", "list", "info").contains(a[1]))) return;  // queries
     if (a[0].equals("xr") && (a.length == 1 || a[1].equals("info"))) return;  // queries
     if (a[0].equals("glasses") && (a.length == 1 || List.of("info", "nodes", "shot").contains(a[1]))) return;  // queries
     if (a[0].equals("complication") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries

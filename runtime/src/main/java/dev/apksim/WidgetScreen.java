@@ -533,7 +533,14 @@ final class WidgetScreen {
   static void shownOn(Application app, Home home) {
     if (home == null && current != null && !PLACED.isEmpty()) host(app).stopListening();
     current = home;
-    if (home != null) home.refresh();
+    if (home == null) return;
+    home.refresh();
+    if (pin != null) home.ask();  // one that waited for a widget's settings, or whose question went with the screen it was on
+  }
+
+  /** The user is on the home screen of their own accord, and stays there whatever the answer is. */
+  static void stay() {
+    pinOverApp = false;
   }
 
   /** What HOME's refresh does. */
@@ -542,12 +549,9 @@ final class WidgetScreen {
     host(app).startListening();
   }
 
-  /** HOME's {@link Home#configure}: the answer comes from {@link ActivityResults}, and the home screen is back with it. */
+  /** HOME's {@link Home#configure}: the answer comes from {@link ActivityResults}, and Host shows the home screen again. */
   static void configure(Application app, Intent intent, int widget) {
-    int token = ActivityResults.forHome(code -> {
-      settled(widget, code != null && code == Activity.RESULT_OK);
-      if (code != null) Host.showHome();
-    });
+    int token = ActivityResults.forHome(code -> settled(widget, code != null && code == Activity.RESULT_OK));
     app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(SystemLink.TOKEN_EXTRA, token));
   }
 

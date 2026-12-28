@@ -23,6 +23,7 @@ and none of its classes is loaded.
 - One with several intents starts all of them (`startActivities`), so Back from it leads to the one before. For that the
   queue of starts had to be read from its oldest: `ApksimResults.first`, which `TaskStackBuilder` needs too.
 - `requestPinShortcut` puts the shortcut beside the icons without a question to the user.
+- Robolectric takes a dynamic shortcut out of the dynamic ones when it is pinned, so it is on the home screen and no longer in the long press.
 - A disabled manifest shortcut is not shown and does not start. A disabled pinned one is there, faded.
 
 ## Widgets
@@ -30,9 +31,10 @@ and none of its classes is loaded.
 `WidgetScreen.Home` is `PhoneHome` here.
 - The app is stopped behind its widgets, as on a phone, and `getAppTasks` does not list the home screen.
 - A long press on the wallpaper lists the app's widgets, and one on a widget offers its settings (where it is `reconfigurable`) and Remove.
-- A widget's settings are started for a result with no activity to get it: `ActivityResults.forHome` has tokens for those, and Back out of
-  them leads to the home screen.
-- `requestPinAppWidget` shows the home screen with the question, and the answer brings the app to the front again.
+- A widget's settings are started for a result with no activity to get it: `ActivityResults.forHome` has tokens for those, and
+  `Host.finishActivities` shows the home screen when they finish, unless something else was opened over them.
+- `requestPinAppWidget` shows the home screen with the question, and the answer brings the app to the front again. A question
+  that has no answer yet is asked again whenever the home screen comes up; Home answers no.
 - The last 124 dp are the icons', so the grid has fewer rows than without the option.
 
 ## Why a window
@@ -48,5 +50,6 @@ hand. Test app: `res/xml/shortcuts.xml`, `ShortcutsActivity`, and the widgets of
 - `unlock` after `lock` over the home screen leads to the app, not there.
 - The order and place of icons, folders, more pages, the dock, a search field and the app's own wallpaper. Dragging and resizing a widget by hand.
 - Widgets keep their cells when the screen turns, and one that no longer fits is cut off. Widgets are gone when the process ends.
+- `process-death` with a widget's settings open drops the widget.
 - Notifications: there is no shade over it.
 - `serve`, `beam` and `mcp` do not take the option.

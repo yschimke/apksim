@@ -220,7 +220,7 @@ final class DeviceControls {
     return launcher() && !Device.current().watch();
   }
 
-  /** Home, unlocked and without what is open over it. */
+  /** Home, unlocked, and from the list of apps. */
   void toHome() {
     if (hiddenBy != null && home == null) show();
     if (home == null) hide("home", false);
@@ -289,7 +289,8 @@ final class DeviceControls {
     if (to.equals("info")) return PhoneHome.info(app, now, home instanceof PhoneHome phone ? phone : null);
     if (hiddenBy == null) hide("home");
     if (home == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
-    if (!watch || !home.screen().equals(to)) home.show(to);
+    if (to.equals(PhoneHome.HOME)) home.home();
+    else if (!home.screen().equals(to)) home.show(to);
     else if (to.equals(WearHome.NOTIFICATIONS)) wearHome().list();
     return "ok";
   }
@@ -309,7 +310,7 @@ final class DeviceControls {
   private String openShortcut(String id) {
     android.content.pm.ShortcutInfo shortcut = Shortcuts.find(app, id);
     if (shortcut == null) return Answers.failed("error: no shortcut " + id + " (launcher info)");
-    if (!shortcut.isEnabled()) return Answers.failed("error: the shortcut " + id + " is disabled");
+    if (!Shortcuts.enabled(shortcut)) return Answers.failed("error: the shortcut " + id + " is disabled");
     if (hiddenBy == null) hide("home");
     if (home == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
     Shortcuts.start(app, shortcut);
@@ -1430,11 +1431,12 @@ final class DeviceControls {
 
   private String hide(String why, boolean leaving) {
     boolean own = why.equals("home") && launcher();
-    if (own && home != null && !home.screen().equals(home.first())) {
+    if (own && home != null) {
+      boolean there = home.screen().equals(home.first());
       home.home();
-      return "ok";
+      return there ? "already home" : "ok";
     }
-    if (hiddenBy != null && (home == null || own)) return "already " + hiddenBy;
+    if (hiddenBy != null && home == null) return "already " + hiddenBy;
     ActivityController<? extends Activity> top = focusedStack().peek();
     if (top == null && !launcher()) return Answers.failed("no activity");
     if (home != null) home.leave();  // the lock screen, over the device's own

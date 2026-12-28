@@ -165,6 +165,12 @@ final class ActivityResults {
   private static final Map<Integer, java.util.function.Consumer<Integer>> FOR_HOME = new java.util.HashMap<>();
   private static int lastForHome;
 
+  /** Whether the home screen started C for a result, so that the user is back there when it finishes. */
+  boolean fromHome(ActivityController<? extends Activity> c) {
+    Integer token = forOther.get(c);
+    return token != null && token < 0;
+  }
+
   /** A token for an intent of the home screen's. {@code heard} gets the result code, or null when the activity went with the app's process. */
   static int forHome(java.util.function.Consumer<Integer> heard) {
     FOR_HOME.put(--lastForHome, heard);

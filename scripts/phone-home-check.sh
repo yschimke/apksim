@@ -71,11 +71,22 @@ expect 'the activity below it' 'activity -> dev.apksim.composeapp.MainActivity' 
 expect 'a shortcut that is off' 'error: no shortcut off' 'launcher shortcut off'
 expect 'the screen of shortcuts' opening 'open apksim://shortcuts'
 shown Publish
+# Two started in one go come up in that order, and the second's result goes to the one that asked, not to the first.
+expect 'two screens' tapped 'tap-text Start two'
+shown 'Opened by second'
+expect 'the second leaves' ok back
+shown 'Opened by first'
+expect 'the first leaves' ok back
+shown 'Answered 42'
 expect 'one the app pins' tapped 'tap-text Publish' 'settle 10000 300' 'tap-text Pin' 'settle 10000 300'
 expect 'it is on the home screen' 'launcher -> home' home 'settle 10000 300' launcher
 shown Lisbon
 expect 'a tap on it' tapped 'tap-text Lisbon'
 shown 'Opened by lisbon'
+
+expect 'one the app disables' tapped 'tap-text Disable'
+expect 'it does not start' 'error: the shortcut lisbon is disabled' 'settle 10000 300' 'launcher shortcut lisbon'
+expect 'nor by a tap' 'launcher -> home' home 'settle 10000 300' 'tap-text Lisbon' 'settle 10000 300' launcher
 
 # Widgets: they are there without an activity of their own.
 expect 'placing a list' 'ok 1' 'widget add .ListWidget'
@@ -85,7 +96,13 @@ expect 'one that is configured first' 'ok 2' 'widget add CounterWidget'
 shown 'Count trips'
 expect 'leaving its settings' 'launcher -> home' back 'settle 10000 300' launcher
 if drive widget | grep -q CounterWidget; then echo 'phone-home-check: a widget whose settings were left is still there' >&2; exit 1; fi
-expect 'placing it again' 'ok 3' 'widget add CounterWidget 2x1 0,3'
+# Settings that go because something else is opened do not bring the home screen over it.
+expect 'its settings once more' 'ok 3' 'widget add CounterWidget'
+shown 'Count trips'
+expect 'a shortcut instead' 'ok' home 'settle 10000 300' 'launcher shortcut new'
+shown 'Opened by new'
+expect 'it stays in front' 'launcher -> app' launcher
+expect 'placing it again' 'ok 4' 'widget add CounterWidget 2x1 0,3'
 shown 'Count trips'
 expect 'its settings' tapped 'tap-text Count trips'
 shown 'Trips 0'
@@ -105,6 +122,14 @@ if drive nodes | grep -q 'Trip counter'; then echo 'phone-home-check: Back left 
 expect 'the screen that pins' opening 'open apksim://pin-widget'
 shown 'Pinning supported: true'
 expect 'asking' tapped 'tap-text Pin the list'
+shown 'Add to home screen?'
+# It is asked again on a screen that is drawn anew, and Home is a no.
+expect 'turning the screen' ok 'rotate landscape' 'settle 10000 300' 'rotate portrait'
+shown 'Add to home screen?'
+expect 'Home' 'launcher -> home' 'key HOME' 'settle 10000 300' launcher
+if drive widget | grep -q 'asks to pin'; then echo 'phone-home-check: Home left the request open' >&2; exit 1; fi
+expect 'back to the app' 'launcher -> app' 'launcher open 1' 'settle 10000 300' launcher
+expect 'asking again' tapped 'tap-text Pin the list'
 shown 'Add to home screen?'
 expect 'saying yes' 'launcher -> app' 'tap-text Add' 'settle 10000 300' launcher
 shown 'Pinned: .ListWidget'

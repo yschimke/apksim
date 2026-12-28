@@ -17,6 +17,9 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import org.robolectric.shadows.ShadowShortcutManager;
+import org.robolectric.util.ReflectionHelpers;
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 
@@ -83,6 +86,12 @@ final class Shortcuts {
     if (s != null) return s;
     for (ShortcutInfo p : pinned(app)) if (p.getId().equals(id)) return p;
     return null;
+  }
+
+  /** False once the app has disabled it: Robolectric notes that beside the ShortcutInfo, which goes on saying that it is enabled. */
+  static boolean enabled(ShortcutInfo s) {
+    Map<String, ShortcutInfo> disabled = ReflectionHelpers.getStaticField(ShadowShortcutManager.class, "disabledPinnedShortcuts");
+    return s.isEnabled() && !disabled.containsKey(s.getId());
   }
 
   static CharSequence label(Application app, ShortcutInfo s) {

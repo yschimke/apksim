@@ -2013,7 +2013,7 @@ public class Host {
         || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
         || a[0].equals("car") && a[1].equals("show")
         || a[0].equals("widget") && List.of("show", "add", "configure", "pin").contains(a[1])
-        || a[0].equals("launcher") && a[1].equals("open")
+        || a[0].equals("launcher") && (a[1].equals("open") || a[1].equals("shortcut"))
         || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action") || a[1].equals("reply")
             || a[1].equals("ongoing") && a.length > 2));
   }
@@ -2876,11 +2876,19 @@ public class Host {
    * the same with the request code (-1 for a plain start). An app may start from any thread, so this reads the list written
    * last: a start found in the first one alone was taken for a plain one, and the app never heard of its result.
    */
-  private ShadowActivity.IntentForResult nextStart() {
-    ShadowActivity.IntentForResult start = org.robolectric.shadows.ApksimResults.first();
-    if (start != null) shadowOf(app).getNextStartedActivity();  // one from the other list too, which nothing reads
-    return start;
+  private Start nextStart() {
+    for (ShadowActivity.IntentForResult s; (s = org.robolectric.shadows.ApksimResults.first()) != null; ) {
+      shadowOf(app).getNextStartedActivity();  // one from the other list too, which nothing reads
+      starts.add(new Start(s, stack.peek()));
+    }
+    return starts.poll();
   }
+
+  /** A start, and the activity in front when it was asked for: an earlier one of the same turn may be over that by now. */
+  private record Start(ShadowActivity.IntentForResult start, ActivityController<? extends Activity> asking) {}
+
+  /** Those not acted on yet, in order. */
+  private final ArrayDeque<Start> starts = new ArrayDeque<>();
 
   // The activities another process of the app runs (AwayActivity in the default one, AwayActivities in that one).
 
@@ -3038,7 +3046,6 @@ public class Host {
   }
 
   private void updateActivityStack() throws Exception {
-    ShadowActivity.IntentForResult start;
     ActivityResults results = controls.results();
     boolean forwards = AppProcesses.other();  // whose activities the app's default process starts
     if (forwards) {
@@ -3046,7 +3053,8 @@ public class Host {
       awayActivities(results);
       AppProcesses.forwardActivities();  // before one that starts another and finishes (a redirect) says that it has finished
     }
-    while (!forwards && (start = nextStart()) != null) {
+    for (Start asked; !forwards && (asked = nextStart()) != null; ) {
+      ShadowActivity.IntentForResult start = asked.start();
       controls.startedByApp();
       if (desktop != null) {
         startDesktop(start);
@@ -3055,7 +3063,7 @@ public class Host {
       Intent next = start.intent;
       ComponentName c = next.getComponent();
       ActivityController<? extends Activity> onTop = stack.peek();
-      ActivityController<? extends Activity> asking = Glasses.on() ? Glasses.asking(next, onTop) : onTop;
+      ActivityController<? extends Activity> asking = Glasses.on() ? Glasses.asking(next, asked.asking()) : asked.asking();
       Activity requester = asking == null ? null : asking.get();
       boolean forResult = requester != null && start.requestCode >= 0;
       ActivityResults.Request request = forResult ? new ActivityResults.Request(asking, start) : null;
@@ -3403,7 +3411,9 @@ public class Host {
           moveTo(done, 0);  // a clear-task start's old activities may be paused or stopped already
           destroyActivity(done);
         });
+        boolean toHome = !controls.away() && results.fromHome(done) && (below == null || !below.get().isFinishing());
         results.finished(done);
+        if (toHome) controls.showHome();
         if (below != null) arrange(new ArrayList<>(stack), controls.away());
       }
     }
