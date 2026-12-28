@@ -823,10 +823,11 @@ final class AppProcesses {
   }
 
   /**
-   * Runs JOB, which is due here, in the process its service declares: false when that is this one. DONE hears on the main
-   * thread that it has finished, or false that its process ended first or did not start, or that the job did not.
+   * Runs JOB, which is due here and was scheduled in NAMESPACE (null: the default one), in the process its service
+   * declares: false when that is this one. DONE hears on the main thread that it has finished, or false that its process
+   * ended first or did not start, or that the job did not.
    */
-  static boolean runJob(JobInfo job, Consumer<Boolean> done) {
+  static boolean runJob(JobInfo job, String namespace, Consumer<Boolean> done) {
     Away a = away(new Intent().setComponent(job.getService()));
     if (a == null) return false;
     JobRun run = new JobRun(JOB_NUMBER.incrementAndGet(), done);
@@ -838,6 +839,7 @@ final class AppProcesses {
         run.runsIn(node);
         Parcel data = request();
         data.writeTypedObject(job, 0);
+        data.writeString(namespace);
         data.writeStrongBinder(JobEnds.ONE);
         data.writeInt(run.number);
         call(node, JOB, data).recycle();
@@ -1657,9 +1659,10 @@ final class AppProcesses {
         }
         case JOB -> {
           JobInfo job = data.readTypedObject(JobInfo.CREATOR);
+          String namespace = data.readString();
           IBinder ends = data.readStrongBinder();
           int number = data.readInt();
-          main.post(() -> BackgroundWork.runForAnother(job, finished -> later(defaultName(), () -> {
+          main.post(() -> BackgroundWork.runForAnother(job, namespace, finished -> later(defaultName(), () -> {
             Parcel run = request();
             run.writeInt(number);
             run.writeInt(finished ? 1 : 0);
