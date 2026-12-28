@@ -133,6 +133,15 @@ expect 'asking again' tapped 'tap-text Pin the list'
 shown 'Add to home screen?'
 expect 'saying yes' 'launcher -> app' 'tap-text Add' 'settle 10000 300' launcher
 shown 'Pinned: .ListWidget'
+# One with settings: the app is back after them, left or saved.
+for answer in back 'tap-text Count trips'; do
+  expect 'asking for one with settings' tapped 'tap-text Pin the counter'
+  shown 'Add to home screen?'
+  expect 'saying yes to it' tapped 'tap-text Add'
+  shown 'Count trips'
+  expect "the app after its settings ($answer)" 'launcher -> app' "$answer" 'settle 10000 300' launcher
+  shown 'Pin the counter'
+done
 
 # Restarted and turned, with the widgets still there.
 expect 'a restart' ok restart 'settle 10000 300'

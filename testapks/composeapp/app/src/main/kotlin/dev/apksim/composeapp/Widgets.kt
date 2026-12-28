@@ -123,21 +123,22 @@ class ListWidgetRows : RemoteViewsService() {
   }
 }
 
-/** apksim://pin-widget: asks the launcher to pin a [ListWidget] and says what came of it. A list row opens it too. */
+/** apksim://pin-widget: asks the launcher to pin a [ListWidget], or a [CounterWidget] with its settings, and says what came of it. A list row opens it too. */
 class PinWidgetActivity : Activity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     val manager = AppWidgetManager.getInstance(this)
-    fun ask() {
+    fun ask(widget: Class<*>) {
       val done = PendingIntent.getBroadcast(this, 0, Intent(this, PinnedReceiver::class.java), PendingIntent.FLAG_MUTABLE)
-      manager.requestPinAppWidget(ComponentName(this, ListWidget::class.java), null, done)
+      manager.requestPinAppWidget(ComponentName(this, widget), null, done)
     }
     setContentView(LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       fitsSystemWindows = true
       addView(TextView(context).apply { text = intent.getStringExtra("row")?.let { "Row $it" } ?: "Pinning supported: ${manager.isRequestPinAppWidgetSupported}" })
       addView(TextView(context).apply { text = "Pinned: nothing"; pinned = this })
-      addView(Button(context).apply { text = "Pin the list"; isAllCaps = false; setOnClickListener { ask() } })
+      addView(Button(context).apply { text = "Pin the list"; isAllCaps = false; setOnClickListener { ask(ListWidget::class.java) } })
+      addView(Button(context).apply { text = "Pin the counter"; isAllCaps = false; setOnClickListener { ask(CounterWidget::class.java) } })
     })
   }
 

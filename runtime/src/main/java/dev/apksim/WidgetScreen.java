@@ -52,6 +52,8 @@ final class WidgetScreen {
     int x, y, w, h;
     /** False until its configure activity returned OK. */
     boolean shown;
+    /** An app in front asked to pin it, and is in front again after its settings. */
+    boolean overApp;
 
     Placed(int id, AppWidgetProviderInfo info) {
       this.id = id;
@@ -370,10 +372,10 @@ final class WidgetScreen {
       else if (at == null) at = pair(a[i], ",");
       else return usage();
     }
-    return "ok " + add(app, start, p, size, at).id;
+    return "ok " + add(app, start, p, size, at, false).id;
   }
 
-  private static Placed add(Application app, Consumer<Intent> start, AppWidgetProviderInfo p, int[] size, int[] at) {
+  private static Placed add(Application app, Consumer<Intent> start, AppWidgetProviderInfo p, int[] size, int[] at, boolean overApp) {
     checkSettingsAnswered();
     if (size == null) size = size(app, p);
     checkSize(app, p, size[0], size[1]);
@@ -389,6 +391,7 @@ final class WidgetScreen {
     placed.w = size[0];
     placed.h = size[1];
     placed.shown = !AppWidgets.configuresFirst(p);
+    placed.overApp = overApp;
     PLACED.put(id, placed);
     if (!placed.shown) toConfigure = placed;
     show(app, start);
@@ -509,10 +512,10 @@ final class WidgetScreen {
   private static String answerPin(Application app, Consumer<Intent> start, boolean yes) {
     PinRequest asked = pin;
     if (asked == null) return Answers.failed("error: the app asked to pin no widget");
-    Placed placed = yes ? add(app, start, find(app, asked.provider.getClassName()), null, null) : null;  // no room: the request stays
+    Placed placed = yes ? add(app, start, find(app, asked.provider.getClassName()), null, null, pinOverApp) : null;  // no room: the request stays
     pin = null;
     if (current != null) current.closeDialog();
-    // Unless its settings come first.
+    // Unless its settings come first: the app is back after them.
     if (pinOverApp && DeviceControls.phoneLauncher() && (placed == null || placed.shown)) Host.showApp();
     if (!yes) return "ok";
     if (asked.result != null) {
@@ -549,9 +552,10 @@ final class WidgetScreen {
     host(app).startListening();
   }
 
-  /** HOME's {@link Home#configure}: the answer comes from {@link ActivityResults}, and Host shows the home screen again. */
+  /** HOME's {@link Home#configure}: the answer comes from {@link ActivityResults}, and Host shows the home screen again, or the app that asked for the widget. */
   static void configure(Application app, Intent intent, int widget) {
-    int token = ActivityResults.forHome(code -> settled(widget, code != null && code == Activity.RESULT_OK));
+    Placed placed = PLACED.get(widget);
+    int token = ActivityResults.forHome(placed != null && placed.overApp, code -> settled(widget, code != null && code == Activity.RESULT_OK));
     app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(SystemLink.TOKEN_EXTRA, token));
   }
 

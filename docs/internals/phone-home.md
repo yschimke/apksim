@@ -33,7 +33,8 @@ and none of its classes is loaded.
 - A long press on the wallpaper lists the app's widgets, and one on a widget offers its settings (where it is `reconfigurable`) and Remove.
 - A widget's settings are started for a result with no activity to get it: `ActivityResults.forHome` has tokens for those, and
   `Host.finishActivities` shows the home screen when they finish, unless something else was opened over them.
-- `requestPinAppWidget` shows the home screen with the question, and the answer brings the app to the front again. A question
+- `requestPinAppWidget` shows the home screen with the question, and the answer brings the app to the front again, after the widget's
+  settings if it has them. A question
   that has no answer yet is asked again whenever the home screen comes up; Home answers no.
 - The last 124 dp are the icons', so the grid has fewer rows than without the option.
 
