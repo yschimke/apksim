@@ -1,0 +1,228 @@
+# Adds this fork's Mac build to a release that linux-release.yml has published: apksim-fork-VERSION-macos-arm64.tar.gz and
+# its .sha256, built from the release's own commit, so that another project pins one tag for both systems.
+# - Each time linux-release.yml ends well on main, the newest linux-* release gets its Mac build, unless it has one. Apart from
+#   that workflow, as GitHub can take hours to find a Mac: nothing here holds the Linux build up. A release whose Mac build
+#   failed, or that a newer one overtook while it waited for a Mac, gets one by hand only.
+# - A manual run does it for the version it names, or for the newest.
+# - On an agent/ branch that changes this file, the newest release's commit is built and checked, and nothing is published.
+# - It is the package that release.yml makes (scripts/package-release.sh), with what the fork's Linux tarballs add to
+#   aglose's image: the experimental pilots and the tile host. The test app is inside, not beside it as in aglose's releases,
+#   so that the first launch can build the startup cache without a download.
+# - It is not signed with a Developer ID nor notarized: docs/internals/releases-and-linux.md "The fork's Mac build".
+name: mac-release
+on:
+  workflow_run:
+    workflows: [linux-release]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: ['agent/**']
+    paths: ['.github/workflows/mac-release.yml']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: A published version, without linux- (the newest when empty)
+
+permissions: {}
+
+concurrency:
+  # One at a time on main for the newest release, and for each version that a manual run names. A run for a linux-release
+  # that failed or was on a branch does nothing: in a group of its own it does not take the place of one that waits.
+  group: >-
+    mac-release-${{ github.ref }}-${{ (github.event_name != 'workflow_run' ||
+    (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')) && (inputs.version || 'newest') || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # Which release, and whether it lacks a Mac build.
+  version:
+    if: >-
+      github.repository != 'aglose/apksim' && (github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ASKED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          V="$ASKED"
+          if [[ -z "$V" ]]; then
+            V=$(gh api "repos/$GH_REPO/releases?per_page=100" \
+              --jq '[.[] | select((.draft | not) and (.tag_name | startswith("linux-")))] | sort_by(.published_at) | last | .tag_name // "" | ltrimstr("linux-")')
+          fi
+          [[ "$V" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]] || { echo "::error::not a version of a linux- release: '$V'"; exit 1; }
+          # (Both files: a run that broke off between them is done again.)
+          has=$(gh api "repos/$GH_REPO/releases/tags/linux-$V" --jq '[.assets[] | select(.state == "uploaded") | .name | select(contains("-macos-arm64"))] | length')
+          if [[ "$has" == 2 && "$GITHUB_EVENT_NAME" != push ]]; then
+            echo "::notice::linux-$V has its Mac build already"
+            V=""
+          fi
+          echo "version=$V" | tee -a "$GITHUB_OUTPUT"
+
+  # What needs the Android SDK's build tools, which are x86_64 only.
+  apks:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: linux-${{ needs.version.outputs.version }}
+          persist-credentials: false
+      - uses: ./.github/actions/linux-build
+        with:
+          runtime: 'false'
+      - run: JAVA_HOME="$JAVA_HOME_17_X64" scripts/build-tile-host.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-apks
+          path: |
+            work/runtime/wear-tile-host.apk
+            testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    needs: [version, apks]
+    runs-on: macos-15  # Apple Silicon
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: fork-${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: linux-${{ needs.version.outputs.version }}
+          persist-credentials: false
+      # The same caches as release.yml's `package`.
+      - uses: actions/cache/restore@v4
+        with:
+          path: work/jdk-24
+          key: mac-arm64-jdk-${{ hashFiles('scripts/fetch-jdk.sh') }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: mac-arm64-gradle-${{ hashFiles('build.gradle.kts', 'testapks/composeapp/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            mac-arm64-gradle-
+      # With no Android SDK in sight setup.sh does not build the test app.
+      - name: Build
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/no-sdk
+        run: scripts/setup.sh --no-train
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-apks
+      - name: Package
+        run: |
+          set -euo pipefail
+          APKSIM_PACKAGE_DIR_ONLY=1 scripts/package-release.sh "$VERSION" dist
+          NAME="apksim-$VERSION-macos-arm64"
+          D="dist/$NAME"
+          cp work/runtime/wear-tile-host.apk "$D/work/runtime/"
+          cp -R work/experimental "$D/work/"
+          python3 -I scripts/notices.py --package "$D" mac  # (package-release.sh checked it without these)
+          # train.sh takes this one first, so nothing asks aglose's releases for a version that they do not have.
+          mv "dist/apksim-testapp-$VERSION.apk" "$D/work/testapp.apk"
+          rm "$D/work/testapp.sha256"
+          # No ._ files, no owner, and a format that every tar reader has.
+          COPYFILE_DISABLE=1 tar -C dist --format ustar --uid 0 --gid 0 --numeric-owner -cf - "$NAME" | gzip -6 -n > "dist/$NAME.tar.gz"
+          rm -rf "$D"
+          cd dist
+          shasum -a 256 "$NAME.tar.gz" | tee "$NAME.tar.gz.sha256"
+          du -h "$NAME.tar.gz"
+      # Before the software runs, which could change the file. It reaches the release only if the check below passes.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-tarball
+          overwrite: true  # the job started again
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      # As another project would use it: from a folder it may not write into, in the launcher's sandbox, by a client that
+      # shares no code with apksim. Then the startup cache from the test app inside, with no address to download one from.
+      - name: Check it
+        run: |
+          set -euo pipefail
+          T="$(cd "$(mktemp -d)" && pwd -P)"
+          mkdir "$T/inst"
+          tar -xzf "dist/apksim-$VERSION-macos-arm64.tar.gz" -C "$T/inst"
+          D="$T/inst/apksim-$VERSION-macos-arm64"
+          chmod -R a-w "$D"
+          APK=testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
+          export APKSIM_HOME="$T/state" APKSIM_STANDBY=0 APKSIM_DOWNLOAD_URL="file://$T/none" JAVA_HOME=/nonexistent
+          "$D/apksim" --version | grep -qx "apksim $VERSION"
+          run() { python3 -I scripts/package-linux-client.py --out "$T/$1" -- "$D/apksim" "${@:2}" "$PWD/$APK"; }
+          APKSIM_NO_TRAIN=1 run cold
+          "$D/apksim" --train --headless
+          [[ -s "$APKSIM_HOME/app.aot" ]]
+          run trained
+          python3 -I scripts/package-linux-client.py --compare "$T/cold/frame.png" "$T/trained/frame.png"
+          run wearable --experimental-gms-wearable
+          mkdir check
+          for r in cold trained wearable; do cp "$T/$r/frame.png" "check/$r.png"; cp "$T/$r/app.log" "check/$r.log"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-check
+          overwrite: true
+          path: check
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The only job that can write to the release. It runs nothing of the tarball and of the repository.
+  add:
+    needs: [version, package]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write  # the release's files and notes
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-tarball
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          tag="linux-$VERSION" name="apksim-fork-$VERSION-macos-arm64"
+          sha256sum -c "$name.tar.gz.sha256"
+          # Never over one that is there and that somebody may have pinned: a build made again has another hash. (By the API:
+          # it says which asset is whole. An upload that broke off leaves one that is not.)
+          assets=$(gh api "repos/$GH_REPO/releases/tags/linux-$VERSION" --jq ".assets[] | select(.name == \"$name.tar.gz\") | \"\(.state) \(.id)\"")
+          if [[ "$assets" == "uploaded "* ]]; then
+            gh release download "$tag" -p "$name.tar.gz" -D published
+            (cd published && sha256sum "$name.tar.gz" > "../$name.tar.gz.sha256")
+          else
+            [[ -z "$assets" ]] || gh api -X DELETE "repos/$GH_REPO/releases/assets/${assets#* }"
+            gh release upload "$tag" "$name.tar.gz"
+          fi
+          gh release upload "$tag" "$name.tar.gz.sha256" --clobber
+          gh release view "$tag" --json body --jq .body > notes.md
+          if ! grep -q '^### Mac' notes.md; then
+            printf '%s\n' "" "### Mac" "" \
+              "\`$name.tar.gz\` is the same commit for Apple Silicon Macs, built by \`mac-release.yml\`. It needs no JDK. Its first launch builds a startup cache in the background, and launches after that are faster." \
+              "" \
+              "It is not notarized by Apple, so macOS refuses a copy that a browser downloaded. Fetch it with \`curl -LO\`, or run \`xattr -dr com.apple.quarantine $name\` on the unpacked folder." >> notes.md
+            gh release edit "$tag" --notes-file notes.md
+          fi

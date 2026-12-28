@@ -25,7 +25,7 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 | Smaller ones: `battery`, `cutout`, `network rule`, a frozen clock, `debug rtl`, screen reader headings and actions, fixes to the native loader | aglose, one small change each |
 | The runtime's libraries fetched from Google's copy of Maven Central first (`build.gradle.kts`) | aglose, ready |
 | WebView on a Chromium, on Linux ([webview.md](internals/webview.md)) | Not decided. aglose's WebKitGTK does the same and comes first here too |
-| The Linux build that android-simulator downloads, published after each change to `main` that passes CI (`linux-release.yml`) and the client's jar (`client-release.yml`) | Removed once aglose publishes the same |
+| The Linux build that android-simulator downloads, published after each change to `main` that passes CI (`linux-release.yml`), the Mac build added to it (`mac-release.yml`) and the client's jar (`client-release.yml`) | Removed once aglose publishes the same |
 
 A change is made on a branch cut from aglose's `main`, small enough for one pull request there, and merged here as well. Once
 aglose has landed it, aglose's version replaces the one here.
