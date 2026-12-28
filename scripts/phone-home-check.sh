@@ -142,6 +142,11 @@ for answer in back 'tap-text Count trips'; do
   expect "the app after its settings ($answer)" 'launcher -> app' "$answer" 'settle 10000 300' launcher
   shown 'Pin the counter'
 done
+# Its settings once more, from the home screen, lead back there.
+id="$(drive widget | grep -Eo '[0-9]+ [^ ]*CounterWidget' | cut -d' ' -f1)"
+expect 'its settings from the home screen' ok home 'settle 10000 300' "widget configure $id"
+shown 'Count trips'
+expect 'and back there' 'launcher -> home' 'tap-text Count trips' 'settle 10000 300' launcher
 
 # Restarted and turned, with the widgets still there.
 expect 'a restart' ok restart 'settle 10000 300'
