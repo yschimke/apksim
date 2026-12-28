@@ -299,6 +299,20 @@ image's. There is no startup cache in it: `apksim --train --headless APK` builds
 fonts (about 107 MB unpacked) stay in, since without them such text would draw differently. Nothing removes old releases
 (about 850 MB each): older versions of what pins one still download it.
 
+## The fork's Mac build
+`.github/workflows/mac-release.yml` (it does nothing in aglose/apksim) adds `apksim-fork-VERSION-macos-arm64.tar.gz` and its
+`.sha256` to the `linux-VERSION` release, built from that release's commit, so one tag has a build for each system. It runs
+each time `linux-release.yml` ends well on `main`, and takes the newest release without a Mac build; by hand it takes a
+version. It is a workflow of its own because GitHub can take hours to find a Mac, which must not hold the Linux build up. It
+never replaces a Mac build that is there.
+The package is `package-release.sh`'s, plus the experimental pilots and the tile host as in the Linux tarballs, and with the
+test app inside (`work/testapp.apk`, 22 MB): `train.sh` takes that one first, where aglose's releases download it by a version that a
+fork's build does not have. The job launches it from a read-only folder in the sandbox, trains it, and compares the frames.
+It has no Developer ID signature and no ticket from Apple: java keeps Temurin's signature, the native runtime has the
+linker's ad hoc one. What `curl` or another program downloads has no quarantine mark and runs. A browser's download has
+one, and macOS refuses it until `xattr -dr com.apple.quarantine DIR`. To sign it, the `mac-signing` environment's secrets (above) would
+be needed in the fork.
+
 ## Notices
 `licenses/components.tsv` lists what the Mac package and the Linux image redistribute, `licenses/*.txt` holds the texts,
 and `THIRD-PARTY-NOTICES.md`'s tables are written from the list (`scripts/notices.py --write`). Both packages ship all
