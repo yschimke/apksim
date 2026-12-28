@@ -2871,12 +2871,13 @@ public class Host {
   }
 
   /**
-   * The next start the app asked for, or null. Robolectric keeps each in two lists, one after the other: the intents, then
+   * The next start the app asked for, or null: the oldest, so that the last of two (startActivities, TaskStackBuilder) is
+   * on top. Robolectric keeps each in two lists, one after the other: the intents, then
    * the same with the request code (-1 for a plain start). An app may start from any thread, so this reads the list written
    * last: a start found in the first one alone was taken for a plain one, and the app never heard of its result.
    */
   private ShadowActivity.IntentForResult nextStart() {
-    ShadowActivity.IntentForResult start = shadowOf(app).getNextStartedActivityForResult();
+    ShadowActivity.IntentForResult start = org.robolectric.shadows.ApksimResults.first();
     if (start != null) shadowOf(app).getNextStartedActivity();  // one from the other list too, which nothing reads
     return start;
   }
