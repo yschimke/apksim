@@ -31,6 +31,8 @@ screen goes.
 - Cells are 72 dp, 8 dp apart, as many as fit between the bars. A widget gets its `targetCellWidth/Height`, or the cells
   its minimum needs, and is told that size (`OPTION_APPWIDGET_SIZES` and the four bounds). A size outside its resize
   limits, or a place that is taken, is an error that says what would do.
+- Corners are rounded by 16 dp, as Android 12's launcher does: those of the view with the id `@android:id/background`, or of the
+  whole widget without one. A background that clips to its outline keeps its own.
 - One with a `configure` activity (unless `configuration_optional`) opens that first. Left with Back, the widget is
   deleted, as launchers do.
 - `requestPinAppWidget` shows a dialog there, which `widget pin accept|reject` answers too; the app's `successCallback`
@@ -43,7 +45,7 @@ activity, features) and each widget placed (id, cells, size, updates, layout, bo
 `AppWidgetTest`: a host of the test's own, the manifest's providers, update, click, options, delete, news missed while the
 host does not listen, the settings, a list from a `RemoteViewsService` and its change, the bitmap limit, a provider disabled and
 enabled, `updateAppWidgetProviderInfo`, previews. `LeftWidgetTest`: a widget one test leaves is gone in the next.
-`scripts/widget-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`: the command. Test app: `CounterWidget` and `ListWidget`
+`scripts/widget-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`: the command, and `widget-pixels.py` for the round corners. Test app: `CounterWidget` and `ListWidget`
 (`Widgets.kt`). By hand in a live launch, with an activity that hosts both: they are drawn, the settings open from the host and
 answer it, the button counts.
 

@@ -44,7 +44,8 @@ ActivityLifecycleCallbacks and ProcessLifecycleOwner know of no other activity. 
 
 ## Checked
 `scripts/phone-home-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`: each of the above but the last activity's end and
-changes of `device`. Those were tried by hand; `wear-home-check.sh` has one, from a watch to a phone with an app open. Test app: `res/xml/shortcuts.xml`, `ShortcutsActivity`, and the widgets of app-widgets.md. No phone or emulator was compared, and no Mac was used.
+changes of `device`. Those were tried by hand; `wear-home-check.sh` has one, from a watch to a phone with an app open. Test app: `res/xml/shortcuts.xml`, `ShortcutsActivity`, and the widgets of app-widgets.md. No phone or emulator was compared. On a Mac the
+same script passed too.
 
 ## Not done
 - Recents: one stack holds every task.

@@ -15,7 +15,7 @@ if [[ -n "${3:-}" ]]; then
   trap 'docker logs "$name" >"$out/runtime.log" 2>&1 || true; docker rm -f "$name" >/dev/null || true' EXIT
   shots=/work
 else
-  "${APKSIM:-$root/apksim}" --headless --fresh --control "$port" "$out/app.apk" >"$out/runtime.log" 2>&1 &
+  "${APKSIM:-$root/apksim}" --no-sandbox --headless --fresh --control "$port" "$out/app.apk" >"$out/runtime.log" 2>&1 &
   pid=$!
   trap 'if kill -0 "$pid" 2>/dev/null; then kill "$pid" || true; fi' EXIT
   shots=$out
@@ -75,6 +75,7 @@ expect 'a new size' ok 'widget resize 3 4x1'
 shown '312 dp wide'
 expect 'a taken place' 'error: no room for 4x1 at 0,1' 'widget move 3 0,1'
 expect 'a screenshot' ok "shot $shots/widgets.png"
+python3 "$root/scripts/widget-pixels.py" "$out/widgets.png"
 
 # The widget opens the app, and the app asks for a widget.
 expect 'a tap that opens the app' tapped 'tap-text Trips 1'

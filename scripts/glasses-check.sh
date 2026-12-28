@@ -31,7 +31,7 @@ launch() {
       -p "127.0.0.1:$port:$port" -v "$out:/work" "$image" --headless --fresh --control "$port" --control-bind 0.0.0.0 "$@" app.apk >/dev/null
     shots=/work
   else
-    "${APKSIM:-$root/apksim}" --headless --fresh --control "$port" "$@" "$out/app.apk" >"$log" 2>&1 &
+    "${APKSIM:-$root/apksim}" --no-sandbox --headless --fresh --control "$port" "$@" "$out/app.apk" >"$log" 2>&1 &
     pid=$!
     shots=$out
   fi

@@ -11,7 +11,7 @@ cp "$1" "$out/wear.apk"
 cp "$2" "$out/format.apk"
 good="${WEAR_TILE_HOST:-$root/work/runtime/wear-tile-host.apk}"
 [[ -f "$good" ]] || { echo "wear-watch-face-check: no tile host at $good" >&2; exit 1; }
-args=(--headless --device watch --permissions grant --control "$port")
+args=(--no-sandbox --headless --device watch --permissions grant --control "$port")
 rm -f "$out/late"  # it comes later
 if [[ -n "${WEAR_HOME:-}" ]]; then
   args+=(--launcher)

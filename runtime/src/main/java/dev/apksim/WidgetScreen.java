@@ -13,11 +13,13 @@ import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.ActivityInfo;
 import android.content.res.Resources;
+import android.graphics.Outline;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.SizeF;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import java.util.ArrayList;
@@ -43,7 +45,7 @@ final class WidgetScreen {
   private static final int HOST_ID = 1024;
   private static final int CONFIGURE = 1;
   /** Cells of 72 dp, 8 dp apart: the cells of a widget's @Preview, so that a 4x2 widget is 312x152 dp here too. */
-  private static final int CELL = 72, GAP = 8, SIDE = 8;
+  private static final int CELL = 72, GAP = 8, SIDE = 8, ROUND = 16;
 
   /** A widget the user has: where it is, in cells. */
   private static final class Placed {
@@ -740,6 +742,34 @@ final class WidgetScreen {
         Placed p = PLACED.get(id);
         int x = left + Math.round(p.x * (CELL + GAP) * density), y = top + Math.round(p.y * (CELL + GAP) * density);
         view.layout(x, y, x + view.getMeasuredWidth(), y + view.getMeasuredHeight());
+        round(view, ROUND * density);
+      });
+    }
+
+    /**
+     * Android 12 and later: the launcher rounds the corners of a widget's background, the view with that id or else the
+     * whole widget. One that has the id and clips to its outline has round corners of its own.
+     */
+    private static void round(AppWidgetHostView widget, float radius) {
+      View background = widget.findViewById(android.R.id.background);
+      boolean own = background != null && background.getClipToOutline();
+      widget.setClipToOutline(!own);
+      if (own) return;
+      Rect bounds = new Rect(0, 0, widget.getWidth(), widget.getHeight());
+      if (background != null) {
+        bounds.set(0, 0, background.getWidth(), background.getHeight());
+        widget.offsetDescendantRectToMyCoords(background, bounds);
+      }
+      widget.setOutlineProvider(new ViewOutlineProvider() {
+        @Override
+        public void getOutline(View view, Outline outline) {
+          outline.setRoundRect(bounds, radius);
+        }
+
+        @Override
+        public Object $$robo$getData() {  // Robolectric's, which javac asks of a class that extends an abstract one of the framework
+          return null;
+        }
       });
     }
   }
