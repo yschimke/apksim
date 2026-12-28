@@ -1449,6 +1449,8 @@ minutes or so with the APKs cached (an estimate), and for its turn in the queue:
 
 `scripts/widget-check.sh APK OUT [IMAGE]` places, resizes, configures, taps and pins the test app's widgets with the
 `widget` command (app-widgets.md), in `ci-smoke.sh`'s part `app` and against a checkout without IMAGE.
+`scripts/phone-home-check.sh APK OUT [IMAGE]` starts the test app with `--launcher` and goes through the phone's home screen
+(phone-home.md): icons, the list of apps, shortcuts, widgets on it, and a turned screen. The same part, 40 seconds.
 
 ## Car apps
 

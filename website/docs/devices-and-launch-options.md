@@ -189,7 +189,7 @@ Finder (opt-in). Details: [saved options](https://github.com/aglose/apksim/blob/
 |---|---|
 | `--activity PKG/.Act\|.Act\|CLASS` | Start this activity instead of the manifest's first launcher one, as `am start -n` would |
 | `--no-activity` | Start the app's process with no activity: what an app of services alone runs as |
-| `--launcher` | On a watch, leaving the app shows a watch face and the list of its apps (no effect on other devices) |
+| `--launcher` | Leaving the app shows a home screen with its icons, shortcuts and widgets; on a watch, a watch face and the list of its apps |
 | `--glasses` | Connects AI glasses to the phone, with a display of their own, for an app of Jetpack Projected; the [`glasses` command](automation.md) drives them (not in test runs) |
 | `--processes one\|declared` | `declared` runs the app's `android:process` activities, services, receivers and providers in processes of their own ([limits](limitations.md#processes-of-their-own)); `one`, the default, runs them in the app's |
 | `--peer OTHER.apk` | Another app on this app's device, in its PackageManager from its first line (repeatable) |

@@ -104,7 +104,7 @@ final class ActivityResults {
   void cancelCallee(ActivityController<? extends Activity> done) {
     if (done == null) return;
     Integer token = forOther.remove(done);
-    if (token != null) SystemLink.result(token, Activity.RESULT_CANCELED, null);
+    if (token != null) answerOther(token, Activity.RESULT_CANCELED, null);
     Request r = inApp.remove(done);
     if (r != null) deliver(r, Activity.RESULT_CANCELED, null);
   }
@@ -152,13 +152,31 @@ final class ActivityResults {
 
   /** Answers other apps' requests RESULT_CANCELED, as when the activities they started go away (restart, rebuild). */
   void cancelForOthers() {
-    for (int token : forOther.values()) answerOther(token, Activity.RESULT_CANCELED, null);
+    for (int token : forOther.values()) {
+      if (token > 0) answerOther(token, Activity.RESULT_CANCELED, null);
+    }
     forOther.clear();
+    List<java.util.function.Consumer<Integer>> home = List.copyOf(FOR_HOME.values());
+    FOR_HOME.clear();
+    for (java.util.function.Consumer<Integer> heard : home) heard.accept(null);
+  }
+
+  /** Who hears the result of an activity the home screen started ({@link WidgetScreen}), by its token, which is below 0. Main thread. */
+  private static final Map<Integer, java.util.function.Consumer<Integer>> FOR_HOME = new java.util.HashMap<>();
+  private static int lastForHome;
+
+  /** A token for an intent of the home screen's. {@code heard} gets the result code, or null when the activity went with the app's process. */
+  static int forHome(java.util.function.Consumer<Integer> heard) {
+    FOR_HOME.put(--lastForHome, heard);
+    return lastForHome;
   }
 
   /** To the system, or in another process of the app to the stand-in in its default one. */
   private static void answerOther(int token, int code, Intent data) {
-    if (AppProcesses.other()) AwayActivities.finished(token, code, data);
+    if (token < 0) {
+      java.util.function.Consumer<Integer> heard = FOR_HOME.remove(token);
+      if (heard != null) heard.accept(code);
+    } else if (AppProcesses.other()) AwayActivities.finished(token, code, data);
     else SystemLink.result(token, code, data);
   }
 

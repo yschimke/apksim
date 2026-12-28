@@ -14,6 +14,7 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 | Part | Where it goes |
 | --- | --- |
 | Home screen for widgets: the `widget` command ([app-widgets.md](internals/app-widgets.md)) | aglose, next: the widget service it needs has landed there |
+| A phone's home screen: `--launcher` on a phone ([phone-home.md](internals/phone-home.md)) | aglose, after the `widget` command. A launcher that looks like a maker's own is a plugin |
 | Headset: `--device xr`, `xr` ([xr.md](internals/xr.md)) | aglose |
 | Car apps: `car` ([car-apps.md](internals/car-apps.md)) | aglose |
 | AI glasses: `--glasses`, `glasses` ([glasses.md](internals/glasses.md)) | aglose, after the headset |

@@ -931,7 +931,7 @@ public class Host {
           if (emptySince == 0) emptySince = System.nanoTime();
           boolean lingered = System.nanoTime() - emptySince >= Exits.LINGER_MS * 1_000_000L;
           if ((background || lingered) && !controls.away() && DeviceControls.launcher()) {
-            controls.showWearHome();  // a watch's process stays, behind the watch face
+            controls.showHome();  // the process stays, behind the device's own screens
             continue;
           }
           if (!background) {
@@ -2459,7 +2459,7 @@ public class Host {
         ? new Intent(intent).setComponent(new ComponentName(System.getProperty("apksim.package"), name)) : intent;
     String className = AppProcesses.awayActivity(started.getComponent()) == null ? AppInfo.activityClass(name)
         : AwayActivity.class.getName();  // it runs in another process of the app's
-    boolean stopped = controls.leaveWearHome();
+    boolean stopped = controls.leaveHome();
     Crashes.app(() -> {
       Class<? extends Activity> cls = Class.forName(className, true, Host.class.getClassLoader()).asSubclass(Activity.class);
       ActivityController<? extends Activity> top = stack.peek();
@@ -2810,7 +2810,7 @@ public class Host {
         ? new Intent(opened).setComponent(new ComponentName(info.packageName, info.name)) : opened;
     ActivityController<? extends Activity> running = target;
     ActivityResults results = controls.results();
-    controls.leaveWearHome();
+    controls.leaveHome();
     Crashes.app(() -> {
       // Those above it go (the finishing ones too: they would be destroyed at this turn's end anyway).
       while (stack.peek() != running) {
@@ -3466,7 +3466,7 @@ public class Host {
 
   /**
    * A window was added. One of a stopped activity (a dialog shown by a late callback) stays hidden with its activity, as
-   * on a device, where the watch's own screens are drawn; behind the still picture nothing is.
+   * on a device, where the device's own screens are drawn; behind the still picture nothing is.
    */
   static void windowAdded(View root) {
     if (Glasses.on() && Glasses.owns(root)) {
@@ -3474,11 +3474,21 @@ public class Host {
       return;
     }
     Host h = current;
-    if (h == null || h.controls == null || !h.controls.wearHomeShown()) return;
+    if (h == null || h.controls == null || !h.controls.homeShown()) return;
     Activity a = TestActivities.activityOf(root);
     if (a == null || !isStopped(a)) return;
     setWindowVisible(a, false);
     ShadowSimWindowManagerImpl.focusTop();
+  }
+
+  /** The phone's home screen, from wherever it is ({@link WidgetScreen}). */
+  static void showHome() {
+    current.controls.toHome();
+  }
+
+  /** The app in front again. */
+  static void showApp() {
+    current.controls.show();
   }
 
   /** "home" or "lock" while that screen is in front of the app, else null. */

@@ -1039,7 +1039,7 @@ final class AdbShell {
         print("Broadcasting: " + describe(in) + "\n");
         // One for the watch's system UI, which is not the app's to get.
         if (in.getAction() != null && in.getAction().startsWith(WearDebugSurface.PREFIX) && in.getComponent() == null && in.getPackage() == null
-            && DeviceControls.launcher()) {
+            && DeviceControls.launcher() && Device.current().watch()) {
           String answer = WearDebugSurface.answer(app(), in);
           if (answer != null) {
             print("Broadcast completed: " + answer + "\n");
