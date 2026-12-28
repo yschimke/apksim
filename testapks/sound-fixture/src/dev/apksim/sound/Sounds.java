@@ -155,7 +155,7 @@ public class Sounds extends Activity {
     player.setLooping(loop);
     player.setVolume(volume, volume);
     long start = SystemClock.elapsedRealtime();
-    player.setOnCompletionListener(p -> say("completed after " + (SystemClock.elapsedRealtime() - start) + " ms"));
+    player.setOnCompletionListener(p -> say("completed after " + (SystemClock.elapsedRealtime() - start) + " ms, at " + p.getCurrentPosition() + " of " + p.getDuration()));
     player.start();
     handler.postDelayed(() -> {
       if (player != null && player.isPlaying()) Log.i("Sound", "position after 500 ms: " + player.getCurrentPosition());

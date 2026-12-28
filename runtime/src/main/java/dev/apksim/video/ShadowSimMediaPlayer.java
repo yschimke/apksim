@@ -188,6 +188,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
           setCurrentPosition(getDurationRaw());
           started = SystemClock.uptimeMillis();
           doStop();
+          setCurrentPosition(getDurationRaw());  // Robolectric's clock ran until here, and added its time
           invokeCompletionListener();
         }
       };
