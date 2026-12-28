@@ -382,8 +382,8 @@ and no touchscreen), and no camera or microphone.
 **`--camera fake`** declares `android.hardware.camera`, `.any` and `.front`, and lists a back camera (id `0`) and
 a front one (`1`) in `CameraManager`.
 
-- **Streams:** 16:9 and 4:3 in YUV_420_888, JPEG and PRIVATE: 1920x1080, 1440x1080, 1280x720, 1024x768, 960x720
-    and 640x480. `--camera-sizes WxH[,WxH...]` lists exactly the sizes named instead.
+- **Streams:** 16:9 and 4:3 in YUV_420_888, JPEG and PRIVATE: 1920x1080, 1440x1080, 1280x720, 1024x768, 960x720,
+    640x480 and 320x240. `--camera-sizes WxH[,WxH...]` lists exactly the sizes named instead.
 - **Frames:** opening a camera needs the `CAMERA` permission. Camera2 sessions and CameraX (`Preview`,
     `ImageAnalysis`, `ImageCapture`) get 30 fps frames of a moving test pattern, or of the still `IMAGE`.
 - **Taking a photo with another app:** `ACTION_IMAGE_CAPTURE` (`ActivityResultContracts.TakePicture`) shows a
