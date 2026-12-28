@@ -52,7 +52,7 @@ final class WidgetScreen {
     int x, y, w, h;
     /** False until its configure activity returned OK. */
     boolean shown;
-    /** An app in front asked to pin it, and is in front again after its settings. */
+    /** An app in front asked to pin it, and is in front again after its first settings. */
     boolean overApp;
 
     Placed(int id, AppWidgetProviderInfo info) {
@@ -555,7 +555,7 @@ final class WidgetScreen {
   /** HOME's {@link Home#configure}: the answer comes from {@link ActivityResults}, and Host shows the home screen again, or the app that asked for the widget. */
   static void configure(Application app, Intent intent, int widget) {
     Placed placed = PLACED.get(widget);
-    int token = ActivityResults.forHome(placed != null && placed.overApp, code -> settled(widget, code != null && code == Activity.RESULT_OK));
+    int token = ActivityResults.forHome(placed != null && placed.overApp && !placed.shown, code -> settled(widget, code != null && code == Activity.RESULT_OK));
     app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(SystemLink.TOKEN_EXTRA, token));
   }
 
