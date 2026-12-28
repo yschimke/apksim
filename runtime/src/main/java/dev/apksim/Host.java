@@ -5264,8 +5264,9 @@ public class Host {
           if (SystemLink.linked()) SystemLink.send("empty");
           return Answers.failed("error: no launcher activity");
         }
+        String category = System.getProperty("apksim.startCategory", "");
         Intent intent = new Intent(Intent.ACTION_MAIN)
-            .addCategory(name.equals(System.getProperty("apksim.launcher")) ? Intent.CATEGORY_LAUNCHER : Intent.CATEGORY_HOME)
+            .addCategory("android.intent.category." + (category.isEmpty() ? "HOME" : category))
             .setComponent(new ComponentName(app.getPackageName(), name));
         if (AppInfo.noActivity()) AppClasses.startingLauncher();
         start(name, intent);

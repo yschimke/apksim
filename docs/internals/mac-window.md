@@ -205,7 +205,7 @@ hand-off; docs/multi-app.md "Across apps"),
 `--activity PKG/.Act|.Act|CLASS` (`AppInfo`: start that activity, exported or not, instead of the manifest's first
 MAIN/LAUNCHER one, as `am start -n` would: a debug manifest's test LAUNCHER listed before a home app's MAIN/HOME
 entry, or a screen deep inside; a simple name such as `SecondActivity` works when one activity has it; with a MAIN
-filter it gets MAIN and that filter's LAUNCHER or HOME category, else the component alone; an alias stays the intent's
+filter it gets MAIN and that filter's LAUNCHER, HOME or LEANBACK_LAUNCHER category, else the component alone; an alias stays the intent's
 component and its targetActivity is made (the test app's `.SecondAlias`). `restart` starts it again
 and `process-death` rebuilds it; one the manifest lacks stops the launch with exit 2 and the list; not in test runs.
 With no LAUNCHER activity the first MAIN/HOME one starts, or else MAIN/LEANBACK_LAUNCHER, which on a TV comes first), `--appearance dark`, `--locale de-DE` (in effect before the app's `Application.onCreate`, so its strings load in that locale), `--timezone America/New_York`, `--clock 2026-01-01T09:41:00Z`, `--font-scale 1.3`, `--permissions ask|screen|grant|deny` (grant = `adb install -g`),
@@ -413,7 +413,7 @@ boot read none. `--location LAT,LNG` is new for it: `-Dapksim.location` (whiteli
 (host.md "Rules"). Checked by `scripts/device-profile-json-check.py` (converter cases, then headless launches: a profile, the
 env and file defaults, the command line beating them, `wear` round, `auto` in car mode with the automotive feature; the
 last needs `adb`). Not done: Skin kinds and the serve device menu know `wear` and `auto` as device names only, not as a
-skin's `kind`; `auto` has no car services (no `CarService`, vehicle properties; Car App Library screens are `car show`'s, car-apps.md), its bars are not
+skin's `kind`; `auto` is a parked car with no vehicle properties (car-apps.md; Car App Library screens are `car show`'s), its bars are not
 Automotive's, and it keeps a phone's sensors.
 
 Review notes for the above: serve's own instances get `APKSIM_DEVICE_PROFILE=` (empty) from `Serve.instanceEnvironment`, so

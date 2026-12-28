@@ -39,7 +39,10 @@ final class CarServices {
 
   static synchronized IBinder car() {
     if (car == null) {
-      Map<String, IBinder> services = Map.of("property", properties(), "uxrestriction", restrictions());
+      IBinder properties = properties();
+      // The managers from before CarPropertyManager read their few properties through the same service.
+      Map<String, IBinder> services = Map.of("property", properties, "info", properties, "sensor", properties, "cabin", properties,
+          "hvac", properties, "vendor_extension", properties, "uxrestriction", restrictions());
       car = binder(ICar.class, (method, args) -> switch (method) {
         case "getCarService" -> args[0] == null ? null : services.get((String) args[0]);
         case "getCarConnectionType" -> EMBEDDED;
@@ -62,6 +65,7 @@ final class CarServices {
         none.unsupportedPropIds = (int[]) args[0];
         yield none;
       }
+      case "getProperty" -> throw new IllegalArgumentException("property ID is not supported: 0x" + Integer.toHexString((int) args[0]));
       default -> null;
     });
   }

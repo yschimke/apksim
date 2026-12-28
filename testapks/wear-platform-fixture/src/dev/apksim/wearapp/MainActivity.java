@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.OutcomeReceiver;
+import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.InputDevice;
@@ -19,6 +20,9 @@ import com.google.wear.services.ambient.AmbientManager;
 import com.google.wear.services.remoteinteractions.RemoteInteractionsManager;
 import com.google.wear.services.watchfaces.watchfacepush.ListWatchFaceSlotsResponse;
 import com.google.wear.services.watchfaces.watchfacepush.WatchFacePushManager;
+import com.google.wear.services.watchfaces.watchfacepush.WatchFaceSlot;
+import java.io.File;
+import java.io.IOException;
 import java.util.List;
 
 public class MainActivity extends Activity {
@@ -85,11 +89,24 @@ public class MainActivity extends Activity {
             @Override public void onResult(Void result) { Log.i(TAG, "FACES removed"); }
             @Override public void onError(WatchFacePushManager.RemoveException e) { Log.i(TAG, "FACES error " + e.getErrorCode()); }
           });
+          pushOwnApk(faces);
         }
       });
     }
 
     updateStatus();
+  }
+
+  /** This app's own APK is one, but no watch face of the app's: its package has another name. */
+  private void pushOwnApk(WatchFacePushManager faces) {
+    try (ParcelFileDescriptor apk = ParcelFileDescriptor.open(new File(getPackageCodePath()), ParcelFileDescriptor.MODE_READ_ONLY)) {
+      faces.addWatchFace(apk, "token", getMainExecutor(), new OutcomeReceiver<WatchFaceSlot, WatchFacePushManager.AddException>() {
+        @Override public void onResult(WatchFaceSlot slot) { Log.i(TAG, "FACES added " + slot.getPackageName()); }
+        @Override public void onError(WatchFacePushManager.AddException e) { Log.i(TAG, "FACES add error " + e.getErrorCode()); }
+      });
+    } catch (IOException e) {
+      Log.i(TAG, "FACES " + e);
+    }
   }
 
   @Override

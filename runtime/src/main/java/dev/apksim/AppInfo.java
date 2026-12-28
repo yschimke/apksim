@@ -383,7 +383,8 @@ final class AppInfo {
       long t = mainRank(a, "LEANBACK_LAUNCHER", arsc);
       if (t > leanbackRank) { leanback = a; leanbackRank = t; }
     }
-    if (leanback != null && (launcher == null && home == null || Device.peek().tv())) launcher = leanback;
+    boolean byLeanback = leanback != null && (launcher == null && home == null || Device.peek().tv());
+    if (byLeanback) launcher = leanback;
     // A test run needs none: a library's test APK (KMP androidDeviceTest, a library's androidTest) is its own app.
     boolean testRun = System.getProperty("apksim.instrument") != null;
     // An app that restarted its process comes back at its launcher activity, as its restart helper starts it (issue 658).
@@ -398,9 +399,17 @@ final class AppInfo {
     } else if (start == null) {
       start = home;  // a home app with no launcher entry
     }
+    // Started as a device would: MAIN with its filter's category (launcher, a television's, home), else by component only
+    // (am start -n).
+    String category = start == null ? "" : byLeanback && start == launcher ? "LEANBACK_LAUNCHER"
+        : hasMain(start, "LAUNCHER") ? "LAUNCHER" : hasMain(start, "HOME") ? "HOME"
+        : hasMain(start, "LEANBACK_LAUNCHER") ? "LEANBACK_LAUNCHER" : "";
     // An icon tap can arrive after this process has already started for a service.
     if (none) {
-      if (start != null) System.setProperty("apksim.deferredActivity", start.name);
+      if (start != null) {
+        System.setProperty("apksim.deferredActivity", start.name);
+        System.setProperty("apksim.startCategory", category);
+      }
       else System.clearProperty("apksim.deferredActivity");
       start = null;
     }
@@ -429,9 +438,7 @@ final class AppInfo {
       // The component the intent names: an alias stays the alias, as on a device (the app can tell which one started
       // it); activityClass gives the class to make.
       System.setProperty("apksim.startActivity", start.name);
-      // Started as a device would: MAIN with its filter's category (launcher, a television's, home), else by component only (am start -n).
-      System.setProperty("apksim.startCategory", start == leanback && start == launcher ? "LEANBACK_LAUNCHER"
-          : hasMain(start, "LAUNCHER") ? "LAUNCHER" : hasMain(start, "HOME") ? "HOME" : "");
+      System.setProperty("apksim.startCategory", category);
       addSeed(seeds, pkg, target(pkg, start));
     }
     else System.clearProperty("apksim.startActivity");  // --no-activity: Host starts none

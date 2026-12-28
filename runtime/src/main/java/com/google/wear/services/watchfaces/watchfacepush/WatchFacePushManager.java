@@ -48,13 +48,13 @@ public final class WatchFacePushManager {
       OutcomeReceiver<WatchFaceSlot, AddException> receiver) {
     answer(executor, receiver, () -> {
       if (validationToken == null || validationToken.isBlank()) {
-        throw new AddException(AddException.ERROR_INVALID_VALIDATION_TOKEN, "no validation token");
+        throw new AddException(AddException.ADD_INVALID_VALIDATION_TOKEN_ERROR);
       }
       synchronized (LOCK) {
-        if (slot != null) throw new AddException(AddException.ERROR_SLOT_LIMIT_REACHED, "the app's slot is taken");
+        if (slot != null) throw new AddException(AddException.ADD_SLOT_LIMIT_REACHED_ERROR);
         PackageInfo face = read(apk);
-        if (face == null) throw new AddException(AddException.ERROR_MALFORMED_WATCHFACE_APK, "not an APK");
-        if (!named(face.packageName)) throw new AddException(AddException.ERROR_INVALID_PACKAGE_NAME, face.packageName);
+        if (face == null) throw new AddException(AddException.ADD_INVALID_CONTENT_ERROR);
+        if (!named(face.packageName)) throw new AddException(AddException.ADD_INVALID_PACKAGE_NAME_ERROR);
         slot = slot("slot-" + ++last, face);
         return slot;
       }
@@ -65,13 +65,13 @@ public final class WatchFacePushManager {
       OutcomeReceiver<WatchFaceSlot, UpdateException> receiver) {
     answer(executor, receiver, () -> {
       synchronized (LOCK) {
-        if (!known(slotId)) throw new UpdateException(UpdateException.ERROR_INVALID_SLOT_ID, "no slot " + slotId);
+        if (!known(slotId)) throw new UpdateException(UpdateException.UPDATE_INVALID_SLOT_ID_ERROR);
         if (validationToken == null || validationToken.isBlank()) {
-          throw new UpdateException(UpdateException.ERROR_INVALID_VALIDATION_TOKEN, "no validation token");
+          throw new UpdateException(UpdateException.UPDATE_INVALID_VALIDATION_TOKEN_ERROR);
         }
         PackageInfo face = read(apk);
-        if (face == null) throw new UpdateException(UpdateException.ERROR_MALFORMED_WATCHFACE_APK, "not an APK");
-        if (!named(face.packageName)) throw new UpdateException(UpdateException.ERROR_INVALID_PACKAGE_NAME, face.packageName);
+        if (face == null) throw new UpdateException(UpdateException.UPDATE_INVALID_CONTENT_ERROR);
+        if (!named(face.packageName)) throw new UpdateException(UpdateException.UPDATE_INVALID_PACKAGE_NAME_ERROR);
         slot = slot(slotId, face);
         return slot;
       }
@@ -81,7 +81,7 @@ public final class WatchFacePushManager {
   public void removeWatchFace(String slotId, Executor executor, OutcomeReceiver<Void, RemoveException> receiver) {
     answer(executor, receiver, () -> {
       synchronized (LOCK) {
-        if (!known(slotId)) throw new RemoveException(RemoveException.ERROR_INVALID_SLOT_ID, "no slot " + slotId);
+        if (!known(slotId)) throw new RemoveException(RemoveException.REMOVE_INVALID_SLOT_ID_ERROR);
         slot = null;
         active = false;
         return null;
@@ -92,8 +92,8 @@ public final class WatchFacePushManager {
   public void setWatchFaceAsActive(String slotId, Executor executor, OutcomeReceiver<Void, SetActiveException> receiver) {
     answer(executor, receiver, () -> {
       synchronized (LOCK) {
-        if (!known(slotId)) throw new SetActiveException(SetActiveException.ERROR_INVALID_SLOT_ID, "no slot " + slotId);
-        if (activated) throw new SetActiveException(SetActiveException.ERROR_MAXIMUM_ATTEMPTS_REACHED, "done once already");
+        if (!known(slotId)) throw new SetActiveException(SetActiveException.SET_ACTIVE_INVALID_SLOT_ID_ERROR);
+        if (activated) throw new SetActiveException(SetActiveException.SET_ACTIVE_MAXIMUM_ATTEMPTS_REACHED_ERROR);
         activated = active = true;
         return null;
       }
@@ -102,7 +102,7 @@ public final class WatchFacePushManager {
 
   public void isWatchFaceActive(String packageName, Executor executor, OutcomeReceiver<Boolean, IsActiveException> receiver) {
     answer(executor, receiver, () -> {
-      if (!named(packageName)) throw new IsActiveException(IsActiveException.ERROR_INVALID_PACKAGE_NAME, packageName);
+      if (!named(packageName)) throw new IsActiveException(IsActiveException.IS_ACTIVE_FORBIDDEN_ERROR);
       synchronized (LOCK) {
         return active && slot != null && slot.getPackageName().equals(packageName);
       }
@@ -165,13 +165,19 @@ public final class WatchFacePushManager {
     }
   }
 
-  /** The SDK's exceptions each have this method; what is above them it does not say. */
-  abstract static class Coded extends Exception {
+  /** Each of the SDK's exceptions has this method. */
+  abstract static class Coded extends RuntimeException {
     private final int errorCode;
 
-    Coded(int errorCode, String message) {
-      super(message);
+    Coded(int errorCode) {
+      super("error " + errorCode);
       this.errorCode = errorCode;
+    }
+
+    /** An error of any other kind: the code that says so is 1 in all of them. */
+    Coded(Throwable cause) {
+      super(cause);
+      this.errorCode = 1;
     }
 
     public int getErrorCode() {
@@ -179,65 +185,89 @@ public final class WatchFacePushManager {
     }
   }
 
-  public static final class AddException extends Coded {
-    public static final int ERROR_UNKNOWN = 1;
-    public static final int ERROR_UNEXPECTED_CONTENT = 2;
-    public static final int ERROR_INVALID_PACKAGE_NAME = 3;
-    public static final int ERROR_MALFORMED_WATCHFACE_APK = 4;
-    public static final int ERROR_SLOT_LIMIT_REACHED = 5;
-    public static final int ERROR_INVALID_VALIDATION_TOKEN = 6;
+  public static class AddException extends Coded {
+    public static final int ADD_UNKNOWN_ERROR = 1;
+    public static final int ADD_SECURITY_ERROR = 2;
+    public static final int ADD_INVALID_PACKAGE_NAME_ERROR = 3;
+    public static final int ADD_INVALID_CONTENT_ERROR = 4;
+    public static final int ADD_SLOT_LIMIT_REACHED_ERROR = 5;
+    public static final int ADD_INVALID_VALIDATION_TOKEN_ERROR = 6;
 
-    AddException(int errorCode, String message) {
-      super(errorCode, message);
+    public AddException(int errorCode) {
+      super(errorCode);
+    }
+
+    public AddException(Throwable cause) {
+      super(cause);
     }
   }
 
-  public static final class UpdateException extends Coded {
-    public static final int ERROR_UNKNOWN = 1;
-    public static final int ERROR_UNEXPECTED_CONTENT = 2;
-    public static final int ERROR_INVALID_PACKAGE_NAME = 3;
-    public static final int ERROR_MALFORMED_WATCHFACE_APK = 4;
-    public static final int ERROR_INVALID_SLOT_ID = 5;
-    public static final int ERROR_INVALID_VALIDATION_TOKEN = 6;
+  public static class UpdateException extends Coded {
+    public static final int UPDATE_UNKNOWN_ERROR = 1;
+    public static final int UPDATE_SECURITY_ERROR = 2;
+    public static final int UPDATE_INVALID_PACKAGE_NAME_ERROR = 3;
+    public static final int UPDATE_INVALID_CONTENT_ERROR = 4;
+    public static final int UPDATE_INVALID_SLOT_ID_ERROR = 5;
+    public static final int UPDATE_INVALID_VALIDATION_TOKEN_ERROR = 6;
 
-    UpdateException(int errorCode, String message) {
-      super(errorCode, message);
+    public UpdateException(int errorCode) {
+      super(errorCode);
+    }
+
+    public UpdateException(Throwable cause) {
+      super(cause);
     }
   }
 
-  public static final class RemoveException extends Coded {
-    public static final int ERROR_UNKNOWN = 1;
-    public static final int ERROR_INVALID_SLOT_ID = 2;
+  public static class RemoveException extends Coded {
+    public static final int REMOVE_UNKNOWN_ERROR = 1;
+    public static final int REMOVE_INVALID_SLOT_ID_ERROR = 2;
 
-    RemoveException(int errorCode, String message) {
-      super(errorCode, message);
+    public RemoveException(int errorCode) {
+      super(errorCode);
+    }
+
+    public RemoveException(Throwable cause) {
+      super(cause);
     }
   }
 
-  public static final class ListException extends Coded {
-    public static final int ERROR_UNKNOWN = 1;
+  public static class ListException extends Coded {
+    public static final int LIST_UNKNOWN_ERROR = 1;
 
-    ListException(int errorCode, String message) {
-      super(errorCode, message);
+    public ListException(int errorCode) {
+      super(errorCode);
+    }
+
+    public ListException(Throwable cause) {
+      super(cause);
     }
   }
 
-  public static final class SetActiveException extends Coded {
-    public static final int ERROR_UNKNOWN = 1;
-    public static final int ERROR_MAXIMUM_ATTEMPTS_REACHED = 2;
-    public static final int ERROR_INVALID_SLOT_ID = 3;
+  public static class SetActiveException extends Coded {
+    public static final int SET_ACTIVE_UNKNOWN_ERROR = 1;
+    public static final int SET_ACTIVE_MAXIMUM_ATTEMPTS_REACHED_ERROR = 2;
+    public static final int SET_ACTIVE_INVALID_SLOT_ID_ERROR = 3;
 
-    SetActiveException(int errorCode, String message) {
-      super(errorCode, message);
+    public SetActiveException(int errorCode) {
+      super(errorCode);
+    }
+
+    public SetActiveException(Throwable cause) {
+      super(cause);
     }
   }
 
-  public static final class IsActiveException extends Coded {
-    public static final int ERROR_UNKNOWN = 1;
-    public static final int ERROR_INVALID_PACKAGE_NAME = 2;
+  public static class IsActiveException extends Coded {
+    public static final int IS_ACTIVE_UNKNOWN_ERROR = 1;
+    public static final int IS_ACTIVE_FORBIDDEN_ERROR = 2;
 
-    IsActiveException(int errorCode, String message) {
-      super(errorCode, message);
+    public IsActiveException(int errorCode) {
+      super(errorCode);
+    }
+
+    public IsActiveException(Throwable cause) {
+      super(cause);
     }
   }
 }

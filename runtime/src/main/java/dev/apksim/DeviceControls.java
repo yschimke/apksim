@@ -1348,7 +1348,8 @@ final class DeviceControls {
     boolean away = AppProcesses.other();  // the default process knows whether it is the root
     if (hiddenBy != null || top == null || top.get() != a || stack.size() != 1 && !away) return false;
     Intent in = a.getIntent();
-    if (in == null || !Intent.ACTION_MAIN.equals(in.getAction()) || !in.hasCategory(Intent.CATEGORY_LAUNCHER)) return false;
+    if (in == null || !Intent.ACTION_MAIN.equals(in.getAction()) || !in.hasCategory(Intent.CATEGORY_LAUNCHER)
+        && !in.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)) return false;
     if (away) {
       AwayActivities.back(top);
       return true;

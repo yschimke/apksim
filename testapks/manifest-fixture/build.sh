@@ -35,6 +35,10 @@ package "$OUT/AndroidManifest.xml" manifest-fixture-default-back.apk
 sed '/<activity-alias /,/<\/activity-alias>/ s/category.LAUNCHER/category.LEANBACK_LAUNCHER/' "$HERE/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
 grep -q LEANBACK_LAUNCHER "$OUT/AndroidManifest.xml"
 package "$OUT/AndroidManifest.xml" manifest-fixture-tv.apk
+# One activity for both, as most apps for phones and televisions have.
+sed '/<activity-alias /,/<\/activity-alias>/ s/.*category.LAUNCHER.*/&<category android:name="android.intent.category.LEANBACK_LAUNCHER" \/>/' "$HERE/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
+grep -q 'LAUNCHER.*LEANBACK_LAUNCHER' "$OUT/AndroidManifest.xml"
+package "$OUT/AndroidManifest.xml" manifest-fixture-phone-tv.apk
 # The test APKs: their own classes only.
 tests() {  # SOURCES APK
   rm -rf "$OUT/testclasses" "$OUT/dex/classes.dex"

@@ -45,6 +45,15 @@ check manifest-fixture-default-back dev.apksim.manifestfixture \
 # On a television the LEANBACK_LAUNCHER activity starts, not the LAUNCHER one beside it.
 DEVICE=tv check manifest-fixture-tv dev.apksim.manifestfixture \
   's/^launch intent=.*/launch intent=.LowLauncher/;s/^launchers=.*/launchers=.LowLauncher -1;/'
+# One activity for both is started as each device's launcher does.
+started() { grep -q "^I/manifestfixture.start: {android.intent.category.$2}" "$OUT/$1.log" || { echo "FAIL $1 on a $DEVICE was not started as $2"; fail=1; }; }
+started manifest-fixture LAUNCHER
+check manifest-fixture-phone-tv dev.apksim.manifestfixture
+started manifest-fixture-phone-tv LAUNCHER
+DEVICE=tv
+check manifest-fixture-phone-tv dev.apksim.manifestfixture
+started manifest-fixture-phone-tv LEANBACK_LAUNCHER
+DEVICE=phone
 code=0 log="$OUT/manifest-fixture-test.log"
 cp "$SRC/manifest-fixture-test.apk" "$OUT/"
 if [[ -n "${APKSIM:-}" ]]; then $APKSIM --instrument manifest-fixture-test.apk -e fixture given manifest-fixture.apk > "$log" 2>&1 || code=$?

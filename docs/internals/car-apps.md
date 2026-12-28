@@ -38,7 +38,7 @@ An app without a launcher activity needs `--no-activity`; `--device auto` is a c
 ## The car's own service (`CarServices`)
 On `--device auto` `android.car.Car` connects, as on Android Automotive OS: `car_service` by name
 (`LazyBinderServices.onMiss`) and the bind of `android.car.ICar`. The car is parked, without driving restrictions, and has
-no properties. The Car App Library's `CarHardwareManager` for cars (`app-automotive`) is made with it, and answers
+no properties (reading one throws `IllegalArgumentException`). The Car App Library's `CarHardwareManager` for cars (`app-automotive`) is made with it, and answers
 "unimplemented" for each reading; before, an app that asked for that manager ended ("CarHardwareManager not configured").
 The framework's own classes are used (`android.car` is in the framework's jar). Their lists load a library that no framework
 jar has (`largeparcelablejni`, for a list too large for a binder call): `FrameworkFlattener` leaves that call out.
