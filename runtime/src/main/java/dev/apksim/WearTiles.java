@@ -377,6 +377,7 @@ public final class WearTiles {
   /** A tile drawn by the tile host, whose classes are called by name: they see nothing of the runtime. */
   private static final class HostTile implements Tile {
     private final View view;
+    private boolean bound;
 
     HostTile(Context activity, ComponentName tile, int id, boolean widget, int container) throws Exception {
       if (hostLoader == null) {
@@ -430,6 +431,7 @@ public final class WearTiles {
 
     @Override
     public void bind(BooleanSupplier added) throws Exception {
+      bound = true;
       call("add", new Class<?>[] {BooleanSupplier.class}, added);
     }
 
@@ -460,7 +462,7 @@ public final class WearTiles {
 
     @Override
     public void remove() throws Exception {
-      call("remove");
+      call(bound ? "remove" : "removeUnseen");  // its service is bound only to hear of it
     }
 
     @Override
