@@ -57,6 +57,18 @@ public final class AudioTap {
     boolean any = false;
     for (Listener l : LISTENERS) any |= l.on;
     active = any;
+    AudioTap.class.notifyAll();
+  }
+
+  /** Waits for a listener, or for half a second (the Mac's own output may be unmuted meanwhile); false once [still] is. */
+  static synchronized boolean awaitListener(java.util.function.BooleanSupplier still) throws InterruptedException {
+    if (still.getAsBoolean() && !active) AudioTap.class.wait(500);
+    return still.getAsBoolean();
+  }
+
+  /** Something an {@link #awaitListener} asks about has changed. */
+  static synchronized void wake() {
+    AudioTap.class.notifyAll();
   }
 
   /** The control connection's `audiowatch [opus]`: chunks go out until the watcher hangs up. */

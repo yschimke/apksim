@@ -458,7 +458,8 @@ the Mac's shell, with the same protocol to the apps, so everything under "Across
 - `checked COMMAND` says `ok` or `failed` before the answer, as an app's own port does.
 - `watch` keeps the connection and gets the state at each change (an empty line every 5 s without one).
 - `stream [QUALITY] [bars]` and `framewatch FILE` are the frames of the app in front, on one connection whichever app that is; while
-  none is, the last frame stays. `logwatch` is every app's log as one. Video and the other feeds are asked of an app's own port, which
+  none is, the last frame stays. `logwatch` is every app's log as one, and `audiowatch [opus]` every
+  app's sound, behind the others or not, its tracks numbered anew. Video and the other feeds are asked of an app's own port, which
   `state` lists.
 - With `--control-token-file` this port and the apps' own take only connections that first send `auth TOKEN`.
 

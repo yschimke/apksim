@@ -15,7 +15,7 @@ import java.util.Random;
 /**
  * scripts/check-media-probe.sh: {@link MediaProbe} on synthetic files of known durations (none 1000 ms, the fallback),
  * a non-MP3 that holds MP3-like bytes, and {@link ShadowSimMediaPlayer}'s descriptor probe on an interrupted thread,
- * which must leave the app's descriptor open and the flag set; {@link OggOpus} and {@link WebM} on files put together piece by piece.
+ * which must leave the app's descriptor open and the flag set; {@link OggOpus} and {@link WebM} on files put together piece by piece; {@link Vorbis} on the sound fixture's file.
  * Exits 1 on any failure.
  */
 public final class MediaProbeCheck {
@@ -33,11 +33,46 @@ public final class MediaProbeCheck {
     opusPages();
     webm();
     interruptedProbe();
+    vorbisTransform();
+    vorbisSound();
     if (failures > 0) {
       System.out.println(failures + " media probe check(s) failed");
       System.exit(1);
     }
     System.out.println("media probe checks passed");
+  }
+
+  /** {@link Vorbis}'s fast transform against the sum that defines it. */
+  private static void vorbisTransform() {
+    double worst = 0;
+    for (int n = 64; n <= 2048; n *= 2) {
+      float[] x = new float[n / 2];
+      Random random = new Random(n);
+      for (int i = 0; i < x.length; i++) x[i] = random.nextFloat() - 0.5f;
+      float[] fast = new Vorbis.Mdct(n).inverse(x);
+      for (int i = 0; i < n; i += 7) {
+        double sum = 0;
+        for (int k = 0; k < n / 2; k++) sum += x[k] * Math.cos(Math.PI / (2 * n) * (2 * i + 1 + n / 2) * (2 * k + 1));
+        worst = Math.max(worst, Math.abs(sum - fast[i]));
+      }
+    }
+    check("the inverse MDCT is as defined", worst < 1e-3, "off by " + worst);
+  }
+
+  /** The sound fixture's Ogg Vorbis: 3 s of 700 Hz, the same samples after a seek. */
+  private static void vorbisSound() throws Exception {
+    byte[] file = java.nio.file.Files.readAllBytes(java.nio.file.Path.of("testapks/sound-fixture/res/raw/vorbis.ogg"));
+    SoundReader r = SoundReader.open(source(file));
+    java.nio.ShortBuffer all = java.nio.ShortBuffer.allocate(44100 * 2 * 4);
+    for (short[] pcm; (pcm = r.next()) != null; ) all.put(pcm);
+    int frames = all.position() / 2, rises = 0;
+    for (int i = 1; i < frames; i++) if (all.get(i * 2 - 2) < 0 && all.get(i * 2) >= 0) rises++;
+    check("ogg vorbis: 3 s at 700 Hz", frames == 3 * 44100 && Math.abs(rises - 2100) <= 1, frames + " samples, " + rises + " waves");
+    r.seek(1234);
+    short[] pcm = r.next();
+    boolean same = pcm != null;
+    for (int i = 0; same && i < pcm.length; i++) same = pcm[i] == all.get(1234 * 44100 / 1000 * 2 + i);
+    check("ogg vorbis: a seek goes to the sample", same, "");
   }
 
   private static void expect(String name, byte[] file, int ms) {
