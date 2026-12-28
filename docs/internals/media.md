@@ -187,8 +187,7 @@ reach PhoneWindow's default handling, which hands them to MediaSessionManager: `
 adjustSuggestedStreamVolume on the activity's volume control stream (STREAM_MUSIC when it set none), as a device's
 media session service does for a phone playing media. Not done: volumes start at max on every launch (a device keeps them), the default stream is always
 STREAM_MUSIC (a device picks by what is active), the scale is linear in the index (a device maps it through a dB curve), no
-volume panel is drawn, a remote session's VolumeProvider is not called, and MediaPlayer and SoundPool play nothing
-anyway. Test runs keep Robolectric's volumes and its silent keys. `scripts/audio-tap-check.py` checks it: peak level
+volume panel is drawn, and a remote session's VolumeProvider is not called. Test runs keep Robolectric's volumes and its silent keys. `scripts/audio-tap-check.py` checks it: peak level
 at 15, 5 and 0 of 15, muted and unmuted. `--jvm -Dapksim.mute=true` keeps the timing
 and plays silence; `--audio off` turns sound and the audio decoders off (`--audio mute`, `--jvm -Dapksim.mute=true` and
 `-Dapksim.audio=false` still work). `--video blank|off` and `video on|blank`: see "Per-instance costs". Bitmaps here are BGRA in memory (Skia's macOS order),
@@ -196,17 +195,59 @@ not Android's RGBA: write pixels in `VtH264Decoder.BITMAP_BGRA` order.
 The framework `MediaPlayer` (`ShadowSimMediaPlayer`, issue 488): a data source nobody registered
 with Robolectric's addMediaInfo() (path, Uri, fd + offset + length, AssetFileDescriptor, MediaDataSource) gets the
 duration its container gives (`MediaProbe`: WAV, MP3 by Xing/Info less the LAME delay and padding or by CBR, ADTS
-frames, MP4/M4A mvhd, Ogg Vorbis/Opus, FLAC; else 1 s, as for a MediaDataSource, whose reader is never
-called) and plays silently, so onPrepared and onCompletion come on time; Robolectric threw "Don't know what to do
+frames, MP4/M4A mvhd, Ogg Vorbis/Opus, FLAC; else 1 s; a MediaDataSource is read while preparing, but never in a test
+run, where it is 1 s too) and plays, heard in a running instance ("Sound of MediaPlayer and SoundPool"), so onPrepared and onCompletion come on time; Robolectric threw "Don't know what to do
 with dataSource" and the app died. A local file that cannot be opened throws FileNotFoundException, as on a device.
 Sources this class registered are probed again at each call (Robolectric's keys are coarse), one registered by anyone
 else is left alone. The probe reads the app's descriptor in place, never closes it, and clears an interrupt flag for
 the read (an interrupted channel read would close the app's descriptor). A movie's `getVideoWidth`/`Height` come from
-its container once prepared, turned as it says. No sound and no picture. A `VideoView` runs its own code over it (issue
+its container once prepared, turned as it says. No picture. A `VideoView` runs its own code over it (issue
 898), so a video is prepared, reports its position and completes on time (`scripts/replaced-class-check.sh`).
 In test runs a local source the probe can read (a file, a content Uri of MediaStore or the app's own provider) plays the same way; one it cannot (a
-MediaDataSource, garbage) stays Robolectric's error, and `addMediaInfo`/`addException` still win; SoundPool is still
-Robolectric's. `apksim://mediaplayer?src=NAME` (`ci-smoke.sh`), `scripts/check-media-probe.sh` (CI, `MediaProbeCheck`).
+MediaDataSource, garbage) stays Robolectric's error, and `addMediaInfo`/`addException` still win. `MediaPlayer.create(context, R.raw.x)` comes as an `android.resource://` path, opened with
+the app's resolver. `apksim://mediaplayer?src=NAME` (`ci-smoke.sh`), `scripts/check-media-probe.sh` (CI, `MediaProbeCheck`).
+
+### Sound of MediaPlayer and SoundPool
+
+Both kept time and made no sound: Robolectric's MediaPlayer is a clock, and its SoundPool only notes what was played and never
+says that a sound has loaded, so a game that waits for `OnLoadCompleteListener` played none. In a running instance they are now
+heard, on the Mac's output and by a listener of `audiowatch` (a serve tab, android-simulator), as an AudioTrack is:
+
+- `SoundReader` gives a file as PCM from any place in it: WAV (8 to 32 bit, float), MP3 and ADTS (`MediaProbe.frames`; LAME's
+  delay is cut, and the lead-in an MP4's edit list leaves out), the AAC, MP3 or Opus of the MP4 family, Ogg Opus, a WebM's Opus, and Ogg Vorbis. The codecs are `SimAudio`'s, as
+  MediaCodec's are. More than two channels are mixed into two.
+- `Vorbis` is the codec in Java: AudioToolbox has none, and the Linux image's libavcodec is built without it. Compared with
+  FFmpeg on six files (8 to 48 kHz, 1, 2 and 6 channels, quality -1 to 9, clicks for the short blocks): no sample differs by more
+  than 1. 6 s of stereo take under 0.1 s, the first time. Floor type 0 (encoders before 1.0) is refused.
+- `MediaSound` is a player's sound. The player's clock leads; the sound begins at the place it is told and runs beside it, on a
+  thread that lives while it plays. A loop runs through, a pause is heard within 60 ms, and at the end what is left is played out, for
+  half a second at most. It keeps one track number for `audiowatch` until the player is released: a number released is never heard
+  again by a listener of Opus (`OpusTap`).
+- `ShadowSimSoundPool` decodes each sound once (the first megabyte, as a device) and mixes the pool's streams at 48 kHz into one
+  output, on a thread that ends a second after the last stream: loops, rates, volumes, priorities, `maxStreams`, autoPause.
+- `SoundOut` is the output of both, CoreAudio's or `VirtualOut`'s clock, with the stream's volume (`StreamGains`) and `--audio mute`.
+
+Nothing is decoded while nobody could hear it: on Linux without a listener, or on a muted Mac without one, a player and a pool
+are the clock they were, and a listener that comes later hears them from where they then are. In a test run neither has a sound
+(loading a SoundPool's does decode it, and the listener is called); `--audio off` likewise.
+
+`MediaPlayer.setPlaybackParams` changes the speed of the clock and the sound, and starts a prepared player, as a device's;
+one set before the player is prepared is kept for its start.
+`getPlaybackParams` (AudioTrack's too) and `getSyncParams` answered null, on which an app that sets a speed from them died. `setNextMediaPlayer` starts the next one at the
+end. `start` while playing no longer goes back to where the player last started.
+
+A long blocking AudioTrack write reached a listener only once it had returned, which is when it has played: while someone listens
+it now goes in pieces of 20 ms.
+
+Checked by `scripts/sound-check.py` (`ci-smoke.sh`): `testapks/sound-fixture` plays a tone of another pitch in each way and
+format, and the pitch, length and level of what `audiowatch` gives are compared. `MediaProbeCheck` has Vorbis's transform and seek.
+
+Not done: FLAC, AMR, MIDI and Vorbis in a WebM (silent, with a line in the log); a speed changes the pitch too, whatever
+`PlaybackParams.setPitch` says; VolumeShaper, aux effects and equalizers; ToneGenerator; native audio (OpenSL ES, and AAudio
+but for `APKSIM_AAUDIO=1` on a Mac). A MediaPlayer's first sound in a process begins up to 0.2 s late, as its classes load.
+
+### Reading and writing movies
+
 The framework's own reading and writing of movies: `MediaExtractor` (`ShadowSimMediaExtractor`), `MediaMuxer`
 (`ShadowSimMediaMuxer`) and `MediaMetadataRetriever` (`ShadowSimMediaMetadataRetriever`), in test runs and running
 instances. Robolectric's are props: an extractor with no tracks but those a test adds, a muxer that writes the bare
@@ -271,7 +312,7 @@ Recording and synchronisation (issue 940):
   `setDataSource` for the extractor and retriever, and during playback preparation for MediaPlayer
   (`prepareAsync` runs it on `apksim-media-download`, reset and release discard late results).
   The limit is 256 MiB, with a 30 s deadline checked between reads. No live streams, ranges, native shared memory or redirects with app headers
-  or cookies. MediaPlayer still plays silently and without pictures.
+  or cookies. MediaPlayer still has no pictures.
 - `MediaCaptureTest` reads recorded sound, decodes a Canvas recording, checks MediaSync's audio callback
   and clock, and serves a movie with a required header on loopback. `CameraTest` checks profiles and
   Camera2 recording with `--camera fake`. A separate Mac check sent one decoded H.264 picture through
