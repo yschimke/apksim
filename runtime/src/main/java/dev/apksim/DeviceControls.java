@@ -1393,6 +1393,7 @@ final class DeviceControls {
       if (why.equals("home") && leaving && top != null) top.userLeaving();
       if (desktop != null) desktop.arrange(true);
       else Host.arrange(new java.util.ArrayList<>(stack), true);  // every visible one stopped and hidden
+      Host.dropGuideRequest();
       if (why.equals("home")) for (ComponentCallbacks2 c : components(app)) c.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
     });
     hiddenBy = why;
