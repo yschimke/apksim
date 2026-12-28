@@ -79,12 +79,15 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     return all;
   }
 
+  private static final int MATCH_FACTORY_ONLY = 0x200000; // hidden in PackageManager
+
   /**
    * PackageInfo.gids is null unless GET_GIDS asks for it; Robolectric parses packages with every flag and answers with
-   * them always. Obtainium's list of apps fails on one that is not null.
+   * them always. Obtainium's list of apps fails on one that is not null. Each answer is a copy, but for MATCH_FACTORY_ONLY,
+   * which has the stored object: left as it is.
    */
   private static PackageInfo withoutGids(PackageInfo pi, long flags) {
-    if (pi != null && (flags & PackageManager.GET_GIDS) == 0) pi.gids = null; // each answer is a copy
+    if (pi != null && (flags & (PackageManager.GET_GIDS | MATCH_FACTORY_ONLY)) == 0) pi.gids = null;
     return pi;
   }
 
