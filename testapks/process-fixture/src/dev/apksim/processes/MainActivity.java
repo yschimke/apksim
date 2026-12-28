@@ -345,6 +345,8 @@ public class MainActivity extends Activity {
       unbindService(early);
       job("ends after");
       becomes("a job that ends its process once it has finished", "[]", () -> jobs.getAllPendingJobs().toString());
+      job("ends before it is back");
+      becomes("or before onStartJob is back", "[]", () -> jobs.getAllPendingJobs().toString());
       getFileStreamPath("failed").delete();
       job(7, "fails once");
       becomes("a job that throws as it starts", true, () -> getFileStreamPath("failed").exists());
