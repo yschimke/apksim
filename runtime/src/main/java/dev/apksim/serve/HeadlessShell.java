@@ -234,7 +234,12 @@ public final class HeadlessShell {
         String[] w = line.split("\\s+", 2);
         if (w[0].equals("logwatch")) {
           out.println("ok logwatch");
-          new LogFeed(out).serve(in);
+          new AllFeed(out, "logwatch").serve(in);
+          return;
+        }
+        if (w[0].equals("audiowatch")) {
+          out.println("ok audiowatch");
+          new SoundFeed(out, line).serve(in);
           return;
         }
         if (w[0].equals("stream") || w[0].equals("framewatch")) {
@@ -459,12 +464,22 @@ public final class HeadlessShell {
   }
 
   /** `logwatch`: every app's log as one, each from its start on. */
-  private final class LogFeed extends Feed {
-    private final Map<Integer, Socket> open = new HashMap<>();  // by the app's generation; guarded by this
+  private class AllFeed extends Feed {
+    private final String command;
+    final Map<Integer, Socket> open = new HashMap<>();  // by the app's generation; guarded by this
 
-    LogFeed(PrintStream out) {
+    AllFeed(PrintStream out, String command) {
       super(out);
+      this.command = command;
     }
+
+    /** What the client gets for an app's line. Under this feed's lock. */
+    String line(int generation, String line) {
+      return line;
+    }
+
+    /** An app's connection has been opened. Under this feed's lock. */
+    void opened(Socket s) throws IOException {}
 
     @Override
     void update() {
@@ -478,20 +493,25 @@ public final class HeadlessShell {
         BufferedReader lines;
         try {
           s = connect(app[1]);
-          s.getOutputStream().write("logwatch\n".getBytes(StandardCharsets.UTF_8));
+          say(s, command);
           lines = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
         } catch (IOException e) {
           continue;  // it ended: the state says so next
         }
         synchronized (this) {
           open.put(generation, s);
+          try {
+            opened(s);
+          } catch (IOException e) {
+            // as below
+          }
         }
         daemon(() -> {
           try (s) {
-            lines.readLine();  // ok logwatch
+            lines.readLine();  // its ok
             for (String line; (line = lines.readLine()) != null; ) {
               synchronized (this) {
-                out.println(line);
+                out.println(line(generation, line));
               }
             }
           } catch (IOException e) {
@@ -507,6 +527,47 @@ public final class HeadlessShell {
     @Override
     synchronized void end() {
       open.values().forEach(HeadlessShell::closeQuietly);
+    }
+  }
+
+  /**
+   * `audiowatch [opus]`: every app's sound on one connection, as a device's speaker has it, whichever app is in front. Each
+   * app numbers its tracks from 1, so they are numbered anew here. What the client says (`stream off|on`, `codec ...`) goes
+   * to every app, and to one that starts later.
+   */
+  private final class SoundFeed extends AllFeed {
+    // Guarded by this:
+    private final Map<List<Object>, Integer> tracks = new HashMap<>();
+    private String stream, codec;
+
+    SoundFeed(PrintStream out, String command) {
+      super(out, command);
+    }
+
+    @Override
+    String line(int generation, String line) {
+      String[] w = line.split(" ", 4);  // u|o PRESENTED_US TRACK RATE CHANNELS BASE64
+      return w.length < 4 ? line : w[0] + " " + w[1] + " " + tracks.computeIfAbsent(List.of(generation, w[2]), k -> tracks.size() + 1) + " " + w[3];
+    }
+
+    @Override
+    void opened(Socket s) throws IOException {
+      if (codec != null) say(s, codec);
+      if (stream != null) say(s, stream);
+    }
+
+    @Override
+    synchronized void heard(String line) {
+      if (line.startsWith("stream ")) stream = line;
+      else if (line.startsWith("codec ")) codec = line;
+      else return;
+      for (Socket s : open.values()) {
+        try {
+          say(s, line);
+        } catch (IOException e) {
+          // it ended
+        }
+      }
     }
   }
 
