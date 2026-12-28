@@ -173,11 +173,6 @@ final class ServicePlugins {
       return dev.apksim.net.Net.openConnection(url);
     }
 
-    @Override public void addTileRenderer(TileRenderer renderer) {
-      checkInstall();
-      TileRenderers.add(renderer);
-    }
-
     @Override public android.content.Context loadApk(Path apk) throws IOException {
       return SystemApks.load(app, apk);
     }
