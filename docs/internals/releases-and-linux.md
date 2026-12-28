@@ -302,9 +302,9 @@ fonts (about 107 MB unpacked) stay in, since without them such text would draw d
 ## The fork's Mac build
 `.github/workflows/mac-release.yml` (it does nothing in aglose/apksim) adds `apksim-fork-VERSION-macos-arm64.tar.gz` and its
 `.sha256` to the `linux-VERSION` release, built from that release's commit, so one tag has a build for each system. It runs
-each time `linux-release.yml` ends well on `main`, and takes the newest release without a Mac build; by hand it takes a
-version. It is a workflow of its own because GitHub can take hours to find a Mac, which must not hold the Linux build up. It
-never replaces a Mac build that is there.
+each time `linux-release.yml` ends well on `main`, for the newest release; by hand it takes a version, for one whose Mac
+build failed or that a newer release overtook. It is a workflow of its own because GitHub can take hours to find a Mac,
+which must not hold the Linux build up. It never replaces a Mac build that is there.
 The package is `package-release.sh`'s, plus the experimental pilots and the tile host as in the Linux tarballs, and with the
 test app inside (`work/testapp.apk`, 22 MB): `train.sh` takes that one first, where aglose's releases download it by a version that a
 fork's build does not have. The job launches it from a read-only folder in the sandbox, trains it, and compares the frames.

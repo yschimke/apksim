@@ -2,7 +2,7 @@
 # its .sha256, built from the release's own commit, so that another project pins one tag for both systems.
 # - Each time linux-release.yml ends well on main, the newest linux-* release gets its Mac build, unless it has one. Apart from
 #   that workflow, as GitHub can take hours to find a Mac: nothing here holds the Linux build up. A release whose Mac build
-#   failed is left without one, and the next release gets its own.
+#   failed, or that a newer one overtook while it waited for a Mac, gets one by hand only.
 # - A manual run does it for the version it names, or for the newest.
 # - On an agent/ branch that changes this file, the newest release's commit is built and checked, and nothing is published.
 # - It is the package that release.yml makes (scripts/package-release.sh), with what the fork's Linux tarballs add to
@@ -26,11 +26,11 @@ on:
 permissions: {}
 
 concurrency:
-  # One at a time on main, so that no release gets two. A run for a linux-release that failed or was on a branch does nothing:
-  # in a group of its own it does not take the place of one that waits.
+  # One at a time on main for the newest release, and for each version that a manual run names. A run for a linux-release
+  # that failed or was on a branch does nothing: in a group of its own it does not take the place of one that waits.
   group: >-
     mac-release-${{ github.ref }}-${{ (github.event_name != 'workflow_run' ||
-    (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')) && 'add' || github.run_id }}
+    (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')) && (inputs.version || 'newest') || github.run_id }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -135,6 +135,7 @@ jobs:
           D="dist/$NAME"
           cp work/runtime/wear-tile-host.apk "$D/work/runtime/"
           cp -R work/experimental "$D/work/"
+          python3 -I scripts/notices.py --package "$D" mac  # (package-release.sh checked it without these)
           # train.sh takes this one first, so nothing asks aglose's releases for a version that they do not have.
           mv "dist/apksim-testapp-$VERSION.apk" "$D/work/testapp.apk"
           rm "$D/work/testapp.sha256"
@@ -148,6 +149,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mac-tarball
+          overwrite: true  # the job started again
           path: dist/
           if-no-files-found: error
           compression-level: 0
@@ -178,6 +180,7 @@ jobs:
         if: always()
         with:
           name: mac-check
+          overwrite: true
           path: check
           if-no-files-found: ignore
           retention-days: 7
@@ -204,15 +207,17 @@ jobs:
           cd dist
           tag="linux-$VERSION" name="apksim-fork-$VERSION-macos-arm64"
           sha256sum -c "$name.tar.gz.sha256"
-          # Never over one that is there and that somebody may have pinned: a build made again has another hash.
-          there=$(gh release view "$tag" --json assets --jq "[.assets[].name | select(. == \"$name.tar.gz\")] | length")
-          if [[ "$there" == 0 ]]; then
-            gh release upload "$tag" "$name.tar.gz" "$name.tar.gz.sha256"
-          else
+          # Never over one that is there and that somebody may have pinned: a build made again has another hash. (By the API:
+          # it says which asset is whole. An upload that broke off leaves one that is not.)
+          assets=$(gh api "repos/$GH_REPO/releases/tags/linux-$VERSION" --jq ".assets[] | select(.name == \"$name.tar.gz\") | \"\(.state) \(.id)\"")
+          if [[ "$assets" == "uploaded "* ]]; then
             gh release download "$tag" -p "$name.tar.gz" -D published
             (cd published && sha256sum "$name.tar.gz" > "../$name.tar.gz.sha256")
-            gh release upload "$tag" "$name.tar.gz.sha256" --clobber
+          else
+            [[ -z "$assets" ]] || gh api -X DELETE "repos/$GH_REPO/releases/assets/${assets#* }"
+            gh release upload "$tag" "$name.tar.gz"
           fi
+          gh release upload "$tag" "$name.tar.gz.sha256" --clobber
           gh release view "$tag" --json body --jq .body > notes.md
           if ! grep -q '^### Mac' notes.md; then
             printf '%s\n' "" "### Mac" "" \
