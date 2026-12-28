@@ -3538,7 +3538,7 @@ public class Host {
     Host h = current;
     if (AppProcesses.on && AwayActivity.alone) return ActivityManager.PROCESS_STATE_CACHED_ACTIVITY;
     if (h != null && !h.stack.isEmpty() || !startsWithoutActivity()) return ActivityManager.PROCESS_STATE_TOP;
-    return AppProcesses.other() ? ActivityManager.PROCESS_STATE_SERVICE : ActivityManager.PROCESS_STATE_CACHED_EMPTY;
+    return ActivityManager.PROCESS_STATE_CACHED_EMPTY;
   }
 
   /**

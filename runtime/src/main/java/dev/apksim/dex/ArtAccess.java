@@ -73,8 +73,8 @@ public final class ArtAccess {
   /**
    * App code's {@code Class.getDeclaredFields}: exposes ART's {@code Field.accessFlags} as {@link #getDeclaredField}
    * does, while {@code FileDescriptor} keeps OpenJDK's {@code fd} (only explicit {@code "descriptor"} lookups map).
-   * Without the field Robolectric adds to the framework's classes: code that writes out every field of an object whose
-   * class extends one (the Car App Library's Bundler, for a span) found an Object there that no device has.
+   * The field that Robolectric adds to the framework's classes is left out: code that writes out every field of an
+   * object whose class extends one (the Car App Library's Bundler, for a span) found an Object there that no device has.
    */
   public static Field[] getDeclaredFields(Class<?> c) {
     if (c == Field.class) {
