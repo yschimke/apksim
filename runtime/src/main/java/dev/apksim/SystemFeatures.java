@@ -72,6 +72,7 @@ final class SystemFeatures {
     robolectric.clear();
     apply(app, Device.peek());
     watchServices(Device.peek());
+    if (Device.peek().auto()) CarServices.install();
   }
 
   private static boolean wasWatch;
@@ -102,6 +103,7 @@ final class SystemFeatures {
     Sensors.deviceChanged(app, d);
     apply(app, d);  // again, for the new kind's sensor features
     watchServices(d);
+    if (d.auto()) CarServices.install();
   }
 
   /** The device's sensors changed (`sensor NAME off|on`): their android.hardware.sensor.* features follow. */

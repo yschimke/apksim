@@ -19,9 +19,9 @@ title: "Android device profiles and launch options"
 | `galaxy-z-trifold` | 1080 × 792 open, 411 × 960 closed | Samsung's tri-fold: two folds, at a third and two thirds of the inner display |
 | `tablet` | 1280 × 800 | 2560 × 1600 px, the Nexus 10 profile |
 | `desktop` | 1440 × 900 | No system bars |
-| `tv` | 960 × 540 | 1080p; television UI mode, D-pad, no touchscreen |
+| `tv` | 960 × 540 | 1080p; television UI mode, D-pad, no touchscreen. The app's `LEANBACK_LAUNCHER` activity starts, or its `LAUNCHER` one if it has none |
 | `watch` (also `wear`), `watch-small`, `watch-large` | 227 × 227, 192 × 192, 240 × 240 | Wear OS: a round screen, watch UI mode, no system bars (below) |
-| `auto` | 1920 × 1080 at 160 dpi | Android Automotive's landscape head unit: car UI mode, the `android.hardware.type.automotive` feature, no phone system bars. It has no car services (no `CarService`, vehicle properties), so an app that needs them runs but gets none. A Car App Library app's screens are shown with the `car show` command |
+| `auto` | 1920 × 1080 at 160 dpi | Android Automotive's landscape head unit: car UI mode, the `android.hardware.type.automotive` feature, no phone system bars. `android.car.Car` connects to a parked car without driving restrictions and with no vehicle properties; its other managers are null. A Car App Library app's screens are shown with the `car show` command |
 | `xr` | 1024 × 640 at 320 dpi | An Android XR headset's Home Space. Apps built with Jetpack XR can go to Full Space, where their panels stand in a room; the [`xr` command](automation.md) turns the view, moves the head and the panels. No 3D models or environments, hands or eyes |
 | `glasses` | 450 × 394 at 160 dpi | The screen of AI glasses alone, for a Jetpack Compose Glimmer screen: dark, no touchscreen, a D-pad and a touchpad (the [`glasses` command](automation.md)). `--glasses` instead connects glasses to a phone, for an app of Jetpack Projected |
 | `WxH[@density]` | custom | For example `1024x768@1.5` |
@@ -382,8 +382,8 @@ and no touchscreen), and no camera or microphone.
 **`--camera fake`** declares `android.hardware.camera`, `.any` and `.front`, and lists a back camera (id `0`) and
 a front one (`1`) in `CameraManager`.
 
-- **Streams:** 16:9 and 4:3 in YUV_420_888, JPEG and PRIVATE: 1920x1080, 1440x1080, 1280x720, 1024x768, 960x720
-    and 640x480. `--camera-sizes WxH[,WxH...]` lists exactly the sizes named instead.
+- **Streams:** 16:9 and 4:3 in YUV_420_888, JPEG and PRIVATE: 1920x1080, 1440x1080, 1280x720, 1024x768, 960x720,
+    640x480 and 320x240. `--camera-sizes WxH[,WxH...]` lists exactly the sizes named instead.
 - **Frames:** opening a camera needs the `CAMERA` permission. Camera2 sessions and CameraX (`Preview`,
     `ImageAnalysis`, `ImageCapture`) get 30 fps frames of a moving test pattern, or of the still `IMAGE`.
 - **Taking a photo with another app:** `ACTION_IMAGE_CAPTURE` (`ActivityResultContracts.TakePicture`) shows a

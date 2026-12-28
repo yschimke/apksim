@@ -91,7 +91,7 @@ public final class FrameworkFlattener {
   private static final String FOR_TYPE_DESC = "Lorg/robolectric/util/reflector/ForType;";
   private static final String DIRECT_DESC = "Lorg/robolectric/util/reflector/Direct;";
   private static final String WITH_NAME_DESC = "Lorg/robolectric/util/reflector/WithType;";
-  private static final String VERSION = "b2-v21";
+  private static final String VERSION = "b2-v22";
   /** Classes whose static fields live in {@code X$ApksimStatics} (see the class comment). */
   private static final Set<String> STATICS_APART = Set.of("org/ccil/cowan/tagsoup/HTMLScanner");
   private static final String STATICS_SUFFIX = "$ApksimStatics";
@@ -1050,6 +1050,12 @@ public final class FrameworkFlattener {
     return cw.toByteArray();
   }
 
+  /**
+   * The lists a car's service answers with (CarServices). They load a library no framework jar has, to send one that is too
+   * large for a binder call through shared memory: none is sent here.
+   */
+  private static final String LARGE_PARCELABLE = "com/android/car/internal/LargeParcelable";
+
   private static byte[] rewriteClass(byte[] bytes, ShadowIndex shadows, Set<String> hasStaticInit,
       Set<String> noShadowInHierarchy, Set<String> hasRoboData, Map<String, String> superOf,
       Map<String, String> movedStatics, Stats stats) {
@@ -1109,6 +1115,11 @@ public final class FrameworkFlattener {
             if (EXPAT_PARSER.equals(owner) && "staticInitialize".equals(name)) {
               super.visitMethodInsn(Opcodes.INVOKESTATIC, "dev/apksim/NativeExpat", "load", "()V", false);
               modified[0] = true;
+            }
+            if (cls.startsWith(LARGE_PARCELABLE) && "java/lang/System".equals(owner) && "loadLibrary".equals(name)) {
+              super.visitInsn(Opcodes.POP);
+              modified[0] = true;
+              return;
             }
             if (opcode == Opcodes.INVOKESTATIC && "newInstance".equals(name) && descriptor.startsWith("()")
                 && ("javax/xml/parsers/SAXParserFactory".equals(owner) || "javax/xml/parsers/DocumentBuilderFactory".equals(owner))) {

@@ -38,6 +38,8 @@ startup time, or memory to ordinary launches or standby JVMs.
     first, except what apksim answers before the command reaches `runCommand` (`ui rev|tree|at`, `db`, `content`,
     `settle`, `wait`). A name of one word never replaces a command of apksim's. Under a write lease (`claim`) a plugin's
     command counts as a write. A test run (`adb shell apksim`) has a plugin's commands of one word without a thread of their own
+    On the main thread it runs without the app's StrictMode thread policy, which is back afterwards: one with `penaltyDeath`
+    ended an app when a plugin read its accounts from preferences
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`, and null when there is no location any more. In a test
     run too, where `--location` starts with the first observer
   - `addTileRenderer(renderer)`: who draws the app's tiles and Wear widgets ("Renderers" below)

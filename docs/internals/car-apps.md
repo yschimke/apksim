@@ -35,6 +35,14 @@ actions, toggles, spans (distance, duration, colour, icon, click), alerts and to
 `car` says the service, template, title, alert and number of templates; `car info` is one line of JSON for programs.
 An app without a launcher activity needs `--no-activity`; `--device auto` is a car's screen, though any device will do.
 
+## The car's own service (`CarServices`)
+On `--device auto` `android.car.Car` connects, as on Android Automotive OS: `car_service` by name
+(`LazyBinderServices.onMiss`) and the bind of `android.car.ICar`. The car is parked, without driving restrictions, and has
+no properties (reading one throws `IllegalArgumentException`). The Car App Library's `CarHardwareManager` for cars (`app-automotive`) is made with it, and answers
+"unimplemented" for each reading; before, an app that asked for that manager ended ("CarHardwareManager not configured").
+The framework's own classes are used (`android.car` is in the framework's jar). Their lists load a library that no framework
+jar has (`largeparcelablejni`, for a list too large for a binder call): `FrameworkFlattener` leaves that call out.
+
 ## What was checked
 `scripts/car-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`, on `testapks/composeapp/car`: lists, a map beside a
 list, navigation, search and a second search screen over it, tabs with a pane, sign-in, sections, alerts, the map's pixels,
@@ -43,7 +51,8 @@ templates have no check. The debug and the `minified` build both pass. The look 
 Android Auto's.
 
 ## Not done
-The microphone (`CarAudioRecord`), car hardware (`CarHardwareManager`'s requests are taken and never answered),
+The microphone (`CarAudioRecord`), car hardware (no property has a value; on another device than `auto` `CarHardwareManager`'s
+requests are taken and never answered), `CarConnection` (the app is not told that it runs in a car),
 `MediaPlaybackTemplate`, a QR code sign-in's picture (its address is shown), limits while driving (every list is shown
 whole, and no template count is enforced), the trip on a cluster, zoom by pinch, a host map in PlaceListMap (a plain
 ground with the places' markers). Car apps in `--instrument` runs have the library's own test host, which needs none of

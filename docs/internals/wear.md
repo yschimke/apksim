@@ -18,7 +18,7 @@ with zero startup or memory regression on ordinary phone launches and standby JV
    `isApiVersionAtLeast`), `AmbientManager` (`createController(Context, AmbientOptions)` +
    `AmbientComponentState`), `RemoteInteractionsManager`, `WearSettings` (`isStatusBarEnabled`,
    `isDynamicColorThemingEnabled`, `isWristDetectionAutoLockingEnabled`), `ComplicationsManager`,
-   `WatchFacePushManager` (slots in memory only: a pushed face is not shown), and `DisplayOffloadService`. `ambient on [burnin] [lowbit]` and `ambient off`
+   `WatchFacePushManager` (what `androidx.wear.watchfacepush` calls; one slot, in memory only: a pushed face is not shown), and `DisplayOffloadService`. `ambient on [burnin] [lowbit]` and `ambient off`
    drive both legacy `WearableActivityController` and modern `AmbientManager`.
 2. **Watch settings:** `DeviceSettings` has a watch's `Settings.Global`/`Secure` defaults.
 3. **Shared lazy external Binder seam:** `dev.apksim.ExternalBinders` (from #1051).
