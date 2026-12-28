@@ -15,7 +15,7 @@ if [[ -n "${3:-}" ]]; then
   trap 'docker logs "$name" >"$out/runtime.log" 2>&1 || true; docker rm -f "$name" >/dev/null || true' EXIT
   shots=/work
 else
-  "${APKSIM:-$root/apksim}" --headless --fresh --device auto --no-activity --control "$port" "$out/app.apk" >"$out/runtime.log" 2>&1 &
+  "${APKSIM:-$root/apksim}" --no-sandbox --headless --fresh --device auto --no-activity --control "$port" "$out/app.apk" >"$out/runtime.log" 2>&1 &
   pid=$!
   trap 'if kill -0 "$pid" 2>/dev/null; then kill "$pid" || true; fi' EXIT
   shots=$out

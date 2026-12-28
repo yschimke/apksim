@@ -15,7 +15,7 @@ if [[ -n "${3:-}" ]]; then
   trap 'docker logs "$name" >"$out/runtime.log" 2>&1 || true; docker rm -f "$name" >/dev/null || true' EXIT
   shots=/work
 else
-  "${APKSIM:-$root/apksim}" --headless --fresh --launcher --control "$port" "$out/app.apk" >"$out/runtime.log" 2>&1 &
+  "${APKSIM:-$root/apksim}" --no-sandbox --headless --fresh --launcher --control "$port" "$out/app.apk" >"$out/runtime.log" 2>&1 &
   pid=$!
   trap 'if kill -0 "$pid" 2>/dev/null; then kill "$pid" || true; fi' EXIT
   shots=$out
@@ -109,6 +109,7 @@ shown 'Trips 0'
 expect 'its button' tapped 'tap-text +'
 shown 'Trips 1'
 expect 'a screenshot' ok "shot $shots/phone-home.png"
+python3 "$root/scripts/widget-pixels.py" "$out/phone-home.png"
 hold 100 580
 shown Remove
 expect 'removing it' tapped 'tap-text Remove' 'settle 10000 300'
