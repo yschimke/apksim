@@ -26,7 +26,7 @@ service in; the third class gets the plain ViewGroup shadow in place of Robolect
 ## The home screen (`WidgetScreen`)
 `widget add` binds a widget and shows it on `WidgetScreen.HomeActivity`, an activity on the app's own stack, as a tile's
 is (wear-tiles.md): taps, screenshots, `nodes` and `settle` treat it as any screen, what a widget opens goes above it, and
-Back returns to the app. A tap that opens the app the launcher's way brings the app's task to the front, and the home
+Back returns to the app. With `--launcher` a phone has its real home screen for them instead (phone-home.md). A tap that opens the app the launcher's way brings the app's task to the front, and the home
 screen goes.
 - Cells are 72 dp, 8 dp apart, as many as fit between the bars. A widget gets its `targetCellWidth/Height`, or the cells
   its minimum needs, and is told that size (`OPTION_APPWIDGET_SIZES` and the four bounds). A size outside its resize

@@ -931,7 +931,7 @@ public class Host {
           if (emptySince == 0) emptySince = System.nanoTime();
           boolean lingered = System.nanoTime() - emptySince >= Exits.LINGER_MS * 1_000_000L;
           if ((background || lingered) && !controls.away() && DeviceControls.launcher()) {
-            controls.showWearHome();  // a watch's process stays, behind the watch face
+            controls.showHome();  // the process stays, behind the device's own screens
             continue;
           }
           if (!background) {
@@ -2013,7 +2013,7 @@ public class Host {
         || (a[0].equals("tile") || a[0].equals("watchface")) && a[1].equals("show") || a[0].equals("complication") && a[1].equals("tap")
         || a[0].equals("car") && a[1].equals("show")
         || a[0].equals("widget") && List.of("show", "add", "configure", "pin").contains(a[1])
-        || a[0].equals("launcher") && a[1].equals("open")
+        || a[0].equals("launcher") && (a[1].equals("open") || a[1].equals("shortcut"))
         || a[0].equals("notifications") && (a[1].equals("open") || a[1].equals("action") || a[1].equals("reply")
             || a[1].equals("ongoing") && a.length > 2));
   }
@@ -2459,7 +2459,7 @@ public class Host {
         ? new Intent(intent).setComponent(new ComponentName(System.getProperty("apksim.package"), name)) : intent;
     String className = AppProcesses.awayActivity(started.getComponent()) == null ? AppInfo.activityClass(name)
         : AwayActivity.class.getName();  // it runs in another process of the app's
-    boolean stopped = controls.leaveWearHome();
+    boolean stopped = controls.leaveHome();
     Crashes.app(() -> {
       Class<? extends Activity> cls = Class.forName(className, true, Host.class.getClassLoader()).asSubclass(Activity.class);
       ActivityController<? extends Activity> top = stack.peek();
@@ -2810,7 +2810,7 @@ public class Host {
         ? new Intent(opened).setComponent(new ComponentName(info.packageName, info.name)) : opened;
     ActivityController<? extends Activity> running = target;
     ActivityResults results = controls.results();
-    controls.leaveWearHome();
+    controls.leaveHome();
     Crashes.app(() -> {
       // Those above it go (the finishing ones too: they would be destroyed at this turn's end anyway).
       while (stack.peek() != running) {
@@ -2871,15 +2871,24 @@ public class Host {
   }
 
   /**
-   * The next start the app asked for, or null. Robolectric keeps each in two lists, one after the other: the intents, then
+   * The next start the app asked for, or null: the oldest, so that the last of two (startActivities, TaskStackBuilder) is
+   * on top. Robolectric keeps each in two lists, one after the other: the intents, then
    * the same with the request code (-1 for a plain start). An app may start from any thread, so this reads the list written
    * last: a start found in the first one alone was taken for a plain one, and the app never heard of its result.
    */
-  private ShadowActivity.IntentForResult nextStart() {
-    ShadowActivity.IntentForResult start = shadowOf(app).getNextStartedActivityForResult();
-    if (start != null) shadowOf(app).getNextStartedActivity();  // one from the other list too, which nothing reads
-    return start;
+  private Start nextStart() {
+    for (ShadowActivity.IntentForResult s; (s = org.robolectric.shadows.ApksimResults.first()) != null; ) {
+      shadowOf(app).getNextStartedActivity();  // one from the other list too, which nothing reads
+      starts.add(new Start(s, stack.peek()));
+    }
+    return starts.poll();
   }
+
+  /** A start, and the activity in front when it was asked for: an earlier one of the same turn may be over that by now. */
+  private record Start(ShadowActivity.IntentForResult start, ActivityController<? extends Activity> asking) {}
+
+  /** Those not acted on yet, in order. */
+  private final ArrayDeque<Start> starts = new ArrayDeque<>();
 
   // The activities another process of the app runs (AwayActivity in the default one, AwayActivities in that one).
 
@@ -3037,7 +3046,6 @@ public class Host {
   }
 
   private void updateActivityStack() throws Exception {
-    ShadowActivity.IntentForResult start;
     ActivityResults results = controls.results();
     boolean forwards = AppProcesses.other();  // whose activities the app's default process starts
     if (forwards) {
@@ -3045,7 +3053,8 @@ public class Host {
       awayActivities(results);
       AppProcesses.forwardActivities();  // before one that starts another and finishes (a redirect) says that it has finished
     }
-    while (!forwards && (start = nextStart()) != null) {
+    for (Start asked; !forwards && (asked = nextStart()) != null; ) {
+      ShadowActivity.IntentForResult start = asked.start();
       controls.startedByApp();
       if (desktop != null) {
         startDesktop(start);
@@ -3054,7 +3063,7 @@ public class Host {
       Intent next = start.intent;
       ComponentName c = next.getComponent();
       ActivityController<? extends Activity> onTop = stack.peek();
-      ActivityController<? extends Activity> asking = Glasses.on() ? Glasses.asking(next, onTop) : onTop;
+      ActivityController<? extends Activity> asking = Glasses.on() ? Glasses.asking(next, asked.asking()) : asked.asking();
       Activity requester = asking == null ? null : asking.get();
       boolean forResult = requester != null && start.requestCode >= 0;
       ActivityResults.Request request = forResult ? new ActivityResults.Request(asking, start) : null;
@@ -3402,7 +3411,9 @@ public class Host {
           moveTo(done, 0);  // a clear-task start's old activities may be paused or stopped already
           destroyActivity(done);
         });
+        boolean toHome = !controls.away() && results.fromHome(done) && (below == null || !below.get().isFinishing());
         results.finished(done);
+        if (toHome) controls.showHome();
         if (below != null) arrange(new ArrayList<>(stack), controls.away());
       }
     }
@@ -3465,7 +3476,7 @@ public class Host {
 
   /**
    * A window was added. One of a stopped activity (a dialog shown by a late callback) stays hidden with its activity, as
-   * on a device, where the watch's own screens are drawn; behind the still picture nothing is.
+   * on a device, where the device's own screens are drawn; behind the still picture nothing is.
    */
   static void windowAdded(View root) {
     if (Glasses.on() && Glasses.owns(root)) {
@@ -3473,11 +3484,21 @@ public class Host {
       return;
     }
     Host h = current;
-    if (h == null || h.controls == null || !h.controls.wearHomeShown()) return;
+    if (h == null || h.controls == null || !h.controls.homeShown()) return;
     Activity a = TestActivities.activityOf(root);
     if (a == null || !isStopped(a)) return;
     setWindowVisible(a, false);
     ShadowSimWindowManagerImpl.focusTop();
+  }
+
+  /** The phone's home screen, from wherever it is ({@link WidgetScreen}). */
+  static void showHome() {
+    current.controls.toHome();
+  }
+
+  /** The app in front again. */
+  static void showApp() {
+    current.controls.show();
   }
 
   /** "home" or "lock" while that screen is in front of the app, else null. */

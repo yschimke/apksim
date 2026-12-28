@@ -499,7 +499,8 @@ step goal, and ambient or interactive. `sensor` and `ambient` set those; the ste
 the Watch Face Format's, such as `partly-cloudy`; a wrong one is answered with the list. Alone it says what is set. An error on another device.
 `launcher [status|face|apps|notifications|tiles|faces|list|open WHAT]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications, the tiles or the choice of watch faces, in front of the
 stopped app; `launcher` answers `app` or one of them. `launcher list` numbers the apps in that list, and `launcher open N|COMPONENT|LABEL` starts one as a tap on it does.
-See wear-home.md.
+See wear-home.md. On a phone with `--launcher` (`PhoneHome`) it is `launcher [status|home|apps|list|info|open WHAT|shortcut ID]`: the home screen with its icons and
+widgets, the list of apps, both as JSON (`info`), and starting one of the app's shortcuts. See phone-home.md.
 `car [status|info|list|show [SERVICE]|back|finish]` (`CarScreen`): the app's car screens (`androidx.car.app`), by a host of apksim's own; see car-apps.md.
 `show` answers at once, `car` then says `starting`, the template on the screen or `error: WHY`, and `info` is JSON.
 `complication [status|list|show COMPONENT [TYPE]|refresh|tap|remove]` (`WearComplications`): a complication of the app's, asked for its data as a

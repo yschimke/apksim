@@ -49,8 +49,8 @@ final class DeviceControls {
     void resize(int w, int h, boolean actualSize);
   }
   private volatile String hiddenBy;  // read from any thread (Host.processState)
-  /** The watch's own screens while they are in front of the app (--launcher), else null. */
-  private WearHome wearHome;
+  /** The device's own screens while they are in front of the app (--launcher), else null. */
+  private SystemHome home;
   /** The tile the app in front was started from, which Back leads to, or null. */
   private WearTiles.Asked startedFrom;
   /** The affinity of the task each activity is in, as far as the list of apps has asked ({@link #startFromLauncher}). */
@@ -190,10 +190,10 @@ final class DeviceControls {
 
   /** True while the app is behind the home screen or the lock screen: nothing to draw, a tap brings it back. */
   boolean hidden() {
-    return hiddenBy != null && wearHome == null;
+    return hiddenBy != null && home == null;
   }
 
-  /** True while the app's activities are stopped behind a system screen, also one that is drawn ({@link WearHome}). */
+  /** True while the app's activities are stopped behind a system screen, also one that is drawn ({@link SystemHome}). */
   boolean away() {
     return hiddenBy != null;
   }
@@ -206,31 +206,59 @@ final class DeviceControls {
     else app.startActivity(intent);
   }
 
-  /** Whether leaving the app goes to the watch's own screens (--launcher). */
+  /** Whether leaving the app goes to the device's own screens (--launcher): a watch's, or a phone's home screen. */
   static boolean launcher() {
-    return Boolean.getBoolean("apksim.wearHome") && Device.current().watch();
+    return Boolean.getBoolean("apksim.home") && (Device.current().watch() || Device.current().systemBars());
   }
 
-  /** A key the system takes before the app, with the watch's own screens there: Home, and the crown's button. */
+  private static boolean watchLauncher() {
+    return launcher() && Device.current().watch();
+  }
+
+  /** Whether that is a phone's home screen ({@link PhoneHome}). */
+  static boolean phoneLauncher() {
+    return launcher() && !Device.current().watch();
+  }
+
+  /** Home, unlocked, and from the list of apps. */
+  void toHome() {
+    if (hiddenBy != null && home == null) show();
+    if (home == null) hide("home", false);
+    else if (!home.screen().equals(home.first())) home.home();
+  }
+
+  /** The watch's own screens, or null while the app is in front or the device is no watch. */
+  private WearHome wearHome() {
+    return home instanceof WearHome wear ? wear : null;
+  }
+
+  /** The tile in front, or null. */
+  private WearTiles.Asked tileShown() {
+    WearHome wear = wearHome();
+    return wear == null ? null : wear.tile();
+  }
+
+  /** A key the system takes before the app, with the device's own screens there: Home, and the crown's button of a watch. */
   boolean systemKey(int code) {
-    if (code != android.view.KeyEvent.KEYCODE_HOME && code != android.view.KeyEvent.KEYCODE_STEM_PRIMARY || !launcher()) return false;
+    boolean crown = code == android.view.KeyEvent.KEYCODE_STEM_PRIMARY;
+    if (code != android.view.KeyEvent.KEYCODE_HOME && !crown || !launcher() || crown && !watchLauncher()) return false;
     if (hiddenBy == null) hide("home");
-    else if (wearHome != null && code == android.view.KeyEvent.KEYCODE_STEM_PRIMARY) wearHome.crown();
-    else if (wearHome != null && !wearHome.screen().equals(WearHome.FACE)) wearHome.show(WearHome.FACE);
+    else if (home != null && crown) wearHome().crown();
+    else if (home != null) home.home();
     return true;
   }
 
-  /** The last activity has finished, or none was started: a watch shows its face. */
-  void showWearHome() {
+  /** The last activity has finished, or none was started: the device shows its own screens. */
+  void showHome() {
     hide("home", false);
   }
 
-  /** An activity is being started: the watch's own screens go, if one is shown, and the caller arranges the stack. */
-  boolean leaveWearHome() {
-    if (wearHome == null) return false;
-    startedFrom = wearHome.tile();
-    wearHome.leave();
-    wearHome = null;
+  /** An activity is being started: the device's own screens go, if one is shown, and the caller arranges the stack. */
+  boolean leaveHome() {
+    if (home == null) return false;
+    startedFrom = tileShown();
+    home.leave();
+    home = null;
     hiddenBy = null;
     keyboard.covered(false);
     AgentEvents.note("screen", "resume");
@@ -239,37 +267,59 @@ final class DeviceControls {
 
   private String launcherCommand(String[] a) {
     String to = a.length > 1 ? a[1] : "status";
-    if (to.equals("open") && a.length > 2) return openFromLauncher(String.join(" ", java.util.List.of(a).subList(2, a.length)));
-    if (a.length > 2 || !java.util.List.of("status", "list", WearHome.FACE, WearHome.APPS, WearHome.NOTIFICATIONS, WearHome.TILES, WearHome.FACES).contains(to)) return Answers.failed("usage: launcher [status|face|apps|notifications|tiles|faces|list|open N|COMPONENT|LABEL]");
-    if (!launcher()) return Answers.failed("error: no launcher (start a watch with --launcher)");
+    if (!launcher()) return Answers.failed("error: no launcher (start a phone or a watch with --launcher)");
+    boolean watch = watchLauncher();
+    String rest = a.length > 2 ? String.join(" ", java.util.List.of(a).subList(2, a.length)) : null;
+    if (to.equals("open") && rest != null) return openFromLauncher(rest);
+    if (!watch && to.equals("shortcut") && rest != null) return openShortcut(rest);
+    java.util.List<String> known = watch
+        ? java.util.List.of("status", "list", WearHome.FACE, WearHome.APPS, WearHome.NOTIFICATIONS, WearHome.TILES, WearHome.FACES)
+        : java.util.List.of("status", "list", "info", PhoneHome.HOME, PhoneHome.APPS);
+    if (rest != null || !known.contains(to)) {
+      return Answers.failed(watch ? "usage: launcher [status|face|apps|notifications|tiles|faces|list|open N|COMPONENT|LABEL]"
+          : "usage: launcher [status|home|apps|list|info|open N|COMPONENT|LABEL|shortcut ID]");
+    }
     if (to.equals(WearHome.TILES)) {
       if (WearTiles.carousel(app).isEmpty()) return Answers.failed("error: no tiles: the app has none, or `tile remove` took them away (`tile show` brings one back)");
       if (WearTiles.missing() != null) return Answers.failed("error: " + WearTiles.missing());
     }
-    if (to.equals("list")) return WearHome.listed(app);
-    if (to.equals("status")) return wearHome != null ? wearHome.screen() : hiddenBy != null ? hiddenBy : "app";
+    if (to.equals("list")) return SystemHome.listed(app);
+    String now = home != null ? home.screen() : hiddenBy != null ? hiddenBy : "app";
+    if (to.equals("status")) return now;
+    if (to.equals("info")) return PhoneHome.info(app, now, home instanceof PhoneHome phone ? phone : null);
     if (hiddenBy == null) hide("home");
-    if (wearHome == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
-    if (!wearHome.screen().equals(to)) wearHome.show(to);
-    else if (to.equals(WearHome.NOTIFICATIONS)) wearHome.list();
+    if (home == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
+    if (to.equals(PhoneHome.HOME)) home.home();
+    else if (!home.screen().equals(to)) home.show(to);
+    else if (to.equals(WearHome.NOTIFICATIONS)) wearHome().list();
     return "ok";
   }
 
-  /** {@code launcher open}: as a tap on that entry of the list, wherever the watch is now. */
+  /** {@code launcher open}: as a tap on that entry of the list, wherever the device is now. */
   private String openFromLauncher(String which) {
-    if (!launcher()) return Answers.failed("error: no launcher (start a watch with --launcher)");
-    Intent intent = WearHome.find(app, which);
+    Intent intent = SystemHome.find(app, which);
     if (intent == null) return Answers.failed("error: no such app in the list (launcher list)");
     if (hiddenBy == null) hide("home");
-    if (wearHome == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
-    if (!wearHome.screen().equals(WearHome.APPS)) wearHome.show(WearHome.APPS);  // not from a tile, which Back would lead to
+    if (home == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
+    if (home instanceof WearHome && !home.screen().equals(WearHome.APPS)) home.show(WearHome.APPS);  // not from a tile, which Back would lead to
     startFromLauncher(intent);
     return "ok";
   }
 
-  /** True while one of the watch's own screens is in front ({@link WearHome}). */
-  boolean wearHomeShown() {
-    return wearHome != null;
+  /** {@code launcher shortcut}: as a tap on that shortcut of the app's, wherever the phone is now. */
+  private String openShortcut(String id) {
+    android.content.pm.ShortcutInfo shortcut = Shortcuts.find(app, id);
+    if (shortcut == null) return Answers.failed("error: no shortcut " + id + " (launcher info)");
+    if (!Shortcuts.enabled(shortcut)) return Answers.failed("error: the shortcut " + id + " is disabled");
+    if (hiddenBy == null) hide("home");
+    if (home == null) return Answers.failed("error: behind the " + hiddenBy + " screen");
+    Shortcuts.start(app, shortcut);
+    return "ok";
+  }
+
+  /** True while one of the device's own screens is in front ({@link SystemHome}). */
+  boolean homeShown() {
+    return home != null;
   }
 
   /**
@@ -604,7 +654,7 @@ final class DeviceControls {
     slowTickNanos = now;
     if (location != null) location.tick();
     if ((notifications != null || LazySystemServices.isLoaded("notification")) && !AppProcesses.other()) notifications().tick();
-    if (wearHome != null) wearHome.tick();
+    if (home != null) home.tick();
     followShowTaps();
     if (DesktopIpc.active || BackgroundWork.used(app) || LazySystemServices.isLoaded("jobscheduler")) background().tick();
     if (SimWindow.isHeadless()) return;
@@ -823,6 +873,7 @@ final class DeviceControls {
       }
       case "launcher" -> {
         // launcher [status|face|apps|notifications|tiles|faces|list|open WHAT]: the watch's own screens (WearHome, --launcher); status answers app or one of them.
+        // On a phone, launcher [status|home|apps|list|info|open WHAT|shortcut ID]: its home screen (PhoneHome).
         return launcherCommand(a);
       }
       case "sysbars" -> {
@@ -997,9 +1048,9 @@ final class DeviceControls {
         // tile [status | list | show COMPONENT [CONTAINER] | refresh | add COMPONENT | remove [COMPONENT]]: a Wear OS tile or widget of the app's, drawn as a watch draws it (WearTiles).
         // With --launcher it is beside the watch face; behind the lock screen, and without, an activity of its own.
         return WearTiles.command(app, (tile, container) -> {
-          if (launcher() && (hiddenBy == null || wearHome != null)) {
+          if (watchLauncher() && (hiddenBy == null || home != null)) {
             if (hiddenBy == null) hide("home");
-            wearHome.show(tile, container);
+            wearHome().show(tile, container);
             return;
           }
           startSystemScreen(WearTiles.intent(app, tile, container));
@@ -1009,9 +1060,9 @@ final class DeviceControls {
         // watchface [status | list | show COMPONENT | set SLOT [SOURCE [TYPE]] | style [SETTING=OPTION] | remove]: a watch face of the
         // app's, on a screen of its own (WearWatchFaces). With --launcher it is the watch's, as if picked on it.
         return WearWatchFaces.command(app, face -> {
-          if (launcher() && (hiddenBy == null || wearHome != null)) {
+          if (watchLauncher() && (hiddenBy == null || home != null)) {
             if (hiddenBy == null) hide("home");
-            wearHome.choose(face);
+            wearHome().choose(face);
           } else {
             startSystemScreen(WearWatchFaces.intent(app, face));
           }
@@ -1379,16 +1430,17 @@ final class DeviceControls {
   }
 
   private String hide(String why, boolean leaving) {
-    boolean wear = why.equals("home") && launcher();
-    if (wear && wearHome != null && !wearHome.screen().equals(WearHome.FACE)) {
-      wearHome.show(WearHome.FACE);
-      return "ok";
+    boolean own = why.equals("home") && launcher();
+    if (own && home != null) {
+      boolean there = home.screen().equals(home.first());
+      home.home();
+      return there ? "already home" : "ok";
     }
-    if (hiddenBy != null && (wearHome == null || wear)) return "already " + hiddenBy;
+    if (hiddenBy != null && home == null) return "already " + hiddenBy;
     ActivityController<? extends Activity> top = focusedStack().peek();
     if (top == null && !launcher()) return Answers.failed("no activity");
-    if (wearHome != null) wearHome.leave();  // the lock screen, over the watch's own
-    wearHome = null;
+    if (home != null) home.leave();  // the lock screen, over the device's own
+    home = null;
     Crashes.app(() -> {
       if (why.equals("home") && leaving && top != null) top.userLeaving();
       if (desktop != null) desktop.arrange(true);
@@ -1399,10 +1451,11 @@ final class DeviceControls {
     hiddenBy = why;
     keyboard.covered(true);
     AgentEvents.note("screen", why);
-    if (wear) {
-      wearHome = new WearHome(app, this::startFromLauncher, this::notifications);
-      if (startedFrom != null && !leaving && WearTiles.carousel(app).contains(startedFrom.tile())) wearHome.show(startedFrom.tile(), startedFrom.container());
-      else wearHome.show(WearHome.FACE);
+    if (own) {
+      WearHome wear = Device.current().watch() ? new WearHome(app, this::startFromLauncher, this::notifications) : null;
+      home = wear != null ? wear : new PhoneHome(app, this::startFromLauncher);
+      if (startedFrom != null && wear != null && !leaving && WearTiles.carousel(app).contains(startedFrom.tile())) wear.show(startedFrom.tile(), startedFrom.container());
+      else home.show(home.first());
       startedFrom = null;
       return "ok";
     }
@@ -1426,14 +1479,14 @@ final class DeviceControls {
     if (!"home".equals(hiddenBy)) return;
     if (SystemLink.linked()) System.err.println("[apksim] bringing the app's own task to the front: not done under apksim os");
     else {
-      startedFrom = wearHome == null ? null : wearHome.tile();
+      startedFrom = tileShown();
       show();
     }
   }
 
   /** `restart`: the app no longer is one that a tile has started. */
   void startedAnew() {
-    if (launcher()) WearHome.restarted();
+    if (watchLauncher()) WearHome.restarted();
     startedFrom = null;
   }
 
@@ -1441,15 +1494,15 @@ final class DeviceControls {
   String show() {
     if (hiddenBy == null) return "not hidden";
     if (stack.isEmpty() && launcher()) {
-      if (wearHome != null) return Answers.failed("no activity");
+      if (home != null) return Answers.failed("no activity");
       hiddenBy = null;
       FrameStream.hidden(false);
       SharedFrames.hidden(false);
-      showWearHome();
+      showHome();
       return "ok";
     }
-    if (wearHome != null) wearHome.leave();
-    wearHome = null;
+    if (home != null) home.leave();
+    home = null;
     hiddenBy = null;
     keyboard.covered(false);
     FrameStream.hidden(false);
@@ -2051,9 +2104,9 @@ final class DeviceControls {
       }
       Host.arrange(new java.util.ArrayList<>(stack), hiddenBy != null);
     });
-    if (wearHome != null) {
-      if (launcher()) wearHome.show(wearHome.screen());  // drawn anew for the new size, language or font scale
-      else show();  // no watch any more
+    if (home != null) {
+      if (launcher() && home instanceof WearHome == Device.current().watch()) home.show(home.screen());  // drawn anew for the new size, language or font scale
+      else show();  // another kind of device
     }
     return n[0];
   }

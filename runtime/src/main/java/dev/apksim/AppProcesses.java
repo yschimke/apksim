@@ -1366,7 +1366,7 @@ final class AppProcesses {
   /** In a process other than the default one: hands over the activities the app has started since the last call. */
   static synchronized void forwardActivities() {
     var shadow = Shadows.shadowOf(app());
-    for (ShadowActivity.IntentForResult s; (s = shadow.getNextStartedActivityForResult()) != null; ) {
+    for (ShadowActivity.IntentForResult s; (s = org.robolectric.shadows.ApksimResults.first()) != null; ) {
       shadow.getNextStartedActivity();  // one from the other list too, which nothing reads
       if (PackageManager.ACTION_REQUEST_PERMISSIONS.equals(s.intent.getAction())) continue;  // Permissions answers it here
       Parcel data = request();

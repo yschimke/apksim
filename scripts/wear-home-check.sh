@@ -364,9 +364,10 @@ expect 'a restart behind the face' 'launcher -> app' home 'settle 10000 300' res
 # Where the tile host was not built, a swipe to the tiles says so.
 expect 'the tiles without their host' 'Tile error: no tile host at /no-tile-host.apk' home 'settle 10000 300' 'swipe 380 227 100 227' 'wait 500' 'settle 10000 300' nodes
 expect 'Back from there' 'launcher -> face' back 'settle 10000 300' launcher
-# A phone has none of this: the app is in front again, and Home is the picture it is without the option.
-expect 'another device' 'launcher -> error: no launcher' home 'settle 10000 300' 'device phone' 'settle 10000 300' launcher
+# A phone has a home screen of its own: the app is in front again, and Home leads there.
+expect 'another device' 'launcher -> app' home 'settle 10000 300' 'device phone' 'settle 10000 300' launcher
 expect 'the app on it' '=resumed' stack
+expect 'its home screen' 'launcher -> home' home 'settle 10000 300' launcher
 drive quit >/dev/null
 png "$out/face.png" "$out/apps.png"
 echo "The watch face and the list of apps showed, and the app stopped behind them and came back"

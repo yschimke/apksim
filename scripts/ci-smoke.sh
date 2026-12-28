@@ -166,6 +166,8 @@ app_first_checks() {
   APKSIM="docker run --rm --platform $PLATFORM -v $OUT:/work $IMAGE" "$ROOT/scripts/library-fixture-check.sh" --launch-only
   # Home screen widgets, placed, used, configured and pinned (docs/internals/app-widgets.md).
   "$ROOT/scripts/widget-check.sh" "$APK" "$OUT/widgets" "$IMAGE"
+  # The home screen behind the app: icons, shortcuts, widgets (docs/internals/phone-home.md).
+  "$ROOT/scripts/phone-home-check.sh" "$APK" "$OUT/phone-home" "$IMAGE"
   # A Car App Library app's templates on the `car` command's host (docs/internals/car-apps.md), from R8's build of it.
   CAR_APK="$(dirname "$APK")/../../../../../car/build/outputs/apk/minified/car-minified.apk"
   if [[ -f "$CAR_APK" ]]; then
