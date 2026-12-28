@@ -309,6 +309,16 @@ function makeTab({ token = "", embed = false, beamUrl = "http://127.0.0.1:41321"
   };
 }
 
+// Until the page has asked for a recording: an answer that comes before is nobody's, and a busy runner takes more than a turn.
+async function saveAsked(sock) {
+  const until = Date.now() + 10000;
+  while (!sock.sent.includes("rec save 300")) {
+    assert(Date.now() < until, "the page did not ask for a recording");
+    await new Promise(r => globalThis.setTimeout(r, 1));
+  }
+  sock.sent.length = 0;
+}
+
 async function testSessionSwitchIsolation() {
   const t = makeTab();
   t.api.start();
@@ -499,8 +509,7 @@ async function testRecordingDownloadRouting() {
 
     t.$("reportRec").checked = true;
     const clickPromise = t.$("reportBtn").click();
-    await new Promise(r => globalThis.setTimeout(r, 0));
-    assert(sock.sent.includes("rec save 300"));
+    await saveAsked(sock);
     sock.message("r rec: saved 112233445566");
     await clickPromise;
 
@@ -536,8 +545,7 @@ async function testRecordingDownloadRouting() {
 
     t.$("reportRec").checked = true;
     const clickPromise = t.$("reportBtn").click();
-    await new Promise(r => globalThis.setTimeout(r, 0));
-    assert(sock.sent.includes("rec save 300"));
+    await saveAsked(sock);
     sock.message("r rec: saved fedcba987654");
     await clickPromise;
 
@@ -562,7 +570,7 @@ async function testRecordingDownloadRouting() {
     await t.drawFrame(sock2, "BEAM_PIXELS_2");
 
     const click2 = t.$("reportBtn").click();
-    await new Promise(r => globalThis.setTimeout(r, 0));
+    await saveAsked(sock2);
     sock2.message("r rec: saved aaaaaaaaaaaa");
     await click2;
     assert.equal(t.fetchCalls.length, 0, "missing beam key must not reuse prior key or poll hosting api/sessions");
@@ -580,7 +588,7 @@ async function testRecordingDownloadRouting() {
     t.setFetch(async () => ({ ok: false, status: 403, arrayBuffer: async () => new ArrayBuffer(0) }));
     t.$("reportRec").checked = true;
     const clickPromise = t.$("reportBtn").click();
-    await new Promise(r => globalThis.setTimeout(r, 0));
+    await saveAsked(sock);
     sock.message("r rec: saved 000011112222");
     await clickPromise;
     assert.equal(t.fetchCalls.length, 1, "permanent 403 stops retry loop");
@@ -594,7 +602,7 @@ async function testRecordingDownloadRouting() {
       return { ok: true, status: 200, arrayBuffer: async () => recBytes.buffer.slice(0) };
     });
     const clickRetry = t.$("reportBtn").click();
-    await new Promise(r => globalThis.setTimeout(r, 0));
+    await saveAsked(sock);
     sock.message("r rec: saved 000033334444");
     await clickRetry;
     assert.equal(t.fetchCalls.length, 2, "transient 503 retries and succeeds");
