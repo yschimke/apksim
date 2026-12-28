@@ -54,6 +54,10 @@ final class ControlCheck {
         && logged("system deliver p.k a=b").equals("system deliver p.k (3 characters)")
         && logged("plugin some.id a b").equals("plugin some.id (3 characters)") && logged("plugin some.id").equals("plugin some.id")
         && logged("notifications reply 1 a b").equals("notifications reply 1 (3 characters)")
+        && logged("notifications reply +1 a b").equals("notifications reply +1 (3 characters)")
+        && logged("notifications reply hunter2").equals("notifications reply (7 characters)")
+        && logged("notifications reply hunter2 at 8").equals("notifications reply (12 characters)")
+        && logged("notifications reply 0|p.k|1|null|10001 a b").equals("notifications reply 0|p.k|1|null|10001 (3 characters)")
         && logged("db a.db SELECT 1").equals("db a.db (8 characters)") && logged("content query content://a/b where=c").equals("content query (21 characters)") && logged("prefs set f k string v").equals("prefs set f k (8 characters)")
         && logged("prefs put f k v").equals("prefs put (5 characters)"));
     expect("log: a binder endpoint stays private",
@@ -67,6 +71,10 @@ final class ControlCheck {
     }
     expect("recording: a reply's text and the clipboard's are a length, and a replay gives as many x",
         List.of("notifications", "reply", "1", "<3 characters>").equals(FlightRecorder.withoutText("notifications reply 1 a b".split(" ")))
+        && List.of("notifications", "reply", "+1", "<3 characters>").equals(FlightRecorder.withoutText("notifications reply +1 a b".split(" ")))
+        && List.of("notifications", "reply", "<7 characters>").equals(FlightRecorder.withoutText("notifications reply hunter2".split(" ")))
+        && List.of("notifications", "reply", "<12 characters>").equals(FlightRecorder.withoutText("notifications reply hunter2 at 8".split(" ")))
+        && FlightRecorder.withoutText("notifications reply".split(" ")) == null
         && List.of("clipboard", "set", "<3 characters>").equals(FlightRecorder.withoutText("clipboard set a b".split(" ")))
         && FlightRecorder.withoutText("notifications open 1".split(" ")) == null
         && List.of("notifications", "reply", "1", "xxx").equals(List.of(FlightRecorder.withPlaceholder(new String[] {"notifications", "reply", "1", "<3 characters>"})))
