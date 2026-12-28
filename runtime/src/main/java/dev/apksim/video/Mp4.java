@@ -46,6 +46,9 @@ final class Mp4 {
     long[] pts = {};
     boolean[] sync = {};
 
+    /** A sound's lead-in that its edit list leaves out, which is still among its samples and their times. */
+    long leadUs;
+
     private long editEmpty, editStart;  // movie ticks before the media starts; media ticks skipped
     private long fragmentTicks;
     private int defDuration, defSize, defFlags;
@@ -659,6 +662,7 @@ final class Mp4 {
   private void finish(Track t) {
     long empty = us(t.editEmpty, movieScale);
     long start = t.audio() ? 0 : t.editStart;
+    if (t.audio()) t.leadUs = us(t.editStart, t.timescale);
     for (int i = 0; i < t.count; i++) {
       long ticks = t.pts[i] - start;
       t.pts[i] = empty + (ticks < 0 ? -us(-ticks, t.timescale) : us(ticks, t.timescale));

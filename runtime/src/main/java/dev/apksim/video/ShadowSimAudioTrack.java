@@ -35,7 +35,7 @@ public class ShadowSimAudioTrack extends ShadowAudioTrack {
   private int encoding;
   private int stream;  // the volume stream its attributes put it on (StreamGains)
   private final int trackId = NEXT_ID.incrementAndGet();
-  private static final java.util.concurrent.atomic.AtomicInteger NEXT_ID = new java.util.concurrent.atomic.AtomicInteger();
+  static final java.util.concurrent.atomic.AtomicInteger NEXT_ID = new java.util.concurrent.atomic.AtomicInteger();
   private ByteBuffer tapScratch;
   /** Set for a track with no sound device (the Linux image): its head is a clock, {@link VirtualOut}. [out] is then 1. */
   private VirtualOut virt;
@@ -286,6 +286,14 @@ public class ShadowSimAudioTrack extends ShadowAudioTrack {
       if (out() != 0) oFlush(out);
     }
     AudioTap.ended(trackId);
+  }
+
+  /** The speed and pitch as they are: Robolectric answers null until an app sets some. */
+  @Implementation
+  @Override
+  protected android.media.PlaybackParams getPlaybackParams() {
+    android.media.PlaybackParams set = super.getPlaybackParams();
+    return set != null ? set : new android.media.PlaybackParams().allowDefaults().setSpeed(1).setPitch(1);
   }
 
   @Implementation
