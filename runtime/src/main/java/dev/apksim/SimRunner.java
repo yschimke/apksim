@@ -608,6 +608,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.net.NetFailures")) dev.apksim.net.NetFailures.reset();
       if (isLoaded(loader, "dev.apksim.net.TrafficCounters")) dev.apksim.net.TrafficCounters.reset();
       if (isLoaded(loader, "dev.apksim.camera.FakeCamera")) dev.apksim.camera.FakeCamera.reset();
+      if (isLoaded(loader, "dev.apksim.camera.ShadowSimLegacyCamera")) dev.apksim.camera.ShadowSimLegacyCamera.reset();
       if (isLoaded(loader, "dev.apksim.camera.ShadowSimCameraManager")) dev.apksim.camera.ShadowSimCameraManager.reset();
       if (isLoaded(loader, "dev.apksim.ExternalBinders")) ExternalBinders.clear();
       if (isLoaded(loader, "dev.apksim.Glasses")) Glasses.reset();
@@ -913,6 +914,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.media.audiofx.Visualizer", "dev.apksim.AudioFx", "0"},
       {"android.hardware.camera2.impl.CameraCaptureSessionImpl", "dev.apksim.camera.ShadowSimCameraCaptureSession", "0"},
       {"android.media.ImageReader", "dev.apksim.camera.ShadowSimImageReader", "1"},
+      {"android.hardware.Camera", "dev.apksim.camera.ShadowSimLegacyCamera", "0"},
       {"android.hardware.camera2.CameraManager", "dev.apksim.camera.ShadowSimCameraManager", "0"},
       {"android.hardware.camera2.impl.CameraDeviceImpl", "dev.apksim.camera.ShadowSimCameraDevice", "0"},
       {"android.view.Surface", "dev.apksim.video.ShadowSimSurface", "1"},

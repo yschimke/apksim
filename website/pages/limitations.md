@@ -32,7 +32,7 @@ This page is about apksim, the open-source project at [github.com/aglose/apksim]
 | **Google Play Services** | Not present. Apps that require Play Services at launch must guard or mock those calls. A source checkout has two experimental stand-ins, off by default and not in releases: `--experimental-gms-location` answers `getLastLocation()`, `getCurrentLocation()` and location updates, and `--experimental-gms-wearable` answers connected nodes, messages, requests, data items, capabilities and channels, and opens an activity on the other node, also between two running instances, and wakes the app's `WearableListenerService`. |
 | **Other apps & intents** | A launch runs one app, with no other apps installed; `apksim os` runs several together in a window on a Mac, and `apksim os --headless` runs them without one, also on Linux, with activities, bound services, broadcasts and content providers across them ([Several apps at once](multi-app.md)). `http(s)` and `mailto` open on the Mac; sharing uses macOS share sheet; a stand-in browser answers OAuth browser checks, and a stand-in WebView provider (`com.google.android.webview`, fixed provider) answers `WebView.getCurrentWebViewPackage()`, `getPackageInfo` and `webviewupdate` provider queries. Opening Android's general Settings (not for a result) shows a notice that points to the `locale` command and `--locale` for the language; Wi-Fi Settings, and general Settings asked for with a package, throw `ActivityNotFoundException` for the app to catch. |
 | **Activity results** | When a foreground activity finishes and returns directly to its caller in the same app, the caller gets the result saved at `finish()` before it resumes. Nested returns keep their own request codes. Later edits to the result Intent do not reach the caller. This ordering applies to a running app. A test using the instrumentation harness has its own activity stack. An opaque activity stops the one it covers immediately in apksim. On a phone a quick return during the window animation can leave the caller paused throughout. |
-| **Camera** | Simulated (`--camera fake`): 30 fps test pattern or static image via Camera2/CameraX, not the Mac's webcam. |
+| **Camera** | Simulated (`--camera fake`): 30 fps test pattern or static image via Camera2, CameraX or `android.hardware.Camera`, not the Mac's webcam. |
 | **Socket queues** | On a Mac, TIOCOUTQ reports bytes queued for sending using SO_NWRITE. The value may differ from a Linux TCP queue. |
 | **Sensors** | Simulated (`sensor` command): accelerometer follows rotation; light, proximity, steps, hinge angle, and shake can be scripted. |
 | **Health Connect & BLE** | Scripted via `--health` and `--ble` presets/files rather than real hardware. |
@@ -106,11 +106,11 @@ The option has no effect on Linux or in instrumentation runs.
 
 ## Recording and media sources
 
-With `--camera fake`, use Camera2 and `MediaRecorder.VideoSource.SURFACE` to record the simulated
-camera. Both camcorder profile APIs report sizes up to 1080p. The recorder writes H.264 video and
+With `--camera fake`, use Camera2 and `MediaRecorder.VideoSource.SURFACE`, or `android.hardware.Camera` and
+`MediaRecorder.setCamera`, to record the simulated camera. Both camcorder profile APIs report sizes up to 1080p. The recorder writes H.264 video and
 silent AAC audio in MP4 or 3GP files. It also accepts Canvas frames, and with
-[`--gles on`](devices-and-launch-options.md) what the app draws with OpenGL. CameraX VideoCapture, the
-legacy camera API, and recording limits and file rollover are unsupported.
+[`--gles on`](devices-and-launch-options.md) what the app draws with OpenGL. CameraX VideoCapture,
+recording limits and file rollover are unsupported.
 
 `MediaCodec`'s H.264 encoder takes an input Surface (`createInputSurface`, `COLOR_FormatSurface`) where
 the app's OpenGL draws: in test runs with an OpenGL ES library, and in a running instance with

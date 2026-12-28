@@ -94,7 +94,7 @@ Most rows below depend on four pieces. Building them once makes the rest mostly 
 | Permissions | Real prompts; `simctl privacy grant/revoke/reset` | Robolectric default | When `requestPermissions` is called, show a Cocoa alert (Allow / Deny / Only this time) and answer through `onRequestPermissionsResult`; `permission grant/revoke/reset` commands | M |
 | Keychain / secure storage | `simctl keychain` | Unknown: `AndroidKeyStore` is not provided by Robolectric | Provide a JCA `AndroidKeyStore` backed by an in-memory or file keystore under app data, so EncryptedSharedPreferences and token storage work; `keystore reset` | M |
 | Audio out / microphone | Mac audio | `AudioTrack`, `MediaPlayer` and `SoundPool` play, `AudioRecord` and `MediaRecorder` hear a file or what a program sends (docs/internals/media.md) | AAudio/OpenSL in `bionic`-side stubs → CoreAudio; the Mac's own mic (asks the macOS permission) | L |
-| Camera | Not supported in iOS Simulator | `--camera fake`: a back and a front camera, Camera2 and CameraX frames of a test pattern or a still image, `camera` command, Features > Camera | Not yet: the Mac's webcam (AVFoundation), a looping video file, CameraX's VideoCapture (Camera2 into a `MediaRecorder`'s Surface works, and into an encoder's where OpenGL draws) | M |
+| Camera | Not supported in iOS Simulator | `--camera fake`: a back and a front camera, Camera2, CameraX and `android.hardware.Camera` frames of a test pattern or a still image, `camera` command, Features > Camera | Not yet: the Mac's webcam (AVFoundation), a looping video file, CameraX's VideoCapture (Camera2 into a `MediaRecorder`'s Surface works, and into an encoder's where OpenGL draws) | M |
 
 ## App lifecycle and system integration
 
