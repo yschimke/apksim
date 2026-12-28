@@ -109,6 +109,7 @@ with the first are counted in both.
 
 **Not done.**
 - The picture of a process has all its visible activities, so a stand-in below another of its process draws nothing (`AwayActivity.inAnother`). With a see-through activity of another process between two of them, the upper one's picture has the lower one in it, and hides the one between.
+- The commands that read the screen ask one process, the one whose activity is in front. Where that leaves touches to an activity of another process beside it (`FLAG_NOT_TOUCH_MODAL`), a device's accessibility reports both; here `nodes`, `tap-text`, `ui` and `wait` do not see the one beside it. `tap` reaches it.
 - Of an activity in another process: `screenreader`, `debug layout`, the saved sign-in and the events of `events` see the default process's windows alone. The keyboard that apksim
   draws (`keyboard soft on`) does not come up for its text fields; typing works.
   `getTaskId`, `isTaskRoot` and `getAppTasks` there see that process's activities alone. The history of a touch (`getHistorySize`) is not passed on.

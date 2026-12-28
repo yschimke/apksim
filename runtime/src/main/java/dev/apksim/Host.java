@@ -3003,10 +3003,7 @@ public class Host {
   /** In the other process, which is about to end: the stand-ins of the activities that have finished hear their results first. */
   static void awayFinishing() {
     Host h = current;
-    if (h == null) return;
-    for (ActivityController<? extends Activity> c : new ArrayList<>(h.stack)) {
-      if (c != null && c.get().isFinishing()) h.controls.results().answerOther(c);  // null: the main thread was at it
-    }
+    if (h != null) h.controls.results().answerFinishing();
   }
 
   /** In the other process: the number of the stand-in for the activity that starts another one, 0 when a service does. */

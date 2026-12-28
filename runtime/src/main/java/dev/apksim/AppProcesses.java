@@ -1496,7 +1496,8 @@ final class AppProcesses {
     } finally {
       start.recycle();
       IBinder in = a.node;
-      if (in == null || !in.isBinderAlive()) a.ended();  // it did not start, or its process's end was told before this
+      // It did not start, or gone() was there before it had its node.
+      if (in == null || !in.isBinderAlive() || !running(null).containsValue(in)) a.ended();
     }
   }
 

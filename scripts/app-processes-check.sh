@@ -256,6 +256,7 @@ LAST="$(tail -n "+$((FROM + 1))" "$LOG" | grep -oE "Web[A-Za-z]+ touch ACTION_(O
 if [[ "$LAST" == "WebDialog touch ACTION_OUTSIDE WebActivity touch ACTION_UP " ]]; then echo "PASS a window over one of its own process hears once of a touch beside it"
 else FAILED=1; echo "FAIL a touch beside a window over one of its own process: $LAST"; fi
 python3 "$HERE/drive.py" "$PORT" "back" "settle" "back" "settle" "$(am WebDialog)" "wait 1000" "type hidden" > /dev/null
+answers "uiautomator dumps no tree of a process that shows no window" "tabshell full $(printf 'uiautomator dump /sdcard/none.xml' | base64)" "ok 1"
 pixel "a window that hides itself leaves the one below" 20 1700 "$MAIN"
 python3 "$HERE/drive.py" "$PORT" "back" "settle" "$(am HereDialog)" "wait 500" > /dev/null
 python3 "$HERE/drive.py" "$PORT" "back" "settle" "$(am "HereDialog -f 0x40000000")" "wait 500" "$(am "WebActivity --es do see\ through")" "wait 1500" > /dev/null

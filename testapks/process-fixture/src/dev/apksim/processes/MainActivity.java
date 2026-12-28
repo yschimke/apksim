@@ -100,6 +100,7 @@ public class MainActivity extends Activity {
     same("one whose process ends", "12 0 nothing", () -> answer(WebActivity.class, 12, "kill"));
     same("and the next starts it again", "13 -1 " + web, () -> answer(WebActivity.class, 13, "answer"));
     same("one that answers and ends its process", "14 -1 " + web, () -> answer(WebActivity.class, 14, "answer and end"));
+    same("one that ends it as it pauses", "18 -1 " + web, () -> answer(WebActivity.class, 18, "answer and end in onPause"));
     same("one that starts as its process is killed", "16 -1 " + web, () -> {
       answer(WebActivity.class, 15, "answer");
       Process.killProcess(Integer.parseInt(App.ask(this, "web", "pid")));

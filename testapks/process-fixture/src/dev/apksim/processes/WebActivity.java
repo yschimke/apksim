@@ -199,6 +199,7 @@ public class WebActivity extends Activity {
         registerReceiver(go, new IntentFilter("dev.apksim.processes.GO"), Context.RECEIVER_NOT_EXPORTED);
         App.ask(this, "local", "shown");
         break;
+      case "answer and end in onPause": answer(App.getProcessName()); break;
       case "answer and end": answer(App.getProcessName()); Process.killProcess(Process.myPid()); break;
       case "kill": Process.killProcess(Process.myPid()); break;
       default: answer("cannot " + todo);
@@ -243,6 +244,7 @@ public class WebActivity extends Activity {
     if (text != null && text.getText().toString().startsWith("busy")) log("has as it pauses: " + text.getText() + ".");
     pauses++;
     if ("slow".equals(todo)) SystemClock.sleep(200);
+    if ("answer and end in onPause".equals(todo)) Process.killProcess(Process.myPid());
     state("paused");
   }
 
