@@ -34,7 +34,7 @@ final class CarServices {
   /** {@code Car} looks the service up by name ({@link LazyBinderServices#onMiss}) and binds it too. */
   static void install() {
     ExternalBinders.register(SERVICE,
-        i -> "android.car.ICar".equals(i.getAction()) && SERVICE.getPackageName().equals(i.getPackage()), i -> car());
+        i -> Device.current().auto() && "android.car.ICar".equals(i.getAction()) && SERVICE.getPackageName().equals(i.getPackage()), i -> car());
   }
 
   static synchronized IBinder car() {

@@ -54,7 +54,7 @@ STATUS = {
     'background-work': ('simulated', 'jobs, services, alarms', 'WorkManager, JobScheduler, AlarmManager and services run on the simulated clock'),
     'native-gles': ('partial', '--gles', 'EGL, GLES and ANativeWindow called from native libraries work on an Apple Silicon Mac with ANGLE (the Android SDK emulator has it, or APKSIM_GLES_DIR) and in the Linux image (Mesa, on the CPU), stubs without either'),
     'native-audio': ('missing', '', 'OpenSL ES / AAudio missing by default (macOS APKSIM_AAUDIO=1 enables muted PCM callback output)'),
-    'car': ('partial', '--device auto', 'android.car.Car connects to a parked car without driving restrictions; no vehicle properties, no other managers (docs/internals/car-apps.md)'),
+    'car': ('partial', '--device auto', 'android.car.Car connects to a parked car without driving restrictions; no vehicle properties, which its older managers read too (docs/internals/car-apps.md)'),
     'app-widgets': ('partial', 'widget', 'the system\'s widget service, for an AppWidgetHost of the app\'s own, and a home screen that takes them (docs/internals/app-widgets.md); no picker'),
     'native-activity': ('partial', '', 'NativeActivity lifecycle only: surface/input-queue callbacks, AConfiguration_*, the ANativeActivity_* helpers and Vulkan are missing'),
 }
