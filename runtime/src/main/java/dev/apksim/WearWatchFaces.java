@@ -321,6 +321,8 @@ final class WearWatchFaces {
     String name = app.getPackageName();
     try {
       app.getPackageManager().getProperty(FORMAT_VERSION, name);
+      // The file it was launched from may hold another build by now, which would be compared with itself.
+      if (!ApkCache.launchedIsThere()) throw new IllegalArgumentException("the APK of " + name + " has changed since it was launched: start apksim again");
       if (Files.mismatch(apk, Path.of(app.getApplicationInfo().sourceDir)) == -1) return name;
     } catch (PackageManager.NameNotFoundException e) {
       throw new IllegalArgumentException("that is the app itself, which is not in the Watch Face Format: no <property> " + FORMAT_VERSION);
