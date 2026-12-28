@@ -48,7 +48,7 @@ if [[ -n "$image" ]]; then
   trap 'docker rm -f "$name" >/dev/null || true' EXIT
   docker logs -f "$name" >"$out/runtime.log" 2>&1 &
 else
-  "$root/apksim" --no-defaults "${args[@]}" "$out/wear.apk" >"$out/runtime.log" 2>&1 &
+  "$root/apksim" --no-defaults --no-sandbox "${args[@]}" "$out/wear.apk" >"$out/runtime.log" 2>&1 &
   pid=$!
   trap 'if kill -0 "$pid" 2>/dev/null; then kill "$pid" || true; fi' EXIT
 fi
