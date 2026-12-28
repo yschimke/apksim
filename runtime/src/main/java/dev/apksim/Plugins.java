@@ -12,6 +12,7 @@ import android.content.pm.ResolveInfo;
 import android.location.Location;
 import android.net.Uri;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Process;
 import android.os.StrictMode;
 import android.os.UserHandle;
@@ -85,6 +86,8 @@ public final class Plugins {
   private static final List<LoadedPlugin> LOADED = new ArrayList<>();
   private static final Map<String, Supplier<IBinder>> SYSTEM_SERVICES = new ConcurrentHashMap<>();
   private static final Map<String, CommandHandler> COMMANDS = new ConcurrentHashMap<>();
+  /** By the name of the class an app asks the Wear SDK for. */
+  private static final Map<String, Function<Context, ?>> WEAR_MANAGERS = new ConcurrentHashMap<>();
   private static final List<Consumer<Location>> LOCATION_OBSERVERS = new CopyOnWriteArrayList<>();
   /** By class and method, the plugins that hear of its calls. Filled once, by {@link #ensureLoaded}. */
   private static final Map<String, CopyOnWriteArrayList<ApksimPlugin>> CALLS = new ConcurrentHashMap<>();
@@ -286,6 +289,7 @@ public final class Plugins {
     SYSTEM_SERVICES.clear();
     COMMANDS.clear();
     LOCATION_OBSERVERS.clear();
+    WEAR_MANAGERS.clear();
     TileRenderers.clear();
   }
 
@@ -294,6 +298,31 @@ public final class Plugins {
     if (!ACTIVE || name == null) return null;
     Supplier<IBinder> s = SYSTEM_SERVICES.get(name);
     return s == null ? null : s.get();
+  }
+
+  /** The manager of the Wear SDK's that a plugin has for {@code className}, or null ({@link com.google.wear.Sdk#getWearManager}). */
+  public static Object wearManager(Context context, String className) {
+    if (!ACTIVE) return null;
+    Function<Context, ?> manager = WEAR_MANAGERS.get(className);
+    return manager == null ? null : manager.apply(context);
+  }
+
+  /** {@link PluginContext#command}: as from the control channel, but for the thread and the policy. */
+  private static String command(String[] args) throws Exception {
+    if (args.length == 0) throw new IllegalArgumentException("no command");
+    if (!Looper.getMainLooper().isCurrentThread()) throw new IllegalStateException("command: only on the main thread");
+    // It may run inside a call of the app's, whose StrictMode policy is not for what apksim reads and writes (as in run).
+    StrictMode.ThreadPolicy policy = StrictMode.getThreadPolicy();
+    StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.LAX);
+    try {
+      String answer = Host.runOnMain(args);
+      if (answer == null) answer = runCommand(args);  // a test run, which has no Host
+      if (answer == null) throw new IllegalStateException("error: " + args[0] + " is not available in a test run");
+      if (Answers.isFailed(answer)) throw new IllegalStateException(answer);
+      return answer;
+    } finally {
+      StrictMode.setThreadPolicy(policy);
+    }
   }
 
   /** Dispatches a control command if a plugin registered {@code args[0]}; returns null otherwise. */
@@ -462,6 +491,17 @@ public final class Plugins {
       public void addCommand(String name, CommandHandler handler) {
         if (name == null || handler == null) throw new IllegalArgumentException("name and handler required");
         COMMANDS.put(name, handler);
+      }
+
+      @Override
+      public String command(String... args) throws Exception {
+        return Plugins.command(args);
+      }
+
+      @Override
+      public void addWearManager(String className, Function<Context, ?> manager) {
+        if (className == null || manager == null) throw new IllegalArgumentException("className and manager required");
+        WEAR_MANAGERS.put(className, manager);
       }
 
       @Override

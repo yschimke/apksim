@@ -40,6 +40,11 @@ startup time, or memory to ordinary launches or standby JVMs.
     command counts as a write. A test run (`adb shell apksim`) has a plugin's commands of one word without a thread of their own
     On the main thread it runs without the app's StrictMode thread policy, which is back afterwards: one with `penaltyDeath`
     ended an app when a plugin read its accounts from preferences
+  - `command(args...)`: runs a control command, apksim's own or a plugin's, and returns its answer: a face that an app installs is shown with
+    `command("watchface", "show", FILE)`. On the main thread only, where commands run, and an answer that is an error is thrown as an
+    `IllegalStateException`. A test run has only the plugins' commands
+  - `addWearManager(className, factory)`: a manager of the Wear SDK's that apksim lacks, which `Sdk.getWearManager` then answers on a watch, made
+    for each call. The class is the plugin's too, so its package goes in `appPackages`. apksim's own managers come first
   - `addLocationObserver(observer)` — receives simulated fixes from `LocationSim`, and null when there is no location any more. In a test
     run too, where `--location` starts with the first observer
   - `addTileRenderer(renderer)`: who draws the app's tiles and Wear widgets ("Renderers" below)

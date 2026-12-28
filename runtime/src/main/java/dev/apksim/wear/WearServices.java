@@ -52,6 +52,5 @@ public final class WearServices {
     com.google.wear.services.ambient.AmbientManager.reset();
     device = null;
     com.google.wear.services.remoteinteractions.RemoteInteractionsManager.reset();
-    com.google.wear.services.watchfaces.watchfacepush.WatchFacePushManager.reset();
   }
 }
