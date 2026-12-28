@@ -19,6 +19,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.SizeF;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
@@ -747,19 +748,20 @@ final class WidgetScreen {
     }
 
     /**
-     * Android 12 and later: the launcher rounds the corners of a widget's background, the view with that id or else the
-     * whole widget. One that has the id and clips to its outline has round corners of its own.
+     * Android 12 and later: the launcher rounds the corners of a widget's background, the one view with that id or else
+     * what is drawn ({@link #drawn}). One that has the id and clips to its outline has round corners of its own. As
+     * Launcher3's RoundedCornerEnforcement does.
      */
     private static void round(AppWidgetHostView widget, float radius) {
-      View background = widget.findViewById(android.R.id.background);
-      boolean own = background != null && background.getClipToOutline();
+      List<View> named = new ArrayList<>();
+      named(widget, named);
+      View background = named.size() == 1 ? named.get(0) : widget.getChildCount() == 0 ? null : drawn(widget.getChildAt(0));
+      if (background == null) background = widget;
+      boolean own = background.getId() == android.R.id.background && background.getClipToOutline();
       widget.setClipToOutline(!own);
       if (own) return;
-      Rect bounds = new Rect(0, 0, widget.getWidth(), widget.getHeight());
-      if (background != null) {
-        bounds.set(0, 0, background.getWidth(), background.getHeight());
-        widget.offsetDescendantRectToMyCoords(background, bounds);
-      }
+      Rect bounds = new Rect(0, 0, background.getWidth(), background.getHeight());
+      if (background != widget) widget.offsetDescendantRectToMyCoords(background, bounds);
       widget.setOutlineProvider(new ViewOutlineProvider() {
         @Override
         public void getOutline(View view, Outline outline) {
@@ -771,6 +773,26 @@ final class WidgetScreen {
           return null;
         }
       });
+    }
+
+    private static void named(View view, List<View> out) {
+      if (view.getId() == android.R.id.background) out.add(view);
+      else if (view instanceof ViewGroup group) for (int i = 0; i < group.getChildCount(); i++) named(group.getChildAt(i), out);
+    }
+
+    /** The view that draws something, the nearest one around them if several do, or null. */
+    private static View drawn(View view) {
+      if (view.getVisibility() != VISIBLE) return null;
+      if (!view.willNotDraw() || view.getForeground() != null || view.getBackground() != null) return view;
+      View found = null;
+      if (view instanceof ViewGroup group) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+          View child = drawn(group.getChildAt(i));
+          if (child != null && found != null) return group;
+          if (child != null) found = child;
+        }
+      }
+      return found;
     }
   }
 }

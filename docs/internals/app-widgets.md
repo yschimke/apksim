@@ -31,8 +31,8 @@ screen goes.
 - Cells are 72 dp, 8 dp apart, as many as fit between the bars. A widget gets its `targetCellWidth/Height`, or the cells
   its minimum needs, and is told that size (`OPTION_APPWIDGET_SIZES` and the four bounds). A size outside its resize
   limits, or a place that is taken, is an error that says what would do.
-- Corners are rounded by 16 dp, as Android 12's launcher does: those of the view with the id `@android:id/background`, or of the
-  whole widget without one. A background that clips to its outline keeps its own.
+- Corners are rounded by 16 dp, as Android 12's launcher does: those of the view with the id `@android:id/background`, or
+  without one of what the widget draws. A background that clips to its outline keeps its own.
 - One with a `configure` activity (unless `configuration_optional`) opens that first. Left with Back, the widget is
   deleted, as launchers do.
 - `requestPinAppWidget` shows a dialog there, which `widget pin accept|reject` answers too; the app's `successCallback`

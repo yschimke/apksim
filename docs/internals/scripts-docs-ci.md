@@ -1453,6 +1453,8 @@ minutes or so with the APKs cached (an estimate), and for its turn in the queue:
 `widget` command (app-widgets.md), in `ci-smoke.sh`'s part `app` and against a checkout without IMAGE.
 `scripts/phone-home-check.sh APK OUT [IMAGE]` starts the test app with `--launcher` and goes through the phone's home screen
 (phone-home.md): icons, the list of apps, shortcuts, widgets on it, and a turned screen. The same part, 40 seconds.
+Both, and the car, glasses, XR and Wear checks, start apksim with `--no-sandbox` when they run without IMAGE: on a Mac the sandbox
+keeps `shot` out of an OUT in the home folder. So they do not show that a feature works inside the sandbox.
 
 ## Car apps
 
