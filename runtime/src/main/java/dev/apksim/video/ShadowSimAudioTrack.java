@@ -135,6 +135,20 @@ public class ShadowSimAudioTrack extends ShadowAudioTrack {
   /** Writes bytes already in a direct buffer to stream [o] (taken with use()); returns the bytes taken. */
   private int write(long o, ByteBuffer direct, int offset, int bytes, boolean blocking) {
     boolean tap = AudioTap.wanted();  // muted or not: a tab hears what the Mac would play
+    // A listener gets a write's samples once it returns, which for a long one that waits for room is when they have
+    // played. So it goes in pieces while someone listens.
+    int piece = Math.max(1, real.getSampleRate() / 50) * frameBytes;
+    if (!tap || !blocking || bytes <= piece) return write(o, direct, offset, bytes, blocking, tap);
+    int done = 0;
+    while (done < bytes) {
+      int n = Math.min(piece, bytes - done), taken = write(o, direct, offset + done, n, true, true);
+      done += taken;
+      if (taken < n) break;  // paused or released meanwhile
+    }
+    return done;
+  }
+
+  private int write(long o, ByteBuffer direct, int offset, int bytes, boolean blocking, boolean tap) {
     long queued = tap ? oPending(o) : 0;  // before the write: what plays ahead of it
     long at = tap ? System.currentTimeMillis() * 1000L : 0;  // before a write that may block for room
     int n = oWrite(o, direct, offset, bytes - bytes % frameBytes, blocking);
