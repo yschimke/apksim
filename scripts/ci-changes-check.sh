@@ -58,7 +58,7 @@ for m in instrument subsystem-audit $(sed -n 's/^import \([a-z]*\)$/\1/p' script
   [[ "$got" == *affected=true* ]] || { echo "FAIL scripts/$m.py, which instrument.py or suitetimes.py loads, does not run affected" >&2; failed=1; }
 done
 # service-plugin-check.sh runs in the Mac's native job.
-want "runtime/src/main/java/dev/apksim/ServicePlugins.java runtime/src/main/java/dev/apksim/plugin/PluginContext.java" "code startup loader"
+want "runtime/src/main/java/dev/apksim/ServicePlugins.java runtime/src/main/java/dev/apksim/plugin/PluginContext.java" "code startup loader package"
 want "scripts/service-plugin/Screens.java" "code startup loader"
 want "testapks/result-fixture/Client.java testapks/result-fixture/test/OutsideTest.java" "code loader"
 want "scripts/share-check.py" "code"

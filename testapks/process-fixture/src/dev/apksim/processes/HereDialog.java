@@ -17,9 +17,9 @@ public class HereDialog extends Activity {
       new android.os.Handler(getMainLooper()).postDelayed(() -> list.add("two"), 200);  // while its process starts
     }
     if (!getIntent().hasExtra("two")) return;
-    // Both are there before the first is drawn. The see-through one is to be on top: apksim starts the last one asked for first.
-    startActivity(new Intent(this, WebActivity.class).putExtra("do", "see through"));
+    // Both are there before the first is drawn. The see-through one is on top.
     startActivity(new Intent(this, WebActivity.class));
+    startActivity(new Intent(this, WebActivity.class).putExtra("do", "see through"));
     finish();
   }
 

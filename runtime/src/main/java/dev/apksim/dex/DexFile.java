@@ -342,10 +342,13 @@ public final class DexFile {
     return false;
   }
 
+  /** {@link HiddenApis#MARK}, here because the standalone interpreter shares this class and not that one. */
+  static final String ART_MEMBER = "artFieldOrMethod";
+
   /** Whether the file may hold the library {@link HiddenApis} answers for: asked once for all views of the file. */
   boolean namesArtMembers() {
     Boolean b = shared.namesArtMembers;
-    if (b == null) shared.namesArtMembers = b = hasStringStarting(HiddenApis.MARK);
+    if (b == null) shared.namesArtMembers = b = hasStringStarting(ART_MEMBER);
     return b;
   }
 
