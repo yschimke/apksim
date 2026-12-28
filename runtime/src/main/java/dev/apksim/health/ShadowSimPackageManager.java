@@ -287,11 +287,6 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
   }
 
   /**
-   * As after `adb install`: the app's own PackageInfo gets [millis] as firstInstallTime and lastUpdateTime where they are
-   * 0 (Robolectric builds it from the manifest with both 0, so an About screen showed 12/31/69; issue 505). Set once, in
-   * InstallState, so getInstalledPackages and the other copies of the internal PackageInfo see it too.
-   */
-  /**
    * Every package that is installed, those apksim makes itself too, is on the internal volume: ApplicationInfo.storageUuid
    * is never null on a device, and Obtainium reads it of each one in the list.
    */
@@ -303,6 +298,11 @@ public class ShadowSimPackageManager extends ShadowApplicationPackageManager {
     super.addPackage(info, stats);
   }
 
+  /**
+   * As after `adb install`: the app's own PackageInfo gets [millis] as firstInstallTime and lastUpdateTime where they are
+   * 0 (Robolectric builds it from the manifest with both 0, so an About screen showed 12/31/69; issue 505). Set once, in
+   * InstallState, so getInstalledPackages and the other copies of the internal PackageInfo see it too.
+   */
   public static void stampInstallTime(android.content.Context app, long millis) {
     stampInstallTime(app, millis, millis);
   }

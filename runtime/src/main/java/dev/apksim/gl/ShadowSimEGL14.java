@@ -206,13 +206,26 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     return opaque(config) ? MemorySegment.ofAddress(config.getNativeHandle() & ~OPAQUE) : ptr(config);
   }
 
+  /** Whether a config without alpha would do too: neither its size, its number nor something that needs alpha was asked for. */
   private static boolean leavesAlphaOpen(int[] attribList, int offset) {
+    int buffer = 0;
     for (int i = offset; attribList != null && i + 1 < attribList.length && attribList[i] != EGL14.EGL_NONE; i += 2) {
-      // A config asked for by its number is that one alone.
-      if (attribList[i] == EGL14.EGL_CONFIG_ID) return false;
-      if (attribList[i] == EGL14.EGL_ALPHA_SIZE) return attribList[i + 1] == -1 /* EGL_DONT_CARE */;
+      int value = attribList[i + 1];
+      switch (attribList[i]) {  // by number: the runtime's EGL14 has no compile-time constants
+        case 0x3028 /* EGL_CONFIG_ID */ -> {
+          return false;
+        }
+        case 0x3021 /* EGL_ALPHA_SIZE */ -> {
+          if (value != -1 /* EGL_DONT_CARE */) return false;
+        }
+        case 0x303A /* EGL_BIND_TO_TEXTURE_RGBA */ -> {
+          if (value == 1) return false;
+        }
+        case 0x3020 /* EGL_BUFFER_SIZE */ -> buffer = value;
+        default -> { }
+      }
     }
-    return true;
+    return buffer <= 24;
   }
 
   private static boolean allHaveAlpha(Arena a, EGLDisplay dpy, MemorySegment configs, int count) {
