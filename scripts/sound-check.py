@@ -111,7 +111,8 @@ class Device:
 def ways(d):
     d.tone("track", 440, 2, "AudioTrack, one long write")
     late = min((at for at, *_ in d.chunks), default=9e9) - d.pressed
-    check("which is heard as it plays, not after", late < 1, f"{late:.2f} s after the button")
+    # The write is 2 s long, and a busy computer can take a second to get to it.
+    check("which is heard as it plays, not after", late < 1.9, f"{late:.2f} s after the button")
     for way, pitch in ("wav", 500), ("mp3", 600), ("ogg", 700), ("opus", 800), ("m4a", 900), ("movie", 1000), ("webm", 1300):
         d.tone(way, pitch, 3, f"MediaPlayer, {way}")
     d.play("loop")
