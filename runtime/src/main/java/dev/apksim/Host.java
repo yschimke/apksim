@@ -5268,7 +5268,7 @@ public class Host {
     }
   }
 
-  /** One that a plugin runs, which the recorder leaves out: a replay has the plugin run it again. Null while there is no Host that takes any. */
+  /** One that a plugin runs, which the recorder leaves out (but not the input it makes): a replay has the plugin run it again. Null while there is no Host that takes any. */
   static String runForPlugin(String[] a) throws Exception {
     Host h = current;
     return h == null || h.controls == null ? null : h.answer(a);
