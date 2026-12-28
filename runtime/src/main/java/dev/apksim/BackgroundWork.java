@@ -325,10 +325,12 @@ final class BackgroundWork {
     ServiceController<? extends Service> c = null;
     try {
       c = w.create(j);
-      if (startJob(c, j, namespace)) w.forOthers.put(c, done);
-      else ended(c, done);
+      // Before it starts: a thread it makes may finish it and end the process before onStartJob is back (tellFinished).
+      w.forOthers.put(c, done);
+      if (!startJob(c, j, namespace) && w.forOthers.remove(c) != null) ended(c, done);
     } catch (ReflectiveOperationException | RuntimeException e) {
       System.err.println("[apksim] job " + j.getId() + " failed: " + e);
+      if (c != null) w.forOthers.remove(c);
       done.accept(false);
       if (c != null) destroyed(c);
     }
