@@ -429,7 +429,7 @@ cp "$OUT/listitr/dex/classes.dex" "$HERE/list-iterators.dex"
 
 # LSPosed's AndroidHiddenApiBypass, as an app has it: answered by dev.apksim.dex.HiddenApis.
 mkdir -p "$OUT/hiddenapis/classes" "$OUT/hiddenapis/dex"
-javac --release 11 -nowarn -d "$OUT/hiddenapis/classes" "$HERE/hidden-apis/Checks.java"
+javac --release 11 -nowarn -cp "$ANDROID_JAR" -d "$OUT/hiddenapis/classes" "$HERE/hidden-apis/Checks.java"
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --debug --min-api 26 --lib "$ANDROID_JAR" \
   --output "$OUT/hiddenapis/dex" $(find "$OUT/hiddenapis/classes" -name "*.class")
 cp "$OUT/hiddenapis/dex/classes.dex" "$HERE/hidden-apis.dex"
