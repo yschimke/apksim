@@ -1,0 +1,431 @@
+package dev.apksim.art;
+
+import dev.apksim.dex.DexFile;
+import dev.apksim.dex.DexFile.FieldRef;
+import dev.apksim.dex.DexFile.MethodRef;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+
+/** A class of the APK. Members are decoded only for classes the app touches. */
+final class DexClass {
+  static final long[] NO_PRIMS = {};
+  static final Object[] NO_REFS = {};
+
+  /** A field's place: a slot of prims or refs, in each instance or in the class for a static one. */
+  record Field(DexClass owner, int access, String type, int slot) {
+    boolean isStatic() { return (access & 8) != 0; }
+    boolean isVolatile() { return (access & 0x40) != 0; }
+  }
+
+  final Vm vm;
+  final String type, parent;
+  final boolean isInterface;
+  final int access;
+  final String[] interfaces;
+  final DexFile file;
+  final DexLinks links;
+  final Methods methods;
+  private final Map<String, Field> fields = new HashMap<>();
+  /** The first ancestor outside the APK: the class whose methods an inherited platform call names. */
+  final String platformParent;
+  /** Slots of an instance, including inherited ones. */
+  final int prims, refs;
+  final long[] staticPrims;
+  final Object[] staticRefs;
+  final boolean overridesEquality, hasFinals;
+  private final boolean hasDefaults;
+
+  private final DexClass superclass;
+  private DexMethod equalsMethod, hashMethod;
+  // Class initialization. The lock is this object, independent of the guest monitor for Foo.class. It is held while the
+  // app's initializer runs, which may wait for a thread that uses the class: nothing else may take it (cacheLock).
+  private boolean started;
+  volatile boolean ready;
+  Throwable failure;
+
+  /** Method lookups by call site, for sites that see several classes. A slot is replaced on collision. */
+  MethodLink.Cached[] lookups = new MethodLink.Cached[8];
+  /** Types this class was found to be, and not to be, an instance of. A slot is replaced on collision. */
+  final TypeLink[] is = new TypeLink[8], isNot = new TypeLink[8];
+  /** Links whose answer depends on the calling class: invoke-super and caller-sensitive platform methods. */
+  private Map<Integer, MethodLink> own;
+  private String absent;
+  private volatile boolean checked;
+
+  DexClass(Vm vm, DexFile file, DexLinks links, int index) {
+    this.vm = vm;
+    this.file = file;
+    this.links = links;
+    type = file.className(index).intern();
+    access = file.classAccess(index);
+    isInterface = (access & 0x200) != 0;
+    int offset = file.classDefOffset(index);
+    int superType = file.i32(offset + 8);
+    parent = superType == -1 ? null : file.type(superType).intern();
+    superclass = parent == null ? null : vm.definition(parent);
+    platformParent = superclass == null ? parent : superclass.platformParent;
+    int list = file.i32(offset + 12);
+    interfaces = list == 0 ? new String[0] : file.typeList(list);
+    int p = superclass == null ? 0 : superclass.prims, r = superclass == null ? 0 : superclass.refs;
+    int data = file.i32(offset + 24);
+    long[] sp = NO_PRIMS;
+    Object[] sr = NO_REFS;
+    boolean finals = false, defaults = false;
+    if (data != 0) {
+      DexFile.Cursor cur = file.new Cursor(data);
+      int sf = cur.uleb(), inf = cur.uleb(), dm = cur.uleb(), vm1 = cur.uleb();
+      methods = new Methods((long) dm + vm1);
+      int values = file.i32(offset + 28);
+      DexFile.Cursor encoded = file.new Cursor(values);
+      int count = values == 0 ? 0 : encoded.uleb();
+      int nsp = 0, nsr = 0;
+      sp = sf == 0 ? NO_PRIMS : new long[sf];
+      sr = sf == 0 ? NO_REFS : new Object[sf];
+      for (int n : new int[]{sf, inf}) {
+        int field = 0;
+        for (int i = 0; i < n; i++) {
+          field += cur.uleb();
+          int flags = cur.uleb();
+          FieldRef f = file.field(field);
+          boolean stat = (flags & 8) != 0, ref = Vm.reference(f.type());
+          finals |= !stat && (flags & 16) != 0;
+          int slot = stat ? ref ? nsr++ : nsp++ : ref ? r++ : p++;
+          fields.put(key(f.name(), f.type()), new Field(this, flags, f.type(), slot));
+          if (stat && i < count) {
+            Object value = constant(encoded);
+            if (ref) sr[slot] = value;
+            else sp[slot] = value instanceof Long wide ? wide : (int) value;
+          }
+        }
+      }
+      if (nsp < sp.length) sp = nsp == 0 ? NO_PRIMS : java.util.Arrays.copyOf(sp, nsp);
+      if (nsr < sr.length) sr = nsr == 0 ? NO_REFS : java.util.Arrays.copyOf(sr, nsr);
+      for (int n : new int[]{dm, vm1}) {
+        int method = 0;
+        for (int i = 0; i < n; i++) {
+          method += cur.uleb();
+          int flags = cur.uleb(), code = cur.uleb();
+          methods.add(method, flags, code);
+          defaults |= isInterface && (flags & 8) == 0 && code != 0;
+        }
+      }
+    } else methods = new Methods(0);
+    prims = p;
+    refs = r;
+    staticPrims = sp;
+    staticRefs = sr;
+    hasFinals = finals;
+    hasDefaults = defaults;
+    // A library superclass brings its own: AbstractList's equality, an exception's text, an enum's order.
+    overridesEquality = (superclass != null ? superclass.overridesEquality
+            : parent != null && HostApi.boot(parent) && !parent.equals("Ljava/lang/Object;"))
+        || methods.containsKey(vm.equalsKey) || methods.containsKey(vm.hashKey)
+        || methods.containsKey(vm.key("toString", "()Ljava/lang/String;"))
+        || methods.containsKey(vm.key("compareTo", "(Ljava/lang/Object;)I"));
+  }
+
+  /**
+   * Index declarations without retaining a parsed signature, call target and compiler state for every
+   * method of every loaded class. The table is built before publication. Only resolved targets change
+   * afterwards. They must retain identity across worker threads and DEX cache trims.
+   */
+  final class Methods {
+    private static final int STRIDE = 4; // hash, method index + 1, access flags, code offset
+    private final int[] table;
+    private final AtomicReferenceArray<DexMethod> resolved;
+
+    Methods(long n) {
+      if (n < 0 || n > file.methodIdsSize || n > 65536) throw new IllegalArgumentException("bad DEX method count");
+      int count = (int) n;
+      int capacity = count + count / 2 + 1;
+      table = new int[capacity * STRIDE];
+      resolved = new AtomicReferenceArray<>(capacity);
+    }
+
+    private static int hash(String name, String descriptor) {
+      return (31 * name.hashCode() + descriptor.hashCode()) & Integer.MAX_VALUE;
+    }
+
+    private int next(int i) { return i + STRIDE == table.length ? 0 : i + STRIDE; }
+
+    private void add(int index, int flags, int code) {
+      MethodRef ref = file.method(index);
+      int h = hash(ref.name(), ref.descriptor());
+      int i = h % resolved.length() * STRIDE;
+      while (table[i + 1] != 0) i = next(i);
+      table[i] = h;
+      table[i + 1] = index + 1;
+      table[i + 2] = flags;
+      table[i + 3] = code;
+    }
+
+    boolean containsKey(MethodKey key) { return get(key) != null; }
+
+    DexMethod get(MethodKey key) {
+      int h = hash(key.name, key.descriptor);
+      for (int i = h % resolved.length() * STRIDE; table[i + 1] != 0; i = next(i)) {
+        if (table[i] != h) continue;
+        DexMethod m = resolve(i);
+        if (m.key == key) return m; // distinct signatures can have the same hash
+      }
+      return null;
+    }
+
+    private DexMethod resolve(int i) {
+      int slot = i / STRIDE;
+      DexMethod m = resolved.get(slot);
+      if (m != null) return m;
+      MethodRef ref = file.method(table[i + 1] - 1);
+      MethodKey key = vm.key(ref.name(), ref.descriptor());
+      m = new DexMethod(DexClass.this, key, table[i + 2], table[i + 3]);
+      return resolved.compareAndSet(slot, null, m) ? m : resolved.get(slot);
+    }
+
+    long executed() {
+      long sum = 0;
+      for (int i = 0; i < resolved.length(); i++) {
+        DexMethod m = resolved.get(i);
+        if (m != null) sum += m.executed();
+      }
+      return sum;
+    }
+
+    void collect(Map<String, Integer> out, boolean includeCode) {
+      for (int i = 0; i < table.length; i += STRIDE) {
+        int flags = table[i + 2];
+        if ((flags & 0x100) != 0 || includeCode && table[i + 3] != 0) out.put(resolve(i).key.key, flags);
+      }
+    }
+  }
+
+  private static String key(String name, String type) { return name + ":" + type; }
+
+  private Object constant(DexFile.Cursor cur) {
+    int tag = cur.u1(), kind = tag & 31, width = (tag >> 5) + 1;
+    if (kind == 30) return null;
+    if (kind == 31) return tag >> 5;
+    long bits = 0;
+    for (int i = 0; i < width; i++) bits |= (long) cur.u1() << (8 * i);
+    int shift = 64 - 8 * width;
+    return switch (kind) {
+      case 0, 2, 4 -> (int) (bits << shift >> shift);
+      case 3 -> (int) bits;
+      case 6 -> bits << shift >> shift;
+      case 16 -> (int) (bits << (32 - 8 * width));
+      case 17 -> bits << shift;
+      case 21, 22 -> vm.dynamic.constant(file, (int) bits, kind == 21 ? 0xff : 0xfe);
+      case 23 -> file.string((int) bits).intern();
+      case 24 -> vm.classObject(file.type((int) bits));
+      default -> throw new UnsupportedOperationException("DEX static value tag " + tag);
+    };
+  }
+
+  /** The compiled file's name, if the APK still has it. */
+  String source() {
+    int index = file.i32(file.classDefOffset(file.classDefIndex(type.substring(1, type.length() - 1))) + 16);
+    return index == -1 ? null : file.string(index);
+  }
+
+  DexClass superclass() { return superclass; }
+
+  /** This class's own instance fields, in the order the file has them. */
+  void instanceFields(java.util.function.BiConsumer<String, Field> each) {
+    fields.entrySet().stream().filter(e -> !e.getValue().isStatic())
+        .sorted(java.util.Comparator.comparing((Map.Entry<String, Field> e) -> !Vm.reference(e.getValue().type)).thenComparing(e -> e.getValue().slot))
+        .forEach(e -> each.accept(e.getKey().substring(0, e.getKey().lastIndexOf(':')), e.getValue()));
+  }
+
+  /** Field resolution as the class file format defines it: this class, its superinterfaces, then its superclass. */
+  Field field(String name, String type, boolean isStatic) { return field(key(name, type), isStatic); }
+
+  /** The field this class declares itself, or null. */
+  Field own(String name, String type) { return fields.get(key(name, type)); }
+
+  private Field field(String key, boolean isStatic) {
+    for (DexClass d = this; d != null; d = d.superclass) {
+      Field f = d.fields.get(key);
+      if (f != null && f.isStatic() == isStatic) return f;
+      if (isStatic) for (String name : d.interfaces) {
+        DexClass iface = vm.definition(name);
+        if (iface != null && (f = iface.field(key, true)) != null) return f;
+      }
+    }
+    return null;
+  }
+
+  /** The value of this class's own static field of any type, or null. */
+  Object staticValue(String name) {
+    for (Map.Entry<String, Field> field : fields.entrySet()) {
+      Field f = field.getValue();
+      if (!f.isStatic() || !Vm.reference(f.type()) || !field.getKey().startsWith(name + ":")) continue;
+      initialize();
+      return staticRefs[f.slot()];
+    }
+    return null;
+  }
+
+  boolean subclassOf(DexClass other) {
+    for (DexClass d = this; d != null; d = d.superclass) if (d == other) return true;
+    return false;
+  }
+
+  private boolean samePackage(DexClass other) {
+    int a = type.lastIndexOf('/'), b = other.type.lastIndexOf('/');
+    return a == b && type.regionMatches(0, other.type, 0, a + 1);
+  }
+
+  /** The method a reference to this class names: its own or an inherited one, not yet an override. */
+  DexMethod declared(MethodKey key) {
+    for (DexClass d = this; d != null; d = d.superclass) {
+      DexMethod m = d.methods.get(key);
+      if (m != null) return m;
+    }
+    return null;
+  }
+
+  // A package-private method is overridden only from its own package, or by way of an override which widened it.
+  private static boolean overrides(DexMethod m, DexMethod base) {
+    if (m == base || (base.access & 5) != 0 || m.owner.samePackage(base.owner)) return true;
+    for (DexClass d = m.owner.superclass; d != null && d != base.owner; d = d.superclass) {
+      DexMethod between = d.methods.get(m.key);
+      if (between != null && !between.isPrivate() && !between.isStatic() && overrides(m, between) && overrides(between, base))
+        return true;
+    }
+    return false;
+  }
+
+  /**
+   * The method a virtual or interface call reaches on an instance of this class. Null: none in the APK. Without a
+   * named method (reflection and the framework name a method by its key) private methods count too.
+   */
+  DexMethod select(DexMethod named, MethodKey key) {
+    if (named != null && named.isPrivate()) return named;
+    for (DexClass d = this; d != null; d = d.superclass) {
+      DexMethod m = d.methods.get(key);
+      if (m != null && (!m.isPrivate() || named == null) && (named == null || m.isStatic() || overrides(m, named))) return m;
+    }
+    return defaultMethod(key);
+  }
+
+  /** The one inherited interface method no other candidate overrides (JVMS 5.4.3.3). */
+  DexMethod defaultMethod(MethodKey key) {
+    List<DexMethod> found = new ArrayList<>();
+    for (DexClass d = this; d != null; d = d.superclass) d.interfaceMethods(key, found);
+    DexMethod best = null;
+    for (DexMethod m : found) {
+      boolean overridden = false;
+      for (DexMethod other : found) overridden |= other != m && vm.assignable(other.owner.type, m.owner.type);
+      if (overridden || m.code == 0) continue;
+      if (best != null) throw new Vm.Thrown(new IncompatibleClassChangeError("Conflicting default methods "
+          + best.owner.type + "." + key + " " + m.owner.type + "." + key));
+      best = m;
+    }
+    return best;
+  }
+
+  private void interfaceMethods(MethodKey key, List<DexMethod> found) {
+    for (String name : interfaces) {
+      DexClass iface = vm.definition(name);
+      if (iface == null) continue;
+      DexMethod m = iface.methods.get(key);
+      if (m != null && !m.isStatic() && !m.isPrivate()) { if (!found.contains(m)) found.add(m); }
+      else iface.interfaceMethods(key, found);
+    }
+  }
+
+  DexMethod equalsMethod() {
+    DexMethod m = equalsMethod;
+    return m != null ? m : (equalsMethod = select(null, vm.equalsKey));
+  }
+
+  DexMethod hashMethod() {
+    DexMethod m = hashMethod;
+    return m != null ? m : (hashMethod = select(null, vm.hashKey));
+  }
+
+  /** Guards the caches of call sites. No guest code runs under it. */
+  Object cacheLock() { return methods; }
+
+  MethodLink own(int kind, int index) {
+    synchronized (cacheLock()) {
+      if (own == null) own = new HashMap<>();
+      return own.computeIfAbsent(kind << 16 | index, k -> new MethodLink(vm, file.method(index), kind, this));
+    }
+  }
+
+  /**
+   * The superclass or interface, of this class or of one above it, that neither the APK nor Android has. Null: all are
+   * there. A phone cannot load such a class, which is how an app finds that an optional library was left out. The
+   * platform's own classes in the kit may name hidden ones.
+   */
+  String absent() {
+    if (!checked) {
+      if (!Kit.has(type)) absent = findAbsent();
+      checked = true;
+    }
+    return absent;
+  }
+
+  private String findAbsent() {
+    if (superclass != null) {
+      String above = superclass.absent();
+      if (above != null) return above;
+    } else if (parent != null && vm.absent(parent)) return parent;
+    for (String name : interfaces) {
+      DexClass iface = vm.definition(name);
+      String above = iface != null ? iface.absent() : vm.absent(name) ? name : null;
+      if (above != null) return above;
+    }
+    return null;
+  }
+
+  /** Throws what a phone does for a class that cannot be loaded. */
+  void requireLoadable() {
+    String type = absent();
+    if (type != null) throw new Vm.Thrown(new NoClassDefFoundError(vm.binaryName(type)));
+  }
+
+  void initialize() { if (!ready) initializeSlow(); }
+
+  private void initializeSlow() {
+    // Only the thread already running this initializer can re-enter before it has published the static fields.
+    synchronized (this) {
+      // The engine's own limit, not the app's failure: name it again rather than hide it.
+      if (failure instanceof UnsupportedOperationException e) throw e;
+      if (failure != null) throw new Vm.Thrown(new NoClassDefFoundError(type).initCause(failure));
+      if (started) return;
+      requireLoadable();
+      started = true;
+      try {
+        if (superclass != null && !isInterface) superclass.initialize();
+        if (!isInterface) initializeInterfaces();
+        DexMethod init = methods.get(vm.clinitKey);
+        if (init != null) init.invoke(vm, new long[1], NO_REFS);
+        ready = true;
+      } catch (RuntimeException | Error e) {
+        Object thrown = Interpreter.guest(e);
+        failure = e;
+        if (thrown == null) throw e;
+        if (vm.isInstance(thrown, "Ljava/lang/Error;")) throw e;
+        Vm.Thrown t = e instanceof Vm.Thrown known ? known : new Vm.Thrown(e);
+        failure = new ExceptionInInitializerError(t);
+        throw new Vm.Thrown(failure);
+      }
+    }
+  }
+
+  /** Initializing a class also initializes the superinterfaces that declare default methods, and no others. */
+  private void initializeInterfaces() {
+    for (String name : interfaces) {
+      DexClass iface = vm.definition(name);
+      if (iface == null || iface.ready) continue;
+      iface.initializeInterfaces();
+      if (iface.hasDefaults) iface.initialize();
+    }
+  }
+
+  @Override public String toString() { return type; }
+}

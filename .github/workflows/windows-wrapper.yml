@@ -2,21 +2,76 @@
 # stand-in for docker and compares the arguments it would have given docker (-e, -v and -- reach apksim, outputs that do
 # not exist yet are translated, folders outside the current one are mounted read-only). No Docker, image or secret is
 # used, so it costs a minute. Windows PowerShell 5.1 (what Windows ships) and PowerShell 7 (pwsh) both run it, because
-# they parse a command line alike for this script but not in every detail. Not a required check.
+# they parse a command line alike for this script but not in every detail. Also build and run the local DEX
+# interpreter under each shell with the hosted runner's JDK. Not a required check.
 name: windows-wrapper
 on:
   push:
     branches: [main]
     paths:
       - 'apksim.ps1'
+      - 'art/**'
+      - 'runtime/src/main/java/dev/apksim/Axml.java'
+      - 'runtime/src/main/java/dev/apksim/DeviceProfile.java'
+      - 'runtime/src/main/java/dev/apksim/NodeSelector.java'
+      - 'runtime/src/main/java/dev/apksim/JsonOut.java'
+      - 'runtime/src/main/java/dev/apksim/DataSeeds.java'
+      - 'runtime/src/main/java/dev/apksim/SdcardSeeds.java'
+      - 'runtime/src/main/java/dev/apksim/webview/PageScripts.java'
+      - 'runtime/src/main/java/dev/apksim/dex/DexFile.java'
+      - 'scripts/build-art.ps1'
+      - 'scripts/art-check.py'
+      - 'scripts/art_plugin_check.py'
+      - 'scripts/service-plugin/**'
+      - 'examples/service-plugin/**'
+      - 'runtime/src/main/java/dev/apksim/plugin/**'
+      - 'scripts/art_jdk.py'
+      - 'scripts/art-corpus.py'
+      - 'scripts/art-issues.py'
+      - 'scripts/art-cycle-check.py'
+      - 'scripts/art-ready*'
+      - 'scripts/art-jni-check.py'
+      - 'scripts/art-arm64-check.py'
+      - 'testapks/*-fixture/*.apk'
+      - 'testapks/translator-fixture/**/*.dex'
       - 'scripts/windows-check.ps1'
       - '.github/workflows/windows-wrapper.yml'
   pull_request:
     paths:
       - 'apksim.ps1'
+      - 'art/**'
+      - 'runtime/src/main/java/dev/apksim/Axml.java'
+      - 'runtime/src/main/java/dev/apksim/DeviceProfile.java'
+      - 'runtime/src/main/java/dev/apksim/NodeSelector.java'
+      - 'runtime/src/main/java/dev/apksim/JsonOut.java'
+      - 'runtime/src/main/java/dev/apksim/DataSeeds.java'
+      - 'runtime/src/main/java/dev/apksim/SdcardSeeds.java'
+      - 'runtime/src/main/java/dev/apksim/webview/PageScripts.java'
+      - 'runtime/src/main/java/dev/apksim/dex/DexFile.java'
+      - 'scripts/build-art.ps1'
+      - 'scripts/art-check.py'
+      - 'scripts/art_plugin_check.py'
+      - 'scripts/service-plugin/**'
+      - 'examples/service-plugin/**'
+      - 'runtime/src/main/java/dev/apksim/plugin/**'
+      - 'scripts/art_jdk.py'
+      - 'scripts/art-corpus.py'
+      - 'scripts/art-issues.py'
+      - 'scripts/art-cycle-check.py'
+      - 'scripts/art-ready*'
+      - 'scripts/art-jni-check.py'
+      - 'scripts/art-arm64-check.py'
+      - 'testapks/*-fixture/*.apk'
+      - 'testapks/translator-fixture/**/*.dex'
       - 'scripts/windows-check.ps1'
       - '.github/workflows/windows-wrapper.yml'
   workflow_dispatch:
+    inputs:
+      release_apks:
+        description: Run the pinned Gallery, Clock and LocalSend APKs with native code enabled
+        required: false
+        type: boolean
+        default: false
 concurrency:
   group: windows-wrapper-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -25,7 +80,7 @@ permissions:
 jobs:
   windows-wrapper:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -45,3 +100,47 @@ jobs:
         if: matrix.shell == 'pwsh'
         shell: pwsh
         run: ./scripts/windows-check.ps1
+      - name: Build and exercise the local interpreter without Docker
+        shell: pwsh
+        env:
+          APKSIM_DOCKER: no-docker-for-this-check
+        run: |
+          $env:JAVA_HOME = if ('${{ matrix.shell }}' -eq 'pwsh') { $env:JAVA_HOME_25_X64 } else { $env:JAVA_HOME_17_X64 }
+          $env:APKSIM_JDK = $env:JAVA_HOME
+          & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-art.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/art-ready-check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/art-check.py --windows ${{ matrix.shell }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/art-arm64-check.py --windows ${{ matrix.shell }} --cycles 500
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/art-issues.py --engine art
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/art-corpus.py --jobs 2
+      - name: Exercise Windows JNI with a host DLL
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: |
+          $env:JAVA_HOME = $env:JAVA_HOME_25_X64
+          $env:CC = (Get-Command gcc.exe -CommandType Application | Select-Object -First 1).Source
+          python scripts/art-jni-check.py
+  art-release-apks:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_apks
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run pinned ARM64 releases on Windows x64
+        shell: pwsh
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') {
+            throw 'This check requires Windows x64.'
+          }
+          $env:JAVA_HOME = $env:JAVA_HOME_25_X64
+          ./scripts/build-art.ps1
+          python scripts/art-arm64-apks.py --fetch --rounds 10000 --launch-rounds 3 --require-start

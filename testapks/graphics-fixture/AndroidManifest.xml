@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Graphics fixture (DrawingTest), built by build.sh beside it: pages of cells, one drawing feature each. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.apksim.graphicsfixture" android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
+  <application android:label="Graphics fixture" android:theme="@style/Page">
+    <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW"/>
+        <category android:name="android.intent.category.DEFAULT"/>
+        <category android:name="android.intent.category.BROWSABLE"/>
+        <data android:scheme="graphicsfixture"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

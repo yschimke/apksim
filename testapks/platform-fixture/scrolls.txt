@@ -1,0 +1,52 @@
+field 3 0,0
+label 3 0,0
+new field 3 0,0
+new label 3 0,0
+long field 3 0,0
+long label 3 0,0
+field end 3 524,0
+field middle 3 375,0
+dragged to start 3 0,0
+dragged to end 3 523,0
+hint 3 near,0
+field 1 -114,0
+label 1 -114,0
+new field 1 -131,0
+new label 1 -131,0
+long field 1 0,0
+long label 1 262,0
+field end 1 524,0
+field middle 1 376,0
+dragged to start 1 0,0
+dragged to end 1 524,0
+hint 1 far,0
+field 5 -229,0
+label 5 -229,0
+new field 5 -263,0
+new label 5 -263,0
+long field 5 0,0
+long label 5 524,0
+field end 5 524,0
+field middle 5 376,0
+dragged to start 5 0,0
+dragged to end 5 524,0
+hint 5 far,0
+tall field 0,0
+tall label 0 0,0
+tall label 1 0,233
+tall label 2 0,233
+tall field end 0,233
+appended label 0 0,0
+appended label 1 0,268
+appended label 2 0,268
+tall field middle 0,127
+short field 0,0
+short label 0 0,0
+short label 1 0,268
+short label 2 0,268
+padding 10,10,10,10 margins 0,0
+padding 10,10,10,10 margins 0,0
+padding 10,0,10,0 margins 0,0
+padding 10,10,10,10 margins 0,0
+padding 10,0,0,0 margins 0,0
+padding 0,0,0,0 margins 10,40

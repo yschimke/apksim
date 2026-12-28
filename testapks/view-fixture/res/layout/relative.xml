@@ -1,0 +1,9 @@
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="300dp" android:padding="4dp">
+  <View android:id="@+id/anchor" android:layout_width="60dp" android:layout_height="40dp" android:layout_centerInParent="true"/>
+  <View android:id="@+id/above" android:layout_width="match_parent" android:layout_height="20dp" android:layout_above="@id/anchor" android:layout_alignEnd="@id/anchor" android:layout_marginBottom="3dp"/>
+  <View android:id="@+id/beside" android:layout_width="wrap_content" android:layout_height="match_parent" android:layout_toEndOf="@id/anchor" android:layout_alignTop="@id/anchor" android:layout_alignParentEnd="true"/>
+  <TextView android:id="@+id/based" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_toStartOf="@id/anchor" android:layout_alignBottom="@id/anchor" android:text="text"/>
+  <TextView android:id="@+id/baseline" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_alignBaseline="@id/based" android:layout_alignParentStart="true" android:text="x" android:textSize="30sp"/>
+  <View android:id="@+id/missing" android:layout_width="10dp" android:layout_height="10dp" android:layout_below="@id/ghost" android:layout_alignWithParentIfMissing="true" android:layout_alignParentBottom="true"/>
+  <View android:id="@+id/ghost" android:layout_width="10dp" android:layout_height="10dp" android:layout_below="@id/anchor" android:visibility="gone"/>
+</RelativeLayout>

@@ -104,6 +104,8 @@ owner asks.
 - Keep branches current by rebasing on `origin/main` and `git push --force-with-lease` on your own branch, not by merging
   `main` in. A branch cut from another PR's branch is rebased once that PR lands: `git rebase --onto origin/main
   OLD_PARENT_TIP` (the parent's squash is a new commit, so a plain rebase would replay the parent's commits).
+- Releases are made from a branch `release/X.Y.Z` (the `release` skill), so `main` takes merges meanwhile. Do not delete one
+  before its release is published and in the tap.
 - CI does not cover the Mac-only parts (window, Metal, VideoToolbox, AOT timings): say in the PR what was checked locally.
 - **Several sessions share this folder.** Commit only your own files, and do not switch branches, reset, stash, rebase
   or rewrite history here while another session may have uncommitted edits: a `git filter-repo` run here once threw
@@ -126,7 +128,10 @@ owner asks.
   `pr-reviewer` agent (`.claude/agents/pr-reviewer.md`, which names `claude-sonnet-5-6` by its exact id, as the
   `sonnet` alias can mean an older one), fix the findings that hold up on the branch and push, and report what it found
   and what was fixed or left. One round is enough unless a fix was large; a second looks only at what changed since. It
-  is read-only and posts nothing to GitHub. Agents without the agent file: the same checklist, on Sonnet 5.6 where you
+  is read-only and posts nothing to GitHub: the session that ran it posts the receipt, once the fixes are pushed, with
+  main's copy of `scripts/agent-review.py post` (its header has the options), which the `agent-review` status looks for. Post only a
+  review that ran, for the commit it covers; for somebody else's PR, only when the owner asked for the review. An
+  outside PR whose `agent-review` says "Reviewed" needs no second review, only a look at its scope and fit. Agents without the agent file: the same checklist, on Sonnet 5.6 where you
   can choose.
 - **A fix for a user's report fixes the class, not the call that was reported:** the PR's "Siblings" section gives the
   command that lists the others of the same kind and says what became of each (fixed, or an issue number).

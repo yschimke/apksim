@@ -1,0 +1,237 @@
+package dev.apksim.art;
+
+import dev.apksim.art.Vm.Obj;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.prefs.AbstractPreferences;
+import java.util.prefs.Preferences;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.*;
+import javax.xml.transform.TransformerFactory;
+
+/**
+ * Library calls that open a file or a resource by name on their own: printers and scanners over a file, XML
+ * documents, resource bundles and preferences. Each gets a stream of the guest's file instead.
+ */
+final class GuestDocuments {
+  private static final String STRING = "Ljava/lang/String;", FILE = "Ljava/io/File;", CHARSET = "Ljava/nio/charset/Charset;",
+      LOCALE = "Ljava/util/Locale;", IN = "Ljava/io/InputStream;", OUT = "Ljava/io/OutputStream;";
+
+  private static String path(Vm vm, Object file) {
+    return file instanceof String s ? s : vm.storage.pathOf(Objects.requireNonNull(file));
+  }
+
+  /** Redirects a constructor over a file name or File to the same class's constructor over a stream. */
+  private static void stream(HostHooks.Table t, String owner, String more, boolean output) {
+    for (String file : output ? new String[]{STRING, FILE} : new String[]{FILE}) {
+      Core.Op[] library = new Core.Op[1];
+      t.on(owner, "<init>(" + file + more + ")V", (vm, self, a) -> {
+        // Writers over a stream take no default charset where the file constructors use UTF-8.
+        if (library[0] == null) library[0] = Core.library(HostApi.type(owner), owner, "<init>",
+            "(" + (output ? OUT : IN) + (owner.equals("Ljava/io/PrintStream;") && !more.isEmpty() ? "Z" : "") + more + ")V");
+        Object[] args = a.clone();
+        args[0] = output ? vm.storage.create(path(vm, a[0])) : vm.storage.open(path(vm, a[0]));
+        if (owner.equals("Ljava/io/PrintStream;") && a.length == 2) args = new Object[]{args[0], 0, a[1]};
+        if (owner.equals("Ljava/io/PrintWriter;")) {
+          Object charset = a.length < 2 ? StandardCharsets.UTF_8 : a[1];
+          Writer w = charset instanceof String name ? new OutputStreamWriter((OutputStream) args[0], name)
+              : new OutputStreamWriter((OutputStream) args[0], (java.nio.charset.Charset) charset);
+          WRITER.call(vm, self, new Object[]{new BufferedWriter(w)});
+          return null;
+        }
+        return library[0].call(vm, self, args);
+      });
+    }
+  }
+  private static final Core.Op WRITER = Core.library(PrintWriter.class, "Ljava/io/PrintWriter;", "<init>", "(Ljava/io/Writer;)V");
+
+  /** Preferences of this run, never the host user's. */
+  private static final class Memory extends AbstractPreferences {
+    private final Map<String, String> values = new HashMap<>();
+    private final Map<String, Memory> nodes = new HashMap<>();
+    Memory(AbstractPreferences parent, String name) { super(parent, name); }
+    @Override protected void putSpi(String key, String value) { values.put(key, value); }
+    @Override protected String getSpi(String key) { return values.get(key); }
+    @Override protected void removeSpi(String key) { values.remove(key); }
+    @Override protected void removeNodeSpi() { if (parent() instanceof Memory m) m.nodes.remove(name()); }
+    @Override protected String[] keysSpi() { return values.keySet().toArray(String[]::new); }
+    @Override protected String[] childrenNamesSpi() { return nodes.keySet().toArray(String[]::new); }
+    @Override protected AbstractPreferences childSpi(String name) { return nodes.computeIfAbsent(name, n -> new Memory(this, n)); }
+    @Override protected void syncSpi() {}
+    @Override protected void flushSpi() {}
+  }
+  private final Preferences user = new Memory(null, ""), system = new Memory(null, "");
+  private static GuestDocuments of(Vm vm) { return vm.state(GuestDocuments.class, v -> new GuestDocuments()); }
+  private static Preferences node(Vm vm, Preferences root, Object type) {
+    String name = vm.binaryName(((Vm.Type) type).descriptor());
+    int dot = name.lastIndexOf('.');
+    return root.node("/" + (dot < 0 ? "<unnamed>" : name.substring(0, dot).replace('.', '/')));
+  }
+
+  /** A .properties file of the APK. Missing keys come from the less specific bundle. */
+  private static final class Bundle extends ResourceBundle {
+    private final Map<String, Object> values = new HashMap<>();
+    private final Locale locale;
+    Bundle(Properties p, Locale locale, ResourceBundle parent) {
+      p.forEach((k, v) -> values.put((String) k, v));
+      this.locale = locale;
+      this.parent = parent;
+    }
+    @Override protected Object handleGetObject(String key) { return values.get(Objects.requireNonNull(key)); }
+    @Override public Enumeration<String> getKeys() {
+      Set<String> all = new LinkedHashSet<>(values.keySet());
+      if (parent != null) all.addAll(Collections.list(parent.getKeys()));
+      return Collections.enumeration(all);
+    }
+    @Override public Locale getLocale() { return locale; }
+  }
+
+  private static final String CONTROL = "Ljava/util/ResourceBundle$Control;", BUNDLE = "Ljava/util/ResourceBundle;";
+
+  /** What a control does unless the app overrides it: a class or a properties file of the APK. */
+  private static Object newBundle(Vm vm, Object control, Object name, Object locale, String format) throws IOException {
+    String full = (String) vm.call(control, "toBundleName", "(" + STRING + LOCALE + ")" + STRING, name, locale);
+    if (format.equals("java.class")) {
+      String type = "L" + full.replace('.', '/') + ";";
+      return vm.definition(type) == null ? null : vm.construct(type);
+    }
+    if (!format.equals("java.properties")) throw new IllegalArgumentException("unknown format: " + format);
+    try (InputStream in = vm.resources.classResource(full.replace('.', '/') + ".properties")) {
+      return in == null ? null : new PropertyResourceBundle(new InputStreamReader(in, StandardCharsets.UTF_8));
+    }
+  }
+
+  /** The search that an app steers with a control of its own. Nothing is cached, which such a control may also ask for. */
+  private static Object bundle(Vm vm, String name, Object wanted, Object loader, Object control) {
+    Objects.requireNonNull(name);
+    List<?> formats = (List<?>) vm.bridge.toHost(vm.call(control, "getFormats", "(" + STRING + ")Ljava/util/List;", name), List.class);
+    Object base = null;
+    for (Object start = Objects.requireNonNull(wanted); start != null; ) {
+      List<?> places = (List<?>) vm.bridge.toHost(vm.call(control, "getCandidateLocales", "(" + STRING + LOCALE + ")Ljava/util/List;", name, start), List.class);
+      Object found = null;
+      boolean specific = false;
+      for (int i = places.size() - 1; i >= 0; i--) for (Object format : formats) {
+        Object next = vm.call(control, "newBundle", "(" + STRING + LOCALE + STRING + "Ljava/lang/ClassLoader;Z)" + BUNDLE, name, places.get(i), format, loader, 0);
+        if (next == null) continue;
+        Locale place = (Locale) vm.bridge.toHost(places.get(i), Locale.class);
+        if (vm.bridge.toHost(next, ResourceBundle.class) instanceof PropertyResourceBundle p) {
+          Properties all = new Properties();
+          for (String key : p.keySet()) all.put(key, p.getObject(key));
+          next = new Bundle(all, place, found == null ? null : (ResourceBundle) vm.bridge.toHost(found, ResourceBundle.class));
+        } else if (found != null) vm.call(next, "setParent", "(" + BUNDLE + ")V", found);
+        found = next;
+        specific |= !place.equals(Locale.ROOT);
+        break;
+      }
+      if (specific) return found;
+      if (found != null && base == null) base = found; // the plain one serves if the other languages have none either
+      start = vm.call(control, "getFallbackLocale", "(" + STRING + LOCALE + ")" + LOCALE, name, start);
+    }
+    if (base == null) throw new MissingResourceException("Can't find bundle for base name " + name + ", locale " + wanted, name + "_" + wanted, "");
+    return base;
+  }
+
+  private static ResourceBundle bundle(Vm vm, String name, Locale wanted) throws IOException {
+    ResourceBundle found = null;
+    for (Locale start : List.of(wanted, vm.system.locale())) {
+      List<Locale> places = ResourceBundle.Control.getControl(ResourceBundle.Control.FORMAT_DEFAULT).getCandidateLocales(name, start);
+      boolean specific = false;
+      for (int i = places.size() - 1; i >= 0; i--) {
+        Locale place = places.get(i);
+        String full = place.equals(Locale.ROOT) ? name : name + "_" + place;
+        String type = "L" + full.replace('.', '/') + ";";
+        ResourceBundle next = null;
+        if (vm.definition(type) != null) next = (ResourceBundle) vm.bridge.toHost(vm.construct(type), ResourceBundle.class);
+        else try (InputStream in = vm.resources.classResource(full.replace('.', '/') + ".properties")) {
+          if (in != null) {
+            Properties p = new Properties();
+            // Java 9 and Android read UTF-8.
+            p.load(new InputStreamReader(in, StandardCharsets.UTF_8));
+            next = new Bundle(p, place, found);
+          }
+        }
+        if (next != null) { found = next; specific |= !place.equals(Locale.ROOT); }
+      }
+      if (specific) break;
+    }
+    if (found == null) throw new MissingResourceException("Can't find resource for bundle '" + name + "_" + wanted + "', key ''", name + "_" + wanted, "");
+    return found;
+  }
+
+  static void install(HostHooks.Table t) {
+    String writer = "Ljava/io/PrintWriter;", print = "Ljava/io/PrintStream;", formatter = "Ljava/util/Formatter;", scanner = "Ljava/util/Scanner;";
+    for (String more : new String[]{"", STRING, CHARSET}) {
+      stream(t, writer, more, true);
+      stream(t, print, more, true);
+    }
+    for (String more : new String[]{"", STRING, STRING + LOCALE, CHARSET + LOCALE}) stream(t, formatter, more, true);
+    for (String more : new String[]{"", STRING, CHARSET}) stream(t, scanner, more, false);
+
+    String prefs = "Ljava/util/prefs/Preferences;", type = "(Ljava/lang/Class;)" + prefs;
+    t.on(prefs, "userRoot()" + prefs, (vm, self, a) -> of(vm).user);
+    t.on(prefs, "systemRoot()" + prefs, (vm, self, a) -> of(vm).system);
+    t.on(prefs, "userNodeForPackage" + type, (vm, self, a) -> node(vm, of(vm).user, a[0]));
+    t.on(prefs, "systemNodeForPackage" + type, (vm, self, a) -> node(vm, of(vm).system, a[0]));
+
+    String bundle = "Ljava/util/ResourceBundle;";
+    t.on(bundle, "getBundle(" + STRING + ")" + bundle, (vm, self, a) -> bundle(vm, (String) a[0], vm.system.locale()));
+    for (String more : new String[]{LOCALE, LOCALE + "Ljava/lang/ClassLoader;"})
+      t.on(bundle, "getBundle(" + STRING + more + ")" + bundle, (vm, self, a) -> bundle(vm, (String) a[0], (Locale) vm.bridge.toHost(a[1], Locale.class)));
+    t.on(bundle, "getBundle(" + STRING + CONTROL + ")" + bundle, (vm, self, a) -> bundle(vm, (String) a[0], vm.system.locale(), vm.loaders.app(), a[1]));
+    t.on(bundle, "getBundle(" + STRING + LOCALE + CONTROL + ")" + bundle, (vm, self, a) -> bundle(vm, (String) a[0], a[1], vm.loaders.app(), a[2]));
+    t.on(bundle, "getBundle(" + STRING + LOCALE + "Ljava/lang/ClassLoader;" + CONTROL + ")" + bundle, (vm, self, a) -> bundle(vm, (String) a[0], a[1], a[2], a[3]));
+    t.on(bundle, "clearCache()V", (vm, self, a) -> null); // there is no cache
+    t.on(bundle, "clearCache(Ljava/lang/ClassLoader;)V", (vm, self, a) -> null);
+    t.on(CONTROL, "newBundle(" + STRING + LOCALE + STRING + "Ljava/lang/ClassLoader;Z)" + bundle, (vm, self, a) -> newBundle(vm, self, a[0], a[1], (String) a[2]));
+    // The app's language, not the computer's.
+    t.on(CONTROL, "getFallbackLocale(" + STRING + LOCALE + ")" + LOCALE, (vm, self, a) -> vm.system.locale().equals(vm.bridge.toHost(a[1], Locale.class)) ? null : vm.system.locale());
+
+    // Android's parsers do not fetch what a document refers to.
+    String dom = "Ljavax/xml/parsers/DocumentBuilderFactory;", sax = "Ljavax/xml/parsers/SAXParserFactory;", transform = "Ljavax/xml/transform/TransformerFactory;";
+    t.on(dom, "newInstance()" + dom, (vm, self, a) -> {
+      DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
+      for (String feature : EXTERNAL) f.setFeature(feature, false);
+      return f;
+    });
+    t.on(sax, "newInstance()" + sax, (vm, self, a) -> saxFactory());
+    t.on(transform, "newInstance()" + transform, (vm, self, a) -> {
+      TransformerFactory f = TransformerFactory.newInstance();
+      f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+      f.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+      return f;
+    });
+    t.on("Lorg/xml/sax/helpers/XMLReaderFactory;", "createXMLReader()Lorg/xml/sax/XMLReader;", (vm, self, a) -> {
+      SAXParserFactory f = saxFactory();
+      f.setNamespaceAware(true);
+      return f.newSAXParser().getXMLReader();
+    });
+    String builder = "Ljavax/xml/parsers/DocumentBuilder;", document = ")Lorg/w3c/dom/Document;", parser = "Ljavax/xml/parsers/SAXParser;";
+    t.on(builder, "parse(" + FILE + document, (vm, self, a) -> ((DocumentBuilder) vm.bridge.toHost(self, DocumentBuilder.class)).parse(vm.storage.open(path(vm, a[0]))));
+    t.on(builder, "parse(" + STRING + document, (vm, self, a) -> ((DocumentBuilder) vm.bridge.toHost(self, DocumentBuilder.class)).parse(GuestNet.url(vm, null, (String) a[0]).openStream()));
+    for (String handler : new String[]{"Lorg/xml/sax/helpers/DefaultHandler;", "Lorg/xml/sax/HandlerBase;"}) {
+      Class<?> c = HostApi.type(handler);
+      for (String from : new String[]{FILE, STRING}) {
+        Core.Op library = Core.library(SAXParser.class, parser, "parse", "(" + IN + handler + ")V");
+        t.on(parser, "parse(" + from + handler + ")V", (vm, self, a) -> library.call(vm, self, new Object[]{
+            a[0] instanceof String uri ? GuestNet.url(vm, null, uri).openStream() : vm.storage.open(path(vm, a[0])), a[1]}));
+      }
+    }
+    String source = "Ljavax/xml/transform/stream/StreamSource;", result = "Ljavax/xml/transform/stream/StreamResult;";
+    Core.Op read = Core.library(HostApi.type(source), source, "<init>", "(" + IN + ")V"), write = Core.library(HostApi.type(result), result, "<init>", "(" + OUT + ")V");
+    t.on(source, "<init>(" + FILE + ")V", (vm, self, a) -> read.call(vm, self, new Object[]{vm.storage.open(path(vm, a[0]))}));
+    t.on(source, "<init>(" + STRING + ")V", (vm, self, a) -> read.call(vm, self, new Object[]{GuestNet.url(vm, null, (String) a[0]).openStream()}));
+    t.on(result, "<init>(" + FILE + ")V", (vm, self, a) -> write.call(vm, self, new Object[]{vm.storage.create(path(vm, a[0]))}));
+    t.on(result, "<init>(" + STRING + ")V", (vm, self, a) -> { throw new UnsupportedOperationException("StreamResult over a URI"); });
+    for (String args : new String[]{"", STRING, STRING + "Z", STRING + "II", STRING + "IIZ"})
+      t.on("Ljava/util/logging/FileHandler;", "<init>(" + args + ")V", (vm, self, a) -> { throw new UnsupportedOperationException("java.util.logging.FileHandler"); });
+  }
+
+  private static final String[] EXTERNAL = {"http://xml.org/sax/features/external-general-entities",
+      "http://xml.org/sax/features/external-parameter-entities", "http://apache.org/xml/features/nonvalidating/load-external-dtd"};
+  private static SAXParserFactory saxFactory() throws Exception {
+    SAXParserFactory f = SAXParserFactory.newInstance();
+    for (String feature : EXTERNAL) f.setFeature(feature, false);
+    return f;
+  }
+}

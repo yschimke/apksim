@@ -37,6 +37,9 @@ echo "== path errors"
 clang -O2 "$ROOT/testapks/loader-fixture/patherrno.c" -o "$OUT/patherrno"
 mkdir "$OUT/patherrno-dir"
 "$OUT/patherrno" "$ROOT/work/runtime/libelfloader.dylib" "$OUT/patherrno-dir" || fail=1
+echo "== cached errno across host-same libc"
+clang -O2 -Wall -Werror "$ROOT/testapks/loader-fixture/cachederrno.c" -o "$OUT/cachederrno"
+"$OUT/cachederrno" "$ROOT/work/runtime/libelfloader.dylib" "$OUT/patherrno-dir" || fail=1
 echo "== stubs and the census"
 python3 "$ROOT/scripts/native-stubs-check.py" > "$OUT/stubs.txt" || { grep -v '^ok: ' "$OUT/stubs.txt" || true; fail=1; }
 run default "$LOADER,dev.apksim.composeapp.NativeBitmapTest,dev.apksim.composeapp.DexLoadingTest,dev.apksim.composeapp.ProcFilesTest,dev.apksim.composeapp.CaFolderTest,dev.apksim.composeapp.TimeZoneFileTest,dev.apksim.composeapp.InotifyTest,dev.apksim.composeapp.NativeLogTest,dev.apksim.composeapp.FposTest"
@@ -57,16 +60,16 @@ run skipped "$LOADER#aSkippedLibraryIsALinkErrorNamingItsEntry" -e skipLibrary t
 run fallthrough "$LOADER#theFallthroughSwitchBindsTheHostsFunctions" -- --jvm -Dapksim.nativeFallthrough=true
 clang -O2 "$ROOT/testapks/loader-fixture/tiocoutq.c" -o "$OUT/tiocoutq"
 "$OUT/tiocoutq" "$ROOT/work/runtime/libelfloader.dylib" || fail=1
-# Descriptors that go between Java and native code: who closes them.
-run descriptors "dev.apksim.composeapp.DescriptorOwnershipTest"
+# Descriptors that go between Java and native code: who closes them, and ART's FileDescriptor.descriptor field.
+run descriptors "dev.apksim.composeapp.DescriptorOwnershipTest,dev.apksim.composeapp.FileDescriptorFieldTest"
 # Os.chown, fchmod and the extended attributes, which on a Mac are the JDK's over macOS's own (FileAttributes).
 FRAMEWORK=dev.apksim.composeapp.FrameworkNativesTest
 run attributes "$FRAMEWORK#chownTakesOnlyTheAppsOwnIds,$FRAMEWORK#fchmodAppliesTheMode,$FRAMEWORK#extendedAttributesAreKeptWithTheFile,$FRAMEWORK#apksimsMarkOnAPushedFileIsNotTheApps"
 clang -O2 "$ROOT/testapks/loader-fixture/ioerrno.c" -o "$OUT/ioerrno"
 "$OUT/ioerrno" "$ROOT/work/runtime/libelfloader.dylib" || fail=1
-# android.system.Os on files, memory and descriptors: a Mac's error numbers, flags and structs in Linux's (Libc, OsFiles, OsMemory).
+# android.system.Os on files, memory, descriptors and environment: a Mac's error numbers, flags and structs in Linux's (Libc, OsFiles, OsMemory, OsEnv).
 OS=dev.apksim.composeapp
-run os "$OS.OsFilesTest,$OS.OsMemoryTest,$OS.OsDescriptorsTest"
+run os "$OS.OsFilesTest,$OS.OsMemoryTest,$OS.OsDescriptorsTest,$OS.OsEnvTest"
 APKSIM_DEVICE_PATHS=0 run fstat "$OS.OsFilesTest#fstatTellsOfTheOpenFile"  # without devicepaths.c's /proc
 run statvfs "$OS.OsFilesTest#statvfsTellsOfTheFileSystem" -- --jvm -Dapksim.beamSandbox=true  # as StatFs hides the disk
 # Native EGL and windows, on ANGLE (dev.apksim.gl.Gl.libraryDir's folders).

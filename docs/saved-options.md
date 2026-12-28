@@ -20,7 +20,9 @@ rest of the line, spaces included). `--config` also takes a path to a file. A sa
 
 Order: defaults, then each `--config`, then the command line. The saved options go in front, so an option typed on the
 command line wins over them. Repeatable options (`--feature`, `--setting`, `--peer`...) add to the saved ones.
-`--config` and `--no-defaults` are not allowed inside a file, and `-e KEY VALUE` pairs cannot be saved. Serve, beam and
+Save `--engine` and ART's `--ez KEY true|false` only in a named configuration. The default file applies to both engines.
+`--config`, `--no-defaults`, `--plugin`, `--allow-native`, `--translate-arm64`, `--webview` and `-e KEY VALUE` cannot be saved.
+Serve, beam and
 the MCP server do not read these files, nor do the instances they start (`APKSIM_NO_DEFAULTS`); set it (or pass
 `--no-defaults`) in scripts that need the same launch on every machine. A value that starts with `--` cannot be saved.
 A bundle's `repro.sh` replays only the typed command line. A saved `--window` does not open a window in `--instrument` runs; only a

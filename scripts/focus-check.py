@@ -5,11 +5,16 @@ when no view takes the key, and only then.
 A phone starts in touch mode, so its first key only gives the first cell the focus; a TV starts with it focused.
 
     scripts/focus-check.py        both devices, on this checkout; exits 1 if any check fails"""
+import argparse
 from pathlib import Path
 import re
 import subprocess
 import sys
 import time
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--engine", choices=("apksim", "art"), default="apksim")
+engine = parser.parse_args().engine
 
 ROOT = Path(__file__).resolve().parents[1]
 APK = ROOT / "testapks/focus-fixture/focus-fixture.apk"
@@ -20,11 +25,11 @@ MOVES = [("DPAD_RIGHT", "focus cell01"), ("DPAD_RIGHT", "focus cell02"), ("DPAD_
 
 
 def run(device, moves):
-    out = ROOT / "work/focus-check"
+    out = ROOT / ("work/focus-check" if engine == "apksim" else "work/art-focus-check")
     out.mkdir(parents=True, exist_ok=True)
     log = out / f"{device}.log"
     with log.open("w") as f:
-        app = subprocess.Popen([str(ROOT / "apksim"), "--device", device, "--headless", "--control", "auto", str(APK)],
+        app = subprocess.Popen([str(ROOT / "apksim"), "--engine", engine, "--device", device, "--headless", "--control", "auto", str(APK)],
                                stdout=f, stderr=subprocess.STDOUT)
     port = None
     try:

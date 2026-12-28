@@ -1,0 +1,160 @@
+package dev.apksim.art;
+
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Objects;
+
+public final class GuestFilesTest {
+  private static final String FILE = "Ljava/io/File;", IN = "Ljava/io/FileInputStream;", OUT = "Ljava/io/FileOutputStream;";
+  private static final String RAF = "Ljava/io/RandomAccessFile;";
+
+  private static void expect(Object expected, Object actual) {
+    if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + ", got " + actual);
+  }
+
+  private static Vm.Obj create(Vm vm, String owner, String desc, Object... args) {
+    Vm.Obj obj = vm.allocate(owner);
+    vm.call(obj, "<init>", desc, args);
+    return obj;
+  }
+
+  private static void fails(Class<?> exception, Runnable action) {
+    try {
+      action.run();
+      throw new AssertionError("expected " + exception);
+    } catch (Vm.Thrown t) {
+      if (!exception.isInstance(t.value)) throw t;
+    }
+  }
+
+  private static void kotlin(Path path) throws Exception {
+    Apk apk = Apk.read(path);
+    Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+    Object f = create(vm, FILE, "(Ljava/io/File;Ljava/lang/String;)V", vm.storage.directory(vm.storage.tempDir()), "data");
+    String kt = "Lkotlin/io/FilesKt;", message = "a\n雪🌱";
+    vm.callStatic(kt, "writeText$default", "(Ljava/io/File;Ljava/lang/String;Ljava/nio/charset/Charset;ILjava/lang/Object;)V",
+        f, message, null, 2, null);
+    expect(message, vm.callStatic(kt, "readText$default",
+        "(Ljava/io/File;Ljava/nio/charset/Charset;ILjava/lang/Object;)Ljava/lang/String;", f, null, 1, null));
+  }
+
+  /** A compressed library larger than what is kept in memory, read from the installed app's folder. */
+  private static void library() throws Exception {
+    Path from = Path.of("testapks/arm64-fixture/arm64-fixture.apk"), apk = java.nio.file.Files.createTempFile("library", ".apk");
+    try {
+      byte[] big = new byte[(1 << 20) + 5];
+      big[1 << 20] = 7;
+      try (var in = new java.util.zip.ZipFile(from.toFile()); var out = new java.util.zip.ZipOutputStream(java.nio.file.Files.newOutputStream(apk))) {
+        for (var e : java.util.Collections.list(in.entries())) {
+          if (!e.getName().equals("AndroidManifest.xml") && !e.getName().equals("resources.arsc")) continue;
+          out.putNextEntry(new java.util.zip.ZipEntry(e.getName()));
+          in.getInputStream(e).transferTo(out);
+        }
+        out.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/libbig.so"));
+        out.write(big);
+      }
+      Vm vm = new Vm(List.of(), "guest");
+      vm.resources.configure(apk, "en-US");
+      vm.natives.enable(from, true);
+      String source = vm.framework.context.sourceDir(), path = source.substring(0, source.lastIndexOf('/')) + "/lib/arm64/libbig.so";
+      Object file = create(vm, FILE, "(Ljava/lang/String;)V", path);
+      expect((long) big.length, vm.call(file, "length", "()J"));
+      Object input = create(vm, RAF, "(Ljava/io/File;Ljava/lang/String;)V", file, "r");
+      vm.call(input, "seek", "(J)V", 1L << 20);
+      expect(7, vm.call(input, "read", "()I"));
+      vm.call(input, "close", "()V");
+    } finally { java.nio.file.Files.delete(apk); }
+  }
+
+  private static void silence() throws Exception {
+    Apk apk = Apk.read(Path.of("testapks/replaced-class-fixture/replaced-class-fixture.apk"));
+    Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+    Object activity = vm.construct("Ldev/apksim/replacedfixture/VideoActivity;");
+    Object wav = vm.call(activity, "silence", "()Ljava/io/File;");
+    expect("silence.wav", vm.call(wav, "getName", "()Ljava/lang/String;"));
+    expect(48044L, vm.call(wav, "length", "()J"));
+    Object input = create(vm, RAF, "(Ljava/io/File;Ljava/lang/String;)V", wav, "r");
+    expect(0x52494646, vm.call(input, "readInt", "()I")); // RIFF
+    vm.call(input, "close", "()V");
+  }
+
+  private static void isolation() {
+    Vm vm = new Vm(List.of(), "guest");
+    Object app = vm.construct("Landroid/app/Application;");
+    Object dir = vm.call(app, "getFilesDir", "()Ljava/io/File;");
+    expect("/data/user/0/guest/files", vm.call(dir, "getPath", "()Ljava/lang/String;"));
+    Object file = create(vm, FILE, "(Ljava/io/File;Ljava/lang/String;)V", dir, "data");
+    Object alias = create(vm, FILE, "(Ljava/lang/String;)V", "/data/data/guest/files/./data");
+    Object out = vm.call(app, "openFileOutput", "(Ljava/lang/String;I)Ljava/io/FileOutputStream;", "data", 0);
+    vm.call(out, "write", "([B)V", new byte[]{1, 2});
+    vm.call(out, "close", "()V");
+    fails(IOException.class, () -> vm.call(out, "write", "(I)V", 3));
+    Object more = vm.call(app, "openFileOutput", "(Ljava/lang/String;I)Ljava/io/FileOutputStream;", "data", 0x8000);
+    vm.call(more, "write", "(I)V", 255);
+    vm.call(more, "close", "()V");
+    expect(3L, vm.call(alias, "length", "()J"));
+    Object in = create(vm, IN, "(Ljava/io/File;)V", file);
+    Object moved = vm.storage.file("/data/user/0/guest/files/moved");
+    expect(1, vm.call(file, "renameTo", "(Ljava/io/File;)Z", moved));
+    expect(0, vm.call(alias, "exists", "()Z"));
+    expect(List.of("moved"), List.of((String[]) vm.call(app, "fileList", "()[Ljava/lang/String;")));
+    expect(1, vm.call(moved, "delete", "()Z"));
+    // The handle still refers to the same contents after rename and unlink.
+    for (int expected : new int[]{1, 2, 255, -1}) expect(expected, vm.call(in, "read", "()I"));
+    vm.call(in, "close", "()V");
+    fails(IllegalArgumentException.class, () -> vm.call(app, "openFileInput", "(Ljava/lang/String;)Ljava/io/FileInputStream;", "../cache/other"));
+    fails(FileNotFoundException.class, () -> create(vm, RAF, "(Ljava/lang/String;Ljava/lang/String;)V", "/proc/self/stat", "r"));
+    fails(FileNotFoundException.class, () -> create(vm, IN, "(Ljava/lang/String;)V", Path.of("README.md").toAbsolutePath().toString()));
+    fails(FileNotFoundException.class, () -> create(vm, OUT, "(Ljava/lang/String;)V", "/data/data/guest/../other/f"));
+    Object shared = vm.storage.file("/sdcard/one");
+    expect(1, vm.call(shared, "createNewFile", "()Z"));
+    expect(1, vm.call(vm.storage.file("/storage/emulated/0/one"), "exists", "()Z"));
+    Vm other = new Vm(List.of(), "guest");
+    expect(0, other.call(other.storage.file("/sdcard/one"), "exists", "()Z"));
+  }
+
+  private static void quota() {
+    Vm vm = new Vm(List.of(), "guest");
+    String desc = "(Ljava/lang/String;Ljava/lang/String;)V";
+    Object a = create(vm, RAF, desc, "/sdcard/a", "rw");
+    Object b = create(vm, RAF, desc, "/sdcard/b", "rw");
+    vm.call(a, "setLength", "(J)V", (long) GuestFiles.LIMIT);
+    expect(1, vm.call(vm.storage.file("/sdcard/a"), "delete", "()Z"));
+    fails(IOException.class, () -> vm.call(b, "write", "(I)V", 42));
+    expect(0L, vm.call(b, "length", "()J"));
+    vm.call(a, "close", "()V");
+    vm.call(b, "seek", "(J)V", 1L);
+    vm.call(b, "write", "(I)V", 42);
+    vm.call(b, "seek", "(J)V", 0L);
+    expect(0, vm.call(b, "read", "()I"));
+    expect(42, vm.call(b, "read", "()I"));
+    vm.call(b, "close", "()V");
+  }
+
+  /** The number behind a FileDescriptor, which native libraries look up as a hidden field. */
+  private static void descriptors() {
+    Vm vm = new Vm(List.of(), "guest");
+    String owner = "Ljava/io/FileDescriptor;", pfd = "Landroid/os/ParcelFileDescriptor;";
+    GuestMember m = ArmMembers.find(vm, owner, "descriptor", "I", true, false);
+    if (m == null) throw new AssertionError("no field");
+    Object file = vm.storage.file("/sdcard/numbered");
+    vm.call(file, "createNewFile", "()Z");
+    Object open = vm.callStatic(pfd, "open", "(Ljava/io/File;I)" + pfd, file, 0x10000000);
+    Object fd = vm.call(open, "getFileDescriptor", "()" + owner);
+    var field = dev.apksim.dex.DexFile.fieldRef(owner, "I", "descriptor");
+    expect(vm.call(open, "getFd", "()I"), vm.get(field, fd));
+    expect(-1, vm.get(field, create(vm, owner, "()V")));
+  }
+
+  public static void main(String[] args) throws Exception {
+    isolation();
+    quota();
+    if (args.length == 1) kotlin(Path.of(args[0]));
+    silence();
+    library();
+    descriptors();
+    System.out.println("Guest file checks passed");
+  }
+}

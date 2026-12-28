@@ -417,6 +417,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     device's hidden-API policy lets an app reach those was not checked. Nor calls of `getDeclaredField` made through
     `Method.invoke` or a method handle; a write by framework code with the app's Field; ART's refusal of a record's
     final fields (translated records carry no `Record` attribute, so the JDK lets them be set).
+  - **`java.io.FileDescriptor.descriptor`:** `ArtAccess.getDeclaredField` also maps `(FileDescriptor.class,
+    "descriptor")` to `FileDescriptor.class.getDeclaredField("fd")`, since ART names the private `int` field
+    `descriptor` while OpenJDK names it `fd` (the launcher already opens `java.base/java.io` to unnamed modules, so
+    `setAccessible(true)` followed by `getInt`/`setInt` works as on ART, while access without `setAccessible` stays
+    refused). `FileDescriptor.class.getDeclaredFields()` is left unchanged so code inspecting the JDK's fields (and
+    `ArtAccess.copy`) still sees HotSpot's real fields. Native `GetFieldID` has the matching map in `native/jnifields.h`
+    (native.md). Checked by `FileDescriptorFieldTest` (with `fdfieldfixture.c`). Other ART-only `FileDescriptor` fields
+    (`ownerId`, `releaseLock`, `NO_OWNER`) stay `NoSuchFieldException`.
   - **Checks:** `fixture.FinalFields` in the translator fixture, run for targets 36 and 37 (Expo's sequence, every
     primitive type, not accessible, refused, a class first initialized by the write), and `FinalFieldTest` in the test
     app (its `-Papksim.targetSdk=37` build too). Expo's own `setProtectedDeclaredField`, from the corpus's syncup, throws before and writes the field after.
@@ -821,6 +829,39 @@ but `dalvik.system.DexFile`'s natives, where ART opens the files and defines a c
   own APK whose `classes.dex` is a container; native libraries are never unloaded; `DexFile.loadClass` with a null
   loader. Hot fixes and loaded code were exercised in test runs only: no screen of the test app loads code (the shadows
   are the same list in both).
+
+### Runtime DEX loading in the standalone interpreter
+
+`GuestLoaders` delegates to `GuestDex` for child paths and in-memory buffers. It reads only
+guest files and copies the remaining bytes of each buffer without moving its position. Each
+loader accepts up to 64 MiB of DEX. Archives supply consecutive `classes.dex`, `classes2.dex`
+and so on. The APK header validator and per-file Adler checks run before indexing. A damaged
+element is skipped. From target 34 a writable guest DEX or archive raises SecurityException.
+
+`DexFile.withTypeNames` makes a private view of type references and member caches. It leaves
+the DEX bytes, string constants and ordinary translator views unchanged. A private descriptor
+prefix distinguishes classes and statics of different loaders inside one VM. Parent references
+keep the declaring loader's descriptor. Reflection and stack traces show the original binary
+names. No guest bytes go to a JVM class loader. `GuestDexTest` exercises two copies of the
+manifest fixture, arrays of guest types, parent-first and delegate-last lookup, corrupted and
+writable files, and heap and direct buffers. The test app's plugin Greeter, compiled with D8,
+also returned its greeting and a JAR resource through two independent loaders.
+
+The system loader has the boot loader as parent and sees neither the app nor the test APK.
+The component factory receives the app's PathClassLoader. Direct `dalvik.system.DexFile`
+scans use the same reader in strict mode. Listing does not define classes, and closing
+an unused file releases its contents. A loader using its classes keeps the code alive.
+`GuestPathList` exposes the app and child loader's path elements to reflection. Replacing
+the app's `dexElements` changes the search order for new definitions and resources. Classes
+already resolved stay linked. `DexLoadingTest` exercises prepending and appending plugin
+code, scanning the installed APK, the system loader's visibility, a checked DEX container,
+and the cause of a failed class initializer on a second access.
+
+A child path is grouped into a single element. Editing a child loader's array or mutating
+one array in place is unsupported. Loader registrations live until VM exit. Child
+`findLibrary` searches guest directories and indexed archives on the child's own path,
+and the offline ARM64 interpreter can load those libraries with explicit opt-in. See
+[native.md](native.md#arm64-libraries-loaded-by-a-child-dex-loader) for the limits.
 
 ## Debugging app code
 `./apksim --debug 5005 --control 7400 app.apk`, then IntelliJ/Android Studio "Remote JVM Debug" (Attach, localhost,

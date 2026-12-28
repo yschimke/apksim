@@ -1,0 +1,70 @@
+<resources>
+  <declare-styleable name="Badge">
+    <attr name="badgeText" format="string"/>
+    <attr name="badgeSize" format="dimension"/>
+    <attr name="badgeColor" format="color|reference"/>
+    <attr name="badgeShare" format="fraction"/>
+    <attr name="badgeMode"><enum name="round" value="3"/><enum name="square" value="7"/></attr>
+    <attr name="badgeSides"><flag name="start" value="1"/><flag name="end" value="2"/><flag name="top" value="4"/></attr>
+    <attr name="badgeOn" format="boolean"/>
+    <attr name="badgeCount" format="integer"/>
+    <attr name="badgeRatio" format="float"/>
+    <attr name="badgeFont" format="reference"/>
+  </declare-styleable>
+  <attr name="badgeStyle" format="reference"/>
+  <attr name="accentish" format="color"/>
+  <style name="App" parent="@android:style/Theme.Material.Light">
+    <item name="badgeStyle">@style/Badge.Theme</item>
+    <item name="accentish">#ff336699</item>
+    <item name="android:colorAccent">#ff009688</item>
+    <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:ignore="NewApi" xmlns:tools="http://schemas.android.com/tools">false</item>
+  </style>
+  <style name="Badge"><item name="badgeText">base</item><item name="badgeSize">10dp</item><item name="badgeCount">1</item><item name="badgeRatio">0.5</item></style>
+  <style name="Badge.Theme"><item name="badgeText">theme</item><item name="badgeColor">?accentish</item><item name="badgeMode">square</item></style>
+  <style name="Badge.Theme.Loud"><item name="badgeText">loud</item><item name="badgeSides">start|top</item><item name="badgeShare">25%p</item></style>
+  <style name="Overlay"><item name="accentish">#ffaa0000</item></style>
+  <style name="Words" parent="@android:style/TextAppearance.Material.Medium"><item name="android:textSize">19sp</item><item name="android:textColor">@color/state_text</item><item name="android:textStyle">bold|italic</item><item name="android:textAllCaps">true</item></style>
+  <string name="plain">Plain</string>
+  <string name="where">default</string>
+  <string name="hello">Hello, %1$s! You have %2$d new messages.</string>
+  <string name="styled">Some <b>bold</b>, <i>italic</i> and <u>under</u> <font color="#ff0000">red</font></string>
+  <string name="escaped">a\nb\tc \u00e9 \'q\' \"d\"  x &amp; y</string>
+  <string name="quoted">"  kept   spaces  "</string>
+  <string name="night">day</string>
+  <string name="wide">narrow</string>
+  <string name="alias">@string/plain</string>
+  <plurals name="songs"><item quantity="one">%d song</item><item quantity="other">%d songs</item></plurals>
+  <string-array name="planets"><item>Mercury</item><item>@string/plain</item><item>Earth</item></string-array>
+  <integer-array name="numbers"><item>3</item><item>@integer/seven</item><item>0x1f</item></integer-array>
+  <array name="mixed"><item>#ff112233</item><item>12dp</item><item>?accentish</item><item>@drawable/low</item><item>true</item></array>
+  <integer name="seven">7</integer>
+  <integer name="wide_columns">2</integer>
+  <bool name="yes">true</bool>
+  <bool name="tablet">false</bool>
+  <dimen name="gap">12.3dp</dimen>
+  <dimen name="tiny">0.3dp</dimen>
+  <dimen name="minus">-3.7dp</dimen>
+  <dimen name="points">10pt</dimen>
+  <dimen name="letters">15sp</dimen>
+  <dimen name="mm">2mm</dimen>
+  <dimen name="inch">0.25in</dimen>
+  <item name="ratio" type="dimen" format="float">1.75</item>
+  <fraction name="half">50%</fraction>
+  <fraction name="parent">20%p</fraction>
+  <color name="ink">#ff102030</color>
+  <color name="short_ink">#8abc</color>
+  <item name="tag_key" type="id"/>
+  <string name="density">any</string>
+  <string name="version">any</string>
+  <dimen name="sized">5dp</dimen>
+  <dimen name="usual">5dp</dimen>
+  <style name="Named">
+    <item name="android:elegantTextHeight">true</item>
+    <item name="android:fallbackLineSpacing">false</item>
+    <item name="android:lineBreakWordStyle">phrase</item>
+  </style>
+  <style name="Big">
+    <item name="android:textSize">40sp</item>
+  </style>
+  <style name="StateColors"><item name="android:textColor">@color/state_text</item><item name="android:textSize">12sp</item></style>
+</resources>

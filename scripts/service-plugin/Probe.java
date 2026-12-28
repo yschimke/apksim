@@ -46,7 +46,7 @@ public final class Probe implements ApksimPlugin {
     if (!app.bindService(request, Context.BIND_AUTO_CREATE, Runnable::run, connection)) throw new AssertionError("bind");
     Parcel data = Parcel.obtain(), reply = Parcel.obtain();
     try {
-      if (!connected.getFirst().transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)) throw new AssertionError("reply");
+      if (!connected.get(0).transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)) throw new AssertionError("reply");
       reply.readException();
       if (!"Hello from apksim".equals(reply.readString())) throw new AssertionError("wrong greeting");
     } finally {

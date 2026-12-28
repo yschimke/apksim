@@ -15,8 +15,10 @@
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
-PATTERNS="$(mktemp)"; HITS="$(mktemp)"
-trap 'rm -f "$PATTERNS" "$HITS"' EXIT
+PATTERNS="$(mktemp)" || exit 2
+HITS="$(mktemp)" || exit 2
+LOCATIONS="$(mktemp)" || exit 2
+trap 'rm -f "$PATTERNS" "$HITS" "$LOCATIONS"' EXIT
 {
   f="${APKSIM_DENYLIST:-$HOME/.config/apksim/denylist}"
   [[ -f "$f" ]] && cat "$f"
@@ -36,20 +38,37 @@ fi
 match_lines() { grep -n -i -E -f "$PATTERNS" | cut -d: -f1 | paste -sd, -; }
 hit() { printf '  %s\n' "$*" >> "$HITS"; }
 
+# macOS grep can silently skip the rest of a line after a malformed byte in a UTF-8 locale.
+# Preserve valid UTF-8 and line boundaries so grep can still case-fold non-ASCII patterns.
+diff_text() {
+  python3 -I -c '
+import sys
+for line in sys.stdin.buffer:
+    sys.stdout.buffer.write(line.decode("utf-8", "replace").encode("utf-8"))
+'
+}
+
 # Added lines and file names of a diff (git diff output on stdin), reported as file:line.
 check_diff() {
   local label="$1"
-  awk -v label="$label" '
-    /^\+\+\+ / { file = substr($0, 5); sub(/^b\//, "", file); next }
-    /^diff --git / { n = split($0, p, " b/"); name = p[n]; print label "\t" name "\t0\t" name; next }
-    /^@@ / { split($3, a, ","); line = substr(a[1], 2) - 1; next }
-    /^\+/ { line++; print label "\t" file "\t" line "\t" substr($0, 2); next }
-    /^ / { line++ }
-  ' | while IFS=$'\t' read -r lab file line text; do
-    if printf '%s\n' "$text" | grep -q -i -E -f "$PATTERNS"; then
-      if [[ "$line" == 0 ]]; then hit "$lab: file name $file"; else hit "$lab: $file:$line"; fi
-    fi
-  done
+  # One grep per diff, not one per line. Keep locations separate so anchored patterns see
+  # only the name or added text. Only line numbers leave the grep/cut pipeline.
+  : > "$LOCATIONS" || return 2
+  # Parse diff framing as bytes. On macOS, awk can quote a non-UTF-8 input line in an
+  # error and cut can reject it. Keep the caller's locale for grep's case folding.
+  LC_ALL=C awk -v loc="$LOCATIONS" '
+    /^diff --git / {
+      hunk = 0; n = split($0, p, " b/"); name = p[n]
+      print "file name " name > loc; print name; next
+    }
+    !hunk && /^\+\+\+ / { file = substr($0, 5); sub(/^b\//, "", file); sub(/\t$/, "", file); next }
+    /^@@ / { hunk = 1; split($3, a, ","); line = substr(a[1], 2) - 1; next }
+    hunk && /^\+/ { line++; print file ":" line > loc; print substr($0, 2); next }
+    hunk && /^ / { line++ }
+    END { if (NR) close(loc) }
+  ' | diff_text | { grep -a -n -i -E -f "$PATTERNS" || [[ $? == 1 ]]; } | LC_ALL=C cut -d: -f1 |
+    LC_ALL=C awk -v label="$label" 'FILENAME == "-" { matches[$1] = 1; next }
+      FNR in matches { print "  " label ": " $0 }' - "$LOCATIONS" >> "$HITS"
 }
 
 check_commit() {
@@ -64,16 +83,16 @@ check_commit() {
       hit "commit $short: $( [[ $field == '%an <%ae>' ]] && echo author || echo committer ) name or email"
   done
   # A merge's own changes (as against its first parent) are those of the commits it brings in, checked one by one.
-  [[ "$(git rev-list --parents -n1 "$c" | wc -w)" -gt 2 ]] && return
+  [[ "$(git rev-list --parents -n1 "$c" | wc -w)" -gt 2 ]] && return 0
   git show --format= -U0 --no-color --no-ext-diff "$c" | check_diff "commit $short"
 }
 
 case "${1:-}" in
-  --staged) git diff --cached -U0 --no-color --no-ext-diff | check_diff "staged" ;;
+  --staged) git diff --cached -U0 --no-color --no-ext-diff | check_diff "staged" || exit 2 ;;
   --commits)
     [[ -n "${2:-}" ]] || { echo "usage: check-private --commits RANGE" >&2; exit 2; }
     # shellcheck disable=SC2086  # RANGE may be several words: "SHA --not --remotes"
-    for c in $(git rev-list $2); do check_commit "$c"; done ;;
+    for c in $(git rev-list $2); do check_commit "$c" || exit 2; done ;;
   --tree)
     git grep -n -i -I -E -f "$PATTERNS" -- . | sed -E 's/^([^:]*):([0-9]+):.*/\1:\2/' | sort -t: -k1,1 -k2,2n -u | \
       while read -r loc; do hit "tracked file $loc"; done

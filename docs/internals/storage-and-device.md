@@ -122,8 +122,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `chdir` into external storage, a symlink's target read back (an absolute device target is written as the host
   path, which a moved slot leaves dangling), a descriptor's path (`fcntl F_GETPATH`; `/proc/self/fd` on Linux), the entries
   the host's `fts_read` walks, child processes (`ProcessBuilder.directory` in external storage fails), and test runs (they keep
-  Robolectric's temp folders). `getExternalFilesDir(null)` is Robolectric's `.../Android/data/PKG` (a device adds
-  `/files`), before and after. `apksim://slot`'s "paths:" and "fileops:" lines (mkdir, write, rename, list, copy,
+  Robolectric's temp folders). `getExternalFilesDir(type)` is a device's `.../Android/data/PKG/files[/type]` and
+  `getExternalCacheDir()` `.../Android/data/PKG/cache` (`ShadowSimContextImpl`, `ShadowSimEnvironment`; Robolectric's
+  were `.../Android/data/PKG` and `PKG-cache` at the root, which an app's `FileProvider` paths did not cover). Files an
+  app had written to the old folders stay there and are not moved. `apksim://slot`'s "paths:" and "fileops:" lines (mkdir, write, rename, list, copy,
   canonical and real paths, the parent and `..`, a SQLite database, delete in external storage), `scripts/slot-check.sh`
   (also with `APKSIM_DEVICE_PATHS=0`). `SlotStateActivity` runs the file checks once in `onCreate`, in a new
   temporary directory under the external root. It checks the canonical path against that root and the generated
@@ -312,6 +314,26 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `File.toPath()` reads see it; `Paths.get`/`Path.of` and `File(parent, child)` are not mapped. Only `/sys/` paths (at most 32 entries); a page may carry `--sysfs` (8 seeds, values to 128 characters) and send `sysfs /sys/PATH VALUE` and `sysfs clear /sys/PATH` (`SysFiles.validPath`: 1-16 plain segments, no `.`/`..`; a tab's runs of spaces in a value become one); the app sees the backing file's path from `File.getPath`. Seeded just before Application.onCreate, so the constructor and attachBaseContext read nothing. The translator's output for every class calling those three constructors changed on purpose.
   Running instances only (seeded in `Host` after `SlotDevice.take`). The test app's `apksim://slot` shows
   `/sys/devices/apksim-test/state` ("sysfs: 1") with a Reread button.
+
+## Data slots in the standalone DEX interpreter
+
+`--engine art --data-slots NAME` takes the first unlocked `NAME-N` starting at zero. `DataSlot`
+keeps a file lock through the run and writes an independent image under
+`STATE/cache/art-data/pkg-PACKAGE/NAME-N.bin`. Guest paths remain keys in `GuestFiles`.
+Only app data and shared storage go into the image, under the existing entry, path and byte
+limits. Slot directories, lock files and images reject links. On orderly exit guest workers
+stop, SQLite connections close (rolling back open transactions and checkpointing the WAL),
+and the engine streams the files to a temporary image with a checksum. It replaces the old
+one atomically before removing temporary SQLite files. A corrupt image fails startup.
+`--fresh` clears only the acquired slot. An abrupt stop loses changes since the last image.
+
+Without a slot the VM still starts empty. Both modes accept `--data-file` and `--sdcard-file`
+before application attach, with the shared seed validators and limits. Slots and preference
+seeds enable `PreferenceFiles`, which reads and writes Android XML in guest `shared_prefs`
+(up to 16 MiB per file). Instrumentation uses its own isolated guests. Install times, device
+settings and the default runtime's data directories remain separate. `DataSlotTest` covers
+real SQLite, seeded and edited preferences, a spilled file, mode bits, shared storage,
+concurrent slots, fresh, corrupt images and refusal of linked images and locks.
 
 ## System state an app reads
 

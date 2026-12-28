@@ -115,6 +115,8 @@ nav:
       - 'Debugging': debugging.md
       - 'App Restarts': restart.md
       - 'Exit Statuses and Timeouts': exit-statuses.md
+      - 'Optional DEX Interpreter': art.md
+      - 'JNI in the Interpreter': art-jni.md
       - 'Google''s droidsim as the Engine': droidsim-engine.md
       - 'Several Apps at Once': multi-app.md
       - 'Skins':
@@ -140,7 +142,7 @@ nav:
       - 'Linux and Docker':
           - 'Overview': linux-and-docker.md
           - 'The Linux Image': linux-docker.md
-          - 'Windows with Docker Desktop': windows.md
+          - 'Windows': windows.md
       - 'Parallel Runs': parallel.md
       - 'Test Workers': workers.md
       - 'Pre-warmed Test Processes': test-pool.md

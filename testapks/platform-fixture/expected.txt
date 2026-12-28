@@ -1,0 +1,352 @@
+# What a device prints, in any order. From the default engine, except for lines where Robolectric and not a phone
+# answers there: act.cap, act.missing.action, act.pending, act.referrer, act.volume, binder.alive, channel.noGroup, channels, contacts.denied, credential.none, download.waits, effects.use, egl, http.offline, locale.file, movie.frames, night.times, notify.noIcon, ops.mode, ops.note, parcel.marshallBinder, parcel.marshalled, pdf.printed, pending.told, permission.levels, receiver.result, search, shortcuts, shortcuts.declared, sms.send, storage.state, texture.alone.
+parcel.numbers=[7, 1099511627776, 1.5, -2.25, -3, aé, null, true]
+parcel.sizes=4 16 20 32 44 60 0 60
+parcel.marshalled=[2, 1, 0, 0, 2, 0, 0, 0, 97, 0, 98, 0, 0, 0, 0, 0, -1, -1, -1, -1, -1, -1, -1, -1]
+parcel.pastEnd=[1, 0, null, 0, 0]
+parcel.arrays=[[1, 2], [3], [0.5], null, [a, null], [z], [8, 7]]
+parcel.badLength=RuntimeException: bad array lengths
+parcel.value=[null, 1, 2, s, true, 1.5, 2.5, 1, 2, c, [1], [x], [1, two, null]]
+parcel.map={k=5}
+parcel.hashMap={k=v}
+parcel.list=[Note(n,2), t]
+parcel.stringList=[b, a]
+parcel.parcelable=[Note(n,3), null]
+parcel.parcelableClass=Note(n,3)
+parcel.typed=[[Note(a,1), null], [Note(b,2)], null]
+parcel.parcelableArray=Parcelable[][Note(a,1)]
+parcel.sparse=1:4=four
+parcel.bundle=3 1tNote(in,4)
+parcel.serializable=[DAYS, [1, 2]]
+parcel.platform=[content://a/b, ComponentInfo{p/.C}, Rect(1, 2 - 3, 4), Point(5, 6), act, 1]
+parcel.creators=[Rect(1, 2 - 3, 4), x:y, null, 2]
+parcel.size=3x4
+parcel.text=plain
+parcel.noClass=BadParcelableException: ClassNotFoundException when unmarshalling: no.such.Thing
+parcel.exception=IllegalStateException: why
+parcel.noException=3
+parcel.token=SecurityException: Binder invocation to an incorrect interface
+parcel.append=Note(ap,1)
+parcel.marshallBinder=RuntimeException: Tried to marshall a Parcel that contained Binder objects.
+parcel.uuid=00000000-0000-0001-0000-000000000002
+uuid.text=0000180d-0000-1000-8000-00805f9b34fb true
+binder.local=true
+binder.proxy=5
+binder.throws=IllegalArgumentException: negative
+binder.descriptor=dev.apksim.Calls d null
+binder.other=null null
+binder.unknown=false
+binder.alive=true true true
+binder.parcel=true null
+binder.bundle=true
+binder.identity=true true
+callbacks=[truetrue1, 1 null, truefalse, false]
+callbacks.finish=IllegalStateException: finishBroadcast() called outside of a broadcast
+arrayMap={null=0, a=9, b=2, c=3} 4 a93-5truetruetrue{a=10, b=3}[a, b][10, 3]true7
+arrayMap.range=0
+arraySet={w, x, y} 3truew2truefalse[w, x]true
+sparse={1=one, 5=five, 9=nine} {1=one, 9=nine} 35-3none2
+sparse.others={1=false, 3=true} truetrue {1=10, 2=20}1 {1099511627776=far} {1=7}-1
+pair=Pair{a 1} truetruefs
+lru={a=aa, c=c} LruCache[maxSize=4,hits=1,misses=1,hitRate=50%] mk3
+size=3x4 5x68true 65538 1.5x2.01.0x2.5
+size.bad=NumberFormatException: Invalid Size: "5by6"
+range=[1, 10] truefalse10[5, 10][1, 12]true10true 1002
+range.bad=IllegalArgumentException: lower must be less than or equal to upper
+rational=-2/3 0/1InfinityNaNtrue-130.2516/91048585
+half=0.33325195 31743 31744 -32768 5.9604645E-8 2.5 2
+base64=AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGI\nj5ad\n|AQI=|__79_A|AQ==\r\n||
+base64.decode=[[1, 2, 3], [1, 2], [1, 2], [-1, -18], [], [1]]
+base64.bad=IllegalArgumentException: bad base-64
+base64.badPadding=IllegalArgumentException: bad base-64
+patterns=truefalsefalsetrue true true true false false true false truetrue
+stateSet=true falsetrue[1, 2]
+typedValue=30.0 480.0 48 48.0 16.0dip TypedValue{t=0x5/d=0x1001}#ff112233true16.0
+log=true false0
+json.write={"a":1,"b":"q\"\n\u2028","c":[true,null,1.5],"d":{}}
+json.indent=[\n  1,\n  {\n    "k": 2\n  }\n]
+json.nesting=IllegalStateException: JSON must start with an array or an object.
+json.read=[a, 1, b, BOOLEAN, true, true, xA\n, 25.0, skip, l, 9999999999, END_DOCUMENT]
+json.wrongType=IllegalStateException: Expected a boolean but was NUMBER
+json.malformed=malformed Use JsonReader.setLenient(true) to accept malformed JSON at line 1 column 3
+json.lenient=axbyEND_DOCUMENT
+xml.events=0:0:null:null:null:-1 2:1:a:u:null:2[|null|x=1][v|n|y=<2A] 4:1:null:null:t & <raw>:-1 2:2:b:u:null:0 3:2:b:u:null:0 4:1:null:null:tail:-1 3:1:a:u:null:-1 
+xml.text=[1one3, nulltwo3] l2UTF-8
+xml.tokens=2null 9c 8pi x 4t 6& 5d 4  3null 
+xml.mismatch=line 2
+xml.write=<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><a k='v"&lt;&amp;'>1 &lt; 2 &amp; 3<b /></a>
+xml.namespaces=<p:a p:k="v" xmlns:p="urn:p"><c>é</c></p:a>
+atomicFile=onefalse
+config.blank=0.0 null00000 2147483647false
+config.defaults=1.0 1false
+config.locale=1 ar_EG[ar_EG]0en_USfr_FR
+config.update=40002204 truede_DEtruetrue1.3512
+config.current=1 320 411 411 1.0 en_US 311 11 truefalsefalse0
+config.same=true true
+config.context=true fr_FR falseen_US true true
+display=0 0true2falsefalsetrue
+display.sizes=true truetrue2.0320truetrue
+display.mode=true truetruetrue
+display.manager=1 truetrue0
+metrics=2.0 2.0 320true0.0true
+window.metrics=0 0true
+uiMode=1 0.0
+locales=true [en_US]
+channel=newsNews3 content://settings/system/notification_sound falsefalsetruefalse-1000false0nullnullfalsefalsetruetrue
+channel.change=true nulltruetrue[0, 5]-65536
+channels=Renamed 3nullg2true11
+channel.noGroup=IllegalArgumentException: NotificationChannelGroup doesn't exist
+build.plain=news 18 3 ff123456 5msg000truetruetruenull000-1 | appInfo=app reduced.images=true showWhen=true text=Text title=Title
+build.more=777 katick-1123900012 | appInfo=app people.list=ArrayList progress=40 progressIndeterminate=false progressMax=100 reduced.images=true showChronometer=true showWhen=true subText=sub mine=yes
+build.actions=2 Answer173016591Replyno11falsetruefalsefalsetruetruetrue
+style.bigText=appInfo=app bigText=big reduced.images=true showWhen=true summaryText=sum template=android.app.Notification$BigTextStyle title=t title.big=bt
+style.inbox=appInfo=app reduced.images=true showWhen=true template=android.app.Notification$InboxStyle textLines=CharSequence2[1, 2]
+style.picture=appInfo=app picture=null pictureContentDescription=cd pictureIcon=Icon reduced.images=true showBigPictureWhenCollapsed=false showWhen=true template=android.app.Notification$BigPictureStyle
+style.media=appInfo=app compactActions=int[] reduced.images=true showWhen=true template=android.app.Notification$MediaStyle
+person=true trueAnntel:1truetruenullfalse
+style.messaging=appInfo=app conversationTitle=Club conversationUnreadMessageCount=0 isGroupConversation=true messages=Parcelable3 messagingUser=Person reduced.images=true selfDisplayName=Me showWhen=true template=android.app.Notification$MessagingStyle text=pic title=Club: Ann | 3Anncontent://x/1nulltrue
+style.recover=InboxStyle1appInfo=app reduced.images=true showWhen=true template=android.app.Notification$InboxStyle textLines=CharSequence1[1] title=again
+remoteInput=words 10true
+notify.noIcon=IllegalArgumentException: Invalid notification (no valid small icon): Notification(channel=news shortcut=null contentView=null vibrate=null sound=null defaults=0 flags=0 color=0x00000000 vis=PRIVATE)
+notify=off
+icon=Icon(typ=RESOURCE pkg=dev.apksim.platformfixture id=0x0108009b) 2dev.apksim.platformfixture Icon(typ=URI uri=content://a/b tint=0xff00ff00)content://a/b Icon(typ=BITMAP size=3x2)BitmapDrawable
+icon.wrong=IllegalStateException: called getResId() on Icon(typ=URI uri=content://a/b)
+vibration=true VibrationAttributes{mUsage=TOUCH, mAudioUsage= USAGE_UNKNOWN, mFlags=0}
+vibration.bad=IllegalArgumentException: repeat index must be within the bounds of the segments (segments.length=2, index=2) is out of range of [0, 1] (too high)
+vibration.amplitude=IllegalArgumentException: amplitude is out of range of [0.000000, 1.000000] (too high)
+notify.settings=1 false0
+notification.text=Notification(channel=news shortcut=null contentView=null vibrate=[1,2] sound=null defaults=0 flags=AUTO_CANCEL color=0xff000001 category=msg groupKey=g vis=PRIVATE)
+os.write=3 3
+os.pread=2 [3, 4, 0, 0, 0, 0, 0, 0]
+os.stat=2 true false
+os.dup=1
+os.closed=false
+os.missing=2 ENOENT open failed: ENOENT (No such file or directory)
+os.rename=false 2
+os.remove=false
+os.ids=true true
+shared=32 77 true 32
+gate.open=true
+copy=3 3
+files.all=ok
+format=640 5 30 1.5 a false
+format.keys=[frame-rate, height, mime, name, speed, width]
+format.missing=NullPointerException
+audio=44100 2 4 2 12 true
+speed=2.0 1.5
+speed.unset=speed not set
+player=false false
+player.looping=true
+rating=4.0 true false 40.0
+media.all=ok
+distance=879699 -113
+place=false gps false
+accuracy=true 3.0
+degrees=13:24:18 13.405 -1:30
+address=0 1 Main St Springfield false
+paper=ISO_A4 8270x11690 true 11690
+print=2 true 0 0
+places.all=ok
+tree=content://a.b/tree/root%3Ax%20y root:x y true
+document=content://a.b/tree/root%3Ax%20y/document/root%3Ax%20y%2Fz root:x y/z false
+children=content://a.b/tree/root%3Ax%20y/document/q/children
+setting=7 null
+setting.missing=facts_none
+setting.uri=content://settings/system/a_b
+setting.airplane=0
+setting.id=16
+settings.all=ok
+locale.file=0 [en_US,de,zh_TW_#Hant]
+locale.list=0 fr,ja
+effects.use=5 bands 10 presets Classical -1500..1500 910000 3 false0truetrue Equalizer;curPreset=-1;numBands=5;band1Level=700;band2Level=0;band3Level=0;band4Level=0;band5Level=0 no band released true 500 BassBoost;strength=500
+alone.display=no display
+sticky=RINGER_MODE_CHANGED 2; ACTION_SCO_AUDIO_STATE_UPDATED -1; BATTERY_CHANGED -1; none none 
+window.bars=true truetrue00 true
+window.style=1 truetruetrue
+services.absent=null true
+activity.options=-1 null-10falsefalsetrue; 3 Rect(1, 2 - 3, 4)12truetruefalse; 3 Rect(1, 2 - 3, 4); Shared element name must not be null
+media.abilities=Supported Video MimeTypes: [video/hevc]Unsupported Video MimeTypes: []Supported HDR types: [android.media.feature.hdr.hdr10]Unsupported HDR types: [android.media.feature.hdr.hlg]Supported slow motion: false truefalsefalse Invalid hdr type: xOnly support HEVC mime type
+search=Find a note dev.apksim.platformfixture.notes null text LIKE ? 2 truefalsetruetruefalse 3 1 .Main
+exif=Camera 6 0.02 9/2 4.5 2024:05:06 07:08:09 33/1,30/1,0/1 true [-33.5, 151.25] false AB 0
+exif.none=0 0
+mime.ext=gz,,
+mime.types.0=3g2=video/3gpp2 ai=application/postscript apks=null atom=application/atom+xml bat=application/x-msdos-program bz2=null cer=application/pkix-cert cpp=text/x-c++src cue=null diff=text/plain docx=application/vnd.openxmlformats-officedocument.wordprocessingml.document eot=application/vnd.ms-fontobject flv=video/x-flv h=text/x-chdr htm=text/html imy=audio/imelody jks=null json=application/json kt=null m2v=video/mpeg m4r=audio/mpeg mhtml=null mng=video/x-mng mp3=audio/mpeg mpg=video/mpeg nef=image/x-nikon-nef odf=application/vnd.oasis.opendocument.formula odt=application/vnd.oasis.opendocument.text orf=image/x-olympus-orf ott=application/vnd.oasis.opendocument.text-template pcx=image/pcx pgp=application/pgp-signature ppm=image/x-portable-pixmap prc=application/x-mobipocket-ebook raf=image/x-fuji-raf rmi=null rtx=audio/midi snd=audio/basic svg=image/svg+xml tex=text/x-tex tmx=null ttf=font/ttf wasm=application/wasm webm=video/webm wmv=video/x-ms-wmv wvx=video/x-ms-wvx xls=application/vnd.ms-excel xml=text/xml xspf=application/xspf+xml z=null 
+mime.back.0=application/atom+xml=atom application/json=json application/pgp-signature=pgp application/pkix-cert=cer application/postscript=ps application/vnd.ms-excel=xls application/vnd.ms-fontobject=eot application/vnd.oasis.opendocument.formula=odf application/vnd.oasis.opendocument.text=odt application/vnd.oasis.opendocument.text-template=ott application/vnd.openxmlformats-officedocument.wordprocessingml.document=docx application/wasm=wasm application/x-mobipocket-ebook=prc application/x-msdos-program=com application/xspf+xml=xspf audio/basic=snd audio/imelody=imy audio/midi=rtx audio/mpeg=mp3 font/ttf=ttf image/pcx=pcx image/svg+xml=svg image/x-fuji-raf=raf image/x-nikon-nef=nef image/x-olympus-orf=orf image/x-portable-pixmap=ppm text/html=html text/plain=txt text/x-c++src=cpp text/x-chdr=h text/x-tex=tex text/xml=xml video/3gpp2=3gpp2 video/mpeg=mpeg video/webm=webm video/x-flv=flv video/x-mng=mng video/x-ms-wmv=wmv video/x-ms-wvx=wvx 
+mime.types.1=3gp=video/3gpp aif=audio/x-aiff appcache=text/cache-manifest avi=video/avi bib=text/x-bibtex c=text/x-csrc cfg=null cr2=image/x-canon-cr2 cur=image/ico djvu=image/vnd.djvu dot=application/msword eps=application/postscript gif=image/gif heic=image/heic html=text/html ini=null jnlp=application/x-java-jnlp-file jsonld=application/ld+json latex=application/x-latex m3u=audio/x-mpegurl m4v=video/mp4 mid=audio/midi mobi=application/x-mobipocket-ebook mp4=video/mp4 mpga=audio/mpeg numbers=null odg=application/vnd.oasis.opendocument.graphics oga=audio/ogg ota=application/vnd.android.ota p12=application/x-pkcs12 pdf=application/pdf php=null pps=application/vnd.ms-powerpoint ps=application/postscript ram=audio/x-pn-realaudio roff=application/x-troff rw2=image/x-panasonic-rw2 so=null svgz=image/svg+xml texi=application/x-texinfo torrent=application/x-bittorrent txt=text/plain wav=audio/x-wav webmanifest=null wmx=video/x-ms-wmx xap=null xlsm=application/vnd.ms-excel.sheet.macroenabled.12 xpi=application/x-xpinstall xul=application/vnd.mozilla.xul+xml zip=application/zip 
+mime.back.1=application/ld+json=jsonld application/msword=doc application/pdf=pdf application/postscript=ps application/vnd.android.ota=ota application/vnd.mozilla.xul+xml=xul application/vnd.ms-excel.sheet.macroenabled.12=xlsm application/vnd.ms-powerpoint=ppt application/vnd.oasis.opendocument.graphics=odg application/x-bittorrent=torrent application/x-java-jnlp-file=jnlp application/x-latex=latex application/x-mobipocket-ebook=prc application/x-pkcs12=p12 application/x-texinfo=texinfo application/x-troff=t application/x-xpinstall=xpi application/zip=zip audio/midi=rtx audio/mpeg=mp3 audio/ogg=oga audio/x-aiff=aif audio/x-mpegurl=m3u audio/x-pn-realaudio=ra audio/x-wav=wav image/gif=gif image/heic=heic image/ico=cur image/svg+xml=svg image/vnd.djvu=djvu image/x-canon-cr2=cr2 image/x-panasonic-rw2=rw2 text/cache-manifest=appcache text/html=html text/plain=txt text/x-bibtex=bib text/x-csrc=c video/3gpp=3gpp video/avi=avi video/mp4=mp4 video/x-ms-wmx=wmx 
+mime.types.2=3gpp=video/3gpp aifc=audio/x-aiff arw=image/x-sony-arw avif=image/avif bin=application/octet-stream cab=application/x-cab cgi=null crl=application/x-pkcs7-crl dat=null dmg=application/x-apple-diskimage dotx=application/vnd.openxmlformats-officedocument.wordprocessingml.template epub=application/epub+zip go=null heics=image/heic-sequence icns=null iso=application/x-iso9660-image jpe=image/jpeg key=application/pgp-keys log=null m3u8=audio/x-mpegurl mbox=application/mbox midi=audio/midi mov=video/quicktime mp4a=null mpk=null nrw=image/x-nikon-nrw odi=application/vnd.oasis.opendocument.image ogg=audio/ogg otf=font/ttf pages=null pef=image/x-pentax-pef pl=text/x-perl ppsx=application/vnd.openxmlformats-officedocument.presentationml.slideshow psd=image/x-photoshop rar=application/rar rpm=application/x-redhat-package-manager s=null spx=audio/ogg swf=application/x-shockwave-flash text=text/plain tr=application/x-troff vcf=text/x-vcard wax=audio/x-ms-wax webp=image/webp woff=font/woff xbm=image/x-xbitmap xlsx=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet xpm=image/x-xpixmap xwd=image/x-xwindowdump 
+mime.back.2=application/epub+zip=epub application/mbox=mbox application/octet-stream=bin application/pgp-keys=key application/rar=rar application/vnd.oasis.opendocument.image=odi application/vnd.openxmlformats-officedocument.presentationml.slideshow=ppsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=xlsx application/vnd.openxmlformats-officedocument.wordprocessingml.template=dotx application/x-apple-diskimage=dmg application/x-cab=cab application/x-iso9660-image=iso application/x-pkcs7-crl=crl application/x-redhat-package-manager=rpm application/x-shockwave-flash=swf application/x-troff=t audio/midi=rtx audio/ogg=oga audio/x-aiff=aif audio/x-mpegurl=m3u audio/x-ms-wax=wax font/ttf=ttf font/woff=woff image/avif=avif image/heic-sequence=heics image/jpeg=jpg image/webp=webp image/x-nikon-nrw=nrw image/x-pentax-pef=pef image/x-photoshop=psd image/x-sony-arw=arw image/x-xbitmap=xbm image/x-xpixmap=xpm image/x-xwindowdump=xwd text/plain=txt text/x-perl=pl text/x-vcard=vcf video/3gpp=3gpp video/quicktime=mov 
+mime.types.3=7z=application/x-7z-compressed aiff=audio/x-aiff asc=text/plain awb=audio/amr-wb bmp=image/x-ms-bmp cbr=application/x-cbr class=application/java-vm crt=application/x-x509-ca-cert db=null dng=image/x-adobe-dng dtd=null exe=application/x-msdos-program gpx=null heif=image/heif ico=image/x-icon jad=text/vnd.sun.j2me.app-descriptor jpeg=image/jpeg kml=application/vnd.google-earth.kml+xml lua=null m4a=audio/mpeg md=text/markdown mjs=application/javascript movie=video/x-sgi-movie mp4v=video/mp4 msi=application/x-msi o=application/x-object odm=application/vnd.oasis.opendocument.text-master ogv=video/ogg otg=application/vnd.oasis.opendocument.graphics-template pas=text/x-pascal pem=application/x-pem-file png=image/png ppt=application/vnd.ms-powerpoint py=text/x-python rb=application/x-ruby rss=application/rss+xml sh=text/x-sh sql=application/x-sql t=application/x-troff tgz=application/x-gtar-compressed ts=video/mp2ts vcs=text/x-vcalendar wbmp=image/vnd.wap.wbmp wm=video/x-ms-wm woff2=font/woff2 xcf=application/x-xcf xlt=application/vnd.ms-excel xsd=application/xml yaml=null 
+mime.back.3=application/java-vm=class application/javascript=js application/rss+xml=rss application/vnd.google-earth.kml+xml=kml application/vnd.ms-excel=xls application/vnd.ms-powerpoint=ppt application/vnd.oasis.opendocument.graphics-template=otg application/vnd.oasis.opendocument.text-master=odm application/x-7z-compressed=7z application/x-cbr=cbr application/x-gtar-compressed=tgz application/x-msdos-program=com application/x-msi=msi application/x-object=o application/x-pem-file=pem application/x-ruby=rb application/x-sql=sql application/x-troff=t application/x-x509-ca-cert=crt application/x-xcf=xcf application/xml=xml audio/amr-wb=awb audio/mpeg=mp3 audio/x-aiff=aif font/woff2=woff2 image/heif=heif image/jpeg=jpg image/png=png image/vnd.wap.wbmp=wbmp image/x-adobe-dng=dng image/x-icon=ico image/x-ms-bmp=bmp text/markdown=md text/plain=txt text/vnd.sun.j2me.app-descriptor=jad text/x-pascal=p text/x-python=py text/x-sh=sh text/x-vcalendar=vcs video/mp2ts=ts video/mp4=mp4 video/ogg=ogv video/x-ms-wm=wm video/x-sgi-movie=movie 
+mime.types.4=aac=audio/aac amr=audio/amr asf=video/x-ms-asf azw=null book=application/x-maker cbz=application/x-cbz com=application/x-msdos-program css=text/css deb=application/x-debian-package doc=application/msword dvi=application/x-dvi f4v=video/mp4 gz=application/gzip heifs=image/heif-sequence ics=text/calendar jar=application/java-archive jpg=image/jpeg kmz=application/vnd.google-earth.kmz m1v=video/mpeg m4b=audio/mp4 mdb=application/msaccess mka=audio/x-matroska mp1=audio/mpeg mpeg=video/mpeg mts=video/mp2t odb=application/vnd.oasis.opendocument.database odp=application/vnd.oasis.opendocument.presentation ogx=application/ogg otp=application/vnd.oasis.opendocument.presentation-template patch=text/x-diff pfx=application/x-pkcs12 pnm=image/x-portable-anymap pptm=application/vnd.ms-powerpoint.presentation.macroenabled.12 qt=video/quicktime rdf=application/rdf+xml rtf=text/rtf sig=application/pgp-signature srt=application/x-subrip tar=application/x-tar tif=image/tiff tsv=text/tab-separated-values vtt=null weba=null wma=audio/x-ms-wma wpl=application/vnd.ms-wpl xhtml=application/xhtml+xml xltx=application/vnd.openxmlformats-officedocument.spreadsheetml.template xsl=application/xslt+xml yml=null 
+mime.back.4=application/gzip=gz application/java-archive=jar application/msaccess=mdb application/msword=doc application/ogg=ogx application/pgp-signature=pgp application/rdf+xml=rdf application/vnd.google-earth.kmz=kmz application/vnd.ms-powerpoint.presentation.macroenabled.12=pptm application/vnd.ms-wpl=wpl application/vnd.oasis.opendocument.database=odb application/vnd.oasis.opendocument.presentation=odp application/vnd.oasis.opendocument.presentation-template=otp application/vnd.openxmlformats-officedocument.spreadsheetml.template=xltx application/x-cbz=cbz application/x-debian-package=deb application/x-dvi=dvi application/x-maker=frm application/x-msdos-program=com application/x-pkcs12=p12 application/x-subrip=srt application/x-tar=tar application/xhtml+xml=xhtml application/xslt+xml=xsl audio/aac=aac audio/amr=amr audio/mp4=m4a audio/mpeg=mp3 audio/x-matroska=mka audio/x-ms-wma=wma image/heif-sequence=heifs image/jpeg=jpg image/tiff=tiff image/x-portable-anymap=pnm text/calendar=ics text/css=css text/rtf=rtf text/tab-separated-values=tsv text/x-diff=diff video/mp2t=ts video/mp4=mp4 video/mpeg=mpeg video/quicktime=mov video/x-ms-asf=asf 
+mime.types.5=abw=application/x-abiword apk=application/vnd.android.package-archive asx=video/x-ms-asf azw3=null bz=null cc=text/x-c++src conf=null csv=text/comma-separated-values dex=null docm=application/vnd.ms-word.document.macroenabled.12 eml=message/rfc822 flac=audio/flac gzip=null hpp=text/x-c++hdr img=null java=text/x-java js=application/javascript ksh=null m2ts=video/mp2t m4p=audio/mp4 mht=multipart/related mkv=video/x-matroska mp2=audio/mpeg mpeg4=video/mp4 mxmf=audio/mobile-xmf odc=application/vnd.oasis.opendocument.chart ods=application/vnd.oasis.opendocument.spreadsheet opus=audio/ogg ots=application/vnd.oasis.opendocument.spreadsheet-template pbm=image/x-portable-bitmap pgm=image/x-portable-graymap po=text/plain pptx=application/vnd.openxmlformats-officedocument.presentationml.presentation ra=audio/x-pn-realaudio rm=audio/x-pn-realaudio rtttl=audio/midi smf=audio/sp-midi srw=image/x-samsung-srw tcl=text/x-tcl tiff=image/tiff ttc=font/collection war=null webarchive=application/x-webarchive wml=text/vnd.wap.wml wrf=video/x-webex xla=null xmf=audio/midi xslt=application/xslt+xml yt=video/vnd.youtube.yt 
+mime.back.5=application/javascript=js application/vnd.android.package-archive=apk application/vnd.ms-word.document.macroenabled.12=docm application/vnd.oasis.opendocument.chart=odc application/vnd.oasis.opendocument.spreadsheet=ods application/vnd.oasis.opendocument.spreadsheet-template=ots application/vnd.openxmlformats-officedocument.presentationml.presentation=pptx application/x-abiword=abw application/x-webarchive=webarchive application/xslt+xml=xsl audio/flac=flac audio/midi=rtx audio/mobile-xmf=mxmf audio/mp4=m4a audio/mpeg=mp3 audio/ogg=oga audio/sp-midi=smf audio/x-pn-realaudio=ra font/collection=ttc image/tiff=tiff image/x-portable-bitmap=pbm image/x-portable-graymap=pgm image/x-samsung-srw=srw message/rfc822=eml multipart/related=mht text/comma-separated-values=csv text/plain=txt text/vnd.wap.wml=wml text/x-c++hdr=hpp text/x-c++src=cpp text/x-java=java text/x-tcl=tcl video/mp2t=ts video/mp4=mp4 video/vnd.youtube.yt=yt video/x-matroska=mkv video/x-ms-asf=asf video/x-webex=wrf 
+mime.others=text/xml=xml image/jpg=null audio/mp3=mp3 audio/x-mpeg=mp3 audio/wav=null audio/x-aac=null audio/x-flac=null application/javascript=js text/javascript=null application/x-javascript=null application/x-zip-compressed=null application/x-gzip=null application/gzip=gz application/zip=zip image/x-icon=ico image/vnd.microsoft.icon=ico image/bmp=bmp video/x-msvideo=avi video/avi=avi application/octet-stream=bin TEXT/HTML=html */*=null image/*=null application/x-pdf=null text/x-markdown=null application/ogg=ogx audio/x-ms-wma=wma audio/midi=rtx application/x-rar-compressed=null application/vnd.rar=null text/rtf=rtf application/rtf=rtf font/woff2=woff2 application/font-woff=woff 
+glu=no error,invalid operation,null
+states=0 [0]true
+egl=false 12288 true 12288 12288 false true 12288
+restrictions=3Find a notetruenone7false0
+effects=7b491460-8d4d-11e0-bd61-0002a5d5c51b 58b4b260-8e06-11e0-aa8e-0002a5d5c51b 0a8abfe0-654c-11e0-ba26-0002a5d5c51b 0bed4300-ddd6-11db-8f34-0002a5d5c51b 0634f220-ddd4-11db-a0fc-0002a5d5c51b 37cc2c00-dddd-11db-8577-0002a5d5c51b fe3199be-aed0-413f-87bb-11260eb63cf1 7261676f-6d75-7369-6364-28e2fd3ac39e 1411e6d6-aecd-4021-a1cf-a6aceb0d71e5 c2e5d5f0-94bd-4763-9cac-4e234d06839e 47382d60-ddd8-11db-bf3a-0002a5d5c51b
+back=1 0.5
+wrapper=false true dev.apksim.platformfixture
+worksource=true WorkSource{}
+shortcutIcon=dev.apksim.platformfixture dev.apksim.platformfixture:string/find
+strict=true true
+dirs=/storage/emulated/0/Android/obb/dev.apksim.platformfixture /storage/emulated/0/Android/media/dev.apksim.platformfixture 1 true
+prefs.delete=true {}
+tilt=made
+clock=0
+colour=true
+bounds=[Rect(0, 0 - 100, 40)] []
+focus=1 1
+routes=aRoom[x]39false0 [a]p.q[]
+phone.strip=+16505550100,5 +16505550100 18004664 2255 63 650555 ,12;3
+phone.compare=true false true 0010555
+phone.kinds=true false truefalsetruetruefalsetrue
+phone.format=(650) 555-0100 +1 650-555-0100 +16505550100 null
+sms.length=[1, 5, 155, 1, 0, 0][1, 9, 151, 1, 0, 0][1, 2, 68, 3, 0, 0]
+ops=true true true content://a.b/rows truefalsetrue
+ops.empty=IllegalArgumentException: Empty values
+ops.apply=[ContentProviderResult(uri=content://a.b/rows/11), ContentProviderResult(uri=content://a.b/rows/12), ContentProviderResult(count=1), ContentProviderResult(count=2)] [insert {name=x}, insert {name=y, of=11}, update {n=2} of=?[12], delete 1null]
+ops.fail=Expected 5 rows but actual 2 0
+contacts=content://com.android.contacts/contacts/lookup/key/5 false
+exits=0
+storage.state=mounted unknown falsetrue
+icu.fields=android.icu.text.NumberFormat$Field(integer) android.icu.text.DateFormat$Field(year) android.icu.text.DateFormat$Field(month)
+icu.parts=7 [android.icu.text.NumberFormat$Field(integer)]
+resources.own=Find a note true
+resources.density=320 true Find a note 96
+resources.extras=Find a note 3 true 1.5 4
+reader=8x4 1 2 null null true
+reader.frame=8x4 1 4 16,32,48,-1 Rect(0, 0 - 8, 4) Image is already closed null false
+texture.alone=20x10 true Unable to update texture contents (see logcat for details) [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] true
+icu.dates=[Thu|day of week][, ][Jan|month][ ][1|day of month][, ][12|hour 1][:][00|minute][ ][AM|am pm]
+dynamics=2 -3.0 2098 4.0 0true 10.0 true
+codec.points=true false PerformancePoint(1920x1088@60) false true
+download=Can only download HTTP/HTTPS URIs: file:///a true
+download.query=0
+download.waits=A 1 0 null 1 0
+sms.send=refused
+sms.parts=2 153[2, 240, 66, 1, 0, 0]
+ops.mode=3 android:camera 1
+remote.input=yes 0
+clip=2 <b>more</b> text <b>more</b> true [text/plain] ClipData { text/plain hasLabel(1) 2 items: {T(4)} {H(11) T(4)} }
+credential.get=android.credentials.TYPE_PASSWORD_CREDENTIAL true null false
+credential.empty=IllegalArgumentException: credentialOptions must not be empty
+credential.none=[android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL: No credentials available on this device., android.credentials.CreateCredentialException.TYPE_NO_CREATE_OPTIONS, UNKNOWN]
+http.offline=false GET 2 {X-A=[b]} failed 2 true
+ops.note=1 1 3 1 1 false
+permission.levels=0 1g 0 2 1g 
+permission.unknown=NameNotFoundException: android.permission.NO_SUCH
+permission.checks=0 -1 -1 false
+contacts.denied=SecurityException: Permission Denial: opening provider of com.android.contacts requires android.permission.READ_CONTACTS
+pm.icon=true
+pm.sessions=0 0
+pending=true truefalsetruefalsetrue true truenull true
+pending.finished=sent
+options=true 2 true -1null
+widgets=0 0 null true
+night.times=22:00 06:00 0.0
+wallpaper=ff336699 null 2
+role=android.app.role.action.REQUEST_ROLE android.app.role.BROWSER false
+links=true [x://tag/one, x://tag/two] true http://A.example
+links.view=user:@two LinkMovementMethod
+thumbnails=null
+locales.script=true false true
+thumbnail.sizes=96x96 content://media/external/images/thumbnails content://media/internal/video/thumbnails
+pdf.printed=595x841 Rect(36, 36 - 559, 805) 0 523 1 %PDF- true
+exit.info=[]
+movie=null
+movie.frames=2x1 500 false true false ff0000ff
+clip.filter=[text/plain]null null true
+uri.rare=a%20b:80 -1 content://a/b/7
+filter.type=true false
+members.together=true abab 4
+members.memory=long void int void byte
+folders=Alarms Audiobooks DCIM Documents Download Movies Music Notifications Pictures Podcasts Recordings Ringtones Screenshots RingtonesPodcasts
+members.nothing=0
+act.names=Main dev.apksim.platformfixture/.Main Platform fixture 0 dev.apksim.platformfixture
+act.task=true true null null false null
+act.modes=false false false false false false false
+act.finishing=false false false 0
+act.orientation=-1 1 -1
+act.volume=-2147483648 3
+act.up=null false
+act.uptask=false
+act.pending=dev.apksim.platformfixture true
+act.title=Now
+act.taskdesc=set
+act.lock=set
+act.focus=null false
+act.menu=done
+act.prefs=v
+act.drawn=reported
+act.anim=set
+act.recents=set
+act.pip=false
+act.pip.max=3
+act.dump=true
+act.locktask=0
+act.finishResult=set
+act.missing.action=ActivityNotFoundException: No Activity found to handle Intent { act=no.such.ACTION }
+act.ifNeeded=android.intent.action.MAIN false
+act.matching=false
+act.back=true
+act.uithread=now
+act.media=null
+act.search=null
+act.splash=true
+act.loaders=true
+act.content=null
+act.referrer=android-app://com.android.shell
+act.cap=false -1null
+act.instance=null
+act.app=true true
+act.drag=set
+html.plain="a b c & <d>  ééé &bogus; 1 < 2"
+html.plain.compact="a b c & <d>  ééé &bogus; 1 < 2"
+html.inline="bold both italic undergone x2i code Bs" RelativeSizeSpan36-37/33:1.25 RelativeSizeSpan37-38/33:0.8 StrikethroughSpan22-26/33 StyleSpan0-9/33:1 StyleSpan5-9/33:2 StyleSpan9-16/33:2 SubscriptSpan29-30/33 SuperscriptSpan28-29/33 TypefaceSpan31-35/33:monospace UnderlineSpan17-22/33
+html.inline.compact="bold both italic undergone x2i code Bs" RelativeSizeSpan36-37/33:1.25 RelativeSizeSpan37-38/33:0.8 StrikethroughSpan22-26/33 StyleSpan0-9/33:1 StyleSpan5-9/33:2 StyleSpan9-16/33:2 SubscriptSpan29-30/33 SuperscriptSpan28-29/33 TypefaceSpan31-35/33:monospace UnderlineSpan17-22/33
+html.blocks="one\n\ntwo\nthree\n\nfour\n\nfive\n\nHead\n\nsix\n\nsaid\n\nend" QuoteSpan39-44/51 RelativeSizeSpan28-32/33:1.4 StyleSpan28-32/33:1
+html.blocks.compact="one\ntwo\nthree\nfour\nfive\nHead\nsix\nsaid\nend" QuoteSpan33-38/51 RelativeSizeSpan24-28/33:1.4 StyleSpan24-28/33:1
+html.list="before\n\none\n\ntwo bold\n\nafter" BulletSpan13-22/51 BulletSpan8-12/51 StyleSpan17-21/33:1
+html.list.compact="before\none\ntwo bold\nafter" BulletSpan11-20/51 BulletSpan7-11/51 StyleSpan15-19/33:1
+html.links="link anchor red g" ForegroundColorSpan12-15/33:ffff0000 ForegroundColorSpan16-17/33:ff00ff00 TypefaceSpan12-15/33:serif URLSpan0-4/33:https://x.y/?a=1&b=2
+html.links.compact="link anchor red g" ForegroundColorSpan12-15/33:ffff0000 ForegroundColorSpan16-17/33:ff00ff00 TypefaceSpan12-15/33:serif URLSpan0-4/33:https://x.y/?a=1&b=2
+html.css="s\n\nmid\n\ntail" BackgroundColorSpan0-1/33:ff0000ff ForegroundColorSpan0-1/33:ff00ff00 Standard3-7/51:ALIGN_CENTER StrikethroughSpan0-1/33
+html.css.compact="s\nmid\ntail" BackgroundColorSpan0-1/33:ff0000ff ForegroundColorSpan0-1/33:ff00ff00 Standard2-6/51:ALIGN_CENTER StrikethroughSpan0-1/33
+html.broken="never closed twicetext" StyleSpan0-18/33:1 StyleSpan13-18/33:2 StyleSpan18-22/33:2
+html.broken.compact="never closed twicetext" StyleSpan0-18/33:1 StyleSpan13-18/33:2 StyleSpan18-22/33:2
+html.tags=+html0 +body0 +x-one1 -x-one2 +ol2 -ol7 -body7 -html7 
+html.to=<p dir="ltr">a <b>b </b><i><b>c</b></i> <u>d</u> e<br>\nf</p>\n<p dir="ltr">g &lt; &#233; &#128512;</p>\n<blockquote><p dir="ltr">q<br>\n</p>\n</blockquote>\n<p dir="ltr"><br>\n<a href="h">l</a></p>\n
+html.lines=<p dir="ltr" style="margin-top:0; margin-bottom:0;">a</p>\n<p dir="ltr" style="margin-top:0; margin-bottom:0;">b</p>\n<br>\n<ul style="margin-top:0; margin-bottom:0;">\n<li dir="ltr">one</li>\n</ul>\n<br>\n<ul style="margin-top:0; margin-bottom:0;">\n<li dir="ltr">two</li>\n</ul>\n<br>\n<p dir="ltr" style="margin-top:0; margin-bottom:0; text-align:end;">z <span style="color:#FF0000;">r</span><tt>t</tt><span style="font-size:1.25em;">x</span></p>\n<br>\n<br>\n
+html.escape=&lt;a &amp; b&gt;&nbsp;&nbsp; 'q' "r" &#233;&#10;&#128512;
+bidi=‎‫אב‬‎‏‪abc‬‏abcabc אב‎‫אב‬true‪x1‬‏
+url.names=file one.pdf downloadfile.png r.txt doc.php
+url.kinds=true falsetruefalsetruea http://www.example.com/ http://a.com/b https://s/?q=a+b%26c
+sensor.matrix=true 0.84 -0.543 0.013 0.541 0.834 -0.114 0.051 0.102 0.993 -0.577 -0.103 -0.052 -0.723 true0.543 0.84 0.013 -0.834 0.541 -0.114 -0.102 0.051 0.993 false
+sensor.vector=0.74 -0.516 0.431 0.0 0.596 0.8 -0.065 0.0 -0.311 0.305 0.9 0.0 0.0 0.0 0.0 1.0 0.927 0.1 0.2 0.3 -0.387 -0.041 0.246 988.646 
+gnss=1 530.0truefalsefalse7.01
+camera.keys=android.control.aeMode android.sensor.info.activeArraySize android.info.supportedHardwareLevel android.lens.facing false CaptureRequest.Key(android.jpeg.orientation)
+camera.callback=told
+addresses=content://com.android.contacts content://com.android.contacts/contacts content://com.android.contacts/data/phones content://com.android.calendar/events content://call_log/calls content://media/external/images/media content://media/external/images/thumbnails content://com.android.contacts/phone_lookup
+media.store=content://media/external/images/media?requireOriginal=1 true external {external_primary}
+storage=1 truefalsetruemountednulltrueexternal_primary41217664-9172-527a-b3d5-edabb50a7d69true
+shortcuts=aA2nullgotruefalsenull bBBeegotruefalse{c} 10false
+shortcuts.declared=write Write Write a new note 2 android.intent.action.VIEW note:new 1000c000 .Main falsetruetrue {android.shortcut.conversation} 0; find Find a note null 1 android.intent.action.SEARCH null 1000c000 .Main falsetruetrue null 0; Manifest shortcut ID=write may not be manipulated via APIs 20
+shortcut.bad=NullPointerException: intent's action must be set
+messenger.equal=true true false
+messenger.send=sent
+receiver.send=false
+handler.order=false false 9
+messenger.message=5 6 a:b true v
+handler.ran=[front, first, time, late]
+done=true
+receiver.result=3 8 true
+pending.told=truea.c5null
+parcel.stored=[true, [a, 2], 3x4, bold, 1, 1, 1, 3, 33]
+filter.dump=[- Action: "act", - Category: "cat", - Scheme: "https", - Authority: ".example.org": 80 WILD, - Path: "PatternMatcher{PREFIX: /a}", - StaticType: "text", - mPriority=3, mOrder=0, mHasStaticPartialTypes=true, mHasDynamicPartialTypes=false]
+hidden.services=null
+hidden.properties=|other|truetrue
+sax.driver=+p=urn:p <,r,r a=1null> +p=urn:p <urn:p,x,p:x p:b=2null> text </x> -p </p:x> <,r,rnull> <,x,xnull> broken

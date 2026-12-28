@@ -22,6 +22,7 @@ check in CI compares that list with the jars, native libraries, fonts and hyphen
 |---|---|---|---|
 | [Robolectric 4.18.1](https://github.com/robolectric/robolectric) | Its jars, and the copies of a few of its files in `apksim.jar`: the Android framework on the JVM | MIT; files from Android: Apache-2.0 | [robolectric.txt](licenses/robolectric.txt), [Apache-2.0.txt](licenses/Apache-2.0.txt) |
 | [Android 17 framework (AOSP)](https://source.android.com/) | `android-all-instrumented`, `android-all-flat.jar`, `libandroid_runtime`, `librobolectric-nativeruntime`, Minikin, `hyphen-data` | Apache-2.0 | [Apache-2.0.txt](licenses/Apache-2.0.txt), [android-NOTICE.txt](licenses/android-NOTICE.txt) |
+| [Android framework resources (AOSP)](https://android.googlesource.com/platform/frameworks/base/) | `framework.zip` in the ART engine's jar: compiled layouts, drawables, styles, strings and bitmaps from the Android 17 SDK's `android.jar`, made by `scripts/art-framework-table.py` | Apache-2.0 | [Apache-2.0.txt](licenses/Apache-2.0.txt), [android-NOTICE.txt](licenses/android-NOTICE.txt) |
 | [ASM 9](https://asm.ow2.io/) | Class inspection and rewriting | BSD-3-Clause | [asm.txt](licenses/asm.txt) |
 | [Bouncy Castle](https://www.bouncycastle.org/) | `bcprov`: the `BKS` keystore and crypto providers | MIT | [bouncycastle.txt](licenses/bouncycastle.txt) |
 | [Conscrypt](https://github.com/google/conscrypt) | The TLS provider apps expect; the framework jar has a copy | Apache-2.0 | [Apache-2.0.txt](licenses/Apache-2.0.txt), [conscrypt-NOTICE.txt](licenses/conscrypt-NOTICE.txt) |
@@ -111,7 +112,7 @@ check in CI compares that list with the jars, native libraries, fonts and hyphen
 
 | Component | Where | License | Text |
 |---|---|---|---|
-| [Android's fonts: Noto, Roboto, Droid Sans and others](https://android.googlesource.com/platform/external/noto-fonts/) | `work/runtime/fonts`; each font names its copyright and licence, listed in `licenses/fonts.txt` | OFL-1.1, Apache-2.0 | [fonts.txt](licenses/fonts.txt), [OFL-1.1.txt](licenses/OFL-1.1.txt), [Apache-2.0.txt](licenses/Apache-2.0.txt) |
+| [Android's fonts: Noto, Roboto, Droid Sans and others](https://android.googlesource.com/platform/external/noto-fonts/) | `work/runtime/fonts` and `dev/apksim/art/fonts` in `art.jar`; each font names its copyright and licence, listed in `licenses/fonts.txt` | OFL-1.1, Apache-2.0 | [fonts.txt](licenses/fonts.txt), [OFL-1.1.txt](licenses/OFL-1.1.txt), [Apache-2.0.txt](licenses/Apache-2.0.txt) |
 | [Hyphenation patterns, 53 files](https://android.googlesource.com/platform/external/hyphenation-patterns/) | `work/runtime/hyphen-data`; each language is listed in `licenses/hyphenation.txt` | MIT, BSD, Unicode and others; Armenian, Latvian and Russian LGPL-2.1, Hungarian LGPL-2.1 (or MPL-1.1), Swedish MPL-2.0 | [hyphenation.txt](licenses/hyphenation.txt), [LGPL-2.1.txt](licenses/LGPL-2.1.txt), [MPL-2.0.txt](licenses/MPL-2.0.txt) |
 
 ### Only in the Linux image

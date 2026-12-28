@@ -1,0 +1,124 @@
+# Value-only platform types. Beans.java explains the format.
+
+# Notifications (Notices.java builds the Notification itself)
+
+# Media, described on a device that has nothing playing
+android/media/AudioAttributes$Builder usage contentType flags allowedCapturePolicy=1 spatializationBehavior isContentSpatialized hapticChannelsMuted=true legacyStreamType=-1 : (Landroid/media/AudioAttributes;)=& >android/media/AudioAttributes
+android/media/AudioAttributes ~ usage contentType flags allowedCapturePolicy=1 spatializationBehavior isContentSpatialized hapticChannelsMuted=true
+android/media/AudioFocusRequest$Builder focusGain onAudioFocusChangeListener handler audioAttributes willPauseWhenDucked acceptsDelayedFocusGain : (I)=focusGain (Landroid/media/AudioFocusRequest;)=& >android/media/AudioFocusRequest
+android/media/AudioFocusRequest focusGain onAudioFocusChangeListener handler audioAttributes willPauseWhenDucked acceptsDelayedFocusGain
+android/media/AudioTimestamp framePosition nanoTime
+android/media/MediaDescription$Builder mediaId title subtitle description iconBitmap iconUri extras mediaUri >android/media/MediaDescription
+android/media/MediaDescription ~ mediaId title subtitle description iconBitmap iconUri extras mediaUri
+android/media/session/PlaybackState$CustomAction$Builder action name icon extras : (Ljava/lang/String;Ljava/lang/CharSequence;I)=action,name,icon >android/media/session/PlaybackState$CustomAction
+android/media/session/PlaybackState$CustomAction action name icon extras
+android/media/session/PlaybackState position state bufferedPosition playbackSpeed actions customActions* errorMessage lastPositionUpdateTime activeQueueItemId=-1 extras
+android/media/session/PlaybackState$Builder position state bufferedPosition playbackSpeed actions customActions* errorMessage lastPositionUpdateTime activeQueueItemId=-1 extras : (Landroid/media/session/PlaybackState;)=& >android/media/session/PlaybackState
+android/media/session/MediaSession$QueueItem description queueId : (Landroid/media/MediaDescription;J)=description,queueId
+android/media/RouteDiscoveryPreference$Builder preferredFeatures* activeScan : (Ljava/util/List;Z)=preferredFeatures,activeScan (Landroid/media/RouteDiscoveryPreference;)=& >android/media/RouteDiscoveryPreference
+android/media/RouteDiscoveryPreference ~ preferredFeatures* activeScan
+android/media/metrics/NetworkEvent$Builder networkType timeSinceCreatedMillis metricsBundle >android/media/metrics/NetworkEvent
+android/media/metrics/NetworkEvent networkType timeSinceCreatedMillis metricsBundle
+android/media/metrics/PlaybackErrorEvent$Builder exceptionStack exception errorCode subErrorCode timeSinceCreatedMillis metricsBundle >android/media/metrics/PlaybackErrorEvent
+android/media/metrics/PlaybackErrorEvent errorCode subErrorCode timeSinceCreatedMillis metricsBundle
+android/media/metrics/PlaybackStateEvent$Builder state timeSinceCreatedMillis metricsBundle >android/media/metrics/PlaybackStateEvent
+android/media/metrics/PlaybackStateEvent state timeSinceCreatedMillis metricsBundle
+android/media/metrics/TrackChangeEvent$Builder trackType width height videoFrameRate trackState trackChangeReason timeSinceCreatedMillis sampleMimeType languageRegion language containerMimeType codecName channelCount bitrate audioSampleRate metricsBundle : (I)=trackType >android/media/metrics/TrackChangeEvent
+android/media/metrics/TrackChangeEvent trackType width height videoFrameRate trackState trackChangeReason timeSinceCreatedMillis sampleMimeType languageRegion language containerMimeType codecName channelCount bitrate audioSampleRate metricsBundle
+
+# Radios
+android/bluetooth/le/ScanSettings$Builder scanMode callbackType=1 reportDelay=0L numOfMatches=3 matchMode=1 legacy=true phy=255 >android/bluetooth/le/ScanSettings
+android/bluetooth/le/ScanSettings scanMode callbackType=1 reportDelay legacy=true phy=255
+android/bluetooth/le/ScanFilter$Builder deviceName deviceAddress serviceUuid advertisingDataType=-1 >android/bluetooth/le/ScanFilter
+android/bluetooth/le/ScanFilter ~ deviceName deviceAddress serviceUuid advertisingDataType=-1
+android/bluetooth/le/AdvertiseSettings$Builder advertiseMode txPowerLevel=2 timeout connectable=true >android/bluetooth/le/AdvertiseSettings
+android/bluetooth/le/AdvertiseSettings mode txPowerLevel=2 timeout connectable=true
+
+# Device facts and requests
+android/view/InputDevice$MotionRange axis source min max flat fuzz resolution
+android/app/ActivityManager$RunningAppProcessInfo pid uid processName importance=100 importanceReasonCode importanceReasonPid importanceReasonComponent pkgList lru lastTrimLevel : (Ljava/lang/String;I[Ljava/lang/String;)=processName,pid,pkgList
+android/app/ActivityManager$RecentTaskInfo id persistentId taskId=-1 baseIntent origActivity description topActivity baseActivity numActivities isRunning isVisible affiliatedTaskId
+android/app/ActivityManager$RunningTaskInfo id taskId=-1 baseIntent origActivity description topActivity baseActivity numActivities numRunning isRunning isVisible thumbnail
+android/app/ActivityManager$RunningServiceInfo service pid uid process foreground started activeSince clientCount crashCount lastActivityTime restarting flags clientPackage clientLabel
+# What Recents shows for a task. No launcher reads it here.
+android/app/ActivityManager$TaskDescription ~ label icon iconResource primaryColor backgroundColor statusBarColor navigationBarColor badge : (Ljava/lang/String;)=label (Ljava/lang/String;I)=label,iconResource (Ljava/lang/String;Landroid/graphics/Bitmap;)=label,icon (Ljava/lang/String;II)=label,iconResource,primaryColor (Ljava/lang/String;Landroid/graphics/Bitmap;I)=label,icon,primaryColor (Landroid/app/ActivityManager$TaskDescription;)=&
+android/app/ActivityManager$TaskDescription$Builder label icon iconResource primaryColor backgroundColor statusBarColor navigationBarColor badge >android/app/ActivityManager$TaskDescription
+android/os/Debug$MemoryInfo dalvikPrivateDirty dalvikPss dalvikSharedDirty nativePrivateDirty nativePss nativeSharedDirty otherPrivateDirty otherPss otherSharedDirty totalPss totalPrivateDirty totalSharedDirty totalPrivateClean totalSharedClean totalSwappablePss
+android/app/PictureInPictureParams$Builder actions aspectRatio expandedAspectRatio sourceRectHint autoEnterEnabled seamlessResizeEnabled=true title subtitle closeAction >android/app/PictureInPictureParams
+android/app/PictureInPictureParams ~ actions aspectRatio expandedAspectRatio sourceRectHint autoEnterEnabled seamlessResizeEnabled=true title subtitle closeAction
+android/app/RemoteAction icon title contentDescription actionIntent enabled=true shouldShowIcon=true : (Landroid/graphics/drawable/Icon;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Landroid/app/PendingIntent;)=icon,title,contentDescription,actionIntent
+android/app/assist/AssistContent intent clipData webUri structuredData extras
+android/content/pm/FeatureInfo name version reqGlEsVersion flags
+android/content/pm/ModuleInfo name packageName hidden
+android/content/pm/PackageManager$Property name packageName className
+android/print/PrintDocumentInfo$Builder name pageCount=-1 contentType : (Ljava/lang/String;)=name >android/print/PrintDocumentInfo
+android/print/PrintDocumentInfo ~ name pageCount=-1 contentType dataSize
+android/view/inputmethod/EditorInfo inputType imeOptions privateImeOptions actionLabel actionId initialSelStart=-1 initialSelEnd=-1 initialCapsMode hintText label packageName fieldId fieldName extras hintLocales contentMimeTypes stylusHandwritingEnabled supportedHandwritingGestures supportedHandwritingGesturePreviews autofillId initialToolType writingToolsEnabled
+android/view/inputmethod/ExtractedText text startOffset partialStartOffset partialEndOffset selectionStart selectionEnd flags hint
+android/view/inputmethod/SurroundingText ~ text selectionStart selectionEnd offset=-1 : (Ljava/lang/CharSequence;III)=text,selectionStart,selectionEnd,offset
+android/view/inputmethod/ExtractedTextRequest token flags hintMaxLines hintMaxChars
+
+# Text measuring and pointers
+android/graphics/Paint$FontMetricsInt top ascent descent bottom leading
+android/graphics/Paint$FontMetrics top ascent descent bottom leading
+android/graphics/BitmapFactory$Options inBitmap inMutable inJustDecodeBounds inSampleSize inPreferredConfig inPreferredColorSpace inPremultiplied=true inDither inDensity inTargetDensity inScreenDensity inScaled=true inPurgeable inInputShareable inPreferQualityOverSpeed inTempStorage outWidth outHeight outMimeType outConfig outColorSpace mCancel
+android/text/BoringLayout$Metrics top ascent descent bottom leading width
+android/view/MotionEvent$PointerCoords x y pressure size touchMajor touchMinor toolMajor toolMinor orientation isResampled : (Landroid/view/MotionEvent$PointerCoords;)=&
+android/view/MotionEvent$PointerProperties id toolType : (Landroid/view/MotionEvent$PointerCoords x y pressure size touchMajor touchMinor toolMajor toolMinor orientation isResampled : (Landroid/view/MotionEvent$PointerCoords;)=&
+android/view/MotionEvent$PointerProperties;)=&
+
+# Autofill
+android/view/autofill/AutofillValue ~ kind textValue toggleValue listValue dateValue
+
+# Accessibility
+android/view/accessibility/AccessibilityNodeInfo availableExtraData canOpenPopup checkable checked className clickable collectionInfo collectionItemInfo containerTitle contentDescription contentInvalid contextClickable dismissable drawingOrder editable enabled error expandedState extraRenderingInfo fieldRequired focusable focused granularScrollingSupported heading hintText importantForAccessibility inputType accessibilityFocused accessibilityDataSensitive liveRegion longClickable maxTextLength=-1 minDurationBetweenContentChanges movementGranularities multiLine packageName paneTitle password rangeInfo requestInitialAccessibilityFocus screenReaderFocusable scrollable selected selection showingHintText stateDescription structuredDataInfo supplementalDescription text textEntryKey textSelectable textSelectionStart=-1 textSelectionEnd=-1 tooltipText touchDelegateInfo uniqueId viewIdResourceName visibleToUser windowId=-1
+android/view/accessibility/AccessibilityNodeInfo$AccessibilityAction id label
+android/view/accessibility/AccessibilityNodeInfo$CollectionInfo ~ rowCount columnCount hierarchical selectionMode itemCount=-1 importantForAccessibilityItemCount=-1 : (IIZ)=rowCount,columnCount,hierarchical (IIZI)=rowCount,columnCount,hierarchical,selectionMode
+android/view/accessibility/AccessibilityNodeInfo$CollectionInfo$Builder rowCount columnCount hierarchical selectionMode itemCount=-1 importantForAccessibilityItemCount=-1 : >android/view/accessibility/AccessibilityNodeInfo$CollectionInfo
+android/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo ~ rowIndex rowSpan columnIndex columnSpan heading selected rowTitle columnTitle sortDirection : (IIIIZ)=rowIndex,rowSpan,columnIndex,columnSpan,heading (IIIIZZ)=rowIndex,rowSpan,columnIndex,columnSpan,heading,selected
+android/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo$Builder rowIndex rowSpan columnIndex columnSpan heading selected rowTitle columnTitle sortDirection : >android/view/accessibility/AccessibilityNodeInfo$CollectionItemInfo
+android/view/accessibility/AccessibilityNodeInfo$RangeInfo ~ type min max current : (IFFF)=type,min,max,current
+android/view/accessibility/AccessibilityRecord addedCount=-1 beforeText className contentDescription currentItemIndex=-1 fromIndex=-1 itemCount=-1 maxScrollX maxScrollY parcelableData removedCount=-1 scrollDeltaX=-1 scrollDeltaY=-1 scrollX scrollY toIndex=-1 windowId=-1 checked enabled fullScreen password scrollable : ()=
+android/view/accessibility/AccessibilityEvent addedCount=-1 beforeText className contentDescription currentItemIndex=-1 fromIndex=-1 itemCount=-1 maxScrollX maxScrollY parcelableData removedCount=-1 scrollDeltaX=-1 scrollDeltaY=-1 scrollX scrollY toIndex=-1 windowId=-1 checked enabled fullScreen password scrollable action contentChangeTypes eventTime eventType movementGranularity packageName speechStateChangeTypes textChangeTypes windowChanges accessibilityDataSensitive : ()= (I)=eventType
+# What the package manager answers (Packages.java fills them from the manifest)
+android/content/pm/PackageItemInfo isArchived name packageName labelRes nonLocalizedLabel icon logo banner metaData : (Landroid/content/pm/PackageItemInfo;)=&
+android/content/pm/ComponentInfo applicationInfo enabled=1 exported processName descriptionRes splitName directBootAware attributionTags
+android/content/pm/ApplicationInfo onBackInvokedCallbackEnabled className permission processName taskAffinity theme flags uid targetSdkVersion minSdkVersion compileSdkVersion compileSdkVersionCodename sourceDir publicSourceDir dataDir deviceProtectedDataDir nativeLibraryDir splitSourceDirs splitPublicSourceDirs splitNames sharedLibraryFiles enabled=1 uiOptions category=-1 descriptionRes manageSpaceActivityName backupAgentName storageUuid appComponentFactory requiresSmallestWidthDp compatibleWidthLimitDp largestWidthLimitDp gwpAsanMode=-1 memtagMode=-1 nativeHeapZeroInitialized resourceOverlay profileableByShell : (Landroid/content/pm/ApplicationInfo;)=&
+android/content/pm/ActivityInfo onBackInvokedCallbackEnabled theme launchMode documentLaunchMode permission taskAffinity targetActivity flags screenOrientation=-1 configChanges softInputMode uiOptions parentActivityName maxRecents=16 colorMode windowLayout persistableMode requiredDisplayCategory : (Landroid/content/pm/ActivityInfo;)=&
+android/content/pm/ServiceInfo permission flags foregroundServiceType : (Landroid/content/pm/ServiceInfo;)=&
+android/content/pm/ProviderInfo authority readPermission writePermission grantUriPermissions forceUriPermissions pathPermissions uriPermissionPatterns multiprocess initOrder isSyncable flags : (Landroid/content/pm/ProviderInfo;)=&
+android/content/pm/ResolveInfo activityInfo serviceInfo providerInfo filter priority preferredOrder match specificIndex=-1 labelRes nonLocalizedLabel icon resolvePackageName isDefault isInstantAppAvailable : (Landroid/content/pm/ResolveInfo;)=&
+android/content/pm/PackageInfo packageName splitNames versionName versionCode longVersionCode sharedUserId sharedUserLabel applicationInfo firstInstallTime lastUpdateTime gids activities receivers services providers instrumentation permissions requestedPermissions requestedPermissionsFlags attributions signatures signingInfo configPreferences reqFeatures featureGroups installLocation=-1 isApex baseRevisionCode splitRevisionCodes
+android/content/pm/PermissionInfo group protectionLevel flags descriptionRes nonLocalizedDescription protection protectionFlags
+android/content/pm/PermissionGroupInfo priority flags descriptionRes nonLocalizedDescription
+android/content/pm/ConfigurationInfo reqTouchScreen reqKeyboardType reqNavigation reqInputFeatures reqGlEsVersion
+android/content/pm/InstallSourceInfo installingPackageName initiatingPackageName originatingPackageName updateOwnerPackageName initiatingPackageSigningInfo packageSource
+android/content/pm/ResolveInfo$DisplayNameComparator
+android/content/UriPermission uri readPermission writePermission persistedTime
+
+# Location requests. Location itself is in the kit.
+android/location/LocationProvider name properties requiresNetwork requiresSatellite requiresCell monetaryCost supportsAltitude supportsSpeed supportsBearing powerRequirement accuracy
+android/location/provider/ProviderProperties ~ accuracy powerUsage altitudeSupport bearingSupport cellRequirement monetaryCost networkRequirement satelliteRequirement speedSupport
+android/location/GnssCapabilities ~ scheduling msb msa singleShot onDemandTime geofencing measurements navigationMessages lowPowerMode satelliteBlocklist measurementCorrections antennaInfo satellitePvt measurementCorrelationVectors
+android/location/LocationRequest$Builder intervalMillis quality=102 durationMillis=9223372036854775807L maxUpdates=2147483647 minUpdateIntervalMillis=-1L minUpdateDistanceMeters=0f maxUpdateDelayMillis : (J)=intervalMillis (Landroid/location/LocationRequest;)=& >android/location/LocationRequest
+android/location/LocationRequest ~ intervalMillis quality=102 durationMillis=9223372036854775807L maxUpdates=2147483647 minUpdateIntervalMillis=-1L minUpdateDistanceMeters=0f maxUpdateDelayMillis
+android/media/metrics/PlaybackMetrics$Builder mediaDurationMillis=-1L streamSource streamType playbackType drmType contentType playerName playerVersion experimentIds* videoFramesPlayed=-1 videoFramesDropped=-1 audioUnderrunCount=-1 networkBytesRead=-1L localBytesRead=-1L networkTransferDurationMillis=-1L drmSessionId metricsBundle >android/media/metrics/PlaybackMetrics
+android/media/metrics/PlaybackMetrics mediaDurationMillis=-1L streamSource streamType playbackType drmType contentType playerName playerVersion experimentIds* videoFramesPlayed=-1 videoFramesDropped=-1 audioUnderrunCount=-1 networkBytesRead=-1L localBytesRead=-1L networkTransferDurationMillis=-1L drmSessionId metricsBundle
+android/media/MediaCodecInfo$CodecProfileLevel ~ profile level
+android/content/Intent$ShortcutIconResource packageName resourceName
+android/app/PictureInPictureUiState transitioningToPip stashed
+android/media/session/MediaSessionManager$RemoteUserInfo ~ packageName pid uid : (Ljava/lang/String;II)=packageName,pid,uid
+
+# Input methods (Keyboards.java)
+android/view/inputmethod/InputMethodInfo packageName serviceName label settingsActivity : (Ljava/lang/String;Ljava/lang/String;Ljava/lang/CharSequence;Ljava/lang/String;)=packageName,serviceName,label,settingsActivity
+
+# What an app tells a text classifier, and what one may answer about a conversation. TextClassifier itself is in the kit.
+android/view/textclassifier/TextClassificationContext packageName widgetType widgetVersion
+android/view/textclassifier/TextClassificationContext$Builder packageName widgetType widgetVersion : (Ljava/lang/String;Ljava/lang/String;)=packageName,widgetType >android/view/textclassifier/TextClassificationContext
+android/view/textclassifier/ConversationActions conversationActions* id : (Ljava/util/List;Ljava/lang/String;)=conversationActions,id
+# White on black, the preset a phone starts with. 255 is the window colour that is none.
+android/view/accessibility/CaptioningManager$CaptionStyle foregroundColor=-1 backgroundColor=-16777216 edgeType=0 edgeColor=-16777216 windowColor=255
+
+# UiAutomation service state for test runners
+android/accessibilityservice/AccessibilityServiceInfo eventTypes feedbackType flags notificationTimeout packageNames
+android/view/accessibility/AccessibilityWindowInfo id displayId layer type focused active

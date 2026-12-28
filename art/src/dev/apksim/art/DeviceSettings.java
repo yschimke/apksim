@@ -1,0 +1,125 @@
+package dev.apksim.art;
+
+import dev.apksim.art.Vm.Obj;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.UUID;
+
+/** android.provider.Settings: the values of a phone as it comes out of the box. An app may read them and not change them. */
+final class DeviceSettings {
+  static final String OWNER = "Landroid/provider/Settings", MISSING = OWNER + "$SettingNotFoundException;";
+  private static final String S = "Ljava/lang/String;", CR = "Landroid/content/ContentResolver;", URI = Extras.URI_TYPE;
+
+  private String androidId;
+  private final java.util.Map<String, String> overrides = new java.util.HashMap<>();
+
+  /** Settings changed through the simulated shell, separate from an app's own write permissions. */
+  static String shell(Vm vm, java.util.List<String> words) throws java.io.IOException {
+    if (words.size() < 4 || !java.util.Set.of("system", "secure", "global").contains(words.get(2))
+        || !words.get(3).matches("[A-Za-z0-9_.-]+")) throw new java.io.IOException("usage: settings get|put|delete TABLE KEY [VALUE]");
+    String table = words.get(2), name = words.get(3), key = table + "." + name, op = words.get(1);
+    DeviceSettings state = vm.state(DeviceSettings.class, v -> new DeviceSettings());
+    if (op.equals("get") && words.size() == 4) return state.text(vm, table, name) + "\n";
+    if (key.equals("global.bluetooth_on") && !op.equals("get")) {
+      if (!op.equals("put") || words.size() != 5 || !words.get(4).matches("[01]"))
+        throw new java.io.IOException("usage: settings put global bluetooth_on 0|1");
+      Bluetooth.command(vm, words.get(4));
+      return "";
+    }
+    synchronized (state) {
+      if (op.equals("put") && words.size() == 5) state.overrides.put(key, words.get(4));
+      else if (op.equals("delete") && words.size() == 4) state.overrides.remove(key);
+      else throw new java.io.IOException("usage: settings get|put|delete TABLE KEY [VALUE]");
+    }
+    changed(vm, table, name);
+    return "";
+  }
+
+  static void changed(Vm vm, String table, String name) {
+    Obj uri = GuestUri.parse("content://settings/" + table + "/" + name);
+    vm.framework.context.content.invoke(vm, GuestContent.RESOLVER,
+        "notifyChange(" + URI + GuestContent.OBSERVER + ")V", null, new Object[]{uri, null});
+  }
+
+  private DeviceSettings() {}
+
+  static boolean handles(String owner) { return owner.startsWith(OWNER + "$") || owner.equals(OWNER + ";"); }
+
+  /** The row's text, or null for a row that this device does not have. */
+  private synchronized String text(Vm vm, String table, String name) {
+    AndroidContext context = vm.framework.context;
+    String override = overrides.get(table + "." + name);
+    if (override != null) return override;
+    return switch (table + "." + name) {
+      case "secure.android_id" -> {
+        if (androidId == null) androidId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        yield androidId;
+      }
+      case "secure.ui_night_mode" -> Integer.toString(context.nightMode);
+      case "secure.location_mode" -> Locations.enabled(vm) ? "3" : "0";
+      case "secure.location_providers_allowed" -> Locations.provider(vm, "network") ? "gps,network" : Locations.enabled(vm) ? "gps" : "";
+      case "secure.accessibility_enabled", "secure.touch_exploration_enabled", "secure.accessibility_display_inversion_enabled",
+           "secure.accessibility_display_daltonizer_enabled", "secure.high_text_contrast_enabled", "secure.install_non_market_apps", "secure.speak_password",
+           "secure.lock_screen_lock_after_timeout", "secure.default_input_method_subtype", "secure.skip_first_use_hints" -> "0";
+      case "secure.long_press_timeout" -> "400";
+      case "secure.default_input_method", "secure.enabled_input_methods" -> "com.android.inputmethod.latin/.LatinIME";
+      case "secure.immersive_mode_confirmations" -> "";
+      case "secure.show_ime_with_hard_keyboard" -> "1";
+      case "system.volume_music" -> String.valueOf(vm.call(context.instance(Sound.MANAGER), "getStreamVolume", "(I)I", 3));
+      case "secure.navigation_mode" -> "2"; // gestures
+      case "secure.user_setup_complete" -> "1";
+      case "system.font_scale" -> Float.toString(Float.intBitsToFloat((int) Beans.value(Configs.of(vm).shared(), "fontScale", "F")));
+      case "system.screen_brightness" -> "128";
+      case "system.screen_off_timeout" -> "60000";
+      case "system.screen_brightness_mode", "system.accelerometer_rotation", "system.user_rotation", "system.vibrate_when_ringing", "system.dtmf_tone",
+           "system.show_password", "system.haptic_feedback_enabled", "system.sound_effects_enabled" -> name.matches("show_password|haptic_feedback_enabled|sound_effects_enabled|accelerometer_rotation") ? "1" : "0";
+      case "system.ringtone", "system.notification_sound", "system.alarm_alert" -> "content://settings/system/" + name;
+      case "global.wifi_on" -> Connectivity.radios(vm).wifi() ? "1" : "0";
+      case "global.mobile_data" -> Connectivity.radios(vm).mobile() ? "1" : "0";
+      case "global.airplane_mode_on" -> Connectivity.radios(vm).airplane() ? "1" : "0";
+      case "global.bluetooth_on" -> Bluetooth.enabled(vm) ? "1" : "0";
+      case "global.adb_enabled", "global.data_roaming", "global.mode_ringer_streams_affected",
+           "global.stay_on_while_plugged_in", "global.debug_view_attributes", "global.zen_mode", "global.low_power", "global.http_proxy_on" -> "0";
+      case "global.auto_time", "global.auto_time_zone", "global.device_provisioned", "global.boot_count", "global.usb_mass_storage_enabled", "global.install_non_market_apps" -> "1";
+      case "global.mode_ringer" -> "2";
+      case "global.animator_duration_scale", "global.transition_animation_scale", "global.window_animation_scale" -> "1.0";
+      case "global.device_name" -> String.valueOf(vm.callField("Landroid/os/Build;", "MODEL", S));
+      default -> null;
+    };
+  }
+
+  static Object call(Vm vm, String owner, String method, Object[] a) {
+    if (owner.equals(OWNER + ";") || !owner.contains("$")) return method.equals("canDrawOverlays(Landroid/content/Context;)Z") ? 0 : Platform.MISSING;
+    if (method.startsWith("<init>")) return owner.equals(MISSING) ? Platform.MISSING : null;
+    String table = owner.substring(owner.indexOf('$') + 1, owner.length() - 1).toLowerCase(Locale.ROOT);
+    if (!table.equals("system") && !table.equals("secure") && !table.equals("global")) return Platform.MISSING;
+    int open = method.indexOf('(');
+    String name = method.substring(0, open), args = method.substring(open);
+    if (args.equals("(" + S + ")" + URI) && name.equals("getUriFor"))
+      return GuestUri.parse("content://settings/" + table + "/" + java.net.URLEncoder.encode((String) a[0], StandardCharsets.UTF_8).replace("+", "%20"));
+    if (args.equals("(Landroid/content/Context;)Z") && name.equals("canWrite") && table.equals("system")) return 0;
+    if (!args.startsWith("(" + CR)) return Platform.MISSING;
+    if (name.equals("getConfiguration")) { ((Obj) a[1]).fields = new java.util.HashMap<>(Configs.of(vm).shared().fields); return null; }
+    if (name.startsWith("put")) throw new Vm.Thrown(new SecurityException(table.equals("system")
+        ? vm.framework.context.packageName() + " was not granted this permission: android.permission.WRITE_SETTINGS."
+        : "Permission denial: writing to settings requires:android.permission.WRITE_SECURE_SETTINGS"));
+    if (name.equals("isLocationProviderEnabled")) return Locations.provider(vm, a[1]) ? 1 : 0;
+    if (!name.startsWith("get") || !args.startsWith("(" + CR + S)) return Platform.MISSING;
+    String text = vm.state(DeviceSettings.class, v -> new DeviceSettings()).text(vm, table, (String) a[1]);
+    if (table.equals("secure") && String.valueOf(a[1]).startsWith("bluetooth_"))
+      throw new Vm.Thrown(new SecurityException("Settings key: <" + a[1] + "> is not readable. From S+, settings keys annotated with @hide are restricted to system_server and system apps only, unless they are annotated with @Readable."));
+    if (name.equals("getString")) return text;
+    try {
+      if (text != null) switch (name) {
+        case "getInt" -> { return Integer.parseInt(text); }
+        case "getLong" -> { return Long.parseLong(text); }
+        case "getFloat" -> { return Float.floatToRawIntBits(Float.parseFloat(text)); }
+        default -> { return Platform.MISSING; }
+      }
+    } catch (NumberFormatException e) { /* as if it were not there */ }
+    if (a.length == 3) return a[2];
+    Obj missing = vm.allocate(MISSING);
+    Errors.call(vm, MISSING, "<init>(" + S + ")V", missing, new Object[]{a[1]});
+    throw new Vm.Thrown(missing);
+  }
+}

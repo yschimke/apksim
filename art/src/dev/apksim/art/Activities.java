@@ -1,0 +1,150 @@
+package dev.apksim.art;
+
+import dev.apksim.art.Vm.Obj;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Activity calls about results, tasks and modes. Window and content calls are in Screen. */
+final class Activities {
+  static final String TYPE = "Landroid/app/Activity;";
+  private static final String INTENT = Intents.TYPE, B = "Landroid/os/Bundle;", S = "Ljava/lang/String;", CONFIG = "Landroid/content/res/Configuration;";
+
+  private Activities() {}
+
+  static Object call(Vm vm, String owner, String method, Obj self, Object[] a) {
+    if (self == null || !(self.data instanceof Screen screen)) return Platform.MISSING;
+    Framework fw = vm.framework;
+    String name = method.substring(0, method.indexOf('('));
+    switch (method) {
+      case "startActivityForResult(" + INTENT + "I)V", "startActivityForResult(" + INTENT + "I" + B + ")V" -> Launches.start(vm, self, (Obj) a[0], (int) a[1]);
+      case "startActivityIfNeeded(" + INTENT + "I)Z", "startActivityIfNeeded(" + INTENT + "I" + B + ")Z" -> { Launches.start(vm, self, (Obj) a[0], (int) a[1]); return 1; }
+      case "startIntentSenderForResult(" + PendingIntents.SENDER + "I" + INTENT + "III)V",
+           "startIntentSenderForResult(" + PendingIntents.SENDER + "I" + INTENT + "III" + B + ")V" -> {
+        var token = PendingIntents.of(a[0]);
+        if (!token.key.kind().equals("getActivity")) PendingIntents.of(vm).send((Obj) a[0], 0, (Obj) a[2], null, null, true);
+        else {
+          Obj intent = Intents.copy(token.intents[0]);
+          if (a[2] != null) vm.call(intent, "fillIn", "(" + INTENT + "I)I", a[2], 0);
+          Launches.start(vm, self, intent, (int) a[1]);
+        }
+      }
+      case "startNextMatchingActivity(" + INTENT + ")Z", "startNextMatchingActivity(" + INTENT + B + ")Z" -> {
+        boolean after = false;
+        for (var r : Packages.resolve(vm, Intents.copy((Obj) a[0]), dev.apksim.ArtManifest.Kind.ACTIVITY, 0x10000)) {
+          if (after) {
+            Obj next = Intents.copy((Obj) a[0]);
+            Intents.of(next).component = new Component(fw.context.pkg, r.info().name());
+            Launches.start(vm, self, next, -1);
+            return 1;
+          }
+          after = screen.info != null && r.info().name().equals(screen.info.name());
+        }
+        return 0;
+      }
+      case "finishActivity(I)V" -> { for (Screen s : List.copyOf(fw.stack)) if (s.caller == screen && s.request == (int) a[0]) s.finish(); }
+      case "finishAffinity()V", "finishAndRemoveTask()V" -> {
+        boolean below = false;
+        for (Screen s : List.copyOf(fw.stack)) if ((below |= s == screen) || name.equals("finishAndRemoveTask")) s.finish();
+      }
+      case "finishAfterTransition()V" -> vm.call(self, "finish", "()V");
+      case "createPendingResult(I" + INTENT + "I)Landroid/app/PendingIntent;" -> { return PendingIntents.of(vm).result(screen, (int) a[0], (Obj) a[1], (int) a[2]); }
+      case "moveTaskToBack(Z)Z" -> {
+        if ((int) a[0] == 0 && fw.stack.peekLast() != screen) return 0;
+        fw.loopers.postMain(() -> fw.behind.leave(false));
+        return 1;
+      }
+      case "getCallingActivity()" + Component.TYPE -> {
+        return screen.request < 0 || screen.caller == null ? null : vm.call(screen.caller.activity, "getComponentName", "()" + Component.TYPE);
+      }
+      case "getCallingPackage()" + S -> { return screen.request < 0 ? null : fw.context.pkg; }
+      case "getReferrer()" + GuestUri.TYPE -> { return GuestUri.parse("android-app://" + (screen.caller == null ? "com.android.shell" : fw.context.pkg)); } // apksim starts apps as "am start" does
+      // Only a launcher that shares its identity is named, and "am start" does not.
+      case "getLaunchedFromPackage()" + S -> { return screen.caller == null ? null : fw.context.pkg; }
+      case "getLaunchedFromUid()I" -> { return screen.caller == null ? -1 : vm.callStatic("Landroid/os/Process;", "myUid", "()I"); }
+      case "getLocalClassName()" + S -> {
+        Component c = Component.of(vm.call(self, "getComponentName", "()" + Component.TYPE));
+        return c.name().startsWith(c.pkg() + ".") ? c.name().substring(c.pkg().length() + 1) : c.name();
+      }
+      case "isTaskRoot()Z" -> { return fw.stack.peekLast() == screen ? 1 : 0; }
+      case "getTaskId()I" -> { return 1; }
+      case "getParent()" + TYPE -> { return screen.parent == null ? null : screen.parent.activity; }
+      case "isChild()Z" -> { return screen.parent == null ? 0 : 1; }
+      case "isVoiceInteraction()Z", "isVoiceInteractionRoot()Z", "isLocalVoiceInteractionSupported()Z", "isImmersive()Z",
+           "isLaunchedFromBubble()Z", "isActivityTransitionRunning()Z" -> { return 0; }
+      case "isInPictureInPictureMode()Z", "isInMultiWindowMode()Z" -> { return 0; }
+      // No PiP feature on this device: as on a phone without it, the request is refused.
+      case "enterPictureInPictureMode(Landroid/app/PictureInPictureParams;)Z", "enterPictureInPictureMode()Z" -> { return 0; }
+      case "getMaxNumPictureInPictureActions()I" -> { return 3; }
+      case "setPictureInPictureParams(Landroid/app/PictureInPictureParams;)V", "setShowWhenLocked(Z)V", "setTurnScreenOn(Z)V",
+           "setInheritShowWhenLocked(Z)V", "setRecentsScreenshotEnabled(Z)V", "setLocusContext(Landroid/content/LocusId;" + B + ")V",
+           "setTranslucent(Z)Z", "convertFromTranslucent()V" -> { return name.equals("setTranslucent") ? 1 : null; } // no lock screen, recents or launcher to show it
+      case "setRequestedOrientation(I)V" -> screen.orientation = (int) a[0];
+      case "getRequestedOrientation()I" -> { return screen.orientation == null ? screen.info == null ? -1 : screen.info.number("screenOrientation", -1) : screen.orientation; }
+      case "overridePendingTransition(II)V", "overridePendingTransition(III)V", "overrideActivityTransition(III)V", "overrideActivityTransition(IIII)V",
+           "clearOverrideActivityTransition(I)V" -> { return null; } // switches between activities are not animated here
+      case "postponeEnterTransition()V", "startPostponedEnterTransition()V", "setEnterSharedElementCallback(Landroid/app/SharedElementCallback;)V",
+           "setExitSharedElementCallback(Landroid/app/SharedElementCallback;)V" -> { return null; } // nor are shared elements
+      case "getChangingConfigurations()I" -> { return 0; }
+      case "getPreferences(I)Landroid/content/SharedPreferences;" -> {
+        return vm.call(self, "getSharedPreferences", "(" + S + "I)Landroid/content/SharedPreferences;", vm.call(self, "getLocalClassName", "()" + S), a[0]);
+      }
+      case "setMediaController(Landroid/media/session/MediaController;)V" -> screen.mediaController = (Obj) a[0];
+      case "getMediaController()Landroid/media/session/MediaController;" -> { return screen.mediaController; }
+      case "getSearchEvent()Landroid/view/SearchEvent;" -> { return null; } // no search key or button asks for one
+      case "getContentScene()Landroid/transition/Scene;" -> { return null; } // content set as a view, and not by a transition
+      case "setDefaultKeyMode(I)V" -> { // keys that nothing takes: ignored, or tried as shortcuts of the options menu
+        if ((int) a[0] != 0 && (int) a[0] != 2) throw new UnsupportedOperationException(TYPE + "." + method + " for the dialer or search");
+        screen.keyMode = (int) a[0];
+      }
+      case "setProgressBarVisibility(Z)V", "setProgressBarIndeterminateVisibility(Z)V", "setProgressBarIndeterminate(Z)V", "setProgress(I)V",
+           "setSecondaryProgress(I)V" -> { return null; } // title bars have had no progress bar since Android 7
+      case "setVolumeControlStream(I)V" -> screen.volumeStream = (int) a[0];
+      case "getVolumeControlStream()I" -> { return screen.volumeStream; }
+      case "shouldUpRecreateTask(" + INTENT + ")Z" -> { return 0; }
+      case "navigateUpTo(" + INTENT + ")Z" -> {
+        Component up = Intents.of(a[0]).component;
+        Screen target = null;
+        for (Screen s : fw.stack) if (s != screen && up != null && s.name().equals(up.name())) { target = s; break; }
+        if (target != null) for (Screen s : List.copyOf(fw.stack)) { if (s == target) break; s.finish(); }
+        else screen.finish();
+        return target == null ? 0 : 1;
+      }
+      case "onNavigateUp()Z" -> {
+        Object parent = vm.call(self, "getParentActivityIntent", "()" + INTENT);
+        return parent == null ? 0 : vm.call(self, "navigateUpTo", "(" + INTENT + ")Z", parent) == null ? 0 : 1;
+      }
+      case "dump(" + S + "Ljava/io/FileDescriptor;Ljava/io/PrintWriter;[" + S + ")V" -> {
+        String at = a[0] == null ? "" : (String) a[0], state = screen.recreate ? "changing" : screen.finishing ? "finishing" : screen.started ? "started" : "stopped";
+        for (String line : new String[]{"Local Activity " + Integer.toHexString(System.identityHashCode(self)) + " State:",
+            "  " + screen.name() + " " + state + (screen.resumed ? " resumed" : ""), "  Content: " + screen.window.getDecorView()})
+          vm.call(a[2], "println", "(" + S + ")V", at + line);
+      }
+      case "getSplashScreen()Landroid/window/SplashScreen;" -> { return fw.context.instance("Landroid/window/SplashScreen;"); }
+      case "getLoaderManager()Landroid/app/LoaderManager;" -> { return vm.call(screen.lifecycle.manager(), "loaders", "()Landroid/app/LoaderManager;"); }
+      case "onConfigurationChanged(" + CONFIG + ")V" -> screen.lifecycle.configured(a[0]);
+      case "onTrimMemory(I)V" -> screen.lifecycle.trimmed(a[0]);
+      case "onLowMemory()V", "onUserInteraction()V", "onUserLeaveHint()V",
+           "onPostResume()V", "onTopResumedActivityChanged(Z)V", "onPictureInPictureModeChanged(Z" + CONFIG + ")V",
+           "onPictureInPictureModeChanged(Z)V", "onMultiWindowModeChanged(Z" + CONFIG + ")V", "onMultiWindowModeChanged(Z)V",
+           "onActivityReenter(I" + INTENT + ")V", "onEnterAnimationComplete()V", "onAttachedToWindow()V", "onDetachedFromWindow()V",
+           "onStateNotSaved()V", "onAttachFragment(Landroid/app/Fragment;)V", "onPictureInPictureUiStateChanged(Landroid/app/PictureInPictureUiState;)V",
+           "onProvideAssistData(" + B + ")V", "onProvideAssistContent(Landroid/app/assist/AssistContent;)V", "onVisibleBehindCanceled()V",
+           "onChildTitleChanged(" + TYPE + "Ljava/lang/CharSequence;)V" -> { return null; }
+      case "onProvideReferrer()" + GuestUri.TYPE -> { return null; }
+      case "onPictureInPictureRequested()Z", "onSearchRequested()Z" -> { return 0; }
+      case "onActivityResult(II" + INTENT + "Landroid/app/ComponentCaller;)V" ->
+          vm.call(self, "onActivityResult", "(II" + INTENT + ")V", a[0], a[1], a[2]);
+      default -> { return Platform.MISSING; }
+    }
+    return null;
+  }
+
+  /** android.window.SplashScreen. The guest's first frame is the app's own: there is no starting window to leave. */
+  static Object splash(Vm vm, String method, Object[] a) {
+    return switch (method) {
+      case "setOnExitAnimationListener(Landroid/window/SplashScreen$OnExitAnimationListener;)V", "clearOnExitAnimationListener()V" -> null;
+      case "setSplashScreenTheme(I)V" -> null; // kept by the system for the next cold start
+      default -> Platform.MISSING;
+    };
+  }
+}

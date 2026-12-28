@@ -651,6 +651,8 @@ padded end are checked without a codec, then the thread with stand-ins and `Opus
 the container); `audio-page-check.py` by hand in Chrome.
 
 ## MCP server
+For both engines, launch option values cannot start with `--`. The launcher reads configuration
+flags before parsing option values, so `Server.t_launch` rejects these before spawning the process.
 `events`, `cursor` and `claim` use the instance's control connection (control-commands.md "Shared control and agent feedback").
 On reconnect the server tries to resume its lease and restores the feed and last cursor preference
 unless another writer has claimed the instance. An expired lease or one lost to an app restart
@@ -789,3 +791,11 @@ uses `type64` as in `journey.py`, preserving spaces and Unicode in one command w
   beam sandbox denies loopback): `SocketFactory.createSocket()` in app code goes to `Net.createSocket`, which returns a
   `RelaySocket` while the relay is on (the factory's own socket for any other address), `URL.openConnection` a
   `RelayConnection`; the instance's `relaywatch` control connection is the link to `Session`. `scripts/check-tab-relay.sh` (CI).
+
+## Local MCP with ART
+
+The server owner opts in with `apksim mcp --engine art --apps DIR`. The launcher forces offline
+guest networking. The client cannot select another engine, pass plugins or opt into native code.
+art_tools filters discovery and the handlers also check requests. Cursor, write claims, event
+history, recordings and Compose internals are unavailable. The server still uses a separate
+control token and a private output directory. This does not enable ART in serve or beam.

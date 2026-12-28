@@ -3,6 +3,102 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## Standalone DEX interpreter
+
+The optional [JNI path](../art-jni.md) starts only with `--engine art --allow-native`. `GuestNatives`
+selects one ABI per VM. On macOS and x64 Linux and Windows, APKs with ARM64 libraries and no matching host build use
+`ArmRuntime`, as do launches
+with `--translate-arm64`. `ArmElf` streams ELF segments into `ArmMemory`, resolves dependencies and
+relocations, installs static TLS and runs constructors. `ArmCpu` and `ArmSimd` decode AArch64 in place.
+`ArmJni` maps guest table calls to DEX objects and callbacks. `ArmLibc` handles selected Bionic calls.
+Guest addresses never become host pointers. The interpreter handles guest file descriptors, file
+status after unlink, local socket pairs, a subset of pthread synchronization and NEON shift-accumulate
+instructions. A translated bundled SQLite driver executed opens, prepares and steps on macOS.
+These paths have no external networking or accelerated EGL display. Host JNI remains incompatible
+with `--no-network`. An explicit `--translate-arm64` prevents host fallback. Worker shutdown frees the thread's stack and TLS.
+
+During idle trim, `ArmMemory` releases full pages read from immutable files. Writable subpages keep
+the entire page resident, even after protection changes back to read-only. To let workers finish an
+in-flight read, the page table gets a new entry with the same backing and protection while existing
+readers keep the old array. For a read-only segment of at least four pages, `ArmElf.Source` uses
+the APK directly for stored entries and a single read-only mapping from `Apk.readEntry` for deflated
+ones. The temporary file uses delete-on-close. The mapping outlives the ZIP stream and supplies
+later segments too. `ArmElfTest` checks reload after APK deletion, partial tails, private changes
+and concurrent reads.
+
+At 96 MiB of committed guest pages, trim also starts one `ArmIdle` worker. On a large native heap
+the cold private pages can be much larger than the code. The worker takes a 64 KiB snapshot, deflates
+it outside the memory lock, then checks the mapping and every byte again before replacing the array.
+Each visit takes the memory monitor and tries the exclusive side of the native call lock without
+waiting. Native entries hold its shared side, including nested calls, except while parked in a futex
+or polling wait where no array is in use. Keep every new entry under that lock or the memory monitor.
+A busy guest can keep the worker out. It gives up after 30 s of waiting or when the guest closes.
+A compressed page still counts against the guest limit. `ArmElfTest` checks active calls, concurrent
+changes, cross-page reads, partial discards and freeing a compressed allocation.
+
+On the host JNI path, `GuestNatives`
+creates a class loader per VM, parented to the platform loader. Its copy of `GuestNatives.Load` calls
+`System.load` so that JNI looks up the right loader. `NativeClass` emits JNI declarations and forwarding
+methods for supported primitive, string and array signatures. Guest app code stays in DEX. Each forwarder
+uses a typed method handle to re-enter the interpreter, preserving return values and Java exceptions.
+Looking up a peer class leaves the guest's static initializer untouched. Native calls cache a method handle
+and marshal raw DEX words through the interpreter's primitive conversions. The receiver and its peer hold
+each other directly so a JNI global reference keeps the guest alive, without a VM-wide map that could
+invoke guest equals or hashCode. Guest fields and guest constructors remain unavailable to JNI.
+
+On Linux `scripts/build-art-elf.sh` builds `work/art-elf.so` from the Docker loader sources with
+`APKSIM_STANDALONE_ART`. In that build `nativeLoad` leaves the global JNI table intact and skips bindings
+to the default framework's classes. The interpreter's separate `dev.apksim.ElfLoader` has the same
+binary name to match the existing JNI entry points and lives only on the standalone class path.
+The bridge and ABI directory are private copies per loader. The loader binds exports before `JNI_OnLoad`,
+dependencies first, recording which modules have already been bound. The existing Linux ABI supports
+direct JNI function pointers. Windows and macOS take host builds on this path.
+
+For #1455, the standalone loader records the Java main thread's Linux TID when native support is enabled.
+It passes that ID to the private bridge before loading the first APK library, even when a worker does
+the load. The guest sees the PID for this thread through Bionic gettid, pthread_gettid_np and the
+syscall wrapper for SYS_gettid. Other threads keep their Linux IDs. This leaves the host kernel,
+inlined system calls and host JNI libraries untouched. The standalone bridge also exposes
+`ro.build.version.sdk` for NDK headers that inline the API level lookup (#1366).
+Run `python3 scripts/art-issues.py --native --case NativeIds` after rebuilding both the jar and the bridge.
+
+### ARM64 libraries loaded by a child DEX loader
+
+Only with `--allow-native --translate-arm64 --no-network`, a guest DEX loader can
+also load ARM64 libraries from the guest filesystem. `DexLinks` keeps the caller for
+`System` and `Runtime` load calls from a child. `GuestDexNative` looks up a library in
+that loader's path or accepts a guest absolute path. An archive member must be an
+exact `lib/arm64-v8a/libNAME.so` entry. Both files and archives use only guest storage,
+with a 64 MiB input limit. There is no host JNI fallback for the child.
+
+The ARM interpreter shares the VM's memory budget across namespaces. The linker
+identifies a guest file by its guest inode and, for a ZIP, its entry. A second loader
+must have its own copy. Dependencies and export searches stay in the same namespace.
+Each nested JNI call and `JNI_OnLoad` saves and restores the current namespace, so
+`FindClass` uses the defining loader even when a callback calls into another plugin.
+Registrations use the guest's loader-specific descriptors. `GuestDexTest` uses the
+ARM64 sensor fixture to exercise the dependency constructor, callbacks, registration,
+a second copy and refusals. `DexLoadingTest` also checks native directory lookups,
+APK members, repeated loads, nested calls and path-sensitive `dlopen` with RTLD_NOLOAD.
+
+A child's dependency cannot fall back to an application-private library or import
+the application's global ELF group. Native libraries stay mapped for the VM's lifetime.
+
+### NativeActivity in the standalone interpreter
+
+`Apk.read` accepts a no-DEX package declaring `android:hasCode="false"` and
+`android.app.NativeActivity`. Launch still requires native opt-in and the ARM64 interpreter.
+`NativeActivity` uses the activity's `android.app.lib_name` and `android.app.func_name`
+metadata (defaults `main` and `ANativeActivity_onCreate`). The 80-byte NDK struct,
+128-byte callback table, paths, asset manager and saved-state buffers live in guest memory.
+The activity uses a global guest JNI reference until destruction. No host pointer crosses
+the boundary. The content rectangle follows the simulated display. The activity has no
+native window or input queue, and the engine reports that gap.
+
+`NativeActivityTest` first checks refusal without opt-in, then runs the no-DEX fixture under
+ARM64 interpretation. It checks startup fields, low-memory and configuration calls back
+through JNI, content and focus, a recreation with three saved bytes and the final finish.
+
 ## Code notes
 - `ElfLoader`, `Natives`: load the APK's arm64 `.so` files through `native/`.
 - `ApplicationInfo.nativeLibraryDir` (and `nativeLibraryRootDir`) is the folder the libraries are extracted to
@@ -71,15 +167,25 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Cost, in a loop in a native method on an M-series Mac (JDK 24, C1 only as apps run, medians of 21 interleaved rounds):
   `FindClass` of a loaded class 0.12 -> 1.1 us, on an attached thread 0.11 -> 2.0, a missing one 4.1 -> 8.8, about 6
   before the JIT has compiled it; `NewObjectArray` of four 0.07 -> 0.18.
+  Both (along with `criticalnative.h`, which `RegisterNatives` calls, `hwbuffer.c`, `atrace.c` and `devicepaths.c`, which can also run on a thread whose `JNIEnv` was
+  swapped by an ELF library) use the `jvalue[]` (`*A`) JNI calls rather than variadic `Call*Method`, so an ELF library
+  that wraps `JNIEnv->functions` with an Android-compiled forwarding table never receives host-ABI varargs. Not done:
+  `expatparser.c`, whose calls are variadic still: a library that leaves its table on a thread which then parses with SAX.
   Not done: HotSpot's `FromReflectedMethod` and `FromReflectedField` initialize the class too, and ART's do not; the IDs
   would have to be looked for by name and signature in what JVMTI lists for the class. Checked by `NativeLoaderTest.findClassFromANativeMethodDoesNotInitialize`,
-  `aNativeMethodsArrayDoesNotInitializeItsClass`, `findClassDoesNotWaitForAnotherThreadsInitializer` and
+  `aNativeMethodsArrayDoesNotInitializeItsClass`, `forwardedJniTableAvoidsVariadicCalls`,
+  `findClassDoesNotWaitForAnotherThreadsInitializer` and
   `aSubclassIsNotUsableWhileItsBaseRegistersItsNatives` (`onloadfixture.c`), and `DexLoadingTest`'s
   `aLoadersLibraryPathIsLookedIn` and `aNativeMethodCalledByJniOnLoadFindsItsOwnLoadersClasses` (`pluginfixture.c`).
-- `GetFieldID` (`s_get_field_id`, same file) finds `java.io.FileDescriptor`'s number by ART's name, `descriptor`, which
-  is `fd` in the JDK. A library that looked it up in `JNI_OnLoad` got none and ended the process (Material Files'
-  `libsyscall.so`: "Failed to find field 'descriptor' 'I'"). The class's other field on a device, `ownerId`, has no
-  counterpart and is still not found. `DescriptorOwnershipTest.nativeCodeReadsTheNumberFromTheField`.
+- **`java.io.FileDescriptor.descriptor` in JNI** (`jnifields.h`, in both bridges): ART stores the native descriptor in
+  a private `int descriptor` field, whereas OpenJDK stores it in `int fd`. `s_get_field_id` wraps `table->GetFieldID`
+  and, when `sig` is `"I"`, `name` is `"descriptor"`, and `cls` is `java/io/FileDescriptor` (exact `IsSameObject` match
+  against a global ref cached at install time; `FileDescriptor` is `final`), delegates to HotSpot's `GetFieldID(env,
+  cls, "fd", "I")`. Every other lookup checks only `sig[0] == 'I' && sig[1] == '\0'` before falling through. Because
+  the returned `jfieldID` is HotSpot's real `fd` field ID, `GetIntField`, `SetIntField`, `ToReflectedField` and
+  `FromReflectedField` work natively on any thread (including attached native threads) without further interception.
+  Other `FileDescriptor` fields on ART (`ownerId`, `releaseLock`, `NO_OWNER`) have no OpenJDK counterpart and still
+  throw `NoSuchFieldError`. Checked by `fdfieldfixture.c` (`libfdfieldfixture.so`) / `FileDescriptorFieldTest`.
 - `System.load(path)` from the app's own code loads the file there when it is a library of this machine's and not one of
   the extracted ones; anything else is looked up in the APK by its file name, as all paths were before.
 - A native library calling `load` or `loadLibrary` on System or Runtime, or `System.mapLibraryName`, through JNI uses the same `Natives` entry
@@ -188,7 +294,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   nested class (`Outer$Inner`, `_00024` in the symbol) or any other such character was never bound
   (UnsatisfiedLinkError at its first call; issue 813). `loaderfixture.c` `overloaded` /
   `NativeLoaderTest.overloadedNativesWithANestedClassInTheSignatureAreBound`. JNI's own table is HotSpot's apart from the
-  varargs slots, RegisterNatives (`jnibridge.c`), FindClass and NewObjectArray (`jniclasses.h`), so
+  varargs slots, RegisterNatives (`jnibridge.c`), FindClass and NewObjectArray (`jniclasses.h`), GetFieldID (`jnifields.h`), and the library-load / ClassLoader.loadClass hooks (`jniload.h`, `jninames.h`), so
   `IsAssignableFrom(clazz1, clazz2)` is HotSpot's, and right: "can clazz1 be cast to clazz2", as ART's `c2->IsAssignableFrom(c1)` (issue 812 read it the other way round);
   `loaderfixture.c` `assignable` / `NativeLoaderTest.isAssignableFromFollowsTheJniSpec` pins it.
 - On the Mac every registered ELF method enters through `jnibridge.c`'s `jt_common`, including those with all
@@ -361,10 +467,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   and falls back to `Unknown error N`).
   `loaderfixture.c` `properties`, `priority`, `libcNames`. What `_FORTIFY_SOURCE` makes of ordinary calls, each with the buffer's size last and an abort past it: `__poll_chk`,
   `__ppoll_chk`, `__pread64_chk`, `__pwrite64_chk`, `__readlinkat_chk`, `__recvfrom_chk`, `__sendto_chk`, `__mempcpy_chk`, `__memrchr_chk`, `__getcwd_chk`, `__umask_chk` (`__stpncpy_chk2` is still missing); and `ppoll`, whose
-  wait is rounded up to a whole millisecond and whose signal mask is ignored (Linux: only those glibc lacks). `fortifyfixture.c` / `NativeLoaderTest.fortifiedCallsAreThere`. And `getenv` (Mac and Linux) has
-  ANDROID_ROOT, ANDROID_DATA and ANDROID_STORAGE, which init gives every app: Skia opens `$ANDROID_ROOT/fonts/...` with no fallback.
+  wait is rounded up to a whole millisecond and whose signal mask is ignored (Linux: only those glibc lacks). `fortifyfixture.c` / `NativeLoaderTest.fortifiedCallsAreThere`. And the app-scoped environment (`getenv`, `setenv`, `unsetenv`, `putenv`, `clearenv`, `environ`, in `bionic_common.c` for Mac and Linux, shared with Java's `OsEnv` once `ElfLoader` attaches) starts with `ANDROID_ROOT` (`/system`), `ANDROID_DATA` (`/data`) and `ANDROID_STORAGE` (`/storage`), which init gives every app (Skia opens `$ANDROID_ROOT/fonts/...` with no fallback), without reading or mutating the host process's live `environ`; only `TZ` is passed on to the host, whose `localtime` and `mktime` read it there (when one of these functions changes it, not when `environ` itself is assigned). As in bionic, `environ` is the environment whoever made the array (one that native code assigned is copied at the next change), and no string or array is freed. Not done: what native code starts with `system`, `popen`, `execv`, `execvp`, `execl` or `execlp` gets the host's environment, not the app's changes (`execve` and `posix_spawn` with `environ` do).
   The fonts themselves and `/proc/self/exe`, which the Dart VM reads as it starts, are storage-and-device.md's.
-  `libcfixture.c` `deviceFiles` / `NativeLoaderTest.aDevicesEnvironmentAndSystemFilesAreThere`.
+  `libcfixture.c` `deviceFiles` / `NativeLoaderTest.aDevicesEnvironmentAndSystemFilesAreThere`, `envfixture.c` / `OsEnvTest`.
 - `assets.c` (Mac and Linux): libandroid's asset calls, through the app's own Java AssetManager
   (`dev.apksim.NativeAssets`), so native code sees the assets the app's Java code sees: `AAssetManager_fromJava` (one
   pointer per Java AssetManager, held by a weak reference so native code does not keep it alive), `AAssetManager_open` (the asset read whole into memory of
@@ -601,15 +706,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     `theKernelsFilesAreThere` (the files of `/proc` and `/sys` any app may read on a device, and libraries do: add the next one that turns up missing),
     `aLibraryCanAskWhetherAnAddressIsReadable`, `nftwAndFtwWalkAsAndroids`; `numbersAndLongDoublesAreAndroids` for `lroundl`.
   - Not done: `getauxval(AT_HWCAP)` is still 0, so a library that asks it (cpuinfo on arm64) sees no optional CPU
-    features. A host function bound as it is (`strtol`) does not reach a copy of errno's address the caller took before the
-    call (clang keeps `__errno()`'s answer): `errno = 0; strtol(...); errno == ERANGE` in one function reads 0 on the Mac.
-    These do reach it (`REPORTED` in `bionic_net.c`, `socketErrno` in `libcfixture.c`): `socket`, `socketpair`, `close`,
+    features. On macOS arm64, `host-same` functions such as `strtol` now sync cached `__errno()` pointers via the
+    `bionic.c` trampoline (see "Cached `__errno()` pointers on macOS arm64" below); explicit shims also report errno
+    directly (`REPORTED` in `bionic_net.c`, `socketErrno` in `libcfixture.c`: `socket`, `socketpair`, `close`,
     `bind`, `connect`, `accept`, `accept4`, `getsockname`, `getpeername`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`,
-    `recvmsg`, `setsockopt`, `getsockopt`, `poll`, the interface `ioctl`s, `read` and `write`. Also `readv`, `writev`, `pread`, `pwrite`, `preadv`,
-    `pwritev` and the positional calls' 64-bit aliases (the cached pointer check in `ioerrno.c`). BoringSSL clears errno before
-    every operation, so Cronet took EINPROGRESS for connected and EAGAIN for end of stream. Not done: the host's `listen`,
-    `shutdown` and `select`, and `inet_pton`, `inet_ntop`, `getifaddrs` and `getaddrinfo`, which set
-    errno for some failures.
+    `recvmsg`, `setsockopt`, `getsockopt`, `poll`, the interface `ioctl`s, `read` and `write`, plus `readv`, `writev`,
+    `pread`, `pwrite`, `preadv`, `pwritev` and their 64-bit aliases in `ioerrno.c`). BoringSSL clears errno before
+    every operation, so Cronet took EINPROGRESS for connected and EAGAIN for end of stream.
 - A Mac stream receive can leave the source address untouched and give a length of zero. In that case
   `received_address` returns length zero without reading the family from a previous datagram. `recvaddr.c` checks
   both `recvfrom` and `recvmsg` after UDP, plus a datagram with space for one address byte.
@@ -783,7 +886,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     address before a call and read there after it (as "socketErrno" checks), which a host's own function does not write to.
     The same goes for `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink` and `readlink`. Their plain names now
     report errors as their `*at` counterparts do. `patherrno.c` keeps one pointer across all seven and checks
-    ENOTEMPTY (66 on the Mac, 39 on Android). Other `host-same` calls can still leave that pointer stale.
+    ENOTEMPTY (66 on the Mac, 39 on Android). Other `host-same` libc/POSIX calls are covered on macOS arm64 by the
+    `bionic.c` errno-sync trampoline.
   - Errors: size 0 is -22 (not -1 with an errno), `getSize` of anything else is 0, `dupFromJava` of NULL, another class or a closed
     one is -1. `setProt` of a descriptor that is no region is -1 with ENOTTY, where a device ends the process.
   - Not done: a PROT_EXEC map of a region on the Mac is separate memory (macOS refuses to run a shared file's pages; the
@@ -1156,3 +1260,31 @@ rewriting a particular reference will succeed or whether a missing import will b
   any thread in `vsnprintf` (a JIT compiler thread crashed in `localeconv_l` while a standby booted, under load). The
   launcher sets `LC_NUMERIC=en_US.UTF-8` on macOS, the value libandroid_runtime's `JNI_OnLoad` sets, so its
   `setlocale` changes nothing. Check new native libraries for `setlocale` imports (`nm -u`).
+
+### Cached `__errno()` pointers on macOS arm64
+
+Bionic's `<errno.h>` declares `int *__errno(void)` with `__attribute__((__const__))`, so Clang caches `&t_errno` in a
+register across libc calls (`*ep = 0; strtol(...); if (*ep == ERANGE) ...`). Functions bound directly from macOS
+`libSystem` (`host-same` symbols such as `strtol`, `strtod`, `fopen`, `dup`, `readdir`) and shims that do not call
+`bionic_set_errno` read and write Darwin's thread-local `errno` without touching `t_errno`. On macOS arm64
+`bionic_lookup` wraps executable libc/POSIX function targets in 8-byte trampolines (`_esync_table`, `ESYNC_MAX = 4096`)
+that sync `t_errno` to Darwin's `errno` on entry, tail-jump with `sp` and all register/floating-point arguments intact,
+and translate any non-zero Darwin `errno` change back to `t_errno` on return (restoring Darwin's `errno` if the target
+internally cleared it to 0 while `t_errno` was non-zero, so a later uncached `__errno()` read does not overwrite
+`t_errno`).
+The per-thread return stack (`ESYNC_DEPTH = 64`) reserves slots before writing and copies before releasing for
+async-signal safety, and records caller `sp` so frames abandoned by `longjmp`/`siglongjmp` or unwinding on the main
+stack are pruned on both entry and return (`esync_leave(caller_sp)` drops abandoned inner frames before returning from
+an outer wrapped call, while leaving `sigaltstack` and tail-call frames intact).
+Non-errno NDK handle/graphics/audio lookups, data symbols (including `__TEXT,__const` such as `in6addr_loopback`,
+filtered via Mach-O section instruction flags), `libsystem_m` (math functions never set `errno` on macOS) and math
+shims (`sincos`, `sincosf`, `fegetround`, `fesetround`, `ilogb`, `ilogbf`, `lroundl`/`llroundl`, `sqrtl`),
+C++/unwinder/thread/callback/non-returning/return-address-reading/signal-handler symbols (skipped by both name and
+resolved target pointer via `esync_skip_ptr`, so aliases such as `sigaction64`, `nftw64`, `ftw64`, `__register_atfork`
+and `llroundl`, as well as `backtrace*`, stay unwrapped), hot zlib compression, and hot string/allocator symbols are
+not wrapped. Checked by `cachederrno.c` in `scripts/native-loader-check.sh` and `libcfixture.c` `check_socket_errno`
+(both Mac and Linux).
+In a wrapped shim `__builtin_return_address(0)` is `_esync_ret`, not the library's code: one that asks who called it, as
+`s_mmap` and `s_mprotect` do for the refusal of issue 1289, goes through `behind_esync`
+(`NativeLoaderTest.mprotectDoesNotStripExecuteFromActiveCodePages`). Not done: a crash inside a wrapped libc function has
+`_esync_ret` in its native frames where the library's function was, so the crash summary may not name that library.

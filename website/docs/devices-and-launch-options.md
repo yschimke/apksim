@@ -193,7 +193,9 @@ Finder (opt-in). Details: [saved options](https://github.com/aglose/apksim/blob/
 | `--glasses` | Connects AI glasses to the phone, with a display of their own, for an app of Jetpack Projected; the [`glasses` command](automation.md) drives them (not in test runs) |
 | `--processes one\|declared` | `declared` runs the app's `android:process` activities, services, receivers and providers in processes of their own ([limits](limitations.md#processes-of-their-own)); `one`, the default, runs them in the app's |
 | `--peer OTHER.apk` | Another app on this app's device, in its PackageManager from its first line (repeatable) |
-| `--engine apksim\|droidsim` | `droidsim` runs the app in the simulator of Google's Android CLI, which you install yourself, with the options and control commands it has an equivalent for ([Google's droidsim as the engine](droidsim-engine.md)) |
+| `--engine apksim\|art\|droidsim` | [`art`](art.md) runs the experimental DEX interpreter for trusted APKs. The Apple Silicon macOS package includes it. Robolectric remains the default. `droidsim` runs the app in the simulator of Google's Android CLI, which you install yourself, with the options and control commands it has an equivalent for ([Google's droidsim as the engine](droidsim-engine.md)) |
+| `--allow-native` | The optional `art` engine may load [JNI libraries](art-jni.md) with full host access. Use only for a trusted APK. With `--no-network`, also pass `--translate-arm64` to keep native code inside the interpreter. |
+| `--translate-arm64` | Force the ARM64 library slice with `--engine art --allow-native`. ARM64-only APKs select this automatically on macOS, Linux amd64 and Windows x64. |
 | `--no-relaunch-on-exit` | An app that restarts its own process ends the instance instead of being launched again ([App restarts](restart.md)) |
 
 **`--activity`** takes an activity that is exported or not, named by package and class, as `.Act`, by its full

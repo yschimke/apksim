@@ -2,7 +2,7 @@
 """apksim mcp: a Model Context Protocol server (stdio, newline-delimited JSON-RPC 2.0) that launches and drives apksim
 instances through their --control channel. Stdlib only. docs/mcp.md is the spec.
 
-  apksim mcp --apps DIR [--apps DIR]... [--out DIR] [--max N] [--window]
+  apksim mcp [--engine art] --apps DIR [--apps DIR]... [--out DIR] [--max N] [--window]
 
 Protocol: revision 2026-07-28 (per-request _meta, server/discover, no handshake) and the handshake revisions
 2025-11-25 and 2025-06-18 (initialize), told apart by the first request, as the specification's compatibility rules say.
@@ -37,6 +37,7 @@ LAUNCH_FLAGS = {"--soft-keyboard", "--no-relaunch-on-exit"}
 # Device controls: setting -> allowed first words/values. Values are checked against SAFE (no spaces, no paths).
 DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*",
           "fontscale": r"[0-9.]+|\+|-", "rotate": r"left|right|portrait|landscape",
+          "location": r"none|run|bike|drive|-?[0-9]+(?:[.][0-9]+)?[ ,]-?[0-9]+(?:[.][0-9]+)?",
           "network": r"online|offline|3g|lossy|wifi (on|off|toggle|signal -[0-9]{1,3}|signal level [0-4])|cellular (on|off|toggle)", "permission": r"(allow|deny|reset)|(grant|revoke) [A-Za-z0-9_.]+",
           "timezone": r"[A-Za-z0-9_/+:-]+", "animscale": r"[0-9.]+|toggle", "bluetooth": r"on|off|toggle",
           "device": r"phone|foldable|tablet|desktop|tv|watch|watch-small|watch-large|pixel-10-pro-fold|galaxy-s25|galaxy-s25-plus|galaxy-s25-ultra|galaxy-a56|galaxy-z-fold7|galaxy-z-flip7|galaxy-z-trifold|[0-9]+x[0-9]+(@[0-9]+(\.[0-9]+)?)?", "lock": r"", "unlock": r"",
@@ -66,8 +67,8 @@ class Fail(Exception):
 # ---------------------------------------------------------------- node tree
 
 ENTRY = re.compile(r"\s*;\s*(?=\[-?\d+,-?\d+,-?\d+,-?\d+\] |\s*$)")
-HEAD = re.compile(r"\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\] ?((?:(?:password-field|field|clickable|offscreen)(?: |$))*)(.*)", re.S)
-ATTR = re.compile(r'(text|hint|desc|id|role|actions)="(.*?)"(?= (?:text|hint|desc|id|role|actions)="|\s*$)', re.S)
+HEAD = re.compile(r"\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\] ?((?:(?:password-field|field|clickable|offscreen|checked|unchecked|selected|focused|disabled)(?: |$))*)(.*)", re.S)
+ATTR = re.compile(r'(text|hint|desc|id|role|state|actions)="(.*?)"(?= (?:text|hint|desc|id|role|state|actions)="|\s*$)', re.S)
 
 
 UNESC = re.compile(r"\\(.)")
@@ -336,7 +337,8 @@ def png_scale(data, maxdim):
 # ---------------------------------------------------------------- instances
 
 class Instance:
-    def __init__(self, iid, proc, apk):
+    def __init__(self, iid, proc, apk, engine="apksim"):
+        self.engine = engine
         self.id, self.proc, self.apk = iid, proc, apk
         self.port = None
         self.sock = self.rf = None
@@ -389,6 +391,8 @@ class Instance:
                     raise Fail("instance %s: cannot reach its control port: %s" % (self.id, e))
                 time.sleep(0.2)
         self.rf = self.sock.makefile("r")
+        if self.engine == "art":  # no write leases, cursor or event history
+            return
         lost = self.lease and self.cmd("claim use " + self.lease) != "ok"
         if lost:
             self.lease = None
@@ -543,7 +547,8 @@ class Server:
         self.apksim = args.apksim or os.path.join(ROOT, "apksim")
         self.inst = {}
         self.n = 0
-        self.tools = TOOLS
+        self.engine = getattr(args, "engine", "apksim")
+        self.tools = art_tools() if self.engine == "art" else TOOLS
 
     # --- helpers
     def get(self, a):
@@ -642,6 +647,10 @@ class Server:
         if not isinstance(opts, list) or not all(isinstance(o, str) for o in opts):
             raise Fail("options is a list of strings")
         cmd = [self.apksim, "--control", "auto", "--no-autofill", "--data-slots", "mcp"]
+        if self.engine == "art":
+            if a.get("record"):
+                raise Fail("ART does not support flight recording")
+            cmd += ["--engine", "art", "--no-network"]
         if not (a.get("window") and self.window):
             cmd.append("--headless")
         if a.get("fresh", True):
@@ -651,12 +660,17 @@ class Server:
         k = 0
         while k < len(opts):
             o = opts[k]
+            if self.engine == "art" and o not in ART_OPTIONS:
+                raise Fail("launch option %s is not allowed on ART" % o)
             if o in LAUNCH_FLAGS:
                 cmd.append(o)
             elif o in LAUNCH_OPTIONS:
                 if k + 1 >= len(opts):
                     raise Fail("%s needs a value" % o)
                 v = opts[k + 1]
+                # The launcher's first pass reads configuration flags anywhere in the argument list.
+                if v.startswith("--"):
+                    raise Fail("bad value for " + o)
                 if o == "--camera" and v not in ("off", "fake"):
                     raise Fail("--camera: off or fake")
                 if any(ord(c) < 32 for c in v) or (o == "--sdcard-file" and not re.match(r"^/sdcard/[^=]*=(text:|[A-Za-z0-9+/=]+$)", v)) or (
@@ -673,7 +687,7 @@ class Server:
         self.n += 1
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                              env=env, start_new_session=True)
-        i = Instance("a%d" % self.n, p, os.path.basename(apk))
+        i = Instance("a%d" % self.n, p, os.path.basename(apk), self.engine)
         self.inst[i.id] = i
         try:
             if a.get("window") and self.window:
@@ -981,6 +995,8 @@ class Server:
     def t_device(self, a):
         i = self.get(a)
         s, v = a.get("setting", ""), str(a.get("value", ""))
+        if self.engine == "art" and s not in ART_SETTINGS:
+            raise Fail("unsupported ART device setting")
         if s not in DEVICE or not re.fullmatch(DEVICE[s], v):
             raise Fail("setting/value: " + "; ".join("%s %s" % (k, p) for k, p in DEVICE.items()))
         before = self.prepare(i)
@@ -1017,6 +1033,8 @@ class Server:
         """The `ui` commands (docs/ui-inspection.md) as an outline an agent can read: the JSON tree is 100+ KB a screen."""
         i = self.get(a)
         act = a.get("action", "tree")
+        if act in ("names", "recompositions") and self.engine == "art":
+            raise Fail("Compose internals unavailable on ART")
         if act in ("names", "recompositions"):
             v = a.get("value", "on")
             if v not in (("on", "off") if act == "names" else ("on", "off", "reset")):
@@ -1037,7 +1055,7 @@ class Server:
             return "%s\npath: %s%s" % (inspect_line(r["node"], 0, None), " > ".join(r["path"]),
                                        "\nalso there: " + ", ".join(o["id"] for o in r["others"]) if r.get("others") else "")
         if act == "node":
-            if not re.fullmatch(r"[vcw][0-9]+", str(a.get("id", ""))):
+            if not re.fullmatch(r"[vcw][0-9]+(?::-?[0-9]+)?", str(a.get("id", ""))):
                 raise Fail("node needs id (v12 or c345, from the tree)")
             r = i.cmd("ui node " + a["id"])
             if r.startswith("error"):
@@ -1306,15 +1324,43 @@ TOOLS.append(("steps", "Run actions in order on one instance. Stops on failure a
 READ_ONLY = {"events", "instances", "nodes", "screenshot", "logcat", "activity"}  # not inspect: names on composes the screen again
 
 
-def tool_list():
+ART_OPTIONS = {"--appearance", "--font-scale", "--soft-keyboard", "--device", "--activity", "--locale", "--permissions", "--data-file", "--sdcard-file"}
+ART_SETTINGS = ("location", "device", "rotate", "locale", "fontscale", "appearance", "permission", "home", "resume", "recreate")
+
+
+def art_tools():
+    """The server owner selects the runtime. A client never chooses a backend or loads a plugin."""
+    import copy
+    tools = []
+    for name, desc, schema in copy.deepcopy(TOOLS):
+        if name in ("cursor", "claim", "events", "record"):
+            continue
+        props = schema["properties"]
+        if name == "launch":
+            desc = "Start a trusted APK offline on ART. Use a preset device or a custom size."
+            del props["record"]
+            props["options"]["description"] = "Options: " + ", ".join(sorted(ART_OPTIONS))
+        elif name == "inspect":
+            desc = "Inspect the accessible view hierarchy, a node or a screen point."
+            props["action"]["enum"] = ["tree", "at", "node"]
+            del props["value"]
+        elif name == "device":
+            desc = "Change the simulated display, language, permissions or activity state."
+            props["setting"]["enum"] = list(ART_SETTINGS)
+        tools.append((name, desc, schema))
+    return tools
+
+
+def tool_list(tools=TOOLS):
     return [{"name": n, "description": d, "inputSchema": s,
-             "annotations": {"readOnlyHint": n in READ_ONLY, "openWorldHint": False}} for n, d, s in TOOLS]
+             "annotations": {"readOnlyHint": n in READ_ONLY, "openWorldHint": False}} for n, d, s in tools]
 
 
 # ---------------------------------------------------------------- JSON-RPC
 
 def main():
     ap = argparse.ArgumentParser(prog="apksim mcp")
+    ap.add_argument("--engine", choices=("apksim", "art"), default="apksim", help="ART accepts trusted APKs only and runs offline")
     ap.add_argument("--apps", action="append", default=[], help="folder APKs may be launched from (repeatable)")
     ap.add_argument("--out", help="output folder for recordings and saved screenshots (default STATE/mcp-out)")
     ap.add_argument("--max", type=int, default=2, help="instances at once")
@@ -1381,11 +1427,11 @@ def main():
             elif method == "ping":
                 send({"jsonrpc": "2.0", "id": rid, "result": {}})
             elif method == "tools/list":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"resultType": "complete", "tools": tool_list(),
+                send({"jsonrpc": "2.0", "id": rid, "result": {"resultType": "complete", "tools": tool_list(srv.tools),
                                                               "ttlMs": 3600000, "cacheScope": "public"}})
             elif method == "tools/call":
                 name, a = p.get("name"), p.get("arguments") or {}
-                fn = getattr(srv, "t_" + str(name), None) if name in {t[0] for t in TOOLS} else None
+                fn = getattr(srv, "t_" + str(name), None) if name in {t[0] for t in srv.tools} else None
                 if not fn:
                     err(rid, -32602, "unknown tool " + str(name))
                     continue

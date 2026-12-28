@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="find">Find a note</string>
+  <string name="authority">dev.apksim.platformfixture.notes</string>
+  <string name="write">Write</string>
+  <string name="write_long">Write a new note</string>
+</resources>

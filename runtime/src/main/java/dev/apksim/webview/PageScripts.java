@@ -335,6 +335,7 @@ final class PageScripts {
       (function(KEY) {
         const post = m => webkit.messageHandlers.apksim.postMessage(JSON.stringify(m));
         const ids = new WeakMap(), passwords = new WeakSet(), LIMIT = 10000, frame = Math.random();
+        let left = false, again = false;  // the field that has the focus lost it and has it back, in the page and not with its window
         let count = 0, last = '', said = '', sent = 0, chosen = null;
         const id = e => { if (!ids.has(e)) ids.set(e, frame + ':' + ++count); return ids.get(e); };
         const TEXT = {text: 'text', search: 'search', password: 'password', url: 'url', email: 'email', tel: 'tel', number: 'number'};
@@ -370,6 +371,20 @@ final class PageScripts {
           };
           return said(e) || t !== 'editable' && e.form && said(e.form) || 'sentences';
         }
+        // Chromium's SupportsInputModeAttribute: an address or a number is what its type says, whatever the inputmode.
+        const mode = e => e.localName !== 'input' || /^(text|search|password)$/.test(e.type) ? e.inputMode || '' : '';
+        // What was a password once is one still, also where the page shows it as text before it has had the focus.
+        const types = new MutationObserver(changes => { if (were(changes)) later(); });
+        types.observe(document, {subtree: true, attributes: true, attributeFilter: ['type'], attributeOldValue: true});
+        function were(changes) {
+          const at = active();
+          let its = false;
+          for (const c of changes) {
+            if (c.target.localName === 'input' && (c.oldValue || '').toLowerCase() === 'password') passwords.add(c.target);
+            its ||= c.target === at;
+          }
+          return its;
+        }
         // The text field of the same form an input method's Next goes to (Chromium: NextFocusableElementForImeAndAutofill).
         function beside(e, step) {
           const all = e.form ? [...e.form.elements].filter(n => (kind(n) && n.tabIndex >= 0 && n.getClientRects().length) || n === e) : [];
@@ -378,6 +393,7 @@ final class PageScripts {
         function field() {
           const e = active(), t = kind(e);
           if (!t) return closed(e) ? {k: 'field', unknown: true} : {k: 'field'};
+          were(types.takeRecords());
           if (t === 'password') passwords.add(e);
           let text, start, end;
           if (t === 'editable') {
@@ -395,7 +411,7 @@ final class PageScripts {
             try { start = e.selectionStart; end = e.selectionEnd; } catch (x) {}
           }
           if (start == null) start = end = text.length;  // a number or an e-mail address does not say
-          return {k: 'field', i: id(e), t, m: e.inputMode || '', a: e.enterKeyHint || (e.getAttribute('enterkeyhint') || '').toLowerCase(), c: capitals(e, t),
+          return {k: 'field', i: id(e), t, m: mode(e), a: e.enterKeyHint || (e.getAttribute('enterkeyhint') || '').toLowerCase(), c: capitals(e, t),
             off: (e.getAttribute('autocomplete') || (e.form && e.form.getAttribute('autocomplete')) || '').toLowerCase() === 'off', raw: e.getAttribute('autocorrect') === 'off',
             was: passwords.has(e), next: !!beside(e, 1), text: text.slice(0, LIMIT), s: Math.min(start, LIMIT), e: Math.min(end, LIMIT)};
         }
@@ -413,14 +429,18 @@ final class PageScripts {
           if (!f) f = field();
           if (apart) f.apart = true;
           const now = JSON.stringify(f);
-          if (now === last && !((tapped || edited) && f.t)) return;
+          const back = again;
+          again = false;
+          if (now === last && !((tapped || edited || back) && f.t)) return;
           last = now;
-          post({...f, tap: !!tapped, user: navigator.userActivation.hasBeenActive});
+          post({...f, tap: !!tapped, focus: back, user: navigator.userActivation.hasBeenActive});
         }
         window.apksimReport = report;
         let waiting = false;
         const later = () => { if (!waiting) { waiting = true; setTimeout(() => { waiting = false; now(); }, 0); } };
         const now = () => { if (document.hasFocus()) report(false); else last = ''; };
+        addEventListener('focusout', () => { left = document.hasFocus(); }, true);
+        addEventListener('focusin', () => { again = left; left = false; }, true);
         for (const type of ['focusin', 'focusout', 'input', 'selectionchange', 'change', 'focus', 'blur']) addEventListener(type, later, true);
         // Before the answer to the key or tap that moved the focus here, which no report of this frame's comes with.
         // And as the focus leaves it: the frame that has it next may be one no script of ours runs in (sandbox="").

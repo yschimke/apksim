@@ -311,7 +311,7 @@ the AVD could neither start nor be uninstalled. An AVD is apksim's only when `NA
 and `apksim-app-data` (`kept`) under a private temporary folder beside `NAME.avd`, then renames the folder into
 place in one step. A retry either starts over or finds both files. `install` writes `NAME.ini` last, so Studio
 only lists the AVD once it has its shim. `--device` must be a
-name `Device.java` or `Fold.java` knows (`scripts/check-avd.sh` compares the lists) or a size, since the launcher's
+name `DeviceProfile.java` or `Fold.java` knows (`scripts/check-avd.sh` compares the lists) or a size, since the launcher's
 own error would not reach Studio as a `FATAL` line.
 
 **Registration lock.** Before looking up a name, `install` (including repair) and `uninstall` (also `remove`)
@@ -398,6 +398,69 @@ registered APK keeping it for the next Start (the running device takes it, above
 not its button), cold boot and snapshots (no effect on app data), `-netspeed`/`-netdelay`/`-port`, `apksim os` or several APKs per AVD, and whether Studio's
 Edit wizard keeps `emulatorBinary` (`avd status` says when it is gone; `install` again repairs).
 
+## Standalone ART device
+`./apksim --engine art --headless --no-network --adb auto APP.apk` prints the address to connect to and
+writes `tmp/<pid>/adb.port` under its state folder. ART's `AdbServer` listens only on IPv4 loopback, with
+no authentication or TLS. Any local user who connects can drive the app. Combining it with
+`--control-token-file` is refused. The server starts after the guest boots. It never starts a host adb daemon.
+
+The ART transport handles `shell:`, `exec:` and single-command shell v2 with separate error and exit packets.
+`AdbShell` runs input and inspection on ART's main thread through the same queue as control. Try
+`getprop`, `pm list packages`, `pm path PKG`, `wm size`, `dumpsys activity`, `input tap|swipe|text|keyevent`,
+`am start -n PKG/.Activity`, `am start -a android.intent.action.VIEW -d URI`, `screencap -p`,
+`uiautomator dump [--compressed] [/dev/tty|FILE]` and `apksim nodes`. Dump walks the real and virtual accessibility
+children, masks password fields and omits invisible nodes. A file argument names guest shared storage only.
+`AdbSync` implements v1 STAT/LIST/SEND/RECV on `/sdcard` and `/storage/emulated/0` with GuestFiles, including
+temporary files for pushes. No shell operators, interactive input or host file commands. The shell exposes
+`pm list features`, `dumpsys bluetooth_manager`, `svc bluetooth enable|disable`, `cmd bluetooth_manager enable|disable`
+and `apksim bluetooth` and `apksim ble`. The guest and the shell share the same simulated radio.
+
+`AdbListeners` routes `adb forward tcp:0 tcp:PORT` and `adb forward tcp:0 localabstract:NAME` to listeners
+inside this VM, also with `--no-network`. The host adb server owns the first port. The device has a private
+registry of Java ServerSocket ports on ADB launches and LocalServerSocket names. It also looks for a listener
+in ARM64's socket table. No host address lookup, host connect, filesystem socket, reverse forwarding, NIO or
+TLS server support. The two directions have separate workers, a bounded pipe and one outstanding packet each.
+CLSE stops both directions. The peer of a local socket sees shell uid 2000. Native socket descriptors remain
+guest descriptors. Java LocalSocket file descriptor passing and polling are not implemented.
+
+`AdbTests` supports a single same-signer test package of up to 128 MiB. Set `ANDROID_HOME` or
+`ANDROID_SDK_ROOT` to the trusted SDK with Build Tools. The verifier comes from its `lib/apksigner.jar`.
+Both APKs must verify and their signers must match. Merely reading certificates with `Signing` is insufficient.
+The device advertises `cmd` for streamed `adb install -t TEST.apk`. Alternatively push to shared storage and use
+`pm install -t /sdcard/tests.apk`. Use `-r` to replace a package. An unsuccessful replacement preserves the
+previous installation. `pm list instrumentation` prints the full component for `am instrument -w [-r] [-e KEY VALUE]
+PKG/RUNNER`. `pm uninstall PKG` removes the test package. Other app installs, split sessions, automatic permission
+grants and other instrumentation flags are unsupported. Guest UiAutomation cannot invoke these install and run paths.
+
+The test runner starts a separate headless interpreter from the same engine JAR. It passes through device, locale
+and permission policy, with fresh data, no network, no plugins or native app code and a 90 second timeout. Status
+records stream to adb. The original activity keeps running. This does not attach to that activity's live process.
+A disconnect stops the child. Test packages last only until this instance closes. Use trusted APKs and a private
+host because the transport has no authentication.
+
+`AdbTest` speaks the wire protocol on a private socket, including rejected operations, an interrupted push, binary
+forwarding and isolation from identically numbered host ports. `ArmCRuntimeTest` covers translated TCP and Unix
+listeners. `python3 scripts/art-adb-install.py` uses a private adb server and signs temporary fixture copies with
+disposable keys. It checks rejection, replacement, a selected method, the unchanged running activity and uninstall.
+Checked on macOS with platform-tools, including PNG, XML, explicit activity launch, a 260000-byte push and pull,
+960000 bytes each way through both forward types and an offline test run.
+
+### Maestro on ART
+`./apksim maestro --engine art APP.apk FLOW.yaml` takes one trusted APK and one trusted flow from a source
+checkout with a JDK and the Maestro 2.2.0 distribution. `--client /path/to/lib/maestro-client.jar` before
+the APK selects the installation. `scripts/maestro.py` source-launches `ArtMaestro.java` with those local jars.
+Maestro's own YAML reader and Orchestra execute the flow. The driver uses a private authenticated control
+connection to the headless, offline ART process. It installs no companion apps and uses neither adb nor grpcio.
+Each flow has its own temporary state folder. An orderly quit saves the `maestro` data slot, so changes
+survive stopApp and a later launchApp. clearState starts a fresh slot. A worker has a 600-second timeout.
+Screenshots go to the flow's requested paths. The installed Maestro engine and the flow itself run on the host.
+
+Checked `scripts/maestro-art.yaml` with the keyboard fixture, and `scripts/maestro-check.yaml`,
+`maestro-lifecycle.yaml`, `maestro-text.yaml` and `maestro-screenshot.yaml` with the Compose test app.
+Limitations include a single app on the phone profile, one YAML path without CLI options, only boolean
+cold-launch extras and an all-permissions policy. No support for media uploads, recording, changing
+the device orientation, proxy settings or app switches. Unsupported driver calls fail the flow.
+
 ## Maestro
 Maestro CLI 2.2.0 uses dadb, which requests `shell,v2,raw:` even without shell_v2 in CNXN. AdbServer frames
 stdout and exit status for one command. Keep the feature unadvertised until stdin and stderr are supported.
@@ -457,18 +520,22 @@ first, with the arguments. Such a process also stays after its last activity has
 so a `launchApp` with `stopApp: false` then makes a new activity in it, with the app's statics as they were. There
 `input keyevent` 3 (Home) is answered as done; `AdbShell.key` failed with "no activity", which 2.2.0 ignores. While the
 app is on screen, `Host.deliverToRunning` only brings its task to the front (`AppTasks.bringsToFront`, host.md), and the
-arguments are lost, as on a device. Two cases need maestro.py. The run starts one process at the launcher activity
-before the flow, for a flow with no `launchApp`; while the flow has done nothing in it (`Device.untouched`: the driver's
-reads and `addMedia`, whose file stays on /sdcard, do not count), a `launchApp` with arguments starts the app anew,
-since a device would start it there. And a start by the driver leaves the app behind the home screen when it makes a new
+arguments are lost, as on a device. Two cases need maestro.py. The run's first process has no activity until the flow's first
+command that needs a screen (`Device.lazy`; `deviceInfo`, `isWindowUpdating`, `addMedia`, whose file stays on /sdcard,
+a location and another app's stop do not need one): `launchApp` starts it with its arguments, the flow's own `am start` (an `openLink`) and a stop
+(`am force-stop`, `am kill`) are the start or the end, and any other call of the driver's, a gesture (`input`) or a broadcast first starts the
+launcher activity (`Device.launch`: `monkey`, and an activity with the home category where the app has no launcher one;
+what neither starts is said on stdout), as a launcher would, and waits up to 3 s for it to settle, so that a first gesture finds a screen. No activity is drawn before the flow, so an app that calls its
+backend from its first activity does so once. What still runs twice: `launchApp` stops the app first by default (`am force-stop`, or `pm clear` with `clearState`), which
+ends this process and starts another, so `Application.onCreate` and the content providers run twice there (with
+`stopApp: false` the first process is used). And a start by the driver leaves the app behind the home screen when it makes a new
 activity, or a `singleTask` one or a `singleTop` one on top takes it, so maestro.py sends `apksim resume` first (`am start` does the same). Checks:
-`maestro-link-check.py`, `adb-check.py` (`activity_flags`), `crossapp-check.py` (Home and Back with no activity), and by
+`maestro-link-check.py`, `maestro-lazy-launch-check.py`, `adb-check.py` (`activity_flags`), `crossapp-check.py` (Home and Back with no activity), and by
 hand `scripts/maestro-launch.yaml`, run with 2.2.0 on a Mac. Run one flow at a time: the CLI uses port 7001 of the Mac,
 and two started in the same second share a log folder, which the first to end deletes. An offline entry in `adb devices`
 (an instance that ended while connected) makes 2.2.0 say "Device localhost:PORT was requested, but it is not connected":
 `adb disconnect` it. The device's side is read from AOSP 16's source, not run on an emulator. Not done: on a plain
-`--adb` device `launchApp` after Home stays behind the home screen in those cases; the first `openLink` of a flow
-with no stop before it opens over the launcher activity; `setLocation` fails (2.2.0 grants the driver's package its
+`--adb` device `launchApp` after Home stays behind the home screen in those cases; `setLocation` fails (2.2.0 grants the driver's package its
 location permission with `pm grant`, which knows only the app).
 **Typing** (issue 1129): `inputText` and `eraseText` inject a key press per character through UiAutomation, 2.2.0 by
 `UiDevice.pressKeyCode`, 2.13.0 by reflection on the three-argument `injectInputEvent`, whose answer it ignores. Upper

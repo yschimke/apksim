@@ -1,0 +1,4 @@
+ok ok 1[initialized, used]
+caught caught caught caught finally true
+NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError 4 NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError 4 NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError NoClassDefFoundError Present Present ClassNotFoundException ClassNotFoundException 
+ok TERMINATEDfalsetrue

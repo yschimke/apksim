@@ -12,6 +12,7 @@ public class AnswerActivity extends Activity {
   protected void onCreate(Bundle b) {
     super.onCreate(b);
     android.util.Log.i("Processes", "WEB AnswerActivity created");
+    if (getIntent().hasExtra("behind")) return;
     if (getIntent().hasExtra("stay")) {
       TextView text = new TextView(this);
       text.setText("In " + App.getProcessName());
@@ -36,6 +37,7 @@ public class AnswerActivity extends Activity {
   @Override
   protected void onStop() {
     super.onStop();
+    if (getIntent().hasExtra("behind")) finish();
     getWindow().getDecorView().postDelayed(() -> android.util.Log.i("Processes", "WEB AnswerActivity is behind, importance " + WebActivity.importance()), 500);
   }
 }

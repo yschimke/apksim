@@ -2,11 +2,27 @@ package dev.apksim.processes;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Bundle;
 import android.util.Log;
 import android.view.MotionEvent;
 
 /** As a dialog, in the default process. */
 public class HereDialog extends Activity {
+  @Override
+  protected void onCreate(Bundle saved) {
+    super.onCreate(saved);
+    if (getIntent().hasExtra("changes")) {
+      java.util.ArrayList<String> list = new java.util.ArrayList<>(java.util.List.of("one"));
+      startActivity(new Intent(this, WebActivity.class).putStringArrayListExtra("list", list));
+      new android.os.Handler(getMainLooper()).postDelayed(() -> list.add("two"), 200);  // while its process starts
+    }
+    if (!getIntent().hasExtra("two")) return;
+    // Both are there before the first is drawn. The see-through one is to be on top: apksim starts the last one asked for first.
+    startActivity(new Intent(this, WebActivity.class).putExtra("do", "see through"));
+    startActivity(new Intent(this, WebActivity.class));
+    finish();
+  }
+
   @Override
   protected void onResume() {
     super.onResume();

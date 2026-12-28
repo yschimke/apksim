@@ -1,0 +1,900 @@
+package dev.apksim.art;
+
+import dev.apksim.art.Vm.Obj;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.TreeMap;
+
+/**
+ * android.os.Parcel in Android's own layout: little endian, everything padded to four bytes, UTF-16 strings with their
+ * length and a terminator. What has no bytes of its own on a phone either (binders, file descriptors) sits in a side table,
+ * and so do platform objects this engine keeps in its own form. marshall() turns what it can into bytes and refuses the rest, by name.
+ */
+final class Parcels {
+  static final String TYPE = "Landroid/os/Parcel;", CREATOR = "Landroid/os/Parcelable$Creator;", PARCELABLE = "Landroid/os/Parcelable;";
+  private static final String LOADED = "Landroid/os/Parcelable$ClassLoaderCreator;";
+  private static final String BAD = "Landroid/os/BadParcelableException;";
+  private static final String LOADER = "Ljava/lang/ClassLoader;", CLASS = "Ljava/lang/Class;", LIST = "Ljava/util/List;", OBJ = "Ljava/lang/Object;";
+  private static final int LIMIT = 64 << 20, OBJECT = 0x73622a85, BUNDLE = 0x4c444e42;
+  private static final String[] ERRORS = {null, "Ljava/lang/SecurityException;", BAD, "Ljava/lang/IllegalArgumentException;",
+      "Ljava/lang/NullPointerException;", "Ljava/lang/IllegalStateException;", "Landroid/os/NetworkOnMainThreadException;",
+      "Ljava/lang/UnsupportedOperationException;"};
+
+  private ByteBuffer data = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+  private int position, size;
+  private final TreeMap<Integer, Object> objects = new TreeMap<>();
+
+  /** What stands behind the CREATOR of a platform type. */
+  private record Maker(String type) {}
+  private static final class Makers {
+    final Map<String, Obj> known = new java.util.concurrent.ConcurrentHashMap<>();
+    Makers(Vm vm) {}
+  }
+
+  // Raw values
+
+  private void reserve(int count) {
+    if (count < 0 || position > LIMIT - count) throw new Vm.Thrown(new IllegalArgumentException("Parcel exceeds 64 MiB"));
+    int end = position + count;
+    if (end > data.capacity())
+      data = ByteBuffer.wrap(Arrays.copyOf(data.array(), Math.min(LIMIT, Math.max(end, data.capacity() * 2)))).order(ByteOrder.LITTLE_ENDIAN);
+    size = Math.max(size, end);
+  }
+
+  private static int pad(int count) { return count + 3 & ~3; }
+  private int available() { return Math.max(0, size - position); }
+
+  void writeInt(int value) { reserve(4); data.putInt(position, value); position += 4; }
+  void writeLong(long value) { reserve(8); data.putLong(position, value); position += 8; }
+
+  int readInt() {
+    if (available() < 4) return 0;
+    position += 4;
+    return data.getInt(position - 4);
+  }
+
+  long readLong() {
+    if (available() < 8) return 0;
+    position += 8;
+    return data.getLong(position - 8);
+  }
+
+  void writeString(String text) {
+    if (text == null) { writeInt(-1); return; }
+    writeInt(text.length());
+    int bytes = pad((text.length() + 1) * 2);
+    reserve(bytes);
+    data.putInt(position + bytes - 4, 0);
+    for (int i = 0; i < text.length(); i++) data.putChar(position + i * 2, text.charAt(i));
+    position += bytes;
+  }
+
+  String readString() {
+    int length = readInt();
+    if (length < 0 || length > (available() >> 1) - 1) return null;
+    char[] text = new char[length];
+    for (int i = 0; i < length; i++) text[i] = data.getChar(position + i * 2);
+    position += pad((length + 1) * 2);
+    return new String(text);
+  }
+
+  private void writeBytes(byte[] b, int offset, int count) {
+    if (b == null) { writeInt(-1); return; }
+    Objects.checkFromIndexSize(offset, count, b.length);
+    writeInt(count);
+    reserve(pad(count));
+    Arrays.fill(data.array(), position + count, position + pad(count), (byte) 0);
+    System.arraycopy(b, offset, data.array(), position, count);
+    position += pad(count);
+  }
+
+  private byte[] readBytes() {
+    int count = readInt();
+    if (count < 0 || count > available()) return null;
+    byte[] b = Arrays.copyOfRange(data.array(), position, position + count);
+    position += pad(count);
+    return b;
+  }
+
+  /** An object by reference: the bytes hold a marker, the side table holds it. */
+  private void writeObject(Object value) {
+    writeInt(value == null ? 0 : OBJECT);
+    if (value != null) objects.put(position - 4, value);
+  }
+
+  private Object readObject(Vm vm) {
+    int at = position;
+    if (readInt() != OBJECT) return null;
+    Object value = objects.get(at);
+    if (value instanceof Frozen f) objects.put(at, value = thaw(vm, f));
+    return value;
+  }
+
+  private void append(Parcels from, int offset, int count) {
+    if (offset < 0 || count < 0 || offset > from.size - count) throw new Vm.Thrown(new IllegalArgumentException("invalid Parcel range"));
+    byte[] bytes = Arrays.copyOfRange(from.data.array(), offset, offset + count);
+    Map<Integer, Object> moved = new TreeMap<>(from.objects.subMap(offset, offset + count));
+    reserve(count);
+    System.arraycopy(bytes, 0, data.array(), position, count);
+    moved.forEach((at, value) -> objects.put(at - offset + position, value));
+    position += count;
+  }
+
+  // Bytes that end with what the objects among them are made of: a phone writes those in place, and callers may not look into either.
+  private static final int TRAILER = 0x4a424f41, SERIAL = 1, SPANS = 2, SIZE = 3, FLAGS = 4, SPAN = 5;
+  private static final String OUT = "Ljava/io/ByteArrayOutputStream;", TEXT = "Ljava/lang/CharSequence;", SPANNABLE = "Landroid/text/SpannableString;";
+  /** What each of the platform's plain spans is made with: the type of an argument, and the getter that tells it. */
+  private static final Map<String, String[]> MADE = Map.ofEntries(
+      Map.entry("StyleSpan", new String[] {"I", "getStyle"}), Map.entry("ForegroundColorSpan", new String[] {"I", "getForegroundColor"}),
+      Map.entry("BackgroundColorSpan", new String[] {"I", "getBackgroundColor"}), Map.entry("RelativeSizeSpan", new String[] {"F", "getSizeChange"}),
+      Map.entry("ScaleXSpan", new String[] {"F", "getScaleX"}), Map.entry("AbsoluteSizeSpan", new String[] {"I", "getSize", "Z", "getDip"}),
+      Map.entry("URLSpan", new String[] {"Ljava/lang/String;", "getURL"}), Map.entry("TypefaceSpan", new String[] {"Ljava/lang/String;", "getFamily"}),
+      Map.entry("UnderlineSpan", new String[0]), Map.entry("StrikethroughSpan", new String[0]),
+      Map.entry("SuperscriptSpan", new String[0]), Map.entry("SubscriptSpan", new String[0]));
+  private static final String STYLE = "Landroid/text/style/";
+  private static String[] span(String type) { return type.startsWith(STYLE) ? MADE.get(type.substring(STYLE.length(), type.length() - 1)) : null; }
+
+  private record Frozen(int kind, byte[] bytes) {}
+
+  private byte[] marshall(Vm vm) {
+    byte[] own = Arrays.copyOf(data.array(), size);
+    if (objects.isEmpty()) return own;
+    Parcels tail = new Parcels();
+    for (var e : objects.entrySet()) {
+      Frozen f = freeze(vm, e.getValue());
+      tail.writeInt(e.getKey());
+      tail.writeInt(f.kind);
+      tail.writeBytes(f.bytes, 0, f.bytes.length);
+    }
+    tail.writeInt(objects.size());
+    tail.writeInt(size);
+    tail.writeInt(TRAILER);
+    byte[] all = Arrays.copyOf(own, size + tail.size);
+    System.arraycopy(tail.data.array(), 0, all, size, tail.size);
+    return all;
+  }
+  private static Frozen freeze(Vm vm, Object value) {
+    if (value instanceof Frozen f) return f;
+    String type = vm.type(value);
+    if (vm.assignable(type, Binders.IBINDER)) throw new Vm.Thrown(new RuntimeException("Tried to marshall a Parcel that contained Binder objects."));
+    if (type.equals(Descriptors.PFD)) throw new Vm.Thrown(new RuntimeException("Tried to marshall a Parcel that contained file descriptors."));
+    Parcels p = new Parcels();
+    if (type.equals("Landroid/util/Size;")) { p.writeInt(0); p.writeInt((int) vm.call(value, "getWidth", "()I")); p.writeInt((int) vm.call(value, "getHeight", "()I")); return p.frozen(vm, SIZE); }
+    if (type.equals("Landroid/util/SizeF;")) { p.writeInt(1); p.writeInt((int) vm.call(value, "getWidth", "()F")); p.writeInt((int) vm.call(value, "getHeight", "()F")); return p.frozen(vm, SIZE); }
+    if (type.equals("Landroid/util/SparseBooleanArray;")) {
+      int n = (int) vm.call(value, "size", "()I");
+      p.writeInt(n);
+      for (int i = 0; i < n; i++) { p.writeInt((int) vm.call(value, "keyAt", "(I)I", i)); p.writeInt((int) vm.call(value, "valueAt", "(I)Z", i)); }
+      return p.frozen(vm, FLAGS);
+    }
+    String[] made = span(type);
+    if (made != null) {
+      p.writeString(type);
+      for (int i = 0; i < made.length; i += 2) {
+        Object part = vm.call(value, made[i + 1], "()" + made[i]);
+        if (made[i].length() == 1) p.writeInt((int) part); else p.writeString((String) part);
+      }
+      return p.frozen(vm, SPAN);
+    }
+    if (vm.isInstance(value, "Ljava/io/Serializable;")) {
+      Object out = vm.construct(OUT), to = vm.construct("Ljava/io/ObjectOutputStream;", "(Ljava/io/OutputStream;)V", out);
+      vm.call(to, "writeObject", "(" + OBJ + ")V", value);
+      vm.call(to, "close", "()V");
+      return new Frozen(SERIAL, (byte[]) vm.call(out, "toByteArray", "()[B"));
+    }
+    if (vm.isInstance(value, TEXT)) { // its letters and those of its spans that can be told in bytes
+      p.writeString(vm.call(value, "toString", "()Ljava/lang/String;").toString());
+      Object[] spans = vm.isInstance(value, "Landroid/text/Spanned;") ? (Object[]) vm.call(value, "getSpans", "(II" + CLASS + ")[" + OBJ, 0, (int) vm.call(value, "length", "()I"), vm.classObject(PARCELABLE)) : new Object[0];
+      p.writeInt(spans.length);
+      for (Object span : spans) {
+        p.writeValue(vm, span, 0);
+        for (String at : new String[] {"getSpanStart", "getSpanEnd", "getSpanFlags"}) p.writeInt((int) vm.call(value, at, "(" + OBJ + ")I", span));
+      }
+      return p.frozen(vm, SPANS);
+    }
+    throw new UnsupportedOperationException("Parcel.marshall of " + type);
+  }
+  private Frozen frozen(Vm vm, int kind) { return new Frozen(kind, marshall(vm)); }
+
+  private void unmarshall(byte[] from, int offset, int count) {
+    objects.clear();
+    position = size = 0;
+    reserve(count);
+    System.arraycopy(from, offset, data.array(), 0, count);
+    if (count >= 12 && data.getInt(count - 4) == TRAILER) {
+      int own = data.getInt(count - 8), n = data.getInt(count - 12);
+      if (own < 0 || own > count) throw new Vm.Thrown(new IllegalArgumentException("not the bytes of a Parcel"));
+      position = own;
+      for (int i = 0; i < n; i++) { int at = readInt(), kind = readInt(); objects.put(at, new Frozen(kind, readBytes())); }
+      size = own;
+    }
+    position = size;
+  }
+  private static Object thaw(Vm vm, Frozen f) {
+    if (f.kind == SERIAL) {
+      Object in = vm.construct("Ljava/io/ObjectInputStream;", "(Ljava/io/InputStream;)V", vm.construct("Ljava/io/ByteArrayInputStream;", "([B)V", (Object) f.bytes));
+      return vm.call(in, "readObject", "()" + OBJ);
+    }
+    Parcels p = new Parcels();
+    p.unmarshall(f.bytes, 0, f.bytes.length);
+    p.position = 0;
+    if (f.kind == SPAN) {
+      String type = p.readString();
+      String[] made = span(type);
+      Object[] parts = new Object[made.length / 2];
+      StringBuilder takes = new StringBuilder("(");
+      for (int i = 0; i < parts.length; i++) { parts[i] = made[2 * i].length() == 1 ? (Object) p.readInt() : p.readString(); takes.append(made[2 * i]); }
+      return vm.construct(type, takes.append(")V").toString(), parts);
+    }
+    int first = f.kind == SPANS ? 0 : p.readInt();
+    if (f.kind == SIZE) return first == 0 ? vm.construct("Landroid/util/Size;", "(II)V", p.readInt(), p.readInt()) : vm.construct("Landroid/util/SizeF;", "(FF)V", p.readInt(), p.readInt());
+    if (f.kind == FLAGS) {
+      Obj out = vm.construct("Landroid/util/SparseBooleanArray;");
+      for (int i = 0; i < first; i++) vm.call(out, "put", "(IZ)V", p.readInt(), p.readInt());
+      return out;
+    }
+    Obj text = vm.construct(SPANNABLE, "(" + TEXT + ")V", p.readString());
+    for (int i = p.readInt(); i > 0; i--) vm.call(text, "setSpan", "(" + OBJ + "III)V", p.readValue(vm, null), p.readInt(), p.readInt(), p.readInt());
+    return text;
+  }
+
+  // Arrays
+
+  private void writeArray(Object array, int each) {
+    if (array == null) { writeInt(-1); return; }
+    if (array instanceof byte[] b) { writeBytes(b, 0, b.length); return; }
+    int count = Interpreter.length(array);
+    writeInt(count);
+    for (int i = 0; i < count; i++) {
+      if (array instanceof String[] s) writeString(s[i]);
+      else if (array instanceof Object[] o) writeString((String) o[i]);
+      else if (each == 8) writeLong(Interpreter.arrayBits(array, i));
+      else writeInt((int) Interpreter.arrayBits(array, i));
+    }
+  }
+
+  private void fill(Vm vm, Object array, int each) {
+    for (int i = 0, count = Interpreter.length(array); i < count; i++) {
+      if (array instanceof Object[]) Interpreter.arrayPut(vm, array, i, readString());
+      else Interpreter.putBits(array, i, each == 8 ? readLong() : readInt());
+    }
+  }
+
+  private Object create(Vm vm, String type) {
+    if (type.equals("[B")) return readBytes();
+    int count = readInt(), each = type.equals("[J") || type.equals("[D") ? 8 : 4;
+    if (count < 0 || count > available() / each) return null;
+    Object array = Interpreter.newArray(vm, type, count);
+    fill(vm, array, each);
+    return array;
+  }
+
+  private void into(Vm vm, Object array, String type) {
+    int length = Interpreter.length(array);
+    if (type.equals("[B")) {
+      byte[] b = readBytes();
+      if (b == null || b.length != length) throw bad("bad array lengths");
+      System.arraycopy(b, 0, array, 0, length);
+      return;
+    }
+    if (readInt() != length) throw bad("bad array lengths");
+    fill(vm, array, type.equals("[J") || type.equals("[D") ? 8 : 4);
+  }
+
+  private static Vm.Thrown bad(String message) { return new Vm.Thrown(new RuntimeException(message)); }
+
+  // Parcelables
+
+  static Obj peer(Vm vm, Parcels parcel) {
+    Obj obj = vm.allocate(TYPE);
+    obj.data = parcel;
+    return obj;
+  }
+
+  static Parcels of(Object parcel) { return (Parcels) ((Obj) Objects.requireNonNull(Vm.ref(parcel))).data; }
+
+  static Object field(Vm vm, String owner, String name) {
+    Obj made = name.equals("CREATOR") ? creator(vm, owner) : null;
+    return made == null ? Platform.MISSING : made;
+  }
+
+  /** CREATOR of a platform type that has one, or null. */
+  static Obj creator(Vm vm, String type) {
+    if (!Hierarchy.known(type) || !vm.assignable(type, PARCELABLE)) return null;
+    Makers makers = vm.state(Makers.class, Makers::new);
+    return makers.known.computeIfAbsent(type, k -> {
+      Obj made = vm.allocate(CREATOR);
+      made.data = new Maker(type);
+      return made;
+    });
+  }
+
+  /** The CREATOR a class declares or inherits. */
+  private static Obj creatorOf(Vm vm, String name) {
+    String type = "L" + name.replace('.', '/') + ";";
+    for (String at = type; at != null; at = vm.superType(at)) {
+      if (Vm.platform(at)) return creator(vm, at);
+      DexClass known = vm.definition(at);
+      if (known == null) throw Platform.error(vm, BAD, "ClassNotFoundException when unmarshalling: " + name);
+      Object value = known.staticValue("CREATOR");
+      if (value != null) return (Obj) value;
+    }
+    return null;
+  }
+
+  private static Obj required(Vm vm, String name, String wanted) {
+    Obj creator = creatorOf(vm, name);
+    if (creator == null) throw Platform.error(vm, BAD, "Parcelable protocol requires a Parcelable.Creator object called CREATOR on class " + name);
+    if (wanted != null && !vm.assignable("L" + name.replace('.', '/') + ";", wanted))
+      throw Platform.error(vm, BAD, "Parcelable creator " + name + " is not a subclass of required class "
+          + wanted.substring(1, wanted.length() - 1).replace('/', '.') + " provided in the parameter");
+    return creator;
+  }
+
+  private Object make(Vm vm, Obj creator, Object loader) {
+    Obj self = peer(vm, this);
+    if (creator.data instanceof Maker maker) return read(vm, maker.type);
+    if (vm.isInstance(creator, LOADED)) return vm.call(creator, "createFromParcel", "(" + TYPE + LOADER + ")" + OBJ, self, loader);
+    return vm.call(creator, "createFromParcel", "(" + TYPE + ")" + OBJ, self);
+  }
+
+  private Object array(Vm vm, Obj creator, int count) {
+    if (creator.data instanceof Maker maker) return Interpreter.newArray(vm, "[" + maker.type, count);
+    return vm.call(creator, "newArray", "(I)[" + OBJ, count);
+  }
+
+  void writeParcelable(Vm vm, Object value, int flags) {
+    if (value == null) { writeString(null); return; }
+    writeString(vm.type(value).replace('/', '.').substring(1, vm.type(value).length() - 1));
+    vm.call(value, "writeToParcel", "(" + TYPE + "I)V", peer(vm, this), flags);
+  }
+
+  Object readParcelable(Vm vm, Object loader, String wanted) {
+    String name = readString();
+    return name == null ? null : make(vm, required(vm, name, wanted), loader);
+  }
+
+  private void writeTyped(Vm vm, Object value, int flags) {
+    writeInt(value == null ? 0 : 1);
+    if (value != null) vm.call(value, "writeToParcel", "(" + TYPE + "I)V", peer(vm, this), flags);
+  }
+
+  private Object readTyped(Vm vm, Obj creator) { return readInt() == 0 ? null : make(vm, creator, null); }
+
+  // A platform object's own part
+
+  /** What writeToParcel of a platform type stores. A type without a layout here travels as a copy of the object. */
+  static void write(Vm vm, String owner, Obj self, Parcels p, int flags) {
+    switch (owner) {
+      case Extras.BUNDLE, Extras.PERSISTABLE -> p.writeBundle(vm, self);
+      case GuestUri.TYPE -> { p.writeInt(1); p.writeString(GuestUri.of(self).toString()); }
+      case Component.TYPE -> { p.writeString(Component.of(self).pkg()); p.writeString(Component.of(self).name()); }
+      case Binders.UUID -> {
+        java.util.UUID id = (java.util.UUID) self.data;
+        p.writeLong(id.getMostSignificantBits());
+        p.writeLong(id.getLeastSignificantBits());
+      }
+      case Framework.ABS_STATE, Framework.BASE_STATE -> p.writeParcelable(vm, self.data, flags);
+      default -> {
+        Object copy = Extras.copy(self);
+        p.writeObject(copy == self && !Binders.shared(owner) ? own(vm, owner, self) : copy);
+      }
+    }
+  }
+
+  /** The platform half of an object, without what an app's subclass adds. */
+  private static Obj own(Vm vm, String owner, Obj self) {
+    if (self.type.equals(owner)) return vm.cloneObject(self);
+    Obj copy = vm.allocate(owner);
+    copy.data = self.data;
+    if (self.fields != null) copy.fields = new java.util.HashMap<>(self.fields);
+    return copy;
+  }
+
+  private Object read(Vm vm, String type) {
+    return switch (type) {
+      case Extras.BUNDLE, Extras.PERSISTABLE -> readBundle(vm, type, null);
+      case GuestUri.TYPE -> readInt() == 0 ? null : GuestUri.parse(readString());
+      case Component.TYPE -> { String pkg = readString(); yield pkg == null ? null : Component.peer(new Component(pkg, readString())); }
+      case Binders.UUID -> {
+        Obj id = vm.allocate(type);
+        id.data = new java.util.UUID(readLong(), readLong());
+        yield id;
+      }
+      case Framework.ABS_STATE, Framework.BASE_STATE -> state(vm, vm.allocate(type));
+      default -> readObject(vm);
+    };
+  }
+
+  private Obj state(Vm vm, Obj made) {
+    made.data = readParcelable(vm, null, null);
+    return made;
+  }
+
+  /** The platform constructor an app's subclass calls with a Parcel. */
+  static boolean construct(Vm vm, String owner, Obj self, Object[] a) {
+    if (!vm.assignable(owner, PARCELABLE)) return false;
+    Parcels p = of(a[0]);
+    if (owner.equals(Framework.ABS_STATE) || owner.equals(Framework.BASE_STATE)) { p.state(vm, self); return true; }
+    if (!(p.read(vm, owner) instanceof Obj from)) return false;
+    self.data = from.data;
+    self.fields = from.fields;
+    return true;
+  }
+
+  private void writeBundle(Vm vm, Obj bundle) {
+    if (bundle == null) { writeInt(-1); return; }
+    Map<String, Object> values = Extras.of(bundle).copy().values;
+    if (values.isEmpty()) { writeInt(0); return; }
+    int start = position;
+    writeInt(0);
+    writeInt(BUNDLE);
+    writeInt(values.size());
+    values.forEach((key, value) -> { writeString(key); writeValue(vm, Interpreter.boxed(value), 0); });
+    data.putInt(start, position - start - 8);
+  }
+
+  private Obj readBundle(Vm vm, String type, Object loader) {
+    int length = readInt();
+    if (length < 0) return null;
+    Extras extras = new Extras();
+    extras.loader = loader;
+    if (length > 0) {
+      if (readInt() != BUNDLE) throw new Vm.Thrown(new IllegalStateException("Bad magic number for Bundle"));
+      for (int i = readInt(); i > 0; i--) { String key = readString(); extras.values.put(key, Interpreter.identity(readValue(vm, loader))); }
+    }
+    Obj made = vm.allocate(type);
+    made.data = extras;
+    return made;
+  }
+
+  // Values of any type
+
+  private void writeValue(Vm vm, Object word, int flags) {
+    Object value = Interpreter.identity(word);
+    if (value == null) { writeInt(-1); return; }
+    if (value instanceof String s) { writeInt(0); writeString(s); return; }
+    if (value instanceof Integer i) { writeInt(1); writeInt(i); return; }
+    if (value instanceof Short s) { writeInt(5); writeInt(s); return; }
+    if (value instanceof Long l) { writeInt(6); writeLong(l); return; }
+    if (value instanceof Float f) { writeInt(7); writeInt(Float.floatToRawIntBits(f)); return; }
+    if (value instanceof Double d) { writeInt(8); writeLong(Double.doubleToRawLongBits(d)); return; }
+    if (value instanceof Boolean b) { writeInt(9); writeInt(b ? 1 : 0); return; }
+    if (value instanceof Byte b) { writeInt(20); writeInt(b); return; }
+    if (value instanceof Character c) { writeInt(29); writeInt(c); return; }
+    if (value instanceof byte[] b) { writeInt(13); writeArray(b, 1); return; }
+    if (value instanceof int[] b) { writeInt(18); writeArray(b, 4); return; }
+    if (value instanceof long[] b) { writeInt(19); writeArray(b, 8); return; }
+    if (value instanceof boolean[] b) { writeInt(23); writeArray(b, 4); return; }
+    if (value instanceof double[] b) { writeInt(28); writeArray(b, 8); return; }
+    if (value instanceof short[] b) { writeInt(30); writeArray(b, 4); return; }
+    if (value instanceof char[] b) { writeInt(31); writeArray(b, 4); return; }
+    if (value instanceof float[] b) { writeInt(32); writeArray(b, 4); return; }
+    String type = vm.type(value);
+    if (type.equals("[Ljava/lang/String;")) { writeInt(14); writeArray(value, 4); }
+    else if (value instanceof Object[] array) writeArrayValue(vm, array, type, flags);
+    else if (Extras.bundle(type)) { writeInt(type.equals(Extras.BUNDLE) ? 3 : 25); writeBundle(vm, (Obj) value); }
+    else if (vm.isInstance(value, "Ljava/util/Map;")) { writeInt(2); int at = begin(); writeMap(vm, value); end(at); }
+    else if (vm.isInstance(value, PARCELABLE)) { writeInt(4); int at = begin(); writeParcelable(vm, value, flags); end(at); }
+    else if (vm.isInstance(value, "Ljava/lang/CharSequence;")) { writeInt(10); writeObject(value); }
+    else if (vm.isInstance(value, LIST)) { writeInt(11); int at = begin(); writeList(vm, value); end(at); }
+    else if (type.equals("Landroid/util/SparseArray;")) { writeInt(12); int at = begin(); writeSparse(vm, (Obj) value); end(at); }
+    else if (type.equals("Landroid/util/SparseBooleanArray;")) { writeInt(22); writeObject(vm.cloneObject((Obj) value)); }
+    else if (vm.isInstance(value, Binders.IBINDER)) { writeInt(15); writeObject(value); }
+    else if (type.equals("Landroid/util/Size;") || type.equals("Landroid/util/SizeF;")) { writeInt(26); writeObject(value); }
+    else if (vm.isInstance(value, "Ljava/io/Serializable;")) { writeInt(21); int at = begin(); writeObject(value); end(at); }
+    else throw new Vm.Thrown(new IllegalArgumentException("Parcel: unknown type for value " + vm.text(value)));
+  }
+
+  private void writeArrayValue(Vm vm, Object[] array, String type, int flags) {
+    String element = type.substring(1);
+    if (element.equals("Ljava/lang/CharSequence;")) {
+      Object copy = Interpreter.newArray(vm, type, array.length);
+      for (int i = 0; i < array.length; i++) Interpreter.arrayPut(vm, copy, i, array[i]);
+      writeInt(24);
+      writeObject(copy);
+      return;
+    }
+    if (vm.assignable(element, PARCELABLE)) { writeInt(16); int at = begin(); writeParcelables(vm, array, flags); end(at); return; }
+    if (element.equals(OBJ)) { writeInt(17); int at = begin(); writeItems(vm, array); end(at); return; }
+    writeInt(21); // Serializable
+    int at = begin();
+    writeObject(array);
+    end(at);
+  }
+
+  /** Values of these kinds say how long they are, so that a reader can skip them. */
+  private int begin() { writeInt(0); return position; }
+  private void end(int start) { data.putInt(start - 4, position - start); }
+
+  private Object readValue(Vm vm, Object loader) {
+    int kind = readInt();
+    switch (kind) { case 2, 4, 11, 12, 16, 17, 21 -> readInt(); default -> {} }
+    return switch (kind) {
+      case -1 -> null;
+      case 0 -> readString();
+      case 1 -> Interpreter.boxed(readInt());
+      case 2 -> { Map<Object, Object> map = new java.util.HashMap<>(); readMap(vm, map, loader); yield map; }
+      case 3 -> readBundle(vm, Extras.BUNDLE, loader);
+      case 4 -> readParcelable(vm, loader, null);
+      case 5 -> Interpreter.boxed((short) readInt());
+      case 6 -> Interpreter.boxed(readLong());
+      case 7 -> Interpreter.boxed(Float.intBitsToFloat(readInt()));
+      case 8 -> Interpreter.boxed(Double.longBitsToDouble(readLong()));
+      case 9 -> Interpreter.boxed(readInt() == 1);
+      case 10, 15, 21, 22, 24, 26 -> Interpreter.boxed(readObject(vm));
+      case 11 -> readList(vm, loader);
+      case 12 -> readSparse(vm, loader);
+      case 13 -> create(vm, "[B");
+      case 14 -> create(vm, "[Ljava/lang/String;");
+      case 16 -> readParcelables(vm, loader, PARCELABLE);
+      case 17 -> readItems(vm, loader);
+      case 18 -> create(vm, "[I");
+      case 19 -> create(vm, "[J");
+      case 20 -> Interpreter.boxed((byte) readInt());
+      case 23 -> create(vm, "[Z");
+      case 25 -> readBundle(vm, Extras.PERSISTABLE, loader);
+      case 28 -> create(vm, "[D");
+      case 29 -> Interpreter.boxed((char) readInt());
+      case 30 -> create(vm, "[S");
+      case 31 -> create(vm, "[C");
+      case 32 -> create(vm, "[F");
+      default -> throw bad("Parcel " + this + ": Unmarshalling unknown type code " + kind + " at offset " + (position - 4));
+    };
+  }
+
+  private void writeMap(Vm vm, Object map) {
+    if (map == null) { writeInt(-1); return; }
+    List<Object> entries = Beans.list(vm, vm.call(map, "entrySet", "()Ljava/util/Set;"));
+    writeInt(entries.size());
+    for (Object entry : entries) {
+      writeValue(vm, vm.call(entry, "getKey", "()" + OBJ), 0);
+      writeValue(vm, vm.call(entry, "getValue", "()" + OBJ), 0);
+    }
+  }
+
+  private boolean readMap(Vm vm, Object into, Object loader) {
+    int count = readInt();
+    for (int i = 0; i < count; i++)
+      vm.call(into, "put", "(" + OBJ + OBJ + ")" + OBJ, readValue(vm, loader), readValue(vm, loader));
+    return count >= 0;
+  }
+
+  private void writeList(Vm vm, Object list) { if (list == null) writeInt(-1); else writeItems(vm, Beans.list(vm, list).toArray()); }
+
+  private void writeItems(Vm vm, Object[] items) {
+    if (items == null) { writeInt(-1); return; }
+    writeInt(items.length);
+    for (Object item : items) writeValue(vm, Interpreter.boxed(item), 0);
+  }
+
+  private ArrayList<Object> readList(Vm vm, Object loader) {
+    int count = readInt();
+    if (count < 0) return null;
+    ArrayList<Object> list = new ArrayList<>();
+    for (int i = 0; i < count; i++) list.add(Interpreter.identity(readValue(vm, loader)));
+    return list;
+  }
+
+  private Object readItems(Vm vm, Object loader) {
+    List<Object> list = readList(vm, loader);
+    return list == null ? null : array(vm, "[" + OBJ, list);
+  }
+
+  private static Object array(Vm vm, String type, List<Object> items) {
+    Object array = Interpreter.newArray(vm, type, items.size());
+    for (int i = 0; i < items.size(); i++) Interpreter.arrayPut(vm, array, i, items.get(i));
+    return array;
+  }
+
+  private void writeSparse(Vm vm, Obj sparse) {
+    if (sparse == null) { writeInt(-1); return; }
+    int count = (int) vm.call(sparse, "size", "()I");
+    writeInt(count);
+    for (int i = 0; i < count; i++) {
+      writeInt((int) vm.call(sparse, "keyAt", "(I)I", i));
+      writeValue(vm, vm.call(sparse, "valueAt", "(I)" + OBJ, i), 0);
+    }
+  }
+
+  private Obj readSparse(Vm vm, Object loader) {
+    int count = readInt();
+    if (count < 0) return null;
+    Obj sparse = vm.construct("Landroid/util/SparseArray;");
+    for (int i = 0; i < count; i++) vm.call(sparse, "put", "(I" + OBJ + ")V", readInt(), readValue(vm, loader));
+    return sparse;
+  }
+
+  private void writeParcelables(Vm vm, Object array, int flags) {
+    if (array == null) { writeInt(-1); return; }
+    writeInt(((Object[]) array).length);
+    for (Object item : (Object[]) array) writeParcelable(vm, item, flags);
+  }
+
+  private Object readParcelables(Vm vm, Object loader, String type) {
+    int count = readInt();
+    if (count < 0) return null;
+    Object array = Interpreter.newArray(vm, "[" + type, count);
+    for (int i = 0; i < count; i++) Interpreter.arrayPut(vm, array, i, readParcelable(vm, loader, type.equals(PARCELABLE) ? null : type));
+    return array;
+  }
+
+  // Errors
+
+  private void writeException(Vm vm, Object thrown) {
+    int code = 0;
+    for (int i = 1; i < ERRORS.length; i++) if (vm.isInstance(thrown, ERRORS[i])) { code = -i; break; }
+    if (code == 0) throw thrown instanceof RuntimeException e ? new Vm.Thrown(e) : new Vm.Thrown(thrown);
+    writeInt(code);
+    writeString((String) vm.call(thrown, "getMessage", "()Ljava/lang/String;"));
+    writeInt(0); // no remote stack trace: it was not asked for
+  }
+
+  private void readException(Vm vm, int code, String message) {
+    if (code == 0) return;
+    int kind = -code;
+    if (kind < 1 || kind >= ERRORS.length) throw bad("Unknown exception code: " + code + " msg " + message);
+    if (ERRORS[kind].startsWith("Landroid/")) throw Platform.error(vm, ERRORS[kind], message);
+    throw new Vm.Thrown(switch (kind) {
+      case 1 -> new SecurityException(message);
+      case 3 -> new IllegalArgumentException(message);
+      case 4 -> new NullPointerException(message);
+      case 5 -> new IllegalStateException(message);
+      default -> new UnsupportedOperationException(message);
+    });
+  }
+
+  // Calls
+
+  private static String wanted(Object type) { return type == null ? null : ((Vm.Type) type).descriptor(); }
+
+  static Object call(Vm vm, String owner, String method, Obj self, Object[] a) {
+    if (owner.equals(CREATOR) || owner.equals(LOADED)) {
+      if (self == null || !(self.data instanceof Maker maker)) return Platform.MISSING;
+      return switch (method.substring(0, method.indexOf('('))) {
+        case "createFromParcel" -> of(a[0]).read(vm, maker.type);
+        case "newArray" -> Interpreter.newArray(vm, "[" + maker.type, (int) a[0]);
+        default -> Platform.MISSING;
+      };
+    }
+    if (method.startsWith("obtain(")) return peer(vm, new Parcels());
+    if (self == null) return Platform.MISSING;
+    if (!(self.data instanceof Parcels p)) throw new Vm.Thrown(new IllegalStateException("Parcel was recycled"));
+    int open = method.indexOf('(');
+    String name = method.substring(0, open), args = method.substring(open + 1, method.indexOf(')')), result = method.substring(method.indexOf(')') + 1);
+    Object first = a.length == 0 ? null : a[0];
+    if (name.startsWith("write")) {
+      if (!p.write(vm, name, args, first, a)) return Platform.MISSING;
+      return null;
+    }
+    if (name.startsWith("create") && args.isEmpty() && result.startsWith("[") && (result.length() == 2 || name.equals("createStringArray")))
+      return p.create(vm, result);
+    if (name.startsWith("read") && name.endsWith("Array") && args.startsWith("[") && (args.length() == 2 || name.equals("readStringArray"))) {
+      p.into(vm, Objects.requireNonNull(first), args);
+      return null;
+    }
+    switch (name) {
+      case "recycle" -> self.data = null;
+      case "dataPosition" -> { return p.position; }
+      case "dataSize" -> { return Math.max(p.size, p.position); }
+      case "dataAvail" -> { return p.available(); }
+      case "dataCapacity" -> { return p.data.capacity(); }
+      case "setDataPosition" -> {
+        if ((int) first < 0) throw new Vm.Thrown(new IllegalArgumentException("negative position"));
+        p.position = (int) first;
+      }
+      case "setDataSize" -> {
+        int at = p.position;
+        p.position = 0;
+        p.reserve((int) first);
+        p.size = (int) first;
+        p.position = Math.min(at, p.size);
+        p.objects.tailMap(p.size, true).clear();
+      }
+      case "setDataCapacity", "setPropagateAllowBlocking" -> {} // hints
+      case "appendFrom" -> p.append(of(first), (int) a[1], (int) a[2]);
+      case "marshall" -> { if (!args.isEmpty()) return Platform.MISSING; return p.marshall(vm); }
+      case "unmarshall" -> {
+        if (!args.equals("[BII")) return Platform.MISSING;
+        Objects.checkFromIndexSize((int) a[1], (int) a[2], ((byte[]) first).length);
+        p.unmarshall((byte[]) first, (int) a[1], (int) a[2]);
+      }
+      case "hasFileDescriptors" -> {
+        Map<Integer, Object> in = args.isEmpty() ? p.objects : p.objects.subMap((int) first, (int) first + (int) a[1]);
+        return in.values().stream().anyMatch(v -> !(v instanceof Frozen) && vm.type(v).equals(Descriptors.PFD)) ? 1 : 0;
+      }
+      case "enforceNoDataAvail" -> {
+        if (p.available() > 0) throw Platform.error(vm, BAD, "Parcel data not fully consumed, unread size: " + p.available());
+      }
+      case "enforceInterface" -> {
+        p.readInt(); p.readInt(); p.readInt();
+        if (!Objects.equals(p.readString(), first)) throw new Vm.Thrown(new SecurityException("Binder invocation to an incorrect interface"));
+      }
+      default -> { return p.read(vm, self, name, args, result, first, a); }
+    }
+    return null;
+  }
+
+  private boolean write(Vm vm, String name, String args, Object first, Object[] a) {
+    switch (name) {
+      case "writeInt", "writeBoolean", "writeByte", "writeFloat" -> writeInt((int) first);
+      case "writeLong", "writeDouble" -> writeLong((long) first);
+      case "writeString" -> writeString((String) first);
+      case "writeByteArray", "writeBlob" -> {
+        if (args.length() > 2) writeBytes((byte[]) first, (int) a[1], (int) a[2]); else writeArray(first, 1);
+      }
+      case "writeBooleanArray", "writeCharArray", "writeIntArray", "writeFloatArray", "writeStringArray" -> writeArray(first, 4);
+      case "writeLongArray", "writeDoubleArray" -> writeArray(first, 8);
+      case "writeStringList" -> writeArray(first == null ? null : Beans.list(vm, first).toArray(), 4);
+      case "writeValue" -> writeValue(vm, first, 0);
+      case "writeMap" -> writeMap(vm, first);
+      case "writeList" -> writeList(vm, first);
+      case "writeArray" -> writeItems(vm, (Object[]) first);
+      case "writeSparseArray" -> writeSparse(vm, (Obj) first);
+      case "writeSparseBooleanArray" -> writeObject(first == null ? null : vm.cloneObject((Obj) first));
+      case "writeSize", "writeSizeF", "writeSerializable", "writeStrongBinder" -> writeObject(Interpreter.identity(first));
+      case "writeStrongInterface" -> writeObject(first == null ? null : vm.call(first, "asBinder", "()" + Binders.IBINDER));
+      case "writeBinderArray", "writeBinderList", "writeInterfaceArray", "writeInterfaceList" -> {
+        if (first == null) { writeInt(-1); return true; }
+        List<Object> all = first instanceof Object[] array ? Arrays.asList(array) : Beans.list(vm, first);
+        writeInt(all.size());
+        for (Object item : all)
+          writeObject(item != null && name.contains("Interface") ? vm.call(item, "asBinder", "()" + Binders.IBINDER) : item);
+      }
+      case "writeParcelable" -> writeParcelable(vm, first, (int) a[1]);
+      case "writeParcelableArray" -> writeParcelables(vm, first, (int) a[1]);
+      case "writeParcelableList" -> writeParcelables(vm, first == null ? null : Beans.list(vm, first).toArray(), (int) a[1]);
+      case "writeParcelableCreator" -> { String type = vm.type(first); writeString(type.substring(1, type.length() - 1).replace('/', '.')); }
+      case "writeTypedObject" -> writeTyped(vm, first, (int) a[1]);
+      case "writeTypedArray", "writeTypedList" -> {
+        if (first == null) { writeInt(-1); return true; }
+        Object[] all = first instanceof Object[] array ? array : Beans.list(vm, first).toArray();
+        writeInt(all.length);
+        for (Object item : all) writeTyped(vm, item, a.length > 1 ? (int) a[1] : 0);
+      }
+      case "writeTypedSparseArray" -> {
+        if (first == null) { writeInt(-1); return true; }
+        int count = (int) vm.call(first, "size", "()I");
+        writeInt(count);
+        for (int i = 0; i < count; i++) {
+          writeInt((int) vm.call(first, "keyAt", "(I)I", i));
+          writeTyped(vm, vm.call(first, "valueAt", "(I)" + OBJ, i), (int) a[1]);
+        }
+      }
+      case "writeTypedArrayMap" -> {
+        if (first == null) { writeInt(-1); return true; }
+        List<Object> entries = Beans.list(vm, vm.call(first, "entrySet", "()Ljava/util/Set;"));
+        writeInt(entries.size());
+        for (Object entry : entries) {
+          writeString((String) vm.call(entry, "getKey", "()" + OBJ));
+          writeTyped(vm, vm.call(entry, "getValue", "()" + OBJ), (int) a[1]);
+        }
+      }
+      case "writeBundle", "writePersistableBundle" -> writeBundle(vm, (Obj) first);
+      case "writeInterfaceToken" -> { writeInt(0); writeInt(-1); writeInt(0x53595354); writeString((String) first); } // strict mode, work source, "SYST"
+      case "writeNoException" -> writeInt(0);
+      case "writeException" -> writeException(vm, first);
+      default -> { return false; }
+    }
+    return true;
+  }
+
+  private Object read(Vm vm, Obj self, String name, String args, String result, Object first, Object[] a) {
+    switch (name) {
+      case "readInt" -> { return readInt(); }
+      case "readFloat" -> { return readInt(); }
+      case "readBoolean" -> { return readInt() != 0 ? 1 : 0; }
+      case "readByte" -> { return (int) (byte) readInt(); }
+      case "readLong", "readDouble" -> { return readLong(); }
+      case "readString" -> { return readString(); }
+      case "readBlob" -> { return readBytes(); }
+      case "createStringArrayList", "readStringList" -> {
+        int count = readInt();
+        if (count < 0) { if (first != null) vm.call(first, "clear", "()V"); return null; }
+        List<Object> all = new ArrayList<>();
+        for (int i = 0; i < count; i++) all.add(readString());
+        return deliver(vm, first, all);
+      }
+      case "readValue" -> { return readValue(vm, first); }
+      case "readMap" -> readMap(vm, Objects.requireNonNull(first), a[1]);
+      case "readHashMap" -> { Map<Object, Object> map = new java.util.HashMap<>(); return readMap(vm, map, first) ? map : null; }
+      case "readArrayList" -> { return readList(vm, first); }
+      case "readList" -> { List<Object> all = readList(vm, a[1]); if (all != null) for (Object v : all) add(vm, first, v); }
+      case "readArray" -> { return readItems(vm, first); }
+      case "readSparseArray" -> { return readSparse(vm, first); }
+      case "readSparseBooleanArray", "readSize", "readSizeF", "readSerializable", "readStrongBinder" -> { return Interpreter.boxed(readObject(vm)); }
+      case "readFileDescriptor" -> { return vm.call(readObject(vm), "dup", "()" + Descriptors.PFD); }
+      case "createBinderArray", "createBinderArrayList" -> {
+        int count = readInt();
+        if (count < 0) return null;
+        List<Object> all = new ArrayList<>();
+        for (int i = 0; i < count; i++) all.add(readObject(vm));
+        return name.endsWith("List") ? all : array(vm, "[" + Binders.IBINDER, all);
+      }
+      case "createInterfaceArrayList" -> {
+        int count = readInt();
+        if (count < 0) return null;
+        List<Object> all = new ArrayList<>();
+        for (int i = 0; i < count; i++) all.add(vm.call(first, "apply", "(" + OBJ + ")" + OBJ, readObject(vm)));
+        return all;
+      }
+      case "createInterfaceArray" -> {
+        int count = readInt();
+        if (count < 0) return null;
+        Object all = vm.call(first, "apply", "(I)" + OBJ, count);
+        for (int i = 0; i < count; i++) Interpreter.arrayPut(vm, all, i, vm.call(a[1], "apply", "(" + OBJ + ")" + OBJ, readObject(vm)));
+        return all;
+      }
+      case "readParcelable" -> { return readParcelable(vm, first, a.length > 1 ? wanted(a[1]) : null); }
+      case "readParcelableArray" -> { return readParcelables(vm, first, a.length > 1 && a[1] != null ? wanted(a[1]) : PARCELABLE); }
+      case "readParcelableList" -> {
+        int count = readInt();
+        vm.call(first, "clear", "()V");
+        for (int i = 0; i < count; i++) add(vm, first, readParcelable(vm, a[1], a.length > 2 ? wanted(a[2]) : null));
+        return count < 0 ? null : first;
+      }
+      case "readParcelableCreator" -> { String type = readString(); return type == null ? null : required(vm, type, a.length > 1 ? wanted(a[1]) : null); }
+      case "readTypedObject" -> { return readTyped(vm, (Obj) first); }
+      case "createTypedArray" -> {
+        int count = readInt();
+        if (count < 0) return null;
+        Object all = array(vm, (Obj) first, count);
+        for (int i = 0; i < count; i++) Interpreter.arrayPut(vm, all, i, readTyped(vm, (Obj) first));
+        return all;
+      }
+      case "readTypedArray" -> {
+        if (readInt() != ((Object[]) first).length) throw bad("bad array lengths");
+        for (int i = 0; i < ((Object[]) first).length; i++) Interpreter.arrayPut(vm, first, i, readTyped(vm, (Obj) a[1]));
+      }
+      case "createTypedArrayList", "readTypedList" -> {
+        Obj creator = (Obj) (name.startsWith("create") ? first : a[1]);
+        int count = readInt();
+        List<Object> all = new ArrayList<>();
+        for (int i = 0; i < count; i++) all.add(readTyped(vm, creator));
+        return name.startsWith("create") ? count < 0 ? null : all : deliver(vm, first, all);
+      }
+      case "createTypedSparseArray" -> {
+        int count = readInt();
+        if (count < 0) return null;
+        Obj sparse = vm.construct("Landroid/util/SparseArray;");
+        for (int i = 0; i < count; i++) vm.call(sparse, "put", "(I" + OBJ + ")V", readInt(), readTyped(vm, (Obj) first));
+        return sparse;
+      }
+      case "createTypedArrayMap" -> {
+        int count = readInt();
+        if (count < 0) return null;
+        Obj map = vm.construct("Landroid/util/ArrayMap;");
+        for (int i = 0; i < count; i++) vm.call(map, "put", "(" + OBJ + OBJ + ")" + OBJ, readString(), readTyped(vm, (Obj) first));
+        return map;
+      }
+      case "readBundle" -> { return readBundle(vm, Extras.BUNDLE, first); }
+      case "readPersistableBundle" -> { return readBundle(vm, Extras.PERSISTABLE, first); }
+      case "readException" -> {
+        if (args.isEmpty()) {
+          int code = readInt();
+          if (code == 0) return null;
+          String message = readString();
+          readInt();
+          readException(vm, code, message);
+        } else readException(vm, (int) first, (String) a[1]);
+      }
+      default -> { return Platform.MISSING; }
+    }
+    return null;
+  }
+
+  private static void add(Vm vm, Object list, Object value) { vm.call(list, "add", "(" + OBJ + ")Z", Interpreter.boxed(value)); }
+
+  /** A new list, or the caller's own with its former content replaced. */
+  private static Object deliver(Vm vm, Object into, List<Object> all) {
+    if (into == null) return all;
+    vm.call(into, "clear", "()V");
+    for (Object value : all) add(vm, into, value);
+    return null;
+  }
+}

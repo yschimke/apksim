@@ -1,0 +1,410 @@
+package dev.apksim.art;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+
+/** The guest's C runtime against values from the C standard and Android's bionic: text, numbers, time and sockets. */
+final class ArmCRuntimeTest {
+  private final ArmRuntime rt;
+  private final ArmRuntime.State state;
+  private final ArmCpu cpu;
+  private final ArmMemory mem;
+  private final long out;
+
+  static void run(Path apk) throws Exception {
+    Vm vm = new Vm(List.of(), "test.libc");
+    vm.network = false;
+    try (var threads = vm.threads) {
+      vm.natives.enable(apk, true);
+      ArmCRuntimeTest test = new ArmCRuntimeTest(vm.natives.armRuntime());
+      test.text();
+      test.numbers();
+      test.time();
+      test.environment();
+      test.streams();
+      test.joined();
+      test.forwarded();
+      test.kernel();
+      test.less();
+      test.mapped();
+      test.datagrams();
+      test.names();
+      threads.checkFailure();
+    }
+  }
+
+  private ArmCRuntimeTest(ArmRuntime runtime) {
+    rt = runtime;
+    mem = rt.mem;
+    state = rt.new State();
+    rt.attach(state);
+    cpu = new ArmCpu(mem);
+    cpu.tls = state.tls;
+    cpu.x[31] = mem.allocate(65536) + 32768;
+    out = mem.allocate(1024);
+  }
+
+  /** Doubles go to the vector registers, as a variadic call passes them. */
+  private long call(String name, Object... args) {
+    int x = 0, d = 0;
+    for (Object a : args) {
+      if (a instanceof Double v) { cpu.v[d] = Double.doubleToRawLongBits(v); cpu.hi[d++] = 0; }
+      else {
+        long value = a instanceof String s ? text(s) : ((Number) a).longValue();
+        if (x < 8) cpu.x[x++] = value;
+        else mem.write(cpu.x[31] + 8L * (x++ - 8), 8, value);
+      }
+    }
+    return rt.libc.call(name, cpu, state);
+  }
+
+  private long text(String value) {
+    byte[] bytes = (value + "\0").getBytes(StandardCharsets.UTF_8);
+    long ptr = mem.allocate(bytes.length);
+    mem.put(ptr, bytes);
+    return ptr;
+  }
+
+  private static void check(Object expected, Object value) {
+    if (expected instanceof Integer i) expected = (long) i;
+    if (value instanceof Integer i) value = (long) i;
+    if (!expected.equals(value)) throw new AssertionError("expected " + expected + ", got " + value);
+  }
+
+  private void fails(int errno, long result) {
+    check(-1, (int) result);
+    check(errno, mem.read(cpu.tls + 96, 4));
+  }
+
+  private void prints(String expected, String format, Object... args) {
+    Object[] all = new Object[args.length + 3];
+    all[0] = out;
+    all[1] = 1024;
+    all[2] = format;
+    System.arraycopy(args, 0, all, 3, args.length);
+    long n = call("snprintf", all);
+    check(expected, mem.string(out, 1024));
+    check(expected.getBytes(StandardCharsets.UTF_8).length, n);
+  }
+
+  private void text() {
+    prints("7 -7 7 ff FF 0x1f 017", "%d %d %u %x %X %#x %#o", 7, -7, 7, 255, 255, 31, 15);
+    prints("   42|42   |00042|+42", "%5d|%-5d|%05d|%+d", 42, 42, 42, 42);
+    prints("abc|  abc|ab", "%s|%5s|%.2s", "abc", "abc", "abc");
+    prints("1.500000 1.50 1.5 1e+20 0.0001 1.500000e+00", "%f %.2f %g %g %g %e", 1.5, 1.5, 1.5, 1e20, 1e-4, 1.5);
+    prints("inf -inf nan", "%f %f %f", Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NaN);
+    prints("-9223372036854775808 18446744073709551615", "%ld %lu", Long.MIN_VALUE, -1L);
+    prints("1 2 3 4 5 6 7 8 9", "%d %d %d %d %d %d %d %d %d", 1, 2, 3, 4, 5, 6, 7, 8, 9); // some on the stack
+    prints("%A", "%%%c", 65);
+    check(6, call("snprintf", out, 4, "abcdef")); // cut, and the full length returned
+    check("abc", mem.string(out, 16));
+    long a = mem.allocate(8), b = mem.allocate(8), c = mem.allocate(16);
+    check(3, call("sscanf", "12 0x1F hello", "%d %x %15s", a, b, c));
+    check(12, mem.read(a, 4));
+    check(31, mem.read(b, 4));
+    check("hello", mem.string(c, 16));
+    check(3, call("strlen", "a\u00e9"));
+    check(0, call("strcasecmp", "HeLLo", "hEllO"));
+  }
+
+  private void numbers() {
+    long end = mem.allocate(8);
+    String number = "  -0x10z";
+    long at = text(number);
+    check(-16, call("strtol", at, end, 0));
+    check(at + 7, mem.read(end, 8));
+    check(Long.MAX_VALUE, call("strtol", "99999999999999999999", 0, 10));
+    check(34, mem.read(cpu.tls + 96, 4)); // ERANGE
+    call("strtod", "1.25e3xyz", 0);
+    check(1250.0, Double.longBitsToDouble(cpu.v[0]));
+    call("strtod", "0x1.8p1", 0);
+    check(3.0, Double.longBitsToDouble(cpu.v[0]));
+    call("pow", 2.0, 10.0);
+    check(1024.0, Double.longBitsToDouble(cpu.v[0]));
+    call("fmod", -7.0, 3.0);
+    check(-1.0, Double.longBitsToDouble(cpu.v[0]));
+  }
+
+  private void time() {
+    long when = mem.allocate(8), tm = mem.allocate(64);
+    mem.write(when, 8, 951_782_400L); // 2000-02-29, a leap day
+    check(tm, call("gmtime_r", when, tm));
+    check(29, mem.read(tm + 12, 4));
+    check(1, mem.read(tm + 16, 4));
+    check(100, mem.read(tm + 20, 4));
+    check(951_782_400L, call("timegm", tm));
+    check(19, call("strftime", out, 64, "%Y-%m-%d %H:%M:%S", tm));
+    check("2000-02-29 00:00:00", mem.string(out, 64));
+  }
+
+  private void environment() {
+    // Skia builds the path of every font from ANDROID_ROOT.
+    check("/system", mem.string(call("getenv", "ANDROID_ROOT"), 64));
+    check(0, call("getenv", "HOST_ONLY"));
+    long fd = call("open", "/system/etc/fonts.xml", 0);
+    if ((int) fd < 0) throw new AssertionError("no fonts.xml");
+    call("read", fd, out, 21);
+    check("<?xml", mem.string(out, 1024).substring(0, 5));
+    check(0, call("close", fd));
+  }
+
+  private long address(int port) {
+    long at = mem.allocate(16);
+    mem.put(at, new byte[]{2, 0, (byte) (port >> 8), (byte) port, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0});
+    return at;
+  }
+
+  private void streams() {
+    long length = mem.allocate(4), at = mem.allocate(16), poll = mem.allocate(8);
+    mem.write(length, 4, 16);
+    long server = call("socket", 2, 1, 0);
+    check(0, call("bind", server, address(0), 16));
+    check(0, call("listen", server, 4));
+    check(0, call("getsockname", server, at, length));
+    int port = Short.toUnsignedInt(Short.reverseBytes((short) mem.read(at + 2, 2)));
+    if (port < 32768) throw new AssertionError("ephemeral port " + port);
+    fails(98, call("bind", call("socket", 2, 1, 0), address(port), 16));
+    long client = call("socket", 2, 1 | 0x800, 0);
+    fails(115, call("connect", client, address(port), 16));
+    mem.write(poll, 4, server);
+    mem.write(poll + 4, 4, 1);
+    check(1, call("poll", poll, 1, 0));
+    long peer = call("accept", server, 0, 0);
+    fails(11, call("recv", client, out, 16, 0));
+    check(5, call("send", peer, "hello", 5, 0));
+    check(5, call("recv", client, out, 16, 2)); // MSG_PEEK
+    check(5, call("read", client, out, 16));
+    mem.write(out + 5, 1, 0);
+    check("hello", mem.string(out, 16));
+    check(0, call("shutdown", peer, 1));
+    check(0, call("recv", client, out, 16, 0));
+    check(2, call("write", client, "ok", 2)); // the other direction is still open
+    check(2, call("recv", peer, out, 16, 0));
+    check(0, call("close", client));
+    check(0, call("recv", peer, out, 16, 0));
+    fails(32, call("send", peer, "x", 1, 0));
+    call("close", peer);
+    call("close", server);
+    fails(111, call("connect", call("socket", 2, 1, 0), address(port), 16));
+    long far = mem.allocate(16);
+    mem.put(far, new byte[]{2, 0, 0, 80, 10, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0});
+    fails(101, call("connect", call("socket", 2, 1, 0), far, 16)); // no network in this VM
+  }
+
+  /** The app's Java connects to the port on which its native code listens, also without a network. */
+  private void joined() throws Exception {
+    long length = mem.allocate(4), at = mem.allocate(16), server = call("socket", 2, 1, 0);
+    check(0, call("bind", server, address(0), 16));
+    check(0, call("listen", server, 4));
+    mem.write(length, 4, 16);
+    check(0, call("getsockname", server, at, length));
+    int port = Short.toUnsignedInt(Short.reverseBytes((short) mem.read(at + 2, 2)));
+    var here = new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port);
+    try (GuestSocket java = new GuestSocket(rt.vm)) {
+      java.connect(here);
+      java.setSoTimeout(5000);
+      long peer = call("accept", server, 0, 0);
+      java.getOutputStream().write("ping".getBytes(StandardCharsets.UTF_8));
+      check(4, call("recv", peer, out, 16, 0));
+      check(4, call("send", peer, "pong", 4, 0));
+      check("pong", new String(java.getInputStream().readNBytes(4), StandardCharsets.UTF_8));
+      java.shutdownOutput();
+      check(0, call("recv", peer, out, 16, 0));
+      call("close", peer);
+      check(-1, java.getInputStream().read());
+    }
+    call("close", server);
+    try (GuestSocket java = new GuestSocket(rt.vm)) {
+      java.connect(here);
+      throw new AssertionError("nothing listens any more");
+    } catch (java.net.ConnectException expected) { /* refused */ }
+  }
+
+  /** An adb forward terminates inside the guest, including an abstract Unix socket and its shell credentials. */
+  private void forwarded() throws Exception {
+    for (boolean local : List.of(false, true)) {
+      long server = call("socket", local ? 1 : 2, 1, 0);
+      long at = mem.allocate(16);
+      if (local) {
+        mem.put(at, new byte[]{1, 0, 0, 't', 'e', 's', 't'});
+        check(0, call("bind", server, at, 7));
+      } else check(0, call("bind", server, address(0), 16));
+      check(0, call("listen", server, 1));
+      long length = mem.allocate(4);
+      mem.write(length, 4, 16);
+      check(0, call("getsockname", server, at, length));
+      int port = Short.toUnsignedInt(Short.reverseBytes((short) mem.read(at + 2, 2)));
+      String target = local ? "localabstract:test" : "tcp:" + port;
+      try (var socket = AdbListeners.forward(rt.vm, target)) {
+        try (var busy = AdbListeners.forward(rt.vm, target)) { throw new AssertionError("full backlog accepted"); }
+        catch (java.net.ConnectException expected) { }
+        long peer = call("accept", server, 0, 0);
+        if (local) {
+          mem.write(length, 4, 12);
+          check(0, call("getsockopt", peer, 1, 17, out, length));
+          check(2000, mem.read(out + 4, 4));
+        }
+        socket.setSoTimeout(3000);
+        socket.getOutputStream().write(23);
+        check(1, call("recv", peer, out, 1, 0));
+        check(23, mem.read(out, 1));
+        check(1, call("send", peer, "q", 1, 0));
+        check(113, socket.getInputStream().read());
+        check(0, call("close", peer));
+        check(-1, socket.getInputStream().read());
+      }
+      check(0, call("close", server));
+    }
+  }
+
+  private long system(long number, long... args) {
+    System.arraycopy(args, 0, cpu.x, 0, args.length);
+    return rt.libc.kernel.call(cpu, state, number);
+  }
+
+  /** Raw system calls answer with the negative error and leave errno alone. */
+  private void kernel() {
+    long errno = call("__errno");
+    mem.write(errno, 4, 77);
+    check(-2, system(56, -100, text("/no/such/file"), 0, 0)); // openat: ENOENT
+    check(77, mem.read(errno, 4));
+    check(-13, system(220, 17, 0, 0, 0, 0)); // clone of a process: EACCES
+    check(-9, system(57, 999)); // close: EBADF
+    long dir = text(rt.vm.storage.tempDir() + "/calls"), made = text(rt.vm.storage.tempDir() + "/calls/fonts.xml");
+    check(0, system(34, -100, dir, 0700)); // mkdirat
+    check(0, system(57, system(56, -100, made, 0x41, 0600)));
+    long folder = system(56, -100, dir, 0x4000, 0);
+    boolean fonts = false;
+    for (long n; (n = system(61, folder, out, 1024)) != 0; ) { // getdents64
+      if (n < 0) throw new AssertionError("getdents64 " + n);
+      for (long at = out; at < out + n; at += mem.read(at + 16, 2)) fonts |= mem.string(at + 19, 256).equals("fonts.xml");
+    }
+    check(1, fonts ? 1 : 0);
+    check(0, system(57, folder));
+    check(0, system(35, -100, made, 0));
+    check(0, system(35, -100, dir, 0x200));
+    long auxv = system(56, -100, text("/proc/self/auxv"), 0, 0), bytes = system(63, auxv, out, 1024), page = 0;
+    for (long at = out; at < out + bytes; at += 16) if (mem.read(at, 8) == 6) page = mem.read(at + 8, 8);
+    check(call("getauxval", 6), page);
+    system(57, auxv);
+    long two = call("mmap", 0, 8192, 3, 0x22, -1, 0);
+    check(0, system(232, two, 8192, out));
+    check(0, call("munmap", two, 8192));
+    check(-12, system(232, two, 8192, out)); // ENOMEM: how Go tests that an address is free
+  }
+
+  /** Functions that few libraries use. */
+  private void less() {
+    long pipe = mem.allocate(8), sets = mem.allocate(256), time = mem.allocate(16);
+    check(0, call("pipe", pipe));
+    long in = mem.read(pipe, 4), into = mem.read(pipe + 4, 4);
+    mem.fill(sets, 256, 0);
+    call("__FD_SET_chk", in, sets, 128);
+    call("__FD_SET_chk", into, sets + 128, 128);
+    check(1, call("select", into + 1, sets, sets + 128, 0, 0));
+    check(0, call("__FD_ISSET_chk", in, sets, 128)); // nothing to read yet
+    check(1, call("__FD_ISSET_chk", into, sets + 128, 128));
+    call("__FD_SET_chk", in, sets, 128);
+    mem.write(time, 8, 0);
+    mem.write(time + 8, 8, 20000);
+    check(0, call("select", in + 1, sets, 0, 0, time));
+    check(0, mem.read(time + 8, 8));
+    check(1, call("write", into, "x", 1));
+    call("__FD_SET_chk", in, sets, 128);
+    check(1, call("pselect", in + 1, sets, 0, 0, 0, 0));
+    check(1, call("__FD_ISSET_chk", in, sets, 128));
+    call("close", in);
+    fails(9, call("select", in + 1, sets, 0, 0, 0));
+
+    long dir = text(rt.vm.storage.tempDir() + "/d-XXXXXX");
+    check(dir, call("mkdtemp", dir));
+    for (int i = 0; i < 300; i++) { // any random name fits its template
+      long other = text(rt.vm.storage.tempDir() + "/e-XXXXXX");
+      check(other, call("mkdtemp", other));
+      check(0, call("rmdir", other));
+    }
+    long file = text(mem.string(dir, 4096) + "/f"), fd = call("open", file, 66, 0600);
+    check(0, call("posix_fallocate", fd, 100, 28));
+    check(128, call("lseek", fd, 0, 2));
+    check(0, call("fallocate", fd, 0, 0, 10));
+    check(128, call("lseek", fd, 0, 2));
+    fails(95, call("fgetxattr", fd, "user.x", out, 8));
+    call("close", fd);
+    call("unlink", file);
+    check(0, call("rmdir", dir));
+
+    long user = call("getpwuid", 10000);
+    check("u0_a0", mem.string(mem.read(user, 8), 32));
+    check(10000, mem.read(user + 16, 4));
+    check("/data", mem.string(mem.read(user + 32, 8), 32));
+    check("/bin/sh", mem.string(mem.read(user + 40, 8), 32));
+    check(0, call("getpwuid", 77));
+    check(0, call("setregid", -1, 10000));
+    fails(1, call("setreuid", 0, 0));
+
+    check(3, call("mbstowcs", out, "a\u00e9\u6c34", 64));
+    check(0x6c34, mem.read(out + 8, 4));
+    check(6, call("wcstombs", out + 64, out, 64));
+    check("a\u00e9\u6c34", mem.string(out + 64, 64));
+    long barrier = mem.allocate(32);
+    check(0, call("pthread_barrier_init", barrier, 0, 1));
+    check(-1, (int) call("pthread_barrier_wait", barrier)); // the serial thread
+    check(0, call("pthread_barrier_destroy", barrier));
+  }
+
+  /** A system file is read page by page when it is used, which must not show. */
+  private void mapped() {
+    long fd = call("open", "/system/fonts/Roboto-Regular.ttf", 0), length = call("lseek", fd, 0, 2);
+    call("lseek", fd, 0, 0);
+    long copy = mem.allocate((int) length), map = call("mmap", 0, length, 3, 2, fd, 0);
+    for (long n = 0; n < length; ) n += call("read", fd, copy + n, length - n);
+    check(0, call("memcmp", map, copy, length));
+    check(0, mem.read(map + length, 1)); // the rest of the last page
+    long from = (map + 0x1ffff & -0x10000), at = from - map; // a page that has only file contents
+    mem.write(from + 8, 1, ~mem.read(from + 8, 1) & 255);
+    check(0, call("madvise", from, 0x10000, 4)); // MADV_DONTNEED: the file's contents again
+    check(0, call("memcmp", from, copy + at, 0x10000));
+    long other = call("mmap", 0, length, 1, 2, fd, 4096), part = (other + 0x1ffff & -0x10000);
+    check(0, call("munmap", part + 4096, 4096)); // before this page was ever used
+    check(part + 4096, call("mmap", part + 4096, 4096, 3, 0x32, -1, 0));
+    check(0, mem.read(part + 4096, 8));
+    check(0, call("memcmp", part, copy + 4096 + part - other, 4096));
+    check(0, call("memcmp", part + 8192, copy + 4096 + 8192 + part - other, 0xe000));
+    check(0, call("munmap", other, length));
+    check(0, call("munmap", map, length));
+    call("close", fd);
+  }
+
+  private void datagrams() {
+    long left = call("socket", 2, 2, 0), right = call("socket", 2, 2 | 0x800, 0), from = mem.allocate(16), length = mem.allocate(4);
+    check(0, call("bind", left, address(40001), 16));
+    check(0, call("bind", right, address(40002), 16));
+    check(3, call("sendto", left, "one", 3, 0, address(40002), 16));
+    check(0, call("sendto", left, "", 0, 0, address(40002), 16));
+    mem.write(length, 4, 16);
+    check(3, call("recvfrom", right, out, 16, 0, from, length));
+    check(40001, Short.toUnsignedInt(Short.reverseBytes((short) mem.read(from + 2, 2))));
+    check(0, call("recvfrom", right, out, 16, 0, from, length)); // an empty datagram is one
+    fails(11, call("recvfrom", right, out, 16, 0, from, length));
+    call("close", left);
+    call("close", right);
+  }
+
+  private void names() {
+    long result = mem.allocate(8);
+    check(0, call("getaddrinfo", "127.0.0.1", "8080", 0, result));
+    long at = mem.read(result, 8);
+    check(2, mem.read(at + 4, 4));
+    check(0x901f0002L, mem.read(mem.read(at + 32, 8), 4));
+    call("freeaddrinfo", at);
+    check(7, call("getaddrinfo", "example.invalid", 0, 0, result));
+    check(1, call("inet_pton", 10, "2001:db8::1", out));
+    call("inet_ntop", 10, out, out + 64, 64);
+    check("2001:db8::1", mem.string(out + 64, 64));
+    check(0, call("inet_pton", 2, "256.1.1.1", out));
+    check(0, call("getifaddrs", result));
+    check("lo", mem.string(mem.read(mem.read(result, 8) + 8, 8), 16));
+    call("freeifaddrs", mem.read(result, 8));
+  }
+}

@@ -6,6 +6,19 @@ blank sign-in page to a file saved with the wrong contents.
 
 [Visual roadmap](https://apksim.dev/roadmap/) · [Find an available task](https://apksim.dev/contribute/) · [See app results](https://apksim.dev/compatibility/) · [Browse open issues](https://github.com/aglose/apksim/issues) · [Build and verify a change](../CONTRIBUTING.md#build-and-verify)
 
+## Check both runtimes
+
+Report the engine and host with each reproduction. A fix to the DEX translator can affect only
+the default runtime. The [optional interpreter](art.md) runs DEX directly and has its own framework
+implementations. Compare observable results with `scripts/art-issues.py --engine apksim` and
+`--engine art`, including Parcel cursor behavior (#1565 and #1566). Add the smallest case you
+can run on both. A first frame alone leaves storage, input and lifecycle behavior untested.
+
+Use the [portable plugin example](../examples/service-plugin/README.md) when a package and a bound
+service suffice. More work remains on richer Android service APIs, native activity surfaces and
+input, separate app processes, network replay, media, and AndroidX test automation. Keep tests for
+those features on each engine where they work and record gaps separately.
+
 ## Pick a first contribution
 
 [Browse open starter tasks](https://github.com/aglose/apksim/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20no%3Aassignee) or choose an example below.

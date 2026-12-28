@@ -1,0 +1,160 @@
+package dev.apksim.art;
+
+import dev.apksim.art.Vm.Obj;
+import java.util.Set;
+
+/** android.content.Context: where each of its calls is answered. */
+final class Contexts {
+  static final String TYPE = "Landroid/content/Context;", WRAPPER = "Landroid/content/ContextWrapper;", THEMED = "Landroid/view/ContextThemeWrapper;";
+  private static final String S = "Ljava/lang/String;", INTENT = Intents.TYPE;
+
+  // What a wrapper answers from its own state. Everything else goes to a base the app made itself.
+  private static final Set<String> OWN = Set.of("getTheme", "setTheme", "getThemeResId", "getBaseContext", "attachBaseContext", "getApplicationContext");
+
+  private static final String KEY = "@resources", RES = "Landroid/content/res/Resources;";
+
+  private Contexts() {}
+
+  /** The resources of a context: its own for another configuration, or those of what it wraps. Null is the app's. */
+  private static Obj own(Obj context) {
+    for (Obj at = context; at != null; at = at.data instanceof Obj base ? base : null)
+      if (at.fields != null && at.fields.get(KEY) instanceof Obj resources) return resources;
+    return null;
+  }
+
+  static Obj resources(Vm vm, Obj context) {
+    Obj own = own(context);
+    return own != null ? own : vm.framework.context.instance(RES);
+  }
+
+  /** The other configuration a call on this object is about, or null. */
+  static Resources.Scope scope(Vm vm, Obj self) {
+    if (self.data instanceof Resources.Scope scope) return scope;
+    if (self.data instanceof Layouts inflater) return inflater.context == null ? null : scope(vm, inflater.context);
+    Obj own = own(self);
+    return own != null && own.data instanceof Resources.Scope scope ? scope : null;
+  }
+
+  /** A theme or an array read from it keeps the configuration it came from. */
+  static void keep(Obj made, Resources.Scope scope) {
+    Obj resources = new Obj(RES);
+    resources.data = scope;
+    synchronized (made) {
+      if (made.fields == null) made.fields = java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+      made.fields.put(KEY, resources);
+    }
+  }
+
+  private static void configure(Vm vm, Obj context, Obj base, Obj delta) {
+    Obj from = own(base);
+    keep(context, (Resources.Scope) vm.resources.scoped(Configs.of(vm).overlay(from == null ? null : ((Resources.Scope) from.data).config(), delta)).data);
+  }
+
+  /** A wrapper around a context the app wrote passes each call on, so that the app's overrides are seen. */
+  static Object wrapped(Vm vm, String method, Obj self, Object[] a) {
+    Obj base = self.data instanceof Obj o ? o : self.data instanceof Screen screen ? screen.base : null;
+    if (base == null || Vm.platform(base.type)) return Platform.MISSING;
+    int open = method.indexOf('(');
+    String name = method.substring(0, open);
+    if (method.equals("getSystemService(" + S + ")Ljava/lang/Object;") && "layout_inflater".equals(a[0]) && vm.isInstance(self, THEMED)) return Platform.MISSING; // of its own theme
+    if (OWN.contains(name) || !vm.isInstance(base, TYPE) || !vm.hasMethod(base, name, method.substring(open))) return Platform.MISSING;
+    return vm.call(base, name, method.substring(open), a);
+  }
+
+  private static Object wrapper(Vm vm, String method, Obj self, Object[] a) {
+    if (!(self.data instanceof Screen)) switch (method) {
+      case "<init>(" + TYPE + ")V" -> { self.data = a[0]; return null; }
+      case "<init>(" + TYPE + "I)V", "<init>(" + TYPE + Themes.THEME + ")V" -> {
+        self.data = a[0];
+        Obj theme = (Obj) vm.call(self, "getTheme", "()" + Themes.THEME);
+        Object from = a[1] instanceof Obj given ? given : a[0] == null ? null : vm.call(a[0], "getTheme", "()" + Themes.THEME);
+        if (from != null) vm.call(theme, "setTo", "(" + Themes.THEME + ")V", from);
+        if (a[1] instanceof Integer style) Themes.set(self, style);
+        return null;
+      }
+      case "attachBaseContext(" + TYPE + ")V" -> {
+        if (self.data != null) throw new Vm.Thrown(new IllegalStateException("Base context already set"));
+        self.data = a[0];
+        return null;
+      }
+      case "getBaseContext()" + TYPE -> { return self.data; }
+      case "setTheme(I)V" -> { Themes.set(self, (int) a[0]); return null; }
+      case "getThemeResId()I" -> { return Themes.style(vm, self); }
+      case "getResources()Landroid/content/res/Resources;" -> { if (self.data instanceof Obj base) return vm.call(base, "getResources", "()Landroid/content/res/Resources;"); }
+    }
+    return method.startsWith("<init>") ? Platform.MISSING : wrapped(vm, method, self, a);
+  }
+
+  static Object call(Vm vm, String owner, String method, Obj self, Object[] a) {
+    if (self == null) return Platform.MISSING;
+    if (owner.equals(THEMED) || owner.equals(WRAPPER)) return wrapper(vm, method, self, a);
+    String name = method.substring(0, method.indexOf('('));
+    AndroidContext context = vm.framework.context;
+    switch (name) {
+      case "startActivity", "startActivities", "startIntentSender" -> { return Launches.context(vm, method, self, a); }
+      case "startService", "startForegroundService", "stopService", "bindService", "bindServiceAsUser", "unbindService" -> { return Services.context(vm, method, a); }
+      case "registerReceiver", "unregisterReceiver", "sendBroadcast", "sendOrderedBroadcast", "sendStickyBroadcast", "removeStickyBroadcast",
+           "sendBroadcastWithMultiplePermissions" -> { return Broadcasts.context(vm, method, self, a); }
+      case "bindIsolatedService" -> { return Platform.MISSING; }
+      // The app holds every grant over its own content, and there is nobody else to give one to.
+      case "grantUriPermission", "revokeUriPermission" -> { return null; }
+      case "checkUriPermission", "checkCallingUriPermission", "checkCallingOrSelfUriPermission" -> {
+        String authority = GuestUri.of(a[0]).authority();
+        return Packages.provider(vm, authority) != null ? 0 : -1;
+      }
+    }
+    switch (method) {
+      case "getSystemService(" + S + ")Ljava/lang/Object;", "getSystemService(Ljava/lang/Class;)Ljava/lang/Object;" -> {
+        if (a[0] == null) return null;
+        String type = a[0] instanceof Vm.Type wanted ? wanted.descriptor() : Answers.service((String) a[0]);
+        if ("layout_inflater".equals(a[0]) || "Landroid/view/LayoutInflater;".equals(type)) return Platform.MISSING; // one per context: Layouts
+        return type == null || Answers.service(String.valueOf(Answers.serviceName(type))) == null ? null : context.instance(type);
+      }
+      case "getSystemServiceName(Ljava/lang/Class;)" + S -> { return Answers.serviceName(((Vm.Type) a[0]).descriptor()); }
+      case "getPackageManager()" + Packages.PM -> { return context.instance(Packages.PM); }
+      case "getApplicationInfo()Landroid/content/pm/ApplicationInfo;" -> { return Packages.application(vm, 0x80); }
+      case "getPackageName()" + S, "getOpPackageName()" + S, "getBasePackageName()" + S -> { return context.pkg; }
+      case "enforceCallingOrSelfPermission(" + S + S + ")V", "enforceCallingPermission(" + S + S + ")V" -> {
+        if (context.permission((String) a[0]) != 0) throw new Vm.Thrown(new SecurityException(a[1] + ": " + vm.framework.context.pkg + " requires " + a[0]));
+        return null;
+      }
+      case "checkCallingPermission(" + S + ")I" -> { return context.permission((String) a[0]); }
+      case "getDisplay()" + Configs.DISPLAY -> {
+        if (self == vm.framework.app) throw new Vm.Thrown(new UnsupportedOperationException("Tried to obtain display from a Context not associated with one. Only visual Contexts (such as "
+            + "Activity or one created with Context#createWindowContext) or ones created with Context#createDisplayContext are associated with displays. Other types of Contexts are typically related "
+            + "to background entities and may return an arbitrary display."));
+        return context.instance(Configs.DISPLAY);
+      }
+      case "getDisplayNoVerify()" + Configs.DISPLAY -> { return context.instance(Configs.DISPLAY); }
+      case "getDeviceId()I" -> { return 0; } // the default device, there are no virtual ones
+      case "registerDeviceIdChangeListener(Ljava/util/concurrent/Executor;Ljava/util/function/IntConsumer;)V",
+           "unregisterDeviceIdChangeListener(Ljava/util/function/IntConsumer;)V" -> { return null; } // so it never changes
+      case "isUiContext()Z" -> {
+        return Launches.screen(self) != null || self.fields != null && self.fields.containsKey("@windowType") ? 1 : 0;
+      }
+      case "getResources()" + RES -> { return resources(vm, self); }
+      case "createConfigurationContext(" + Configs.CONFIG + ")" + TYPE -> {
+        Obj made = vm.allocate(TYPE);
+        configure(vm, made, self, (Obj) java.util.Objects.requireNonNull(a[0]));
+        if (method.startsWith("createWindowContext(")) Beans.set(made, "@windowType", a[a.length - 2]);
+        Themes.set(made, vm.framework.manifest == null || vm.framework.manifest.appInfo() == null ? 0 : vm.framework.manifest.appInfo().theme());
+        return made;
+      }
+      case "applyOverrideConfiguration(" + Configs.CONFIG + ")V" -> {
+        if (self.fields != null && self.fields.get(KEY) != null) throw new Vm.Thrown(new IllegalStateException("Override configuration has already been set"));
+        configure(vm, self, self, (Obj) a[0]);
+        return null;
+      }
+      case "createDeviceProtectedStorageContext()" + TYPE, "createAttributionContext(" + S + ")" + TYPE, "createDeviceContext(I)" + TYPE,
+           "createWindowContext(Landroid/view/Display;ILandroid/os/Bundle;)" + TYPE,
+           "createDisplayContext(Landroid/view/Display;)" + TYPE, "createWindowContext(ILandroid/os/Bundle;)" + TYPE -> {
+        // One user, one display and one storage area: the same files and resources behind another object.
+        Obj made = vm.allocate(TYPE);
+        if (method.startsWith("createWindowContext(")) Beans.set(made, "@windowType", a[a.length - 2]);
+        Themes.set(made, vm.framework.manifest == null || vm.framework.manifest.appInfo() == null ? 0 : vm.framework.manifest.appInfo().theme());
+        return made;
+      }
+    }
+    return Platform.MISSING;
+  }
+}

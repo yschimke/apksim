@@ -5,9 +5,15 @@
 # in a workflow is not what keeps forks off the machine: this is. On a Mac it lets through only two jobs of this repository:
 # - startup-gate, for a push, a manual run, or a pull request whose head branch is in this repository. The job was in
 #   ci.yml before it had startup-gate.yml, and a run made then can still be started again: both pass;
-# - release.yml's package, for such a pull request only: what main and a tag package is what people download, and this
-#   Mac has run other branches' code.
-# On Linux: ci.yml's minified, instrument-checks and quick-checks and release.yml's apks, for such a pull request only.
+# - release.yml's package, for such a pull request or a manual run on a branch release/X.Y.Z (a release's candidate, which
+#   only somebody who can write to the repository starts). People download what that run packages, so a Mac that takes it
+#   must give each job a new virtual machine: one that keeps what other branches' jobs left has no place in a release.
+# On Linux: ci.yml's minified, instrument-checks and quick-checks for such a pull request or a pushed tag vX.Y.Z, and release.yml's apks for that
+# or such a manual run. A release's test app comes from it, so that machine too must be new for each job.
+# On a Linux machine with a file `image-jobs` beside this script, instead of those: ci.yml's linux and linux-minified, for such
+# a pull request. They use Docker, which makes a job root there: a virtual machine of their own, new for each job, whose
+# host keeps it off the network. A file and not a variable, which a workflow's `env` could set. The hook cannot tell a leg of `linux`
+# from another: which ones come is the workflow's choice.
 #
 # Exiting non-zero is not enough: the runner runs the hook as a step of the job, and a failed step only fails the job,
 # so a later step with `if: always()` or `failure()` (or an action's `pre-if`) still runs (actions/runner,
@@ -38,24 +44,38 @@ refuse() {
 [ -n "${GITHUB_REPOSITORY:-}" ] || refuse "GITHUB_REPOSITORY is not set"
 [ -r "${GITHUB_EVENT_PATH:-}" ] || refuse "no event payload (GITHUB_EVENT_PATH)"
 workflows="$GITHUB_REPOSITORY/.github/workflows"
-case "$(uname -s):${GITHUB_JOB:-}:${GITHUB_WORKFLOW_REF:-}" in
+system="$(uname -s)"
+if [ -e "$(dirname "$0")/image-jobs" ]; then system="$system-image"; fi
+case "$system:${GITHUB_JOB:-}:${GITHUB_WORKFLOW_REF:-}" in
   "Darwin:startup-gate:$workflows/startup-gate.yml@"* | "Darwin:startup-gate:$workflows/ci.yml@"*) ;;
   "Darwin:package:$workflows/release.yml@"* | "Linux:apks:$workflows/release.yml@"* | \
   "Linux:minified:$workflows/ci.yml@"* | "Linux:instrument-checks:$workflows/ci.yml@"* | "Linux:quick-checks:$workflows/ci.yml@"*)
-    [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || refuse "$GITHUB_JOB runs here for pull requests only, not for '${GITHUB_EVENT_NAME:-}'" ;;
+    case "${GITHUB_EVENT_NAME:-}:$GITHUB_JOB" in
+      pull_request:* | workflow_dispatch:package | workflow_dispatch:apks | \
+      push:minified | push:instrument-checks | push:quick-checks) ;;
+      *) refuse "$GITHUB_JOB does not run here for '${GITHUB_EVENT_NAME:-}'" ;;
+    esac ;;
+  "Linux-image:linux:$workflows/ci.yml@"* | "Linux-image:linux-minified:$workflows/ci.yml@"*)
+    [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || refuse "$GITHUB_JOB does not run here for '${GITHUB_EVENT_NAME:-}'" ;;
   *) refuse "job '${GITHUB_JOB:-}' of '${GITHUB_WORKFLOW_REF:-}' is not one of this machine's" ;;
 esac
 
 # The event payload is GitHub's, not the workflow's: a fork cannot change who the head repository is.
-/usr/bin/python3 -I - "$GITHUB_EVENT_PATH" "$GITHUB_REPOSITORY" "${GITHUB_EVENT_NAME:-}" <<'EOF' || refuse "(the reason is above)"
-import json, sys
-path, repo, event = sys.argv[1:]
+/usr/bin/python3 -I - "$GITHUB_EVENT_PATH" "$GITHUB_REPOSITORY" "${GITHUB_EVENT_NAME:-}" "$GITHUB_JOB" <<'EOF' || refuse "(the reason is above)"
+import json, re, sys
+path, repo, event, job = sys.argv[1:]
 payload = json.load(open(path))
 def refuse(why):
     print(f"self-hosted runner hook: {why}", file=sys.stderr)
     sys.exit(1)
 if payload.get("repository", {}).get("full_name") != repo:
     refuse("the event is not this repository's")
+if job in ("package", "apks") and event == "workflow_dispatch" and not re.fullmatch(
+        r"refs/heads/release/[0-9]+\.[0-9]+\.[0-9]+", payload.get("ref") or ""):
+    refuse(f"{job} by hand is for a branch release/X.Y.Z, not {payload.get('ref')}")
+if job in ("minified", "instrument-checks", "quick-checks") and event == "push" and not re.fullmatch(
+        r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+", payload.get("ref") or ""):
+    refuse(f"{job} of a push is for a tag vX.Y.Z, not {payload.get('ref')}")
 if event in ("push", "workflow_dispatch"):
     sys.exit(0)
 if event == "pull_request":

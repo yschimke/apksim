@@ -3,91 +3,27 @@ package dev.apksim;
 import android.graphics.Rect;
 import android.view.View;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 
-/**
- * Which accessibility nodes a selector names (`ui find`; docs/internals/control-commands.md): `key=value` words, all
- * of which a node must meet. A word without a key continues the value before it, as the control channel splits a line
- * at spaces: `text=Add trip` is one value (a run of spaces arrives as one). Text comparisons ignore case.
- */
+/** The default runtime's accessibility nodes, matched by the shared selector grammar. */
 final class Selector {
-  private static final List<String> KEYS = List.of("text", "textContains", "desc", "resId", "testTag", "role", "clickable", "enabled", "field", "visible");
-  static final String USAGE = "error: usage: ui find KEY=VALUE... [limit=N] (keys: " + String.join(" ", KEYS) + ")";
+  private final NodeSelector query;
+  private Selector(NodeSelector query) { this.query = query; }
+  static Selector parse(String[] a, int from) { return new Selector(NodeSelector.parse(a, from)); }
+  boolean matches(Nodes.Node n) { return query.matches(new Item(n)); }
+  int met(Nodes.Node n, boolean shortCircuit) { return query.met(new Item(n), shortCircuit); }
+  int keys() { return query.keys(); }
 
-  private final Map<String, String> want = new LinkedHashMap<>();
-  int limit = 20;
-
-  /** The selector in a[from...]; throws IllegalArgumentException (its message an `error:` answer) for a bad one. */
-  static Selector parse(String[] a, int from) {
-    Selector s = new Selector();
-    String key = null;
-    for (int i = from; i < a.length; i++) {
-      int eq = a[i].indexOf('=');
-      String k = eq > 0 ? a[i].substring(0, eq) : "";
-      String v = a[i].substring(eq + 1);
-      if (k.equals("limit")) {
-        try {
-          s.limit = Integer.parseInt(v);
-        } catch (NumberFormatException e) {
-          s.limit = 0;
-        }
-        if (s.limit < 1) throw new IllegalArgumentException("error: limit: a number above 0");
-        key = null;
-      } else if (KEYS.contains(k)) {
-        key = k.equals("testTag") ? "resId" : k;
-        if (s.want.containsKey(key)) throw new IllegalArgumentException("error: " + k + " given twice");
-        if (v.isEmpty()) throw new IllegalArgumentException("error: " + k + "= needs a value");
-        s.want.put(key, v);
-      } else if (k.matches("[A-Za-z]+")) {
-        throw new IllegalArgumentException("error: unknown key " + k + " (keys: " + String.join(" ", KEYS) + ")");
-      } else if (key != null) {
-        s.want.put(key, s.want.get(key) + " " + a[i]);
-      } else {
-        throw new IllegalArgumentException(USAGE);
-      }
-    }
-    if (s.want.isEmpty()) throw new IllegalArgumentException(USAGE);
-    for (String flag : List.of("clickable", "enabled", "field", "visible")) {
-      String v = s.want.get(flag);
-      if (v != null && !v.equals("true") && !v.equals("false")) throw new IllegalArgumentException("error: " + flag + "=true or false");
-    }
-    return s;
-  }
-
-  boolean matches(Nodes.Node n) {
-    return met(n, true) == want.size();
-  }
-
-  /** How many of the selector's keys [n] meets (`wait until`'s closest node on a timeout). */
-  int met(Nodes.Node n, boolean shortCircuit) {
-    int met = 0;
-    for (Map.Entry<String, String> e : want.entrySet()) {
-      String v = e.getValue();
-      boolean ok = switch (e.getKey()) {
-        case "text" -> text(n).equalsIgnoreCase(v);
-        case "textContains" -> text(n).toLowerCase(Locale.ROOT).contains(v.toLowerCase(Locale.ROOT));
-        case "desc" -> n.description().equalsIgnoreCase(v);
-        case "resId" -> {
-          String id = resId(n);
-          yield id.equals(v) || id.endsWith(":id/" + v) || n.testTag().equals(v);
-        }
-        case "role" -> n.role().equalsIgnoreCase(v);
-        case "clickable" -> n.info.isClickable() == v.equals("true");
-        case "visible" -> n.onScreen() == v.equals("true");
-        case "enabled" -> n.info.isEnabled() == v.equals("true");
-        default -> n.info.isEditable() == v.equals("true");  // field
-      };
-      if (ok) met++;
-      else if (shortCircuit) return met;
-    }
-    return met;
-  }
-
-  int keys() {
-    return want.size();
+  private record Item(Nodes.Node node) implements NodeSelector.Item {
+    public String text() { return Selector.text(node); }
+    public String description() { return node.description(); }
+    public String resource() { return resId(node); }
+    public String testTag() { return node.testTag(); }
+    public String role() { return node.role(); }
+    public boolean clickable() { return node.info.isClickable(); }
+    public boolean enabled() { return node.info.isEnabled(); }
+    public boolean editable() { return node.info.isEditable(); }
+    public boolean visible() { return node.onScreen(); }
   }
 
   /** Every node under [roots] that matches, in `nodes` order. */
@@ -101,10 +37,10 @@ final class Selector {
 
   /** `ui find`'s answer: how many match, and the first [limit] of them. */
   String json(List<Nodes.Node> found) {
-    JsonOut j = new JsonOut(256 + 256 * Math.min(limit, found.size()));
+    JsonOut j = new JsonOut(256 + 256 * Math.min(query.limit, found.size()));
     j.obj().kv("count", found.size()).key("nodes").arr();
     Rect r = new Rect();
-    for (Nodes.Node n : found.subList(0, Math.min(limit, found.size()))) node(j, n, r);
+    for (Nodes.Node n : found.subList(0, Math.min(query.limit, found.size()))) node(j, n, r);
     return j.endArr().endObj().b.toString();
   }
 

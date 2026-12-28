@@ -1,0 +1,150 @@
+package dev.apksim.art;
+
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.zip.*;
+
+public final class ResourcesTest {
+  public static void main(String[] args) throws IOException {
+    Path apk = Files.createTempFile("art-assets-", ".apk");
+    try {
+      try (var z = new ZipOutputStream(Files.newOutputStream(apk))) {
+        for (String name : List.of("assets/sample/file", "assets/sample/sub/file", "elsewhere")) {
+          z.putNextEntry(new ZipEntry(name));
+          z.write(65);
+          z.closeEntry();
+        }
+      }
+      Vm vm = new Vm(List.of(), "test");
+      vm.resources.configure(apk, "en-US");
+      Object zip = vm.allocate("Ljava/util/zip/ZipFile;");
+      String ctor = "(Ljava/lang/String;)V";
+      try {
+        vm.call(zip, "<init>", ctor, apk.toString());
+        throw new AssertionError("accepted host path");
+      } catch (Vm.Thrown e) {
+        if (!(e.value instanceof FileNotFoundException)) throw e;
+      }
+      vm.call(zip, "<init>", ctor, "/data/app/test/base.apk");
+      Object entries = vm.call(zip, "entries", "()Ljava/util/Enumeration;");
+      Object first = vm.call(entries, "nextElement", "()Ljava/lang/Object;");
+      if (!"assets/sample/file".equals(vm.call(first, "getName", "()Ljava/lang/String;")))
+        throw new AssertionError("APK archive metadata");
+      vm.call(zip, "close", "()V");
+      try {
+        vm.call(zip, "size", "()I");
+        throw new AssertionError("read closed archive");
+      } catch (Vm.Thrown e) {
+        if (!(e.value instanceof IllegalStateException)) throw e;
+      }
+      Object activity = vm.allocate("Landroid/app/Activity;");
+      Object assets = vm.call(activity, "getAssets", "()Landroid/content/res/AssetManager;");
+      String[] list = (String[]) vm.call(assets, "list", "(Ljava/lang/String;)[Ljava/lang/String;", "sample");
+      if (!Arrays.equals(list, new String[]{"file", "sub"})) throw new AssertionError(Arrays.toString(list));
+      String open = "(Ljava/lang/String;)Ljava/io/InputStream;";
+      Object stream = vm.call(assets, "open", open, "sample/file");
+      if (!vm.call(stream, "read", "()I").equals(65) || !vm.call(stream, "read", "()I").equals(-1))
+        throw new AssertionError("asset bytes");
+      try {
+        vm.call(assets, "open", open, "../elsewhere");
+        throw new AssertionError("opened an entry outside assets");
+      } catch (Vm.Thrown e) {
+        if (!(e.value instanceof FileNotFoundException)) throw e;
+      }
+      kept(vm, apk);
+    } finally {
+      Files.deleteIfExists(apk);
+    }
+    index();
+    System.out.println("Asset checks passed");
+  }
+
+  /** The APK stays open, for any thread, without keeping a build from replacing or deleting it. */
+  private static void kept(Vm vm, Path apk) throws IOException {
+    Thread.currentThread().interrupt();
+    if (!"A".equals(text(vm, "elsewhere"))) throw new AssertionError("read on an interrupted thread");
+    if (!Thread.interrupted()) throw new AssertionError("lost an interrupt");
+    if (!"A".equals(text(vm, "elsewhere"))) throw new AssertionError("read after an interrupt");
+    try (var z = new ZipOutputStream(Files.newOutputStream(apk))) {
+      z.putNextEntry(new ZipEntry("before"));
+      z.closeEntry();
+      z.putNextEntry(new ZipEntry("elsewhere"));
+      z.write("another".getBytes());
+    }
+    if (!"another".equals(text(vm, "elsewhere"))) throw new AssertionError("read of a rebuilt APK");
+    Files.delete(apk);
+    if (!"another".equals(text(vm, "elsewhere"))) throw new AssertionError("the APK was opened again");
+  }
+
+  private static String text(Vm vm, String name) throws IOException {
+    try (var in = vm.resources.classResource(name)) { return in == null ? null : new String(in.readAllBytes()); }
+  }
+
+  /** The same content, places and folders as the JDK reads, from several threads that are interrupted meanwhile. */
+  private static void index() throws IOException {
+    Path apk = Files.createTempFile("art-index-", ".apk");
+    try {
+      var random = new Random(1);
+      try (var out = Files.newOutputStream(apk)) {
+        out.write(new byte[100]); // as in a self-extracting archive, places count from behind this
+        var z = new ZipOutputStream(out);
+        z.setComment("a comment with PK\5\6 in it, which is not the end of the directory");
+        for (int i = 0; i < 700; i++) {
+          byte[] data = new byte[i % 9 == 0 ? 0 : random.nextInt(9000)];
+          if (i % 2 == 0) random.nextBytes(data);
+          var e = new ZipEntry((i % 3 == 0 ? "res/" : "assets/d" + i % 5 + "/") + "\u00e9" + i);
+          if (i % 4 == 0) {
+            var crc = new CRC32();
+            crc.update(data);
+            e.setMethod(ZipEntry.STORED);
+            e.setSize(data.length);
+            e.setCrc(crc.getValue());
+            e.setExtra(new byte[]{(byte) 0xfe, (byte) 0xca, 2, 0, 0, 0});
+          }
+          z.putNextEntry(e);
+          z.write(data);
+          z.closeEntry();
+        }
+        z.putNextEntry(new ZipEntry("folder/"));
+        z.finish();
+      }
+      var files = new ApkIndex(apk);
+      if (files.read("folder/") != null || files.read("folder") != null || files.read("none") != null) throw new AssertionError("not a file");
+      if (!Arrays.equals(files.list("assets/"), new String[]{"d0", "d1", "d2", "d3", "d4"})) throw new AssertionError("folders");
+      if (files.list("folder/").length != 0) throw new AssertionError("empty folder");
+      byte[] all = Files.readAllBytes(apk);
+      try (var zip = new ZipFile(apk.toFile())) {
+        var failures = Collections.synchronizedList(new ArrayList<Throwable>());
+        var threads = new ArrayList<Thread>();
+        for (int t = 0; t < 4; t++) threads.add(new Thread(() -> {
+          try {
+            for (var e : Collections.list(zip.entries())) {
+              if (e.isDirectory()) continue;
+              if (e.getSize() % 3 == 0) Thread.currentThread().interrupt();
+              byte[] read = files.read(e.getName());
+              long[] place = files.place(e.getName());
+              Thread.interrupted();
+              byte[] wanted;
+              try (var in = zip.getInputStream(e)) { wanted = in.readAllBytes(); }
+              if (!Arrays.equals(read, wanted)) throw new AssertionError(e.getName());
+              if ((place == null) != (e.getMethod() == ZipEntry.DEFLATED)) throw new AssertionError("place of " + e.getName());
+              if (place != null && !Arrays.equals(Arrays.copyOfRange(all, (int) place[0], (int) (place[0] + place[1])), wanted))
+                throw new AssertionError("place of " + e.getName());
+            }
+          } catch (Throwable e) { failures.add(e); }
+        }));
+        threads.forEach(Thread::start);
+        for (Thread t : threads) t.join();
+        if (!failures.isEmpty()) throw new AssertionError(failures.get(0));
+      } catch (InterruptedException e) { throw new AssertionError(e); }
+      Files.write(apk, Arrays.copyOf(all, all.length / 2));
+      try {
+        files.read("folder/x");
+        throw new AssertionError("read half an archive");
+      } catch (ZipException expected) {}
+    } finally {
+      Files.deleteIfExists(apk);
+    }
+  }
+}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+  <shortcut android:shortcutId="write" android:shortcutShortLabel="@string/write" android:shortcutLongLabel="@string/write_long">
+    <intent android:action="android.intent.action.MAIN" android:targetPackage="dev.apksim.platformfixture" android:targetClass="dev.apksim.platformfixture.Main" />
+    <intent android:action="android.intent.action.VIEW" android:data="note:new" />
+    <categories android:name="android.shortcut.conversation" />
+  </shortcut>
+  <shortcut android:shortcutId="off" android:enabled="false" android:shortcutShortLabel="@string/find" android:shortcutDisabledMessage="@string/find" />
+  <shortcut android:shortcutId="bare" android:shortcutShortLabel="@string/find" />
+  <shortcut android:shortcutId="find" android:shortcutShortLabel="@string/find">
+    <intent android:action="android.intent.action.SEARCH" />
+  </shortcut>
+</shortcuts>

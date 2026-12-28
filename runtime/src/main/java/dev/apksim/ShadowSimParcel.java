@@ -66,14 +66,23 @@ public class ShadowSimParcel extends ShadowParcel {
   protected static void nativeAppendFrom(long parcel, long from, int offset, int length) {
     int at = nativeDataPosition(parcel);
     ShadowParcel.nativeAppendFrom(parcel, from, offset, length);
-    if (!any) return;
+    if (!any || length == 0) return;
     synchronized (HELD) {
+      // Robolectric stores the number as one int. Keep only descriptors copied in full, taking
+      // their references before releasing overwritten ones (the source may be this same Parcel).
       TreeMap<Integer, Held> there = HELD.get(from);
-      if (there == null) return;
-      for (Map.Entry<Integer, Held> e : new TreeMap<>(there).subMap(offset, offset + length).entrySet()) {
-        e.getValue().parcels++;
-        hold(parcel, at + e.getKey() - offset, e.getValue());
+      Map<Integer, Held> copied = there == null || length < Integer.BYTES ? Map.of()
+          : new TreeMap<>(there.subMap(offset, offset + length - Integer.BYTES + 1));
+      copied.values().forEach(h -> h.parcels++);
+      TreeMap<Integer, Held> here = HELD.get(parcel);
+      if (here != null) {
+        Map<Integer, Held> gone = here.subMap(Math.max(0, at - Integer.BYTES + 1), at + length);
+        gone.values().forEach(ShadowSimParcel::letGo);
+        gone.clear();
+        if (here.isEmpty()) HELD.remove(parcel);
       }
+      copied.forEach((position, held) -> hold(parcel, at + (position - offset), held));
+      any = !HELD.isEmpty();
     }
   }
 

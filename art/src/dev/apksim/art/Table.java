@@ -1,0 +1,232 @@
+package dev.apksim.art;
+
+import dev.apksim.art.Resources.Value;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Supplier;
+
+/**
+ * One compiled resource table. Entries are found in place: only the chunk offsets of the types an app asks for
+ * are kept. Of the variants that suit the device, the best is chosen by Android's order of qualifiers.
+ */
+final class Table {
+  /** String indexes of the platform table carry this bit, so one int still identifies any string. */
+  static final int PLATFORM = 0x40000000;
+  final ByteBuffer b;
+  final boolean platform;
+  private final int strings;
+  private final Map<Integer, Integer> packages = new HashMap<>();
+  private final Map<ResConfig, Map<Integer, int[]>> chunks = new HashMap<>();
+  private final Supplier<ResConfig> wanted;
+  private Map<String, Integer> names;
+
+  Table(ByteBuffer data, boolean platform, Supplier<ResConfig> wanted) {
+    b = data;
+    this.wanted = wanted;
+    this.platform = platform;
+    if (u16(0) != 2) throw new IllegalArgumentException("invalid resources.arsc");
+    strings = u16(2);
+    if (u16(strings) != 1) throw new IllegalArgumentException("missing resource string pool");
+    for (int p = u16(2); p < end(0); p = end(p)) if (u16(p) == 0x200) packages.putIfAbsent(b.getInt(p + 8), p);
+  }
+
+  static boolean rtl(Locale locale) {
+    return switch (locale.getLanguage()) { case "ar", "fa", "he", "iw", "ur", "yi", "ji", "ps", "dv", "ckb" -> true; default -> false; };
+  }
+
+  int u16(int p) { return Short.toUnsignedInt(b.getShort(p)); }
+  int u8(int p) { return Byte.toUnsignedInt(b.get(p)); }
+  private int end(int p) {
+    int size = b.getInt(p + 4);
+    if (size < 8 || size > b.limit() - p) throw new IllegalArgumentException("invalid resource chunk");
+    return p + size;
+  }
+
+  boolean has(int pkg) { return packages.containsKey(pkg); }
+  java.util.Set<Integer> packageIds() { return packages.keySet(); }
+  String string(int index) { return Resources.string(b, strings, index & ~PLATFORM); }
+
+  /** Style runs of a pool string as (tag, first, last) triples. */
+  List<Object[]> runs(int index) {
+    index &= ~PLATFORM;
+    int count = b.getInt(strings + 12);
+    if (index >= count) return List.of();
+    int at = strings + b.getInt(strings + 24) + b.getInt(strings + u16(strings + 2) + 4 * (b.getInt(strings + 8) + index));
+    List<Object[]> out = new ArrayList<>();
+    for (; b.getInt(at) != -1; at += 12)
+      out.add(new Object[]{Resources.string(b, strings, b.getInt(at)), b.getInt(at + 4), b.getInt(at + 8)});
+    return out;
+  }
+
+  /** The density of the variant that supplies an entry, 160 when it names none, or -1 for nodpi and anydpi. */
+  synchronized int folder(int id) {
+    for (int t : typeChunks(id)) if (offset(t, id & 65535) >= 0) return u16(t + 20 + 14);
+    return 0;
+  }
+
+  synchronized int density(int id) {
+    for (int t : typeChunks(id)) if (offset(t, id & 65535) >= 0) {
+      int dpi = u16(t + 20 + 14);
+      return dpi >= 65534 ? -1 : dpi == 0 ? 160 : dpi;
+    }
+    return 160;
+  }
+
+  // ActivityInfo's bits for the table's, which count from mcc and mnc up to color mode.
+  private static final int[] CHANGES = {1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80, 0x1000, 0x400, 0, 0x100, 0x200, 0x800, 0x2000, 0, 0x4000};
+  int changing(int id) {
+    Integer p = packages.get(id >>> 24);
+    if (p == null) return 0;
+    for (int t = p + u16(p + 2); t < end(p); t = end(t)) {
+      if (u16(t) != 0x202 || u8(t + 8) != (id >>> 16 & 255)) continue;
+      int index = id & 65535, out = 0;
+      if (index >= b.getInt(t + 12)) return 0;
+      int flags = b.getInt(t + u16(t + 2) + 4 * index);
+      for (int i = 0; i < CHANGES.length; i++) if ((flags >> i & 1) != 0) out |= CHANGES[i];
+      return out;
+    }
+    return 0;
+  }
+
+  private int offset(int t, int index) {
+    int flags = u8(t + 9), count = b.getInt(t + 12), offsets = t + u16(t + 2);
+    if ((flags & 1) != 0) { // Sparse index and offset pairs, in index order.
+      int low = 0, high = count - 1;
+      while (low <= high) {
+        int mid = (low + high) >>> 1, at = u16(offsets + 4 * mid);
+        if (at == index) return 4 * u16(offsets + 4 * mid + 2);
+        if (at < index) low = mid + 1;
+        else high = mid - 1;
+      }
+      return -1;
+    }
+    if (index >= count) return -1;
+    if ((flags & 2) == 0) return b.getInt(offsets + 4 * index);
+    int units = u16(offsets + 2 * index);
+    return units == 65535 ? -1 : 4 * units;
+  }
+
+  private synchronized int[] typeChunks(int id) {
+    ResConfig device = wanted.get();
+    Map<Integer, int[]> own = chunks.get(device);
+    if (own == null) {
+      if (chunks.size() > 8) chunks.clear();
+      chunks.put(device, own = new HashMap<>());
+    }
+    int key = id >>> 16;
+    int[] cached = own.get(key);
+    if (cached != null) return cached;
+    Integer p = packages.get(id >>> 24);
+    if (p == null) return new int[0];
+    record Chunk(int at, ResConfig config) {}
+    List<Chunk> types = new ArrayList<>();
+    for (int t = p + u16(p + 2); t < end(p); t = end(t)) {
+      if (u16(t) != 0x201 || u8(t + 8) != (key & 255)) continue;
+      ResConfig config = ResConfig.read(b, t + 20);
+      if (config.matches(device)) types.add(new Chunk(t, config));
+    }
+    types.sort((x, y) -> x.config.better(y.config, device) ? -1 : y.config.better(x.config, device) ? 1 : 0);
+    int[] result = types.stream().mapToInt(Chunk::at).toArray();
+    own.put(key, result);
+    return result;
+  }
+
+  /** The languages with resources of their own, in the order of the table. */
+  synchronized java.util.Set<String> languages() {
+    java.util.Set<String> all = new java.util.LinkedHashSet<>();
+    for (int p : packages.values()) for (int t = p + u16(p + 2); t < end(p); t = end(t)) {
+      if (u16(t) != 0x201) continue;
+      ResConfig c = ResConfig.read(b, t + 20);
+      if (!c.language().isEmpty()) all.add(c.language() + (c.script().isEmpty() ? "" : "-" + c.script()) + (c.region().isEmpty() ? "" : "-" + c.region()));
+    }
+    return all;
+  }
+
+  int find(int id) {
+    for (int t : typeChunks(id)) {
+      int offset = offset(t, id & 65535);
+      if (offset >= 0) return t + b.getInt(t + 16) + offset;
+    }
+    return -1;
+  }
+
+  String packageName(int id) {
+    int p = packages.get(id >>> 24), len = 0;
+    while (len < 256 && u16(p + 12 + len) != 0) len += 2;
+    return StandardCharsets.UTF_16LE.decode(b.slice(p + 12, len)).toString();
+  }
+
+  private String keyName(int p, int entry) {
+    int index = (u16(entry + 2) & 8) == 0 ? b.getInt(entry + 4) : u16(entry);
+    return Resources.string(b, p + b.getInt(p + 276), index);
+  }
+
+  String typeName(int id) {
+    int p = packages.get(id >>> 24);
+    return Resources.string(b, p + b.getInt(p + 268), (id >>> 16 & 255) - 1);
+  }
+
+  /** A name does not depend on the device: fall back to any variant that holds the entry. */
+  String entryName(int id) {
+    Integer p = packages.get(id >>> 24);
+    if (p == null) return null;
+    int entry = find(id);
+    if (entry < 0) for (int t = p + u16(p + 2); t < end(p) && entry < 0; t = end(t)) {
+      if (u16(t) != 0x201 || u8(t + 8) != (id >>> 16 & 255)) continue;
+      int offset = offset(t, id & 65535);
+      if (offset >= 0) entry = t + b.getInt(t + 16) + offset;
+    }
+    return entry < 0 ? null : keyName(p, entry);
+  }
+
+  synchronized int identifier(String type, String name) {
+    if (names == null) {
+      names = new HashMap<>();
+      packages.forEach((id, p) -> {
+        for (int t = p + u16(p + 2); t < end(p); t = end(t)) {
+          if (u16(t) != 0x201) continue;
+          String kind = Resources.string(b, p + b.getInt(p + 268), u8(t + 8) - 1);
+          int n = Math.min(65536, b.getInt(t + 12));
+          boolean sparse = (u8(t + 9) & 1) != 0;
+          for (int pos = 0; pos < n; pos++) {
+            int index = sparse ? u16(t + u16(t + 2) + 4 * pos) : pos;
+            int offset = sparse ? 4 * u16(t + u16(t + 2) + 4 * pos + 2) : offset(t, index);
+            if (offset >= 0) names.putIfAbsent(kind + "/" + keyName(p, t + b.getInt(t + 16) + offset),
+                id << 24 | u8(t + 8) << 16 | index);
+          }
+        }
+      });
+    }
+    return names.getOrDefault(type + "/" + name, 0);
+  }
+
+  boolean bag(int entry) { return (u16(entry + 2) & 1) != 0; }
+  int parent(int entry) { return b.getInt(entry + 8); }
+
+  int count(int entry) {
+    int n = b.getInt(entry + 12);
+    if (u16(entry) < 16 || n < 0 || n > (b.limit() - entry - u16(entry)) / 12)
+      throw new IllegalArgumentException("bad resource bag size");
+    return n;
+  }
+
+  Value value(int type, int data) { return new Value(type, type == 3 && platform ? data | PLATFORM : data); }
+
+  int key(int entry, int i) { return b.getInt(entry + u16(entry) + 12 * i); }
+  Value item(int entry, int i) {
+    int at = entry + u16(entry) + 12 * i;
+    return value(u8(at + 7), b.getInt(at + 8));
+  }
+
+  Value raw(int entry) {
+    int flags = u16(entry + 2);
+    if ((flags & 1) != 0) return null; // bag
+    int at = (flags & 8) != 0 ? entry : entry + u16(entry);
+    return value(u8(at + 3), b.getInt(at + 4));
+  }
+}

@@ -14,6 +14,7 @@ final class Axml {
   private static final int CHUNK_END_TAG = 0x0103;
   private static final int TYPE_STRING = 0x03;
   private static final int TYPE_BOOL = 0x12;
+  private static final int TYPE_FLOAT = 0x04;
 
   private Axml() {}
 
@@ -89,6 +90,8 @@ final class Axml {
             valStr = (dataType == 0x01 ? "@0x" : "?0x") + Integer.toHexString(value);
           } else if (dataType == 0x11) {
             valStr = "0x" + Integer.toHexString(value);
+          } else if (dataType == TYPE_FLOAT) {
+            valStr = Float.toString(Float.intBitsToFloat(value));
           } else {
             valStr = Integer.toString(value);
           }

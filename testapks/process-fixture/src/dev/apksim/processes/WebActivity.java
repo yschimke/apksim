@@ -3,6 +3,7 @@ package dev.apksim.processes;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.Dialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -36,11 +37,13 @@ import java.util.function.Consumer;
 public class WebActivity extends Activity {
   /** The state of the one that changed last. */
   static volatile String state = "none";
+  private EditText text;
   private static int destroyed;
 
   private String todo;
   private boolean done;
   private int pauses;
+  private int taps;
   private final int number = ++count;
   private static int count;
   private final BroadcastReceiver go = new BroadcastReceiver() {
@@ -58,6 +61,7 @@ public class WebActivity extends Activity {
 
   @Override
   protected void onCreate(Bundle saved) {
+    if ("see through".equals(getIntent().getStringExtra("do"))) setTheme(android.R.style.Theme_Translucent_NoTitleBar);
     super.onCreate(saved);
     todo = getIntent().getStringExtra("do");
     if ("redirect".equals(todo)) {
@@ -66,8 +70,8 @@ public class WebActivity extends Activity {
       return;
     }
     FrameLayout all = new FrameLayout(this);
-    all.setBackgroundColor(0xff3366cc);
-    EditText text = new EditText(this);
+    if (!"see through".equals(todo)) all.setBackgroundColor(0xff3366cc);
+    text = new EditText(this);
     text.setSingleLine();
     text.setId(android.R.id.edit);  // so that what is typed is kept when the activity is made again
     text.addTextChangedListener(new TextWatcher() {
@@ -77,7 +81,21 @@ public class WebActivity extends Activity {
       public void afterTextChanged(Editable s) {
         log("text " + s);
         if (s.toString().equals("solid")) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
-        if (s.toString().endsWith("beside")) getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+        if (s.toString().endsWith("beside")) {
+          setFinishOnTouchOutside(false);
+          getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
+        }
+        if (s.toString().equals("busy")) SystemClock.sleep(400);
+        if (s.toString().equals("over")) {
+          SystemClock.sleep(300);
+          finish();
+        }
+        if (s.toString().equals("ask")) {
+          s.clear();
+          getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+          requestPermissions(new String[] {Manifest.permission.CAMERA}, 7);
+        }
+        if (s.toString().endsWith("stuck")) SystemClock.sleep(4000);
         if (s.toString().equals("hidden")) getWindow().getDecorView().setVisibility(View.INVISIBLE);
         if (s.toString().equals("again")) startActivity(new Intent(getIntent()).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       }
@@ -86,7 +104,7 @@ public class WebActivity extends Activity {
     LinearLayout buttons = new LinearLayout(this);
     button(buttons, "More", b -> {
       if ("slow".equals(todo)) b.setText("Tapped");
-      else b.postDelayed(() -> b.setText("More of " + number), 700);
+      else b.postDelayed(() -> b.setText("More of " + number + (++taps > 1 ? " tapped " + taps : "")), 700);
     });
     button(buttons, "Elsewhere", b -> startActivity(new Intent(this, AnswerActivity.class).putExtra("stay", true)));
     FrameLayout.LayoutParams above = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 100, Gravity.BOTTOM);
@@ -101,8 +119,34 @@ public class WebActivity extends Activity {
     int fill = ViewGroup.LayoutParams.MATCH_PARENT;
     setContentView(all, this instanceof WebDialog ? new ViewGroup.LayoutParams(500, 600) : new ViewGroup.LayoutParams(fill, fill));
     text.requestFocus();
+    if ("only dialog".equals(todo)) {
+      View own = getWindow().getDecorView();
+      own.getViewTreeObserver().addOnPreDrawListener(() -> {  // before its first frame
+        own.setVisibility(View.INVISIBLE);
+        return true;
+      });
+      View blue = new View(this);
+      blue.setBackgroundColor(0xff3366cc);
+      Dialog d = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+      d.setContentView(blue);
+      d.setOnDismissListener(x -> finish());
+      d.show();
+    }
+    if ("late".equals(todo)) {
+      View own = getWindow().getDecorView();
+      boolean[] now = {false};
+      own.getViewTreeObserver().addOnPreDrawListener(() -> {
+        if (!now[0]) own.setVisibility(View.INVISIBLE);
+        return true;
+      });
+      own.postDelayed(() -> {
+        now[0] = true;
+        own.setVisibility(View.VISIBLE);
+      }, 2500);
+    }
     if ("through".equals(todo)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
     state("created in " + App.getProcessName());
+    if (getIntent().hasExtra("list")) log("list " + getIntent().getStringArrayListExtra("list"));
     log("is " + size());
   }
 
@@ -133,7 +177,7 @@ public class WebActivity extends Activity {
   protected void onResume() {
     super.onResume();
     state("resumed");
-    if (todo == null || todo.equals("slow") || todo.equals("through") || done) return;
+    if (todo == null || todo.equals("slow") || todo.equals("late") || todo.equals("through") || todo.equals("see through") || todo.equals("only dialog") || todo.equals("turn see through") || done) return;
     done = true;
     switch (todo) {
       case "answer": answer(App.getProcessName()); break;
@@ -150,6 +194,7 @@ public class WebActivity extends Activity {
         startActivity(new Intent(this, WebActivity.class).putExtra("text", "back to")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP));
         break;
+      case "ask behind": startActivityForResult(new Intent(this, AnswerActivity.class).putExtra("behind", true), 9); break;
       case "wait":
         registerReceiver(go, new IntentFilter("dev.apksim.processes.GO"), Context.RECEIVER_NOT_EXPORTED);
         App.ask(this, "local", "shown");
@@ -175,6 +220,10 @@ public class WebActivity extends Activity {
 
   @Override
   protected void onActivityResult(int request, int code, Intent data) {
+    if ("ask behind".equals(todo)) {
+      log("has the result while " + state);
+      return;
+    }
     answer(request + " " + code + " " + (data == null ? "nothing" : data.getStringExtra("text")) + " paused " + pauses);
   }
 
@@ -184,9 +233,23 @@ public class WebActivity extends Activity {
   @Override
   protected void onPause() {
     super.onPause();
+    if ("turn see through".equals(todo)) {
+      text.postDelayed(() -> {  // as one made anew under another may be
+        setTheme(android.R.style.Theme_Translucent_NoTitleBar);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        text.setHint("see-through");
+      }, 700);
+    }
+    if (text != null && text.getText().toString().startsWith("busy")) log("has as it pauses: " + text.getText() + ".");
     pauses++;
     if ("slow".equals(todo)) SystemClock.sleep(200);
     state("paused");
+  }
+
+  @Override
+  protected void onRestart() {
+    super.onRestart();
+    log("restarts");
   }
 
   @Override

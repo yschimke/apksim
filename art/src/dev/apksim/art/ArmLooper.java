@@ -1,0 +1,593 @@
+package dev.apksim.art;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+/** Timerfd callbacks run on the existing Java main queue or a polling guest pthread.
+ * Descriptor numbers and callback addresses are guest-side. No native fd or extra timer thread. */
+final class ArmLooper {
+  private final ArmRuntime rt;
+  private final Loopers loops;
+  private final Map<Integer, Timer> timers = new HashMap<>();
+  private final Map<Integer, Counter> counters = new HashMap<>();
+  private static final class Counter {
+    long value;
+    final boolean semaphore;
+    int arrived;
+    boolean nonblocking;
+    Counter(long value, long flags) {
+      this.value = value & 0xffffffffL;
+      semaphore = (flags & 1) != 0;
+      nonblocking = (flags & 0x800) != 0;
+    }
+  }
+  private final Map<Integer, Pipe> pipes = new HashMap<>();
+  private final Map<Integer, Map<Integer, Watch>> polls = new HashMap<>();
+  private static final class Watch {
+    int events, seen;
+    long stamp; // of the descriptor at the last look
+    final long data;
+    Watch(int events, long data) { this.events = events; this.data = data; }
+  }
+  static final class Pipe {
+    final byte[] queue = new byte[65536];
+    Pipe peer;
+    boolean shut; // shutdown(SHUT_WR): the peer reads what is left, then the end
+    int refs = 1;
+    final int mode; // read-only, write-only, or a duplex local stream
+    int count;
+    int arrived, freed; // times that data came in, and that a full peer got room again
+    boolean nonblocking;
+    Pipe(int mode, boolean nonblocking) {
+      this.mode = mode;
+      this.nonblocking = nonblocking;
+    }
+    int take(byte[] to, int at, int limit, boolean peek) {
+      int n = Math.min(limit, count);
+      System.arraycopy(queue, 0, to, at, n);
+      if (!peek) {
+        if (n != 0 && count == queue.length) peer.freed++;
+        count -= n;
+        System.arraycopy(queue, n, queue, 0, count);
+      }
+      return n;
+    }
+    int put(byte[] from, int at, int length) {
+      int n = Math.min(length, queue.length - count);
+      System.arraycopy(from, at, queue, count, n);
+      count += n;
+      if (n != 0) arrived++;
+      return n;
+    }
+  }
+
+  /** The two ends of a stream inside this VM. */
+  static Pipe[] pair() {
+    Pipe a = new Pipe(2, false), b = new Pipe(2, false);
+    a.peer = b;
+    b.peer = a;
+    return new Pipe[]{a, b};
+  }
+  final ArmSockets net;
+  private final Map<Long, Long> workers = new HashMap<>();  // the looper of each thread
+  private final Map<Long, Integer> loopers = new HashMap<>(); // their references
+  private final java.util.Set<Long> wakes = new java.util.HashSet<>();
+  private long main;
+
+  ArmLooper(ArmRuntime rt) {
+    this.rt = rt;
+    net = new ArmSockets(rt, this);
+    loops = rt.vm.framework.loopers;
+  }
+
+  static long clock(int id) {
+    return switch (id) {
+      case 0 -> System.currentTimeMillis() * 1_000_000L;
+      case 1, 4, 6, 7, 9 -> System.nanoTime();
+      case 5 -> System.currentTimeMillis() * 1_000_000L; // coarse
+      case 2 -> Stats.cpuMillis() * 1_000_000L;
+      case 3 -> java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+      default -> throw new UnsupportedOperationException("ARM64 clock " + id);
+    };
+  }
+
+  long timespec(long ptr) {
+    long sec = rt.mem.read(ptr, 8), ns = rt.mem.read(ptr + 8, 8);
+    if (sec < 0 || ns < 0 || ns >= 1_000_000_000) return -1;
+    long whole = TimeUnit.SECONDS.toNanos(sec);
+    return Math.min(whole, Long.MAX_VALUE - ns) + ns;
+  }
+
+  void putTime(long ptr, long ns) {
+    rt.mem.write(ptr, 8, Math.floorDiv(ns, 1_000_000_000));
+    rt.mem.write(ptr + 8, 8, Math.floorMod(ns, 1_000_000_000));
+  }
+
+  private final class Timer implements Dynamic.Target {
+    final int fd, clock;
+    final Vm.Obj task = new Vm.Obj("Ljava/lang/Runnable;");
+    long owner, callback, data, due, period;
+    boolean nonblocking;
+    int refs = 1, arrived;
+
+    Timer(int fd, int clock) {
+      this.fd = fd;
+      this.clock = clock;
+      task.data = this;
+    }
+
+    void update() {
+      loops.remove(loops.mainLooper(), task);
+      if (owner != main || owner == 0) {
+        ArmLooper.this.notifyAll();
+        return;
+      }
+      if (callback != 0 && due != 0) {
+        long ns = Math.max(0, due - clock(clock));
+        loops.post(loops.mainLooper(), task, ns / 1_000_000 + (ns % 1_000_000 == 0 ? 0 : 1));
+      }
+    }
+
+    public boolean matches(String key) { return key.equals("run()V"); }
+
+    public Object call(Vm vm, String key, Object[] words) {
+      long target, arg;
+      synchronized (ArmLooper.this) {
+        if (timers.get(fd) != this || callback == 0 || due == 0) return null;
+        if (clock(clock) < due) { update(); return null; }
+        target = callback;
+        arg = data;
+      }
+      // The guest callback usually consumes its timer and calls timerfd_settime again.
+      long keep = rt.function(target, fd, 1, arg);
+      synchronized (ArmLooper.this) {
+        if (timers.get(fd) == this && callback == target) {
+          if ((int) keep == 0) callback = 0;
+          update();
+        }
+      }
+      return null;
+    }
+  }
+
+  long error(long tls, int code) {
+    rt.mem.write(tls + 96, 4, code);
+    return -1;
+  }
+
+  int newFd() { return rt.libc.files.numbers.take(); }
+  synchronized boolean socket(int fd) { return net.sockets.containsKey(fd); }
+  Pipe pipe(int fd) { return pipes.get(fd); }
+
+  /** A wait on one of the engine's own threads. False once the VM has ended. */
+  boolean idle() {
+    if (rt.vm.threads.closed) return false;
+    try { wait(100); } catch (InterruptedException e) { return false; }
+    return true;
+  }
+
+  boolean pause(long ns) {
+    rt.vm.threads.checkFailure();
+    if (rt.vm.threads.closed) throw new java.util.concurrent.CancellationException();
+    try {
+      int depth = rt.mem.idle.pause();
+      try { TimeUnit.NANOSECONDS.timedWait(this, Math.min(ns, 100_000_000)); }
+      finally { rt.mem.idle.resume(depth); }
+      return true;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  private long event(int fd, Counter counter, long ptr, long length, boolean read, long tls) {
+    if (length < 8) return error(tls, 22);
+    long add = read ? 0 : rt.mem.read(ptr, 8);
+    if (add == -1L) return error(tls, 22);
+    while (read ? counter.value == 0 : Long.compareUnsigned(add, -2L - counter.value) > 0) {
+      if (counter.nonblocking) return error(tls, 11);
+      if (!pause(Long.MAX_VALUE)) return error(tls, 4);
+      if (!counters.containsKey(fd)) return error(tls, 9);
+    }
+    if (read) {
+      long value = counter.semaphore ? 1 : counter.value;
+      rt.mem.write(ptr, 8, value);
+      counter.value -= value;
+    } else {
+      counter.value += add;
+      counter.arrived++;
+    }
+    notifyAll();
+    return 8;
+  }
+
+  synchronized long transfer(int fd, long ptr, long length, boolean read, long tls) {
+    if (read && timers.containsKey(fd)) return expired(fd, ptr, length, tls);
+    Counter counter = counters.get(fd);
+    if (counter != null) return event(fd, counter, ptr, length, read, tls);
+    Pipe end = pipes.get(fd);
+    if (end == null || end.mode == (read ? 1 : 0)) return error(tls, 9);
+    Pipe p = read ? end : end.peer;
+    if (length == 0) return 0;
+    if (length < 0) return error(tls, 22);
+    while (read ? p.count == 0 : p.count == p.queue.length) {
+      if (!pipes.containsKey(fd)) return error(tls, 9);
+      if (end.peer.refs == 0 || read && end.peer.shut) return read ? 0 : error(tls, 32);
+      if (end.nonblocking) return error(tls, 11);
+      if (!pause(Long.MAX_VALUE)) return error(tls, 4);
+    }
+    int n = (int) Math.min(length, read ? p.count : p.queue.length - p.count);
+    if (read) {
+      rt.mem.put(ptr, java.util.Arrays.copyOf(p.queue, n));
+      if (p.count == p.queue.length) p.peer.freed++;
+      p.count -= n;
+      System.arraycopy(p.queue, n, p.queue, 0, p.count);
+    } else {
+      if (end.peer.refs == 0) return error(tls, 32);
+      System.arraycopy(rt.mem.get(ptr, n), 0, p.queue, p.count, n);
+      p.count += n;
+      p.arrived++;
+    }
+    notifyAll();
+    return n;
+  }
+
+  int ready(Pipe p) {
+    Pipe peer = p.peer;
+    int events = p.count != 0 ? 1 : 0;
+    if (peer.refs == 0) events |= p.mode == 1 ? 8 : p.mode == 2 ? 0x2015 : 16; // EPOLLRDHUP, EPOLLHUP, readable and writable
+    else {
+      if (p.mode != 0 && peer.count < peer.queue.length) events |= 4;
+      if (peer.shut) events |= 0x2001;
+    }
+    return events;
+  }
+
+  /** poll(2) events that are true now, or 0. A timer that is still to fire shortens the wait. */
+  private int ready(int fd, long[] wait) {
+    Counter counter = counters.get(fd);
+    if (counter != null) return (counter.value != 0 ? 1 : 0) | (counter.value != -2L ? 4 : 0);
+    Pipe p = pipes.get(fd);
+    if (p != null) return ready(p);
+    ArmSockets.Socket socket = net.sockets.get(fd);
+    if (socket != null) return net.ready(fd, socket);
+    Timer t = timers.get(fd);
+    if (t == null || t.due == 0) return 0;
+    long left = t.due - clock(t.clock);
+    if (left <= 0) return 1;
+    wait[0] = Math.min(wait[0], left);
+    return 0;
+  }
+
+  /**
+   * How often data came in (high half) and room to write came back (low half). What is ready now cannot show an
+   * edge-triggered wait that a reader emptied the queue and it filled again since the last look, and a phone wakes
+   * the waiter for that.
+   */
+  private long stamp(int fd) {
+    Counter counter = counters.get(fd);
+    if (counter != null) return (long) counter.arrived << 32;
+    Timer t = timers.get(fd);
+    if (t != null) return (long) t.arrived << 32;
+    ArmSockets.Socket socket = net.sockets.get(fd);
+    Pipe p = socket != null ? socket.end : pipes.get(fd);
+    int arrived = (socket == null ? 0 : socket.arrived) + (p == null ? 0 : p.arrived);
+    return (long) arrived << 32 | (p == null ? 0 : p.freed & 0xffffffffL);
+  }
+
+  boolean known(int fd) { return net.sockets.containsKey(fd) || pipes.containsKey(fd) || timers.containsKey(fd) || counters.containsKey(fd); }
+
+  synchronized int available(int fd) {
+    ArmSockets.Socket socket = net.sockets.get(fd);
+    if (socket != null) return net.available(socket);
+    Pipe p = pipes.get(fd);
+    return p != null ? p.count : counters.containsKey(fd) ? 8 : -1;
+  }
+
+  // Android AArch64 struct epoll_event places the opaque data word at offset eight.
+  private long await(int poll, long ptr, int limit, int timeout, long tls) {
+    if (limit <= 0) return error(tls, 22);
+    long start = System.nanoTime();
+    long[] wait = {0};
+    while (true) {
+      Map<Integer, Watch> watches = polls.get(poll);
+      if (watches == null) return error(tls, 9);
+      wait[0] = timeout < 0 ? Long.MAX_VALUE : TimeUnit.MILLISECONDS.toNanos(timeout) - (System.nanoTime() - start);
+      int n = 0;
+      for (var item : watches.entrySet()) {
+        Watch watch = item.getValue();
+        int events = ready(item.getKey(), wait) & (watch.events | 24);
+        if ((watch.events & 1 << 31) != 0) { // EPOLLET: only what became ready since the last time
+          long stamp = stamp(item.getKey()), news = stamp ^ watch.stamp;
+          int fresh = events & (~watch.seen | (news >>> 32 != 0 ? 1 : 0) | ((int) news != 0 ? 4 : 0));
+          watch.seen = events;
+          watch.stamp = stamp;
+          if (fresh == 0) continue;
+        }
+        if (events == 0) continue;
+        rt.mem.write(ptr + 16L * n, 4, events);
+        rt.mem.write(ptr + 16L * n + 8, 8, watch.data);
+        if ((watch.events & 1 << 30) != 0) watch.events = 0; // EPOLLONESHOT
+        if (++n == limit) break;
+      }
+      if (n != 0 || wait[0] <= 0) return n;
+      if (!pause(wait[0])) return error(tls, 4);
+    }
+  }
+
+  // struct pollfd is an int and two shorts. A file is always ready.
+  private long poll(long list, long count, long ns, long tls) {
+    if (count < 0 || count > 4096) return error(tls, 22);
+    long start = System.nanoTime();
+    long[] wait = {0};
+    while (true) {
+      wait[0] = ns < 0 ? Long.MAX_VALUE : ns - (System.nanoTime() - start);
+      int n = 0;
+      for (int i = 0; i < count; i++) {
+        long at = list + 8L * i;
+        int fd = (int) rt.mem.read(at, 4), wanted = (int) rt.mem.read(at + 4, 2);
+        int events = fd < 0 ? 0 : known(fd) ? ready(fd, wait) & (wanted | 24)
+            : rt.libc.files.regular(fd) ? 5 & wanted : 32; // POLLNVAL
+        rt.mem.write(at + 6, 2, events);
+        if (events != 0) n++;
+      }
+      if (n != 0 || wait[0] <= 0) return n;
+      if (!pause(wait[0])) return error(tls, 4);
+    }
+  }
+
+  private long expired(int fd, long to, long length, long tls) {
+    Timer t = timers.get(fd);
+    if (length < 8) return error(tls, 22);
+    while (true) {
+      long now = clock(t.clock);
+      if (t.due != 0 && now >= t.due) {
+        long n = 1 + (t.period == 0 ? 0 : (now - t.due) / t.period);
+        rt.mem.write(to, 8, n);
+        t.due = t.period == 0 ? 0 : t.due + t.period * n;
+        t.arrived++; // the next time it fires is news, whoever looked in between
+        t.update();
+        return 8;
+      }
+      if (t.nonblocking) return error(tls, 11);
+      if (!pause(t.due == 0 ? Long.MAX_VALUE : t.due - now)) return error(tls, 4);
+      if (timers.get(fd) != t) return error(tls, 9);
+    }
+  }
+
+  synchronized void detach(long tls) {
+    Long id = workers.remove(tls);
+    if (id != null) {
+      wakes.remove(id);
+      release(id);
+    }
+  }
+
+  /** The last reference frees a looper. Its thread holds one, and another thread can outlive it with its own. */
+  private void release(long id) {
+    if (loopers.merge(id, -1, Integer::sum) > 0) return;
+    loopers.remove(id);
+    for (Timer t : timers.values()) if (t.owner == id) t.callback = 0;
+    rt.mem.free(id);
+  }
+
+  long poll(int timeout, long tls) {
+    long start = System.nanoTime();
+    Timer ready;
+    synchronized (this) {
+      Long id = workers.get(tls);
+      if (id == null) throw new UnsupportedOperationException("ARM64 poll outside a prepared worker");
+      while (true) {
+        rt.vm.threads.checkFailure();
+        if (wakes.remove(id)) return -1;
+        long wait = timeout < 0 ? Long.MAX_VALUE : TimeUnit.MILLISECONDS.toNanos(timeout) - (System.nanoTime() - start);
+        ready = null;
+        for (Timer t : timers.values()) {
+          if (t.owner != id || t.callback == 0 || t.due == 0) continue;
+          long left = t.due - clock(t.clock);
+          if (left <= 0) { ready = t; break; }
+          wait = Math.min(wait, left);
+        }
+        if (ready != null) break;
+        if (wait <= 0) return -3;
+        try { TimeUnit.NANOSECONDS.timedWait(this, Math.min(wait, 100_000_000)); }
+        catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          if (rt.vm.threads.closed) throw new java.util.concurrent.CancellationException();
+          return -1;
+        }
+      }
+    }
+    ready.call(rt.vm, "run()V", null);
+    return -2;
+  }
+
+  synchronized long call(String name, long[] x, long tls) {
+    long a = x[0], b = x[1], c = x[2];
+    switch (name) {
+      case "clock_gettime":
+        putTime(b, clock((int) a));
+        return 0;
+      case "ALooper_forThread": case "ALooper_prepare":
+        if (!rt.vm.threads.isMain()) {
+          if (name.equals("ALooper_forThread")) return workers.getOrDefault(tls, 0L);
+          return workers.computeIfAbsent(tls, ignored -> {
+            long made = rt.mem.allocate(8);
+            loopers.put(made, 1);
+            return made;
+          });
+        }
+        if (main == 0) main = rt.mem.allocate(8);
+        return main;
+      case "ALooper_acquire": case "ALooper_release":
+        if (a == 0 || a != main && !loopers.containsKey(a)) throw new IllegalArgumentException("ARM64 invalid ALooper");
+        if (a != main) if (name.endsWith("acquire")) loopers.merge(a, 1, Integer::sum); else release(a);
+        return 0;
+      case "ALooper_wake":
+        if (a != 0 && a == main) rt.vm.wakeMain();
+        else if (loopers.containsKey(a)) { wakes.add(a); notifyAll(); }
+        else throw new IllegalArgumentException("ARM64 invalid ALooper");
+        return 0;
+      case "eventfd": {
+        if ((b & ~0x80801L) != 0) return error(tls, 22);
+        if (counters.size() >= 1024) return error(tls, 24);
+        int fd = newFd();
+        counters.put(fd, new Counter(a, b));
+        return fd;
+      }
+      case "timerfd_create": {
+        if (a != 0 && a != 1 && a != 7) return error(tls, 22);
+        if (timers.size() >= 1024) return error(tls, 24);
+        int fd = newFd();
+        Timer timer = new Timer(fd, (int) a);
+        timer.nonblocking = (b & 0x800) != 0;
+        timers.put(fd, timer);
+        return fd;
+      }
+      case "pipe": case "pipe2": case "socketpair": {
+        boolean duplex = name.equals("socketpair");
+        if (duplex) {
+          // Only anonymous AF_UNIX stream pairs inside this VM. No socket ever leaves it.
+          if (a != 1 || (b & ~0x80800L) != 1 || c != 0) return error(tls, 97);
+          a = x[3];
+        }
+        if (pipes.size() >= 1024) return error(tls, 24);
+        int fd = newFd(), other = newFd();
+        boolean nonblocking = !name.equals("pipe") && (b & 0x800) != 0;
+        rt.mem.write(a, 4, fd);
+        rt.mem.write(a + 4, 4, other);
+        Pipe left = new Pipe(duplex ? 2 : 0, nonblocking), right = new Pipe(duplex ? 2 : 1, nonblocking);
+        left.peer = right;
+        right.peer = left;
+        pipes.put(fd, left);
+        pipes.put(other, right);
+        return 0;
+      }
+      case "fcntl": {
+        // Duplicates share the open descriptor, including the epoll interest set.
+        if (b == 0 || b == 1030) {
+          return (int) c < 0 || c >= FdNumbers.LIMIT ? error(tls, 22) : duplicate((int) a, -1, (int) c, tls);
+        }
+        if (b == 1 || b == 2) return known((int) a) || polls.containsKey((int) a) ? b == 1 ? 1 : 0 : error(tls, 9); // FD_CLOEXEC
+        ArmSockets.Socket socket = net.sockets.get((int) a);
+        if (socket != null) {
+          if (b == 3) return (socket.nonblocking ? 0x800 : 0) | 2;
+          if (b == 4) { socket.nonblocking = (c & 0x800) != 0; return 0; }
+          return error(tls, 22);
+        }
+        Timer timer = timers.get((int) a);
+        if (timer != null) {
+          if (b == 3) return timer.nonblocking ? 0x802 : 2;
+          if (b == 4) { timer.nonblocking = (c & 0x800) != 0; return 0; }
+          return error(tls, 22);
+        }
+        Counter counter = counters.get((int) a);
+        if (counter != null) {
+          if (b == 3) return (counter.nonblocking ? 0x800 : 0) | 2;
+          if (b == 4) { counter.nonblocking = (c & 0x800) != 0; return 0; }
+          return error(tls, 22);
+        }
+        Pipe p = pipes.get((int) a);
+        if (p == null) return error(tls, 9);
+        if (b == 3) return (p.nonblocking ? 0x800 : 0) | p.mode;
+        if (b == 4) { p.nonblocking = (c & 0x800) != 0; return 0; }
+        return error(tls, 22);
+      }
+      case "epoll_create": case "epoll_create1": {
+        if (polls.size() >= 128) return error(tls, 24);
+        int fd = newFd();
+        polls.put(fd, new HashMap<>());
+        return fd;
+      }
+      case "epoll_ctl": {
+        int fd = (int) c;
+        Map<Integer, Watch> watches = polls.get((int) a);
+        if (rt.libc.files.regular(fd)) return error(tls, 1); // a file cannot be watched
+        if (watches == null || !known(fd)) return error(tls, 9);
+        if (b == 1 && watches.containsKey(fd)) return error(tls, 17);
+        if (b != 1 && !watches.containsKey(fd)) return error(tls, 2);
+        if (b == 2) watches.remove(fd);
+        else if (b == 1 || b == 3)
+          watches.put(fd, new Watch((int) rt.mem.read(x[3], 4), rt.mem.read(x[3] + 8, 8)));
+        else return error(tls, 22);
+        notifyAll();
+        return 0;
+      }
+      case "poll": case "__poll_chk": return poll(a, b & 0xffffffffL, (int) c < 0 ? -1 : (int) c * 1_000_000L, tls);
+      case "ppoll": return poll(a, b & 0xffffffffL, c == 0 ? -1 : timespec(c), tls);
+      case "clock_getres": if (b != 0) putTime(b, 1); return 0;
+      case "timerfd_gettime": {
+        Timer t = timers.get((int) a);
+        if (t == null) return error(tls, 9);
+        putTime(b, t.period);
+        putTime(b + 16, t.due == 0 ? 0 : Math.max(1, t.due - clock(t.clock)));
+        return 0;
+      }
+      case "epoll_wait": case "epoll_pwait": return await((int) a, b, (int) c, (int) x[3], tls);
+      case "timerfd_settime": {
+        Timer t = timers.get((int) a);
+        if (t == null) return error(tls, 9);
+        long period = timespec(c), time = timespec(c + 16), now = clock(t.clock);
+        if (period < 0 || time < 0 || (b & ~1L) != 0) return error(tls, 22);
+        if (x[3] != 0) {
+          putTime(x[3], t.period);
+          putTime(x[3] + 16, Math.max(0, t.due - now));
+        }
+        t.period = period;
+        t.due = time == 0 || b == 1 ? time : Math.min(time, Long.MAX_VALUE - now) + now;
+        t.update();
+        return 0;
+      }
+      case "ALooper_addFd": case "ALooper_removeFd": {
+        if (a == 0 || a != main && !loopers.containsKey(a)) return -1;
+        Timer t = timers.get((int) b);
+        if (name.equals("ALooper_removeFd")) {
+          if (t == null || t.owner != a || t.callback == 0) return 0;
+          t.callback = 0;
+        } else {
+          if (t == null || (x[3] & 1) == 0 || x[4] == 0) return -1;
+          t.owner = a;
+          t.callback = x[4];
+          t.data = x[5];
+        }
+        t.update();
+        return 1;
+      }
+      case "close": return close((int) a) ? 0 : error(tls, 9);
+      default: throw new UnsupportedOperationException("ARM64 event " + name);
+    }
+  }
+
+  synchronized boolean close(int fd) {
+    ArmSockets.Socket socket = net.sockets.get(fd);
+    Pipe end = pipes.get(fd);
+    Timer t = timers.get(fd);
+    if (socket == null && end == null && t == null && !polls.containsKey(fd) && !counters.containsKey(fd)) return false;
+    for (var watches : polls.values()) watches.remove(fd);
+    notifyAll();
+    if (socket != null) net.close(fd);
+    else if (end != null) { pipes.remove(fd); end.refs--; }
+    else if (t != null) { timers.remove(fd); if (--t.refs == 0) { t.callback = 0; t.update(); } }
+    else { polls.remove(fd); counters.remove(fd); }
+    rt.libc.files.numbers.free(fd);
+    return true;
+  }
+
+  /** dup, dup2 to a number, and F_DUPFD from a number on. The copies share what is open, including an epoll interest set. */
+  synchronized long duplicate(int source, int to, int from, long tls) {
+    ArmSockets.Socket socket = net.sockets.get(source);
+    if (!polls.containsKey(source) && !known(source)) return error(tls, 9);
+    if (to == source) return to;
+    if (to >= FdNumbers.LIMIT) return error(tls, 9);
+    FdNumbers numbers = rt.libc.files.numbers;
+    if (to < 0) to = numbers.take(from);
+    else { rt.libc.closeQuietly(to); numbers.claim(to); }
+    if (polls.containsKey(source)) polls.put(to, polls.get(source));
+    else if (socket != null) { socket.refs++; net.sockets.put(to, socket); }
+    else if (pipes.containsKey(source)) { pipes.get(source).refs++; pipes.put(to, pipes.get(source)); }
+    else if (counters.containsKey(source)) counters.put(to, counters.get(source));
+    else { timers.get(source).refs++; timers.put(to, timers.get(source)); }
+    return to;
+  }
+}

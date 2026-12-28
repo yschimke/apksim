@@ -112,6 +112,113 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   standbys for A/B checks. `-XX:SoftRefLRUPolicyMSPerMB=0` clears dead `SoftReference`s (such as `Class$ReflectionData`
   from Robolectric's boot) on full collections instead of retaining them across idle trims.
 
+### Standalone DEX interpreter (`--engine art`)
+
+[docs/art.md](../art.md) covers usage. This optional engine runs in one Java process. The Apple Silicon
+package includes it. Saved defaults cannot select an engine or pass ART intent extras (`--ez`). Named profiles can do both.
+The config writer and reader reject native access, plugins and WebView options in saved files,
+including a second option after a flag (`scripts/check-launch-config.sh`). Bash dispatches
+after merging options and before standby, class path and sandbox setup. PowerShell dispatches before Docker.
+The JAR is built separately with the existing binary manifest reader and DEX reader. No interpreter classes
+are on the default engine's path. Rebuild with `scripts/build-art.sh` or `scripts/build-art.ps1` after edits.
+
+- `ArtManifest` selects an enabled activity or alias by name or MAIN/LAUNCHER filter, using literal priorities.
+  Resource-valued priorities have no resolver yet. `Apk` reads small DEX entries directly and streams larger
+  ones to temporary delete-on-close mappings. `Vm` resolves guest classes on demand, owns static initialization
+  state and dispatches methods across DEX files. `Interpreter` executes code units in register frames with
+  reference slots and raw numeric bits. `Arithmetic` and `Dynamic` implement arithmetic and a subset of method
+  handles and invoke-custom. A guest exception has its own `Vm.Thrown` path. An unsupported host call stops
+  execution even inside a guest catch-all.
+- `DexClass.Methods` indexes a class's declarations by signature hash in one flat table. A hit resolves
+  the full per-VM key. The first thread to publish a target owns its shared execution counters and compiled
+  code. Reading stats visits resolved entries only. Native and bridge enumeration still visits all matching
+  declarations. `InterpreterTest` checks a colliding name and lookup after a DEX cache trim.
+- `Hierarchy` reads `platform.txt` with LF or CRLF. The last field lists enum constants. Keeping a Windows
+  carriage return there sent ordinary classes such as `Rect` through enum dispatch during activity startup.
+  `FrameworkCompatibilityTest` checks both line endings and the packaged table.
+- `Themes` resolves a selector resource in `TypedArray.getColor` through `Colors.load` with the array's
+  theme and returns its default color. Treating the file path as a missing integer made drawer icons
+  transparent. `StartupApiTest` checks a selector and a missing attribute from the view fixture.
+- `Text` uses a wide layout to suppress wrapping for horizontally scrolling multiline fields. As on a
+  phone, a pre-draw step (`Text.onPreDraw`) scrolls to the cursor, or to the first line's aligned edge in a text without
+  one, focused or not. A measure pass, a moved cursor or an edit asks for it. `TextTest` checks the pixels, touch
+  offsets, and that another draw leaves a manual scroll in place; the platform fixture's `Scrolls` activity compares
+  52 positions and paddings with the default engine (`scrolls.txt`).
+- `android:paddingStart` and `paddingEnd` win over `padding`. An app without `android:supportsRtl` stays left to right,
+  and its start and end values only fill in for a missing left or right (`Framework.relative`).
+- `Core` restricts host calls to selected public library types. `GuestReflection` reads DEX metadata
+  and APK resources. The private JNI loader is opt-in (native.md). `--translate-arm64` requires
+  `--allow-native` and selects the APK's ARM64 slice even when host code is available. `GuestFiles` caps each virtual filesystem
+  at 1,024 entries and 8 MiB. `Resources` reads scalar entries and small assets. A JDK 22+ build adds
+  `art/ffm/Sqlite.java`. On macOS, the string form of the library lookup reaches SQLite even when it
+  is only in the dyld shared cache. The adapter binds system SQLite on demand, uses memory-only databases and denies ATTACH,
+  extensions and unapproved pragmas. Database transactions are owned by one thread per connection.
+- `GuestThreads` owns thread identity and shutdown. `Monitors` supplies reentrant monitors and conditions.
+  `Loopers` drains the main queue on the UI thread and each HandlerThread's queue on its own worker.
+  A worker posting to the main queue, reporting a failure or invalidating Compose wakes the same blocking
+  wait used by `Control` and `Display`. No worker polling is needed.
+- `Framework` handles activity lifecycle, input and the frame loop. `Compose` dispatches compiler ABI calls
+  to state slots, `ComposeLayout`, `ComposeMaterial` and `ComposeEffects`. Guest functions execute in DEX.
+  Each screen keeps an ordered stack of modal dialogs. Hiding or dismissing a dialog removes its
+  overlay, including when a newer dialog is on top. A dialog bundle preserves visibility and the
+  state of views with IDs. Fragment exit animations are immediate. An app can show a second dialog
+  while restoring the first, so a recreation test should check both the active overlay and what is
+  visible after dismissal.
+  Composition locals use identity keys and restore their outer bindings on exit. Remembered state
+  survives a full-tree recomposition. Unobserved scalar writes do not trigger another pass.
+  Navigation 3 builds its scenes in DEX. Only the active scene and overlays are drawn. Transitions use
+  their final values. Pointer gestures, custom drawing and shader control flow remain incomplete. `View` handles measurement,
+  hit testing, nodes and Java2D rendering for both UI paths. `GuestGraphics` handles software Canvas calls.
+  Headless mode draws the first frame and screenshots. Before reporting the frame, Main checks again
+  for worker failures during rasterization. The EGL fixture exposed a race in one-shot launches when a
+  surface callback failed after the initial check. Frame counts include layout updates without pixels.
+- `art/jvm.options` starts at 16 MiB with an 8 MiB young generation, serial GC and C1. The heap limit is
+  512 MiB. Native launches add `art/jvm-native.options` for a 1 GiB heap limit and a larger code cache.
+  An APK with `libflutter.so` also gets `art/jvm-c2.options`, the JVM's optimizing compiler (`ART_C2` in the launcher,
+  `art_jdk.computes_natively`), and so does one whose `assets/index.android.bundle` does not start with Hermes' magic number:
+  its engine compiles all that JavaScript as guest code. With 11 MB of it the content came after 16 s instead of 22 s, for
+  43 s of CPU time instead of 29 s and 30 MB more. Two apps with Hermes bytecode got nothing from it. Elsewhere it doubled the CPU time of a launch and added 13 to 70 MB: a Compose app that
+  only contains `libandroidx.graphics.path.so` 115 against 102 MB, a React Native app 228 against 194 MB, with first frames up to
+  twice as late. Over 24 taps in a React Native app it was 20 to 30% faster per tap for 50% more CPU time. In a Flutter
+  app the later taps were two to three times as fast with it.
+- ARM64 translation (`ArmBlocks`, `ArmEmitter`), measured on seven Flutter and React Native apps: a call is a nested Java call
+  (`ArmCpu.call`, at most 160 deep, then it returns to the loop in `go`, which can also continue after a longjmp). Code that was hardly
+  run stays out of a piece: with it, two apps took 20 to 45% more CPU time. `ArmHot` makes new pieces on the thread
+  `apksim-arm-translator`: it calls each 1,200 times with an entry that returns at once, so the JVM compiles it now, and hands it out when
+  such calls got four times as fast (after 0.5 s in any case). Before, the guest ran new pieces in the JVM's interpreter until C1 came to them.
+  Until then `ArmLoop` goes on with the old one, and every place in a piece that is on its way counts as asked for: without that each
+  branch target in it got a piece of its own, and the CPU time rose by half. Registers are read and written with direct
+  `Unsafe` calls, and C1 inlines page lookups (`C1MaxInlineSize`). With 11 MB of plain JavaScript the content came after 12.2 and 12.7 s
+  instead of 14.1 and 15.0 s, with 29.5 and 32.3 s of CPU time instead of 34.5 and 35.4 (interleaved runs on an M-series Mac). With pieces
+  made on the guest's own thread it was 13.9 and 14.2 s. The first tap in the Flutter gallery took 0.31 s instead of 0.39 s, and taps in two other apps did not change. Thresholds of 300 and 1,000 instead
+  of 3,000 were slower, 8,000 no faster. Accesses through one register share a page lookup. **Not kept:** joining the targets of a `BR`
+  as the cases of a switch. Skia's stages call each other that way, the pieces grew over unrelated functions, and the first tap in
+  the Flutter gallery took 1.1 s instead of 0.45 s. No app gained from it. `jvm-c2.options` keeps the slow path of a memory access
+  out of line and turns uncommon traps off, which cost recompilations: 8 to 15% fewer instructions.
+- The build runs `ClassArchive`, which writes `work/art.jsa` (a static CDS archive of the engine's and the JDK's classes, from
+  three fixtures' class lists plus every class of the jar) and `work/art.options`, which the launchers pass when it exists.
+  On a Mac it is dumped for 16 TB (`-XX:SharedBaseAddress`) and mapped with `ArchiveRelocationMode=0`, as train.sh does for
+  the default engine. Elsewhere its pages would all be rewritten and become private. For one Compose app it took 131 MB to
+  122. Another JVM (tried: 17 and 23 with 24's archive) ignores it silently.
+- `GuestNatives` makes the ARM64 runtime at its first use. Its tables take 6 MB, and many Compose apps contain a library they never load.
+  `build-art` unpacks framework.zip into the jar, so `Resources` reads single files and keeps none (3 MB).
+  Serial GC keeps 2 to 4 percent free after full collections, which is 10 MB in an app with a 250 MB heap. At the former 10 to 25 percent, two runs of the
+  Compose sample on an Apple Silicon Mac with JDK 24 measured 146 and 138 MiB after two recreations, eight
+  idle seconds and a screenshot. With the smaller reserve they measured 133 and 134 MiB, with identical
+  screenshots and no extra full collections. The keyboard fixture stayed at 67 MiB.
+  Idle trim drops DEX caches before collection
+  after two seconds of quiet (`IdleTrim`). Further ones need 3 MiB of garbage and at least 5 seconds, or 50 times the last
+  pause, since the one before. An app that never stops drawing is trimmed too, at most every 8 seconds: for 16 MiB of garbage after 500 times the last
+  pause. The interval shortens with more garbage. Beyond 32 MiB of growth the interval shortens
+  faster, reaching 50 times the previous pause at 64 MiB. Otherwise a single expensive collection
+  during startup can keep a whole recreated screen resident while a timer fires every frame.
+  IdleTrimTest covers a burst after a 200 ms pause, the steady animation rate and the cooldown.
+  One such app kept 80 MB for 31 MB of live objects, another 162 MB for 100. `Scratch.clear` is needed because a soft reference used since the last
+  collection survives the next. `Stats` follows the units of `Host`. On Windows, if the PowerShell working-set
+  query times out or returns no usable value, it reads the same PID's working set in KiB from
+  `tasklist /FO CSV`. `StatsTest` checks localized separators, units and PID matching. See scripts-docs-ci.md
+  for headless checks and measurements.
+
 ### Other engines (`--engine droidsim`)
 docs/droidsim-engine.md is the user's page. `--engine droidsim` hands the whole launch to
 `scripts/droidsim-engine.py`, which starts the user's own Android CLI and translates options, control commands and output.
@@ -682,3 +789,14 @@ optional name. An omitted name selects the defaults. An empty name is an error. 
 checks that malformed requests leave both the defaults and a named file intact.
 `apksim finder` is `scripts/finder.sh` (an osacompile'd applet with a `.apk` document type at Alternate rank; `--default`
 uses `duti`). The Finder part was written without a Mac and is not run by CI. User page: docs/saved-options.md.
+
+## Optional ART launches
+
+The launcher selects ART before it builds the default engine's JVM flags. Its Main parses the
+guest options independently. The app and instrumentation use Main.Environment to apply the same
+initial font scale, appearance, keyboard and seed files before application startup. Instrumentation
+never opens a persistent slot. Only the exact runnerStatusOnly property used by instrument.py
+is accepted through --jvm. Native host libraries and service plugins remain explicit opt-ins.
+DeviceProfile holds the shared presets and custom display parser. DisplayControls applies their
+pixel dimensions, density and orientation to ART. Some platform widgets still have fixed pixel
+sizes and a round watch display is rectangular in the interpreter.

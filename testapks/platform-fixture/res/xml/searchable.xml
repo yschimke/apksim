@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<searchable xmlns:android="http://schemas.android.com/apk/res/android" android:label="@string/find" android:hint="@string/find"
+    android:searchSuggestAuthority="@string/authority" android:searchSuggestSelection="text LIKE ?" android:searchSuggestThreshold="2"
+    android:searchMode="queryRewriteFromText" android:voiceSearchMode="showVoiceSearchButton|launchRecognizer" android:imeOptions="actionSearch" />

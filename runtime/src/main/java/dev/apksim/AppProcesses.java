@@ -197,7 +197,9 @@ final class AppProcesses {
     data.writeInt(android.os.Process.myPid());
     data.writeStrongBinder(node());
     Parcel reply = call(hub(), ATTACH, data);
-    for (int n = reply.readInt(); n > 0; n--) ProcessNotifications.apply(ProcessNotifications.Change.read(reply), defaultName());
+    synchronized (ProcessNotifications.ORDER) {  // another thread may be in the middle of a change, not yet pending
+      for (int n = reply.readInt(); n > 0; n--) ProcessNotifications.apply(ProcessNotifications.Change.read(reply), defaultName());
+    }
     reply.recycle();
   }
 
@@ -422,29 +424,51 @@ final class AppProcesses {
   /** ActivityManager.getRunningAppProcesses() in each process: the ones that run now. */
   private static void tellRunning() {
     synchronized (TELLING) {  // two at once would let the older list arrive last
+      publishedState = Host.processState();
+      publishedStates = AwayActivity.states;
+      tellRunningNow();
+    }
+  }
+
+  /** The default process's activity-manager state may have changed (home, lock, resume, activity stack). */
+  static void processStateChanged() {
+    if (!on || other()) return;
+    synchronized (TELLING) {
+      int state = Host.processState();
+      Map<String, Integer> states = AwayActivity.states;
+      if (state == publishedState && states.equals(publishedStates)) return;
+      publishedState = state;
+      publishedStates = states;
+      if (running(null).isEmpty()) return;
       tellRunningNow();
     }
   }
 
   private static final Object TELLING = new Object();
+  private static int publishedState = -1;
+  private static Map<String, Integer> publishedStates = Map.of();
 
   private static void tellRunningNow() {
     List<String> names = new ArrayList<>(List.of(self()));
     List<Integer> pids = new ArrayList<>(List.of(android.os.Process.myPid()));
+    List<Integer> in = new ArrayList<>(List.of(publishedState));
     synchronized (OTHERS) {
       for (Other o : OTHERS.values()) {
         if (o.pid == 0) continue;
         names.add(o.name);
         pids.add(o.pid);
+        in.add(publishedStates.getOrDefault(o.name, ActivityManager.PROCESS_STATE_SERVICE));
       }
     }
     int[] ids = pids.stream().mapToInt(Integer::intValue).toArray();
-    setRunning(names, ids);
+    int[] states = in.stream().mapToInt(Integer::intValue).toArray();
+    setRunning(names, ids, states);
     for (var e : running(null).entrySet()) {
       later(e.getKey(), () -> {
         Parcel data = request();
         data.writeStringList(names);
         data.writeIntArray(ids);
+        data.writeIntArray(states);
         call(e.getValue(), RUNNING, data).recycle();
       });
     }
@@ -452,7 +476,7 @@ final class AppProcesses {
 
   private static volatile Map<Integer, String> pids = Map.of();
 
-  private static void setRunning(List<String> names, int[] ids) {
+  private static void setRunning(List<String> names, int[] ids, int[] states) {
     Application app = app();
     Map<Integer, String> now = new HashMap<>();
     List<ActivityManager.RunningAppProcessInfo> l = new ArrayList<>();
@@ -460,8 +484,8 @@ final class AppProcesses {
       now.put(ids[i], names.get(i));
       var info = new ActivityManager.RunningAppProcessInfo(names.get(i), ids[i], new String[] {app.getPackageName()});
       info.uid = android.os.Process.myUid();
-      info.importance = i == 0 ? ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-          : ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE;
+      info.processState = states[i];
+      info.importance = ActivityManager.RunningAppProcessInfo.procStateToImportance(info.processState);
       l.add(info);
     }
     pids = now;
@@ -651,9 +675,14 @@ final class AppProcesses {
    */
   static void sendPending() {
     if (!other()) return;
-    BackgroundWork.tellFinished();
-    forwardActivities();
-    Host.awayFinishing();
+    // Any thread may end the process, with the main one in the middle of a change to what these read: it ends all the same.
+    for (Runnable each : List.<Runnable>of(BackgroundWork::tellFinished, AppProcesses::forwardActivities, Host::awayFinishing)) {
+      try {
+        each.run();
+      } catch (RuntimeException e) {
+        System.err.println("[apksim] not all that this process asked of the others went out before its end: " + e);
+      }
+    }
     List<ExecutorService> all;
     synchronized (CALLS) {
       all = new ArrayList<>(CALLS.values());
@@ -1232,6 +1261,17 @@ final class AppProcesses {
     boolean explicit = intent.getComponent() != null || intent.getPackage() != null;
     boolean implicitToManifest = shell || app.getApplicationInfo().targetSdkVersion < 26;
     Set<String> manifest = RemoteBroadcasts.manifestReceivers(app).keySet();
+    if (!sender.equals(pkg)) {
+      // Another app's, which the default process let through to a receiver of the manifest's: not to one of its class that
+      // the app registers itself, exported or not. The manifest's are registered first.
+      String to = intent.getComponent().getClassName();
+      for (ShadowApplication.Wrapper w : Shadows.shadowOf(app).getRegisteredReceivers()) {
+        if (!to.equals(w.broadcastReceiver.getClass().getName())) continue;
+        RemoteBroadcasts.deliver(w, new Intent(intent), uid, sender);
+        return;
+      }
+      return;
+    }
     for (ShadowApplication.Wrapper w : Shadows.shadowOf(app).getRegisteredReceivers()) {
       BroadcastReceiver r = w.broadcastReceiver;
       String cls = r.getClass().getName();
@@ -1242,8 +1282,7 @@ final class AppProcesses {
           intent.getCategories(), "apksim") < 0) {
         continue;
       }
-      if (sender.equals(pkg) && w.broadcastPermission != null  // (another app's was checked in the default process)
-          && pm.checkPermission(w.broadcastPermission, pkg) != PackageManager.PERMISSION_GRANTED) continue;
+      if (w.broadcastPermission != null && pm.checkPermission(w.broadcastPermission, pkg) != PackageManager.PERMISSION_GRANTED) continue;
       RemoteBroadcasts.deliver(w, new Intent(intent), uid, sender);
     }
   }
@@ -1315,7 +1354,12 @@ final class AppProcesses {
       if (!on && !SystemLink.linked()) return ShadowPendingIntent.readPendingIntentOrNullFromParcel(in);
       int start = in.dataPosition();
       if (in.readInt() < 0) return null;
+      int number = in.dataPosition();
       if (!described(in)) {
+        if (on) {  // this app's all have the mark: another app's, whose number may be one of this process's own here
+          in.setDataPosition(number);
+          return null;
+        }
         in.setDataPosition(start);
         return ShadowPendingIntent.readPendingIntentOrNullFromParcel(in);
       }
@@ -1401,7 +1445,11 @@ final class AppProcesses {
 
   /** Between an activity's stand-in ({@link AwayActivity}) and the process it runs in; PROCESS null: to the default one. */
   static void tellAway(String process, int what, int token, Writes more) {
-    later(process == null ? defaultName() : process, what == AwayActivities.START ? () -> startAway(process, token, more) : awayCall(process, away(what, token, more), token));
+    later(process == null ? defaultName() : process, startOrCall(process, what, token, away(what, token, more)));
+  }
+
+  private static Call startOrCall(String process, int what, int token, Parcel data) {
+    return what == AwayActivities.START ? () -> startAway(process, token, data) : awayCall(process, data, token);
   }
 
   private static Parcel away(int what, int token, Writes more) {
@@ -1425,15 +1473,20 @@ final class AppProcesses {
   }
 
   /** Starts the activity TOKEN's stand-in is for. One that finds its process ending is started in the next. */
-  private static void startAway(String process, int token, Writes intent) throws RemoteException {
+  private static void startAway(String process, int token, Parcel start) throws RemoteException {
     AwayActivity a = AwayActivity.of(token);
-    if (a == null) return;
+    if (a == null) {
+      start.recycle();
+      return;
+    }
     try {
       for (int tries = 0; tries < 2; tries++) {
         IBinder to = node(process, true);
         if (to == null) return;
         try {
-          call(to, SCREEN, away(AwayActivities.START, token, intent)).recycle();
+          Parcel data = Parcel.obtain();  // call recycles it, and there may be a second try
+          data.appendFrom(start, 0, start.dataSize());
+          call(to, SCREEN, data).recycle();
           a.node = to;
           return;
         } catch (android.os.DeadObjectException e) {
@@ -1441,6 +1494,7 @@ final class AppProcesses {
         }
       }
     } finally {
+      start.recycle();
       IBinder in = a.node;
       if (in == null || !in.isBinderAlive()) a.ended();  // it did not start, or its process's end was told before this
     }
@@ -1456,7 +1510,7 @@ final class AppProcesses {
   }
 
   /** A frame of this process's for the default one, back once that has taken it. */
-  static void showAway(int token, String file, int index, int w, int h, int[] takes) {
+  static void showAway(int token, String file, int index, int w, int h, int[] takes, int[] below, int flags) {
     try {
       Parcel data = request();
       data.writeInt(AwayActivities.FRAME);
@@ -1466,6 +1520,8 @@ final class AppProcesses {
       data.writeInt(w);
       data.writeInt(h);
       data.writeIntArray(takes);
+      data.writeIntArray(below);
+      data.writeInt(flags);
       call(hub(), SCREEN, data).recycle();
     } catch (RemoteException | RuntimeException e) {
       System.err.println("[apksim] a frame did not reach the app's default process: " + e);
@@ -1478,13 +1534,7 @@ final class AppProcesses {
       return;
     }
     switch (what) {
-      case AwayActivities.FRAME -> {
-        try {
-          AwayActivity.frame(token, data.readString(), data.readInt(), data.readInt(), data.readInt(), data.createIntArray());
-        } catch (IOException e) {
-          System.err.println("[apksim] a frame of another process: " + e);
-        }
-      }
+      case AwayActivities.FRAME -> AwayActivity.frame(token, data.readString(), data.readInt(), data.readInt(), data.readInt(), data.createIntArray(), data.createIntArray(), data.readInt());
       case AwayActivities.PAUSED -> AwayActivity.paused(token, data.readInt());
       case AwayActivities.FINISHED -> {
         int code = data.readInt();
@@ -1620,7 +1670,7 @@ final class AppProcesses {
           reply.writeNoException();
         }
         case RUNNING -> {
-          setRunning(data.createStringArrayList(), data.createIntArray());
+          setRunning(data.createStringArrayList(), data.createIntArray(), data.createIntArray());
           reply.writeNoException();
         }
         case PERMISSIONS -> {

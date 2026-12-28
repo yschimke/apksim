@@ -1,0 +1,465 @@
+package dev.apksim.art;
+
+import java.awt.image.BufferedImage;
+import java.nio.file.Path;
+
+/** Pixel and timing checks against real APK bytecode using the framework clock. */
+public final class GraphicsTest {
+  private static long millis;
+
+  private static Framework launch(String name) throws Exception {
+    String fixture = name + "-fixture";
+    var apk = Apk.read(Path.of("testapks", fixture, fixture + ".apk"));
+    var manifest = apk.manifest();
+    Vm vm = new Vm(apk.files(), manifest.packageName());
+    Framework app = vm.framework;
+    app.manifest = manifest;
+    millis = 0;
+    app.clock = () -> millis;
+    app.application(manifest.application());
+    app.launch(manifest.activity(null));
+    return app;
+  }
+
+  private static void check(boolean result, String message) {
+    if (!result) throw new AssertionError(message);
+  }
+
+  private static void pixel(BufferedImage image, int x, int y, int expected) {
+    int actual = image.getRGB(x, y);
+    if (actual != expected) throw new AssertionError(x + "," + y + " expected " +
+        Integer.toHexString(expected) + ", got " + Integer.toHexString(actual));
+  }
+
+  private static BufferedImage open(Framework app, String address) throws Exception {
+    String result = app.command("open " + address);
+    check(result.equals("ok"), result);
+    app.tick();
+    return app.render();
+  }
+
+  /** A strict shader subset. Test status, actual covered pixels, clipping and state, not just a nonzero program. */
+  private static void triangles(SoftwareEgl egl) {
+    class Gl {
+      Object call(String name, Object... args) {
+        Object result = egl.gl(name, args);
+        check(result != Platform.MISSING, name);
+        return result;
+      }
+      int compile(int type, String source, boolean accepted) {
+        int shader = (int) call("glCreateShader", type);
+        call("glShaderSource", shader, source);
+        call("glCompileShader", shader);
+        int[] status = {-1, -1};
+        call("glGetShaderiv", shader, 0x8b81, status, 1);
+        String log = (String) call("glGetShaderInfoLog", shader);
+        check(status[0] == -1 && status[1] == (accepted ? 1 : 0) && log.isEmpty() == accepted, source + " gave " + log);
+        return shader;
+      }
+      void linked(int program, boolean expected) {
+        call("glLinkProgram", program);
+        var status = java.nio.IntBuffer.allocate(2).position(1);
+        call("glGetProgramiv", program, 0x8b82, status);
+        check(status.position() == 1 && status.get(1) == (expected ? 1 : 0), "link status");
+        check(((String) call("glGetProgramInfoLog", program)).isEmpty() == expected, "link log");
+      }
+      int rgba(int x, int y) {
+        var pixel = java.nio.ByteBuffer.allocateDirect(4);
+        call("glReadPixels", x, y, 1, 1, 0x1908, 0x1401, pixel);
+        return pixel.getInt(0);
+      }
+    }
+    Gl gl = new Gl();
+    int one = Float.floatToRawIntBits(1f);
+    gl.call("glDisable", 0xb71);
+    gl.call("glColorMask", 1, 1, 1, 1);
+    gl.call("glClearColor", 0, 0, one, one);
+    gl.call("glClear", 0x4000);
+    int vs = gl.compile(0x8b31, "attribute vec2 point; /* split tokens */ void main(void){gl_Position=vec4(point,0.,1.);}", true);
+    int fs = gl.compile(0x8b30, "precision mediump float; uniform vec4 tint; void main(){gl_FragColor=tint;}", true);
+    int bad = gl.compile(0x8b30, "precision lowp float;void main(){gl_FragColor=vec4(1.); discard;}", false);
+    gl.compile(0x8b31, "attribute vec2 p;void main(){gl_Position=vec4(p * 2., 0., 1.);}", false);
+    int program = (int) gl.call("glCreateProgram");
+    gl.call("glAttachShader", program, vs);
+    gl.call("glAttachShader", program, bad);
+    gl.linked(program, false);
+    gl.call("glDetachShader", program, bad);
+    gl.call("glDeleteShader", bad);
+    gl.call("glAttachShader", program, fs);
+    gl.call("glBindAttribLocation", program, 3, "point");
+    gl.linked(program, true);
+    gl.call("glUseProgram", program);
+    check((int) gl.call("glGetAttribLocation", program, "point") == 3, "bound location");
+    check((int) gl.call("glGetUniformLocation", program, "missing") == -1, "missing uniform");
+    int uniform = (int) gl.call("glGetUniformLocation", program, "tint");
+    gl.call("glUniform4f", uniform, one, 0, 0, one);
+    var array = java.nio.FloatBuffer.wrap(new float[]{9, -1, -1, 9, 1, -1, 9, -1, 1}).position(1);
+    gl.call("glVertexAttribPointer", 3, 2, 0x1406, 0, 12, array);
+    gl.call("glEnableVertexAttribArray", 3);
+    gl.call("glDrawArrays", 4, 0, 3);
+    check(array.position() == 1 && gl.rgba(0, 0) == 0xff0000ff && gl.rgba(2, 1) == 0x0000ffff, "pbuffer triangle");
+    gl.call("glDrawArrays", 4, 1, 3);
+    check((int) gl.call("glGetError") == 0x502, "vertex bounds");
+    gl.call("glDeleteShader", fs);
+    gl.call("glDetachShader", program, fs);
+    check((int) gl.call("glIsShader", fs) == 0, "deferred shader deletion");
+    int constant = gl.compile(0x8b30, "precision highp float;void main(){gl_FragColor=vec4(.0,1.0,0.0,1e0);}", true);
+    gl.call("glAttachShader", program, constant);
+    gl.linked(program, true);
+    // The client memory can change after glVertexAttribPointer and both windings draw.
+    array.put(4, -1f).put(5, 3f).put(7, 3f).put(8, -1f);
+    gl.call("glColorMask", 0, 1, 0, 1);
+    gl.call("glEnable", 0xc11);
+    gl.call("glScissor", 2, 1, 1, 1);
+    gl.call("glDrawArrays", 4, 0, 3);
+    check(gl.rgba(2, 1) == 0x00ffffff && gl.rgba(0, 0) == 0xff0000ff, "clip, color mask and scissor");
+    gl.call("glDisable", 0xc11);
+    gl.call("glViewport", 1, 0, 1, 2);
+    gl.call("glColorMask", 1, 1, 1, 1);
+    gl.call("glDrawArrays", 4, 0, 3);
+    check(gl.rgba(1, 0) == 0x00ff00ff && gl.rgba(0, 0) == 0xff0000ff, "viewport origin and extent");
+    gl.call("glDeleteProgram", program);
+    check((int) gl.call("glIsProgram", program) == 1, "current program remains live");
+    gl.call("glUseProgram", 0);
+    check((int) gl.call("glIsProgram", program) == 0 && (int) gl.call("glGetError") == 0, "program release");
+  }
+
+  private static void egl() throws Exception {
+    Vm vm = new Vm(java.util.List.of(), "dev.apksim.graphics");
+    String base = "Landroid/opengl/EGL", display = base + "Display;", surface = base + "Surface;", context = base + "Context;";
+    class Calls {
+      Object call(String name, String type, Object... args) {
+        return Platform.invoke(vm, name.startsWith("egl") ? base + "14;" : "Landroid/opengl/GLES20;", name + "()" + type, null, args);
+      }
+    }
+    var info = (Vm.Obj) Platform.invoke(vm, Processes.MANAGER, "getDeviceConfigurationInfo()Landroid/content/pm/ConfigurationInfo;",
+        vm.framework.context.instance(Processes.MANAGER), new Object[0]);
+    int version = (int) Beans.value(info, "reqGlEsVersion", "I");
+    check(version == 0x20000 && "2.0".equals(vm.call(info, "getGlEsVersion", "()Ljava/lang/String;")), "device GLES version");
+    Calls gl = new Calls();
+    int[] out = {-1, -1, -1};
+    Object d = gl.call("eglGetDisplay", display, 0);
+    check(d != vm.framework.context.instance(display), "default EGL display");
+    check((int) gl.call("eglInitialize", "Z", d, out, 1, out, 2) == 1 && out[1] == 1 && out[2] == 4, "EGL version");
+    Object[] configs = new Object[2];
+    int[] attrs = {0x3040, 4, 0x3033, 1, 0x3024, 8, 0x3038};
+    check((int) gl.call("eglChooseConfig", "Z", d, attrs, 0, configs, 1, 1, out, 0) == 1 && out[0] == 1, "ES2 config");
+    Object empty = vm.framework.context.instance(context);
+    Object c = gl.call("eglCreateContext", context, d, configs[1], empty, new int[]{0x3098, version >>> 16, 0x3038}, 0);
+    check((int) gl.call("eglQueryContext", "Z", d, c, 0x3098, out, 0) == 1 && out[0] == 2, "advertised context version");
+    Object p = gl.call("eglCreatePbufferSurface", surface, d, configs[1], new int[]{0x3057, 3, 0x3056, 2, 0x3038}, 0);
+    check((int) gl.call("eglMakeCurrent", "Z", d, p, p, c) == 1 && gl.call("eglGetCurrentContext", context) == c, "bind");
+    var worker = new java.util.concurrent.FutureTask<>(() -> gl.call("eglGetCurrentContext", context) == empty
+        && (int) gl.call("eglMakeCurrent", "Z", d, p, p, c) == 0 && (int) gl.call("eglGetError", "I") == 0x3002);
+    new Thread(worker, "apksim-egl-test").start();
+    check(worker.get() && (int) gl.call("eglGetError", "I") == 0x3000, "thread-local context and EGL errors");
+    int one = Float.floatToIntBits(1);
+    gl.call("glClearColor", "V", one, 0, 0, one);
+    gl.call("glClear", "V", 0x4000);
+    gl.call("glEnable", "V", 0xc11);
+    gl.call("glScissor", "V", 0, 0, 1, 1);
+    gl.call("glClearColor", "V", 0, one, 0, one);
+    gl.call("glClear", "V", 0x4000);
+    var pixels = java.nio.ByteBuffer.allocateDirect(24);
+    gl.call("glReadPixels", "V", 0, 0, 3, 2, 0x1908, 0x1401, pixels);
+    check(pixels.position() == 0 && pixels.getInt(0) == 0x00ff00ff && pixels.getInt(12) == 0xff0000ff, "bottom-left pixels");
+    gl.call("glDisable", "V", 0xc11);
+    gl.call("glColorMask", "V", 0, 0, 1, 0);
+    gl.call("glClearColor", "V", one, 0, one, 0);
+    gl.call("glClear", "V", 0x4000);
+    gl.call("glReadPixels", "V", 0, 0, 3, 2, 0x1908, 0x1401, pixels);
+    check(pixels.getInt(0) == 0x00ffffff && pixels.getInt(12) == 0xff00ffff, "a clear keeps masked channels");
+    gl.call("glEnable", "V", 0xb71);
+    check((int) gl.call("glIsEnabled", "Z", 0xb71) == 1 && (int) gl.call("glGetError", "I") == 0, "depth test");
+    gl.call("glEnable", "V", 1);
+    check((int) gl.call("glGetError", "I") == 0x500, "unknown capability");
+    check(gl.call("glGetString", "Ljava/lang/String;", 0x1f02).toString().startsWith("OpenGL ES 2.0"), "GL version");
+    gl.call("glGetIntegerv", "V", 0xd33, out, 0);
+    check(out[0] == 4096, "largest texture");
+    check(gl.call("glDrawArrays", "V", 4, 0, 3) == Platform.MISSING, "a depth-tested draw must be refused by name");
+    triangles(vm.framework.graphics.egl);
+    Object ten = Platform.invoke(vm, "Ljavax/microedition/khronos/egl/EGLContext;", "getGL()Ljavax/microedition/khronos/opengles/GL;", (Vm.Obj) c, new Object[0]);
+    check(vm.isInstance(ten, "Ljavax/microedition/khronos/opengles/GL11;") && vm.isInstance(ten, "Ljavax/microedition/khronos/opengles/GL10Ext;"), "GL object");
+    Object texture = vm.construct(Textures.TYPE, "(I)V", 0);
+    vm.call(texture, "setDefaultBufferSize", "(II)V", 17, 9);
+    Object target = gl.call("eglCreateWindowSurface", surface, d, configs[1], texture, null, 0);
+    check((int) gl.call("eglQuerySurface", "Z", d, target, 0x3057, out, 0) == 1 && out[0] == 17,
+        "standalone SurfaceTexture width");
+    check((int) gl.call("eglMakeCurrent", "Z", d, target, target, c) == 1, "bind standalone texture");
+    check((int) gl.call("eglSwapBuffers", "Z", d, target) == 1, "post standalone texture");
+    vm.call(texture, "release", "()V");
+    check((int) gl.call("eglSwapBuffers", "Z", d, target) == 0 && (int) gl.call("eglGetError", "I") == 0x300b,
+        "released texture rejects new frames");
+    check((int) gl.call("eglDestroySurface", "Z", d, target) == 1, "destroy texture surface");
+    Object none = vm.framework.context.instance(surface);
+    check((int) gl.call("eglMakeCurrent", "Z", d, none, none, empty) == 1, "unbind");
+    check((int) gl.call("eglDestroySurface", "Z", d, p) == 1 && (int) gl.call("eglDestroyContext", "Z", d, c) == 1, "destroy");
+    check((int) gl.call("eglMakeCurrent", "Z", d, p, p, c) == 0 && (int) gl.call("eglGetError", "I") == 0x3006, "deleted context");
+    gl.call("eglInitialize", "Z", d, out, 0, out, 1); // a second user of the display
+    check((int) gl.call("eglTerminate", "Z", d) == 1 && (int) gl.call("eglGetConfigs", "Z", d, null, 0, 0, out, 0) == 1, "still initialized");
+    check((int) gl.call("eglTerminate", "Z", d) == 1 && (int) gl.call("eglGetConfigs", "Z", d, null, 0, 0, out, 0) == 0, "terminate");
+  }
+
+  /** What alpha an app writes shows only in a surface whose format has it, and swaps go at the display's rate. */
+  private static void eglAlpha() {
+    Vm vm = new Vm(java.util.List.of(), "fixture");
+    vm.framework.launch("Landroid/app/Activity;");
+    Object activity = vm.framework.stack.element().activity;
+    String base = "Landroid/opengl/EGL";
+    for (int format : new int[]{-1, -3}) {
+      Vm.Obj view = vm.construct(GuestSurface.VIEW, "(Landroid/content/Context;)V", activity);
+      Vm.Obj holder = (Vm.Obj) vm.call(view, "getHolder", "()" + GuestSurface.HOLDER);
+      vm.call(holder, "setFormat", "(I)V", format);
+      vm.call(activity, "setContentView", "(Landroid/view/View;)V", view);
+      vm.framework.tick();
+      SoftwareEgl egl = vm.framework.graphics.egl;
+      int[] out = new int[1];
+      Object[] configs = new Object[1];
+      Object d = egl.call(vm, "eglGetDisplay", base + "Display;", new Object[]{0});
+      egl.call(vm, "eglInitialize", "Z", new Object[]{d, null, 0, null, 0});
+      egl.call(vm, "eglChooseConfig", "Z", new Object[]{d, new int[]{0x3025, 16, 0x3038}, 0, configs, 0, 1, out, 0});
+      check(out[0] == 1, "a configuration with depth");
+      Object c = egl.call(vm, "eglCreateContext", base + "Context;", new Object[]{d, configs[0], vm.framework.context.instance(base + "Context;"), new int[]{0x3098, 2, 0x3038}, 0});
+      Object s = egl.call(vm, "eglCreateWindowSurface", base + "Surface;", new Object[]{d, configs[0], holder, null, 0});
+      check((int) egl.call(vm, "eglMakeCurrent", "Z", new Object[]{d, s, s, c}) == 1, "window surface");
+      int half = Float.floatToIntBits(.5f), some = Float.floatToIntBits(.4f);
+      egl.gl("glClearColor", new Object[]{some, 0, 0, half});
+      long start = System.nanoTime();
+      for (int i = 0; i < 7; i++) { egl.gl("glClear", new Object[]{0x4000}); egl.call(vm, "eglSwapBuffers", "Z", new Object[]{d, s}); }
+      check(System.nanoTime() - start > 90_000_000, "swaps wait for the display");
+      BufferedImage drawn = GuestCanvas.buffer(822, 1782);
+      Vm.Obj canvas = new GuestCanvas(GuestCanvas.graphics(drawn), 822, 1782, null).peer;
+      vm.call(view, "draw", "(Landroid/graphics/Canvas;)V", canvas);
+      pixel(drawn, 400, 900, format == -1 ? 0xff660000 : 0x80cb0000); // premultiplied, as GL writes it
+      // The surface goes with its window, as when the app leaves the screen.
+      ((Widget) view.data).attachedWin().show(false);
+      check((int) vm.call(vm.call(holder, "getSurface", "()" + GuestSurface.SURFACE), "isValid", "()Z") == 0, "surface of a hidden window");
+      ((Widget) view.data).attachedWin().show(true);
+      vm.framework.tick();
+      check((int) vm.call(vm.call(holder, "getSurface", "()" + GuestSurface.SURFACE), "isValid", "()Z") == 1, "surface of a window shown again");
+      egl.call(vm, "eglReleaseThread", "Z", new Object[0]);
+    }
+  }
+
+  /** A DEX HandlerThread clears a TextureView and swaps it into the window. */
+  private static void eglWindow() throws Exception {
+    Framework app = launch("glframe");
+    try (var workers = app.vm.threads) {
+      app.render();
+      String result = app.command("open glframefixture://go?do=draw");
+      check(result.equals("ok"), result);
+      long end = System.nanoTime() + 5_000_000_000L;
+      do {
+        Thread.sleep(10);
+        millis += 10;
+        app.tick();
+        workers.checkFailure();
+        // Frame 1 from glframe-fixture's colour(1).
+        if (app.render().getRGB(210, 360) == 0xff3c609a) return;
+      } while (System.nanoTime() < end);
+      throw new AssertionError("texture did not receive the EGL frame");
+    }
+  }
+
+  private static void shadows() throws Exception {
+    Framework app = launch("shadow");
+    int backdrop = 0xffede4dc, dot = 0xff6a3de0;
+    BufferedImage image = app.render();
+    pixel(image, 20, 120, dot);
+    pixel(image, 42, 242, backdrop);
+    pixel(image, 250, 424, backdrop);
+    for (int i = 0; i < 12; i++) pixel(image, 180 + 391 * (i % 2), 320 + 224 * (i / 2), -1);
+    millis = 1000;
+    app.tick();
+    image = app.render();
+    pixel(image, 20, 120, backdrop);
+    pixel(image, 403, 120, dot);
+    millis = 2000;
+    app.tick();
+    pixel(app.render(), 801, 120, dot);
+    millis = 3000;
+    app.tick();
+    pixel(app.render(), 403, 120, dot);
+    check(app.command("open other://go").startsWith("error:"), "unmatched link");
+    String url = "shadowfixture://show?layer=true&shadow=";
+    int path = open(app, url + "path").getRGB(250, 424);
+    check((path & 255) < (backdrop & 255), "no blurred mask below card");
+    pixel(open(app, url + "roundrect"), 250, 424, path);
+    check(open(app, url + "elevation").getRGB(250, 424) != backdrop, "no elevation");
+    pixel(open(app, url + "none"), 250, 424, backdrop);
+  }
+
+  private static void pictures() throws Exception {
+    Framework app = launch("picture");
+    BufferedImage image = app.render();
+    pixel(image, 184, 520, -1);
+    pixel(image, 320, 520, 0xffcc1414);
+    String url = "picturefixture://go?do=";
+    image = open(app, url + "t%69ck&n=2");
+    pixel(image, 320, 520, 0xffcca414);
+    millis += 16;
+    app.tick();
+    image = app.render();
+    pixel(image, 248, 520, -1);
+    check(image.getRGB(320, 520) != 0xffcc1414, "second frame did not post");
+    int color = image.getRGB(320, 520);
+    pixel(open(app, url + "scroll"), 248, 494, -1);
+    pixel(open(app, url + "top"), 320, 520, color);
+    check(open(app, url + "hide-self").getRGB(320, 520) != color, "texture not hidden");
+    pixel(open(app, url + "show-self"), 320, 520, color);
+    check(open(app, url + "away").getRGB(320, 520) != color, "texture still attached");
+    pixel(open(app, url + "again"), 320, 520, color);
+    pixel(open(app, url + "bitmap"), 128, 140, color);
+    check(open(app, url + "no-bitmap").getRGB(128, 140) != color, "stale bitmap");
+    open(app, url + "small");
+    check(open(app, url + "tick").getRGB(360, 520) != color, "resized texture");
+    image = open(app, url + "second");
+    int second = image.getRGB(620, 520);
+    check(open(app, url + "ticks").getRGB(620, 520) != second, "second texture did not post");
+    open(app, url + "no-second");
+    open(app, url + "dialog");
+    check(app.nodes().contains("A window over the page"), "missing dialog");
+    open(app, url + "no-dialog");
+    check(!app.nodes().contains("A window over the page"), "stale dialog");
+    app.command("keyboard soft on");
+    open(app, url + "keyboard");
+    check(app.imeInset() > 0, "hidden keyboard");
+    open(app, url + "no-keyboard");
+    check(app.imeInset() == 0, "visible keyboard");
+    for (String step : new String[]{"tick-label", "tick-move", "tick-over", "header-over", "header-near",
+        "header-back", "fade", "page-fade", "solid", "layer", "no-layer", "effect", "no-effect",
+        "turn", "tilt", "straight", "grow", "transform", "no-transform", "not-small", "hide", "show"}) {
+      open(app, url + step);
+    }
+    check(app.nodes().contains("01"), "missed label update");
+  }
+
+  private static void relativeBounds() {
+    Vm vm = new Vm(java.util.List.of(), "toolbar");
+    var context = vm.allocate("Landroid/content/Context;");
+    var parent = vm.allocate("Landroid/widget/RelativeLayout;");
+    vm.call(parent, "<init>", "(Landroid/content/Context;)V", context);
+    View row = (View) parent.data;
+    // The trailing anchor is declared after the constrained child in binary XML.
+    for (int i = 1; i <= 3; i++) {
+      var child = vm.allocate("Landroid/view/View;");
+      vm.call(child, "<init>", "(Landroid/content/Context;)V", context);
+      vm.call(child, "setId", "(I)V", i);
+      var attrs = new Layouts.Attributes();
+      attrs.items.add(new Layouts.Attr("", "layout_width", A.layout_width, new Resources.Value(16, i == 2 ? -1 : i * 24), null));
+      attrs.items.add(new Layouts.Attr("", "layout_height", A.layout_height, new Resources.Value(16, -1), null));
+      if (i == 2) {
+        attrs.items.add(new Layouts.Attr("", "layout_toEndOf", A.layout_toEndOf, new Resources.Value(1, 1), null));
+        attrs.items.add(new Layouts.Attr("", "layout_toStartOf", A.layout_toStartOf, new Resources.Value(1, 3), null));
+      }
+      if (i == 3) attrs.items.add(new Layouts.Attr("", "layout_alignParentEnd", A.layout_alignParentEnd, new Resources.Value(18, -1), null));
+      var xml = vm.allocate("Landroid/util/AttributeSet;");
+      xml.data = attrs;
+      vm.call(parent, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
+          child, vm.call(parent, "generateLayoutParams", "(Landroid/util/AttributeSet;)Landroid/view/ViewGroup$LayoutParams;", xml));
+    }
+    vm.call(parent, "measure", "(II)V", 300 | 1 << 30, 64 | 1 << 30);
+    vm.call(parent, "layout", "(IIII)V", 0, 0, 300, 64);
+    Widget field = (Widget) row.children.get(1);
+    check(field.l == 24 && field.width == 204 && ((Widget) row.children.get(2)).l == 228,
+        "field overlaps toolbar " + field.l + "/" + field.width);
+  }
+
+  private static void surfaces() throws Exception {
+    Vm vm = new Vm(java.util.List.of(), "surface");
+    var peer = vm.allocate(GuestSurface.VIEW);
+    Framework f = vm.framework;
+    f.launch("Landroid/app/Activity;");
+    var activity = f.stack.element().activity;
+    vm.call(peer, "<init>", "(Landroid/content/Context;)V", activity);
+    Object holder = vm.call(peer, "getHolder", "()Landroid/view/SurfaceHolder;");
+    var surface = (Vm.Obj) vm.call(holder, "getSurface", "()Landroid/view/Surface;");
+    GuestSurface buffer = (GuestSurface) surface.data;
+    check(!buffer.valid(), "Surface valid before attach");
+    // In the middle: the title bar covers the top of an edge-to-edge window.
+    var size = vm.allocate("Landroid/widget/FrameLayout$LayoutParams;");
+    vm.call(size, "<init>", "(III)V", 2, 2, 17);
+    vm.call(activity, "setContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", peer, size);
+    f.tick();
+    check(buffer.valid() && buffer.width() == 2 && buffer.height() == 2, "Surface size");
+    int[] argb = {0xffff0000, 0xff0000ff, 0, 0xff00ff00, 0xffffffff, 0};
+    Thread worker = new Thread(() -> buffer.post(argb, 2, 2, 3));
+    worker.start();
+    worker.join();
+    java.util.Arrays.fill(argb, 0);
+    int[] at = new int[2];
+    vm.call(peer, "getLocationOnScreen", "([I)V", at);
+    BufferedImage image = f.render();
+    pixel(image, at[0], at[1], 0xffff0000);
+    pixel(image, at[0], at[1] + 1, 0xff00ff00);
+    pixel(image, at[0] + 1, at[1] + 1, 0xffffffff);
+    ((Widget) peer.data).lp.width = ((Widget) peer.data).lp.height = 4;
+    vm.call(peer, "requestLayout", "()V");
+    f.tick();
+    check(buffer.width() == 4 && buffer.height() == 4, "Surface resize");
+    buffer.post(new int[4], 2, 2, 2);
+    buffer.detach();
+    check(vm.call(surface, "isValid", "()Z").equals(0), "stale Surface after detach");
+  }
+
+  private static void gradients() {
+    Vm vm = new Vm(java.util.List.of(), "gradient");
+    Vm.Obj drawable = Drawables.vmColor(vm, 0xffeeeeee);
+    vm.call(drawable, "setBounds", "(IIII)V", 1, 2, 5, 8);
+    Object copy = vm.call(drawable, "copyBounds", "()Landroid/graphics/Rect;");
+    vm.call(drawable, "setBounds", "(IIII)V", 0, 0, 10, 3);
+    check(vm.call(copy, "height", "()I").equals(6), "copyBounds returned a live reference");
+    vm.call(drawable, "copyBounds", "(Landroid/graphics/Rect;)V", copy);
+    check(vm.call(copy, "width", "()I").equals(10), "copyBounds failed to fill destination");
+    Vm.Obj shader = vm.allocate("Landroid/graphics/LinearGradient;");
+    int[] colors = {0xffff0000, 0xffff0000, 0xff0000ff, 0xff0000ff};
+    float[] stops = {0, .5f, .5f, 1};
+    Object clamp = vm.framework.graphics.constant("Landroid/graphics/Shader$TileMode;", "CLAMP");
+    vm.call(shader, "<init>", "(FFFF[I[FLandroid/graphics/Shader$TileMode;)V",
+        0, 0, Float.floatToIntBits(10), 0, colors, stops, clamp);
+    java.util.Arrays.fill(colors, 0);
+    Vm.Obj paint = vm.construct("Landroid/graphics/Paint;");
+    vm.call(paint, "setShader", "(Landroid/graphics/Shader;)Landroid/graphics/Shader;", shader);
+    BufferedImage image = GuestCanvas.buffer(10, 3);
+    try (var canvas = new GuestCanvas(image.createGraphics(), 10, 3, null)) {
+      vm.call(canvas.peer, "drawRect", "(Landroid/graphics/Rect;Landroid/graphics/Paint;)V", copy, paint);
+    }
+    pixel(image, 1, 1, 0xffff0000);
+    pixel(image, 8, 1, 0xff0000ff);
+    image.flush();
+  }
+
+  public static void main(String[] args) throws Exception {
+    Vm vm = new Vm(java.util.List.of(), "fixture");
+    Object matrix = vm.construct("Landroid/graphics/Matrix;");
+    vm.call(matrix, "setTranslate", "(FF)V", Float.floatToIntBits(3), Float.floatToIntBits(4));
+    float[] values = new float[9];
+    vm.call(matrix, "getValues", "([F)V", values);
+    check(java.util.Arrays.equals(values, new float[]{1,0,3, 0,1,4, 0,0,1}), "matrix row order");
+    Shader program = new Shader("""
+        half4 main(float2 p) {
+          float d = length(float2(3,4));
+          return half4(smoothstep(0,10,d), pow(0.5,2), step(1,p.x) * exp(0), 1);
+        }
+        """);
+    BufferedImage pixels = new BufferedImage(2, 1, BufferedImage.TYPE_INT_RGB);
+    var g = pixels.createGraphics();
+    try {
+      program.paint(g, 0, 0, 2, 1);
+      pixel(pixels, 0, 0, 0xff804000);
+      pixel(pixels, 1, 0, 0xff8040ff);
+    } finally {
+      g.dispose();
+      pixels.flush();
+    }
+    egl();
+    eglWindow();
+    eglAlpha();
+    gradients();
+    relativeBounds();
+    surfaces();
+    shadows();
+    pictures();
+    System.out.println("ART software graphics checks passed");
+  }
+}

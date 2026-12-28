@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android" android:key="root">
+  <PreferenceCategory android:key="general" android:title="General">
+    <CheckBoxPreference android:key="sync" android:title="Sync" android:defaultValue="true" android:summaryOn="Is on" android:summaryOff="Is off" />
+    <SwitchPreference android:key="wifi" android:title="Only on Wi-Fi" android:dependency="sync" android:defaultValue="false" />
+    <EditTextPreference android:key="name" android:title="Name" android:summary="Yours" android:defaultValue="nobody" android:inputType="textCapWords" android:maxLength="8" />
+  </PreferenceCategory>
+  <PreferenceCategory android:key="look" android:title="Look" android:orderingFromXml="false">
+    <ListPreference android:key="size" android:title="Size" android:entries="@array/sizes" android:entryValues="@array/size_values" android:defaultValue="s" android:summary="It is %s" />
+    <MultiSelectListPreference android:key="days" android:title="Days" android:entries="@array/days" android:entryValues="@array/day_values" android:defaultValue="@array/some_days" />
+    <Preference android:key="about" android:title="About" android:order="0" android:persistent="false">
+      <extra android:name="kind" android:value="plain" />
+    </Preference>
+  </PreferenceCategory>
+  <PreferenceScreen android:key="more" android:title="More">
+    <CheckBoxPreference android:key="deep" android:title="Deep" android:disableDependentsState="true" />
+    <Preference android:key="under" android:title="Under" android:dependency="deep" />
+  </PreferenceScreen>
+  <Preference android:key="web" android:title="Go" android:fragment="dev.apksim.platformfixture.Prefs$Inner">
+    <extra android:name="n" android:value="7" />
+  </Preference>
+</PreferenceScreen>

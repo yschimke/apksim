@@ -1,6 +1,7 @@
 package dev.apksim;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.ContextWrapper;
@@ -24,9 +25,13 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -43,13 +48,11 @@ import org.robolectric.util.ReflectionHelpers;
 public final class AwayActivity extends Activity {
   private static final AtomicInteger TOKENS = new AtomicInteger();
   private static final Map<Integer, AwayActivity> BY_TOKEN = new ConcurrentHashMap<>();
-  /** How long a picture waits for this process's main thread before its buffer is given back all the same. */
-  private static final long SHOW_MS = 5_000;
   /** How long the next activity waits for the pause of one in another process (AOSP's ActivityRecord.PAUSE_TIMEOUT). */
   private static final long PAUSE_MS = 500;
 
   private final int token = TOKENS.incrementAndGet();
-  private final Picture picture = new Picture();
+  private Picture picture = new Picture();
   private String process, className;
   /** The process it runs in, once that has been asked for it. */
   volatile IBinder node;
@@ -62,6 +65,18 @@ public final class AwayActivity extends Activity {
   private boolean over;
   /** Where its windows take touches, as {@link Host#awayTakes}. The main thread's. */
   private int[] takes = EVERYTHING;
+  /** Whether what is below shows, once it is {@link #drawn}. */
+  boolean seeThrough;
+  /** The no-history activity that started it, which finishes once this one has a picture that covers it. */
+  Activity covers;
+  /** The picture of one above it, of the same process, had it: it may have none of its own then. Main thread. */
+  private boolean inOther;
+  /** Its picture has a dim layer, or would have: see {@link #dimmer}. */
+  private boolean dims;
+  /** The other process knows that a window above it dims. */
+  private boolean dimmedAbove;
+  /** One above it has a picture of the same process: that has this one in it. */
+  private boolean inAnother;
 
   /** The class of the activity A stands for, or A's own. */
   static String className(Activity a) {
@@ -116,13 +131,51 @@ public final class AwayActivity extends Activity {
     return picture.shown != null;
   }
 
-  static final int[] EVERYTHING = {Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE};
-
-  private static int[] takes(View root) {
-    return TestActivities.activityOf(root) instanceof AwayActivity a ? a.takes : EVERYTHING;
+  /** Whether the other process has drawn it, be it only in the picture of one above it. */
+  boolean ready() {
+    return drawn() || inOther;
   }
 
-  /** Whether ROOT is the window of a stand-in whose activity has only windows with FLAG_NOT_TOUCHABLE: a touch goes to what is below. */
+  /** The flags of a frame: whether what is below it shows, and whether a window of it dims that. */
+  static final int SEE_THROUGH = 1, DIMS = 2;
+
+  /**
+   * The window of this process's, of ROOTS, to dim what is below, or null: the top-most of all processes' that ask for
+   * it. A picture has its own dim in it, so its process hears whether that is wanted.
+   */
+  static View dimmer(List<View> roots) {
+    View dimmer = null;
+    boolean above = false;
+    for (int i = roots.size() - 1; i >= 0; i--) {
+      View root = roots.get(i);
+      if (!HwRenderer.drawn(root)) continue;
+      if (TestActivities.activityOf(root) instanceof AwayActivity a && a.getWindow().peekDecorView() == root) {
+        if (!a.drawn() || a.inAnother) continue;
+        boolean is = above && a.dims;
+        if (is != a.dimmedAbove) {
+          a.dimmedAbove = is;
+          a.tell(AwayActivities.DIM, d -> d.writeIntArray(new int[] {is ? 1 : 0}));
+        }
+        above |= a.dims;
+      } else if (!above && root.getLayoutParams() instanceof WindowManager.LayoutParams lp && (lp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
+        dimmer = root;
+        above = true;
+      }
+    }
+    return dimmer;
+  }
+
+  static final int[] EVERYTHING = {Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE};
+
+  private static final int[] NOTHING = {};
+
+  private static int[] takes(View root) {
+    // Not a dialog this process shows over it (a permission's), which has it as its context.
+    if (!(TestActivities.activityOf(root) instanceof AwayActivity a) || a.getWindow().peekDecorView() != root) return EVERYTHING;
+    return a.ready() ? a.takes : NOTHING;  // not shown yet: a device sends touches to what is
+  }
+
+  /** Whether ROOT is the window of a stand-in whose activity has only windows with FLAG_NOT_TOUCHABLE, or has no picture yet: a touch goes to what is below. */
   static boolean untouchable(View root) {
     return takes(root).length == 0;
   }
@@ -157,6 +210,8 @@ public final class AwayActivity extends Activity {
 
   /** Whether only stand-ins are in view: this process's own activities are then behind another process's, as after Home. */
   static volatile boolean alone;
+  /** The state (Host.processState) of each process that has an activity on the stack; the others run for a service. */
+  static volatile Map<String, Integer> states = Map.of();
 
   /** Host has arranged the stack: each process hears of its activities' order, bottom first, and their states. */
   static void arranged(List<Activity> bottomFirst) {
@@ -171,6 +226,22 @@ public final class AwayActivity extends Activity {
       last.put(a.process, a);
     }
     alone = !own && now.values().stream().anyMatch(order -> order.get(order.size() - 1) != 0);
+    Map<String, Integer> in = new HashMap<>();
+    now.forEach((process, order) -> {
+      boolean view = false;
+      for (int i = 1; i < order.size(); i += 2) view |= order.get(i) != 0;
+      in.put(process, view ? ActivityManager.PROCESS_STATE_TOP : ActivityManager.PROCESS_STATE_CACHED_ACTIVITY);
+    });
+    states = in;
+    AppProcesses.processStateChanged();
+    Set<String> pictured = new HashSet<>();
+    for (int i = bottomFirst.size() - 1; i >= 0; i--) {
+      if (!(bottomFirst.get(i) instanceof AwayActivity a) || a.over || a.told == 0) continue;
+      boolean inAnother = pictured.contains(a.process);
+      if (inAnother != a.inAnother) a.screen.invalidate();
+      a.inAnother = inAnother;
+      if (a.drawn()) pictured.add(a.process);
+    }
     now.forEach((process, order) -> {
       if (order.equals(TOLD.put(process, order))) return;
       last.get(process).tell(AwayActivities.ARRANGE, d -> d.writeIntArray(order.stream().mapToInt(i -> i).toArray()));
@@ -219,6 +290,14 @@ public final class AwayActivity extends Activity {
   protected void onDestroy() {
     super.onDestroy();
     BY_TOKEN.remove(token);
+    // One that was only in this one's picture keeps that until it has its own.
+    BY_TOKEN.values().stream().filter(a -> a.inOther && !a.drawn() && a.process.equals(process)).max(Comparator.comparingInt(a -> a.token)).ifPresent(a -> {
+      Picture none = a.picture;
+      a.picture = picture;
+      picture = none;
+      a.screen.invalidate();
+    });
+    picture.close();
     tell(AwayActivities.FINISH, d -> {});
   }
 
@@ -235,7 +314,9 @@ public final class AwayActivity extends Activity {
   /** What an activity it started for the other one answers: REQUEST is the number that one's own request has there. */
   @Override
   protected void onActivityResult(int request, int code, Intent data) {
+    boolean back = !Host.isStopped(this);  // else it stays behind the one in front, and gets the result there
     tell(AwayActivities.RESULT, d -> {
+      d.writeInt(back ? 1 : 0);
       d.writeInt(request);
       d.writeInt(code);
       d.writeTypedObject(data, 0);
@@ -264,6 +345,15 @@ public final class AwayActivity extends Activity {
   @Override
   public void onBackPressed() {
     input(SimWindow.BACK, 0, 0, 0);
+  }
+
+  boolean sameProcess(Activity other) {
+    return other instanceof AwayActivity a && a.process.equals(process);
+  }
+
+  /** A touch went down at X, Y on what is below: for its windows with FLAG_WATCH_OUTSIDE_TOUCH. */
+  void outside(float x, float y) {
+    input(Host.OUTSIDE, x, y, token);
   }
 
   void input(int type, float x, float y, float value) {
@@ -301,15 +391,19 @@ public final class AwayActivity extends Activity {
 
   // ---------------------------------------------------------------- its picture
 
-  /** The last picture the other process drew. Its bitmaps are the main thread's. */
+  /** The last picture the other process drew. Main thread. */
   private static final class Picture {
     private String path;
-    private ByteBuffer file;  // the binder thread's, as path
+    private ByteBuffer file;
     Bitmap shown;
     private Bitmap spare;
+    /** {@link HwRenderer#syncs} as a display list got {@link #shown}, -1 while none has it. */
+    private long recorded = -1;
+    private boolean closed;
 
     ByteBuffer at(String path, int index, int size) throws IOException {
       if (!path.equals(this.path)) {
+        unmap();
         try (FileChannel c = FileChannel.open(Path.of(path), StandardOpenOption.READ)) {
           file = c.map(FileChannel.MapMode.READ_ONLY, 0, c.size());
         }
@@ -318,33 +412,83 @@ public final class AwayActivity extends Activity {
       return file.slice(index * size, size);
     }
 
-    /** Into the bitmap that is not on screen: the frame before this one may still be drawn from the other. */
+    private void unmap() {
+      DirectBuffers.free(file);
+      file = null;
+      path = null;
+    }
+
+    Bitmap toDraw() {
+      recorded = HwRenderer.syncs;
+      return shown;
+    }
+
+    /**
+     * Into the bitmap that no frame is drawn from: the one shown, if nothing has recorded it yet, else the other. A frame
+     * may still be rasterized from that one, until HWUI has taken the next.
+     */
     void show(ByteBuffer pixels, int w, int h) {
-      Bitmap b = spare;
-      if (b == null || b.getWidth() != w || b.getHeight() != h) b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+      if (recorded >= 0) {
+        if (recorded == HwRenderer.syncs) Host.finishRaster();
+        Bitmap last = shown;
+        shown = spare;
+        spare = last;
+        recorded = -1;
+      }
+      Bitmap b = shown;
+      if (b != null && (b.getWidth() != w || b.getHeight() != h)) {
+        b.recycle();
+        b = null;
+      }
+      if (b == null) b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
       b.copyPixelsFromBuffer(pixels);
-      spare = shown;
       shown = b;
+    }
+
+    /** Frees all at once, as nothing else would soon (11 MB for a phone's). A frame that is still being drawn has its own hold on the pixels. */
+    void close() {
+      closed = true;
+      if (shown != null) shown.recycle();
+      if (spare != null) spare.recycle();
+      shown = spare = null;
+      unmap();
     }
   }
 
   /** The other process has drawn a frame. On a binder thread, which returns once the buffer in PATH is free again. */
-  static void frame(int token, String path, int index, int w, int h, int[] takes) throws IOException {
+  static void frame(int token, String path, int index, int w, int h, int[] takes, int[] below, int flags) {
     AwayActivity to = BY_TOKEN.get(token);
     if (to == null) return;
-    Picture picture = to.picture;
-    ByteBuffer pixels = picture.at(path, index, 4 * w * h);
     CountDownLatch done = new CountDownLatch(1);
     new Handler(Looper.getMainLooper()).post(() -> {
+      Picture picture = to.picture;
       boolean first = picture.shown == null;
-      picture.show(pixels, w, h);
+      try {
+        if (picture.closed) return;
+        picture.show(picture.at(path, index, 4 * w * h), w, h);
+      } catch (IOException e) {  // one of a size before the present one, whose file has gone
+        return;
+      } finally {
+        done.countDown();
+      }
       to.takes = takes;
-      done.countDown();
+      to.dims = (flags & DIMS) != 0;
+      boolean seeThrough = (flags & SEE_THROUGH) != 0, changed = first || to.seeThrough != seeThrough;
+      to.seeThrough = seeThrough;
+      for (int i = 0; i < below.length; i += 3 + below[i + 2]) {
+        AwayActivity a = BY_TOKEN.get(below[i]);
+        if (a == null) continue;
+        a.takes = Arrays.copyOfRange(below, i + 3, i + 3 + below[i + 2]);
+        changed |= !a.ready() || a.seeThrough != (below[i + 1] == 1);
+        a.inOther = true;
+        a.seeThrough = below[i + 1] == 1;
+      }
       to.screen.invalidate();
-      if (first) Host.awayDrawn();
+      if (first) Host.displayListLost(to.getWindow().getDecorView());  // recorded without it, maybe, for a frame that has been waiting for it
+      if (changed) Host.awayDrawn();
     });
     try {
-      done.await(SHOW_MS, TimeUnit.MILLISECONDS);
+      done.await();  // however long: the other process draws into the buffer once this returns
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
@@ -360,7 +504,7 @@ public final class AwayActivity extends Activity {
 
     @Override
     protected void onDraw(Canvas c) {
-      if (of.drawn()) c.drawBitmap(of.picture.shown, 0, 0, null);
+      if (of.drawn() && !of.inAnother) c.drawBitmap(of.picture.toDraw(), 0, 0, null);
     }
 
     /** As the window's own events, for the other process to make the app's from. */

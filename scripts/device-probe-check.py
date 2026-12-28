@@ -203,4 +203,5 @@ def main():
     print("ok: every difference is a known one")
 
 
-main()
+if __name__ == "__main__":
+    main()

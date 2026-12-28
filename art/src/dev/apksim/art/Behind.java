@@ -1,0 +1,56 @@
+package dev.apksim.art;
+
+import dev.apksim.art.Vm.Obj;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/** The app behind the phone's home screen: its activities are stopped, with their state saved, and the process stays. */
+final class Behind {
+  private final Framework fw;
+  private final List<Screen> visible = new ArrayList<>(); // what was started when the app left, top first
+  boolean away;
+
+  Behind(Framework fw) { this.fw = fw; }
+
+  /** The user goes home, or the app moves its own task to the back. */
+  void leave(boolean user) {
+    Screen top = fw.stack.peek();
+    if (away || top == null) return;
+    away = true;
+    if (user) top.leaving = true;
+    fw.keyboard(false);
+    visible.clear();
+    for (Screen s : fw.stack) if (s.started) visible.add(s);
+    fw.pause(top);
+    for (Screen s : visible) fw.stop(s);
+    for (Object to : fw.trimmed()) if (fw.vm.hasMethod(to, "onTrimMemory", "(I)V")) fw.vm.call(to, "onTrimMemory", "(I)V", 20); // TRIM_MEMORY_UI_HIDDEN
+  }
+
+  /** The app comes back to the front as it was. */
+  void back() {
+    if (!away) return;
+    away = false;
+    for (int i = visible.size() - 1; i >= 0; i--) if (fw.stack.contains(visible.get(i)) && !visible.get(i).recreate) fw.restart(visible.get(i));
+    Screen top = fw.stack.peek();
+    if (top != null && !top.recreate) { // otherwise a new one is made on the next turn
+      fw.restart(top);
+      fw.resume(top);
+    }
+    fw.dirty = true;
+  }
+
+  /** Back leaves the first screen of an app that the launcher opened alive, and shows the launcher (Android 12 and later). */
+  boolean backed(Screen s) {
+    Intents i = Intents.of(s.intent);
+    if (away || fw.stack.size() != 1 || fw.stack.peek() != s || !"android.intent.action.MAIN".equals(i.action)
+        || i.categories == null || !i.categories.contains("android.intent.category.LAUNCHER")) return false;
+    // Out of the key's dispatch, and only if nothing has happened to the activity since.
+    fw.loopers.postMain(() -> { if (fw.stack.size() == 1 && fw.stack.peek() == s && !s.finishing) leave(false); });
+    return true;
+  }
+
+  /** Commands that say or change something while the app is not on the screen. */
+  private static final Set<String> ANYTIME = Set.of("config", "display", "frames", "fps", "resume", "home", "activity", "stack", "open", "logcat", "stats", "permission", "process-death", "shot", "nodes");
+  boolean refuses(String verb) { return away && !ANYTIME.contains(verb); }
+}

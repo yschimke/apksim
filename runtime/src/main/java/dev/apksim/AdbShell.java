@@ -1844,12 +1844,7 @@ final class AdbShell {
         return 0;
       }
       case "jobscheduler" -> {
-        java.util.Set<Integer> running = new java.util.HashSet<>();
-        for (String j : onMain(() -> BackgroundWork.of(app()).runHere(new String[] {"jobs"})).split(" ; ")) {  // this process's alone
-          java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+): .* running").matcher(j);
-          if (m.find()) running.add(Integer.parseInt(m.group(1)));
-        }
-        print(onMain(() -> Dumpsys.jobs(app(), pkg(), running)));
+        print(onMain(() -> Dumpsys.jobs(app(), BackgroundWork.of(app()).runningKeys())));  // this process's alone
         return 0;
       }
       case "notification" -> {

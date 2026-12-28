@@ -11,6 +11,18 @@ includes the key that admits a connection to another app's Binder server. `Contr
 
 `plugin ID [ARGS...]` is a `--plugin` JAR's own command (`PluginContext.addCommand`, external-binders.md "Local service plugins").
 
+For the optional interpreter's subset see docs/art.md. Its `Stats.read` reports `frames`, `heapUsedMb`,
+`footprintMb`, `cpuMs` and `pid` in the default engine's units, plus `engine=art`, loaded guest classes and
+executed DEX instructions. ARM64 translation adds JNI invocation count `arm64Calls`, CPU steps
+`arm64Instructions` and live guest mapping bytes `arm64Bytes`. Linux reads VmRSS. On a Mac and Windows only an explicit request runs a system helper
+to get physical footprint or the working set, respectively. After three seconds it stops the helper and
+reports `-1` for unavailable memory figures.
+
+The interpreter's `open URL` delivers a VIEW Intent through `onNewIntent` only to the current exported
+`singleTop` activity with a matching scheme-only VIEW/DEFAULT filter. `ArtManifest` excludes filters
+with other data restrictions. `Extras` holds an immutable URI, including decoded query access for the
+APK. The command never opens the host browser. See rendering.md for the two graphics fixtures.
+
 Control commands: `tap x y`, `swipe x1 y1 x2 y2 [ms]` (a finger moving over ms of the app's time and of real time, whichever takes longer, 300 by default as `input swipe`, lifting in the same turn as the last move (#948) so the release
 velocity flings as on a device; Host's `Drag` follows the clock, not a count of queued events: the app's clock, which also stamps each move, and after a turn that took long
 the moves missed meanwhile go out as the event's history, 8 ms apart, as a device's do; before 2026-11-13 it held
@@ -183,6 +195,24 @@ With `--permissions screen`, an AlertDialog in the asking activity takes the pla
 wait. The same control commands still answer it. Back queues cancel after the window has gone, so `Permissions.tick`
 keeps the dialog until its callback or a change of owner. An old dialog cannot answer the next request. Taps outside leave it open. If the requester finishes,
 the window goes away and `permission allow|deny` can still decide the package's request.
+
+The standalone interpreter checks manifest requests in `Permissions.check`. As in `InstallState.eligible`,
+a requested permission with an unknown level outside `android.permission.` counts as an install grant.
+This matters for an onboarding flow that otherwise shows a page for an absent provider's permissions.
+`FrameworkTest.permissionQuestions` also checks that unrequested, unknown framework and privileged
+permissions remain denied.
+
+The standalone interpreter's `AccessPrompts` queues runtime requests, one question per group. With `--headless --control`
+they wait offscreen for `permission allow|deny`. Use `permission status` to see what waits and `--permissions screen`
+to show the question over the app as in a window. `Framework` transfers the question to a replacement activity before
+`onCreate`. A second request, even an identical one, gets an empty result while the first remains pending. On permanent
+removal without a control channel, the next request can proceed. `FrameworkTest` checks both ways of answering.
+
+The standalone interpreter treats the `recreate` command as a configuration change, as `DeviceControls` does. It
+rebuilds the stack from the top down, keeping each activity's position and redirecting results to its replacement.
+A covered activity's `onCreate` can launch another screen, so recreating only the top could leave a different page
+visible. `FrameworkTest` checks the stopped caller, its result link and the separate one-activity `Activity.recreate()`.
+
 Background work (`BackgroundWork`): started services run (and stop on stopSelf), JobScheduler jobs run once their
 delay passes (charging/idle ones wait for `jobs run ID`; WorkManager rides on this; the service reads the
 namespace a job was scheduled in from `getJobNamespace()`), alarms fire on the simulated clock
@@ -799,3 +829,37 @@ of a view), `InspectCompose` (layout nodes by reflection, the accessibility stan
   `:app:assembleMinified`): tree shape, provenance through include and merge, stable ids, `since`, hit test, details,
   the `nodes tree ids` join, names after `recreate`, counts after taps, attributes. `apksim mcp` has an `inspect`
   tool that turns the tree into an outline (`scripts/mcp-check.py`).
+
+## ART control and inspection
+
+The optional interpreter uses its own main queue. Each settle request tracks frames, future
+callbacks, WebKit loading and optionally a stable node tree independently. Other clients can
+still issue commands while one waits. Frames and fps count framework draws on the guest clock.
+They do not measure frames presented by a host display.
+
+NodeSelector parses and matches the same ui find arguments in both engines. In ART, Inspection
+walks visible windows and their accessible nodes, retaining weak view keys for stable IDs.
+ArtInspector serializes tree, node, at and find. Virtual nodes have provider-local IDs and
+approximate parentage. The tree advertises missing Compose internals. Password text is omitted.
+DisplayControls applies device, rotate, locale, fontscale and appearance through Configs.
+
+Locations enables simulated providers only when the caller supplies a location. It updates
+Settings and the feature list, issues fresh guest Location objects through the kit, and
+checks permissions on read and delivery. A route generation invalidates callbacks from
+a prior route. LocationTest uses a controlled clock to check movement and cancellation.
+
+## ART sensors and location
+
+`SensorControls` connects the device profile, permissions and controls to the guest
+SensorManager. It caches feature names until a profile change or a sensor is added or removed.
+The launcher accepts repeated `--sensor NAME=VALUE` settings before each app starts, including
+a fresh instrumentation guest. The control socket and the guest ADB shell both accept
+`sensor` and `location`. No host hardware is read.
+Each registration has its own handler. TestLooperManager hides pending future sample timers
+when peeking because hardware samples do not occupy a real app's queue before arrival.
+Due events and messages remain in order. SensorControlsTest checks listeners, timing, device
+changes and permissions. SensorsTest also exercises Espresso during continuous redraws.
+
+LocationTest checks a phone with GPS and passive providers but no initial fix. LocationManager
+queues current requests until a fix or a 30-second timeout. The epoch on a queued reading
+prevents an old fix from being delivered after `location none`. A TV starts without providers.

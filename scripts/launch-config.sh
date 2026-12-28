@@ -24,7 +24,16 @@ parse() {
   LINES=()
   while [[ $# -gt 0 ]]; do
     [[ "$1" == --* ]] || die "expected an --option, got '$1'"
-    case "$1" in --help|--config|--no-defaults|--plugin) die "$1 cannot be saved" ;; esac
+    case "$1" in
+      --help|--config|--no-defaults|--plugin|--webview|--allow-native|--translate-arm64) die "$1 cannot be saved" ;;
+      --ez)
+        [[ -n "$NAME" && "$NAME" != defaults ]] || die "--ez goes under a name with --engine art, not in the defaults"
+        [[ $# -ge 3 && -n "$2" && "$2" != -* && "$2" != *[[:space:]]* ]] || die "expected --ez KEY true|false"
+        case "$3" in
+          [Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]) LINES+=("$1 $2 $3"); shift 3; continue ;;
+          *) die "expected --ez KEY true|false" ;;
+        esac ;;
+    esac
     [[ "$1" == --engine && ( -z "$NAME" || "$NAME" == defaults ) ]] && die "--engine goes under a name, not in the defaults (apksim config set NAME --engine droidsim)"
     if [[ $# -gt 1 && "$2" != --* ]]; then LINES+=("$1 $2"); shift 2; else LINES+=("$1"); shift; fi
   done

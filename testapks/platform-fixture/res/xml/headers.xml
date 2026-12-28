@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<preference-headers xmlns:android="http://schemas.android.com/apk/res/android">
+  <header android:id="@+id/first" android:fragment="dev.apksim.platformfixture.Prefs$Main" android:title="Main settings" android:summary="All of them">
+    <extra android:name="from" android:value="header" />
+  </header>
+  <header android:title="Elsewhere"><intent android:action="dev.apksim.NOWHERE" android:data="note:1" /></header>
+</preference-headers>

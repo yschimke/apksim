@@ -1,0 +1,92 @@
+package dev.apksim.art;
+
+import dev.apksim.dex.DexFile;
+
+/** One method of a loaded guest class. */
+final class DexMethod extends CallTarget {
+  final DexClass owner;
+  final MethodKey key;
+  final int access, code;
+  /** Neither synchronized, native nor abstract: calls can run its code directly. */
+  final boolean plain;
+
+  // Read from the code item at the first call.
+  char[] insns;
+  int registers, ins;
+  /** A constructor whose class has final fields: they must be visible to any thread that gets the object. */
+  boolean freezes;
+  /** Guest instructions interpreted here. Approximate when several threads run the method. */
+  long count;
+  /** Hand the method to the compiler when count passes this. */
+  long limit = Jit.THRESHOLD;
+  /** Set together with entry once the method has been compiled. */
+  CallCode compiled;
+  /** Compiled versions that start at a loop header, for a method which stays in one invocation. */
+  Jit.Osr osr;
+
+  DexMethod(DexClass owner, MethodKey key, int access, int code) {
+    this.owner = owner;
+    this.key = key;
+    this.access = access;
+    this.code = code;
+    plain = code != 0 && (access & 0x120) == 0;
+  }
+
+  boolean isStatic() { return (access & 8) != 0; }
+  boolean isPrivate() { return (access & 2) != 0; }
+  /** Native methods have no code item. Their words are the descriptor's. */
+  @Override int words() { return key.words.length + (isStatic() ? 0 : 1); }
+  @Override MethodKey key() { return key; }
+  @Override boolean receiver() { return !isStatic(); }
+
+  @Override void prepare() {
+    super.prepare();
+    if (!plain) return;
+    insns();
+    base = registers - ins;
+    size = Math.max(1, registers);
+  }
+
+  @Override Object run(Vm vm, long[] p, Object[] r) {
+    return plain ? Interpreter.run(vm, this, p, r) : vm.execute(this, p, r);
+  }
+
+
+
+  long executed() {
+    long sum = count + (compiled == null ? 0 : compiled.count);
+    for (Jit.Osr o = osr; o != null; o = o.next()) if (o.code() != null) sum += o.code().count;
+    return sum;
+  }
+
+  char[] insns() {
+    char[] all = insns;
+    if (all != null) return all;
+    DexFile dex = owner.file;
+    int registers = dex.u16(code), ins = dex.u16(code + 2);
+    if (ins != words() || registers < ins) throw new IllegalArgumentException("bad DEX argument count in " + this);
+    this.registers = registers;
+    this.ins = ins;
+    freezes = owner.hasFinals && key.name.equals("<init>");
+    // One zero unit past the end, so an instruction can look at the next opcode.
+    return insns = dex.units(code + 16, dex.i32(code + 12), 1);
+  }
+
+  /** Runs with words in caller-owned arrays of at least {@code words()}. */
+  Object invoke(Vm vm, long[] p, Object[] r) {
+    int n = words();
+    CallCode c = compiled;
+    if (c != null) return c.enter(p, r);
+    if (!plain) return vm.execute(this, p, r);
+    insns();
+    long[] np = new long[Math.max(1, registers)];
+    Object[] nr = new Object[registers];
+    System.arraycopy(p, 0, np, registers - n, n);
+    System.arraycopy(r, 0, nr, registers - n, n);
+    Object result = Interpreter.run(vm, this, np, nr);
+    p[0] = np[0];
+    return result;
+  }
+
+  @Override public String toString() { return owner.type + "." + key.key; }
+}

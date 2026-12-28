@@ -37,7 +37,7 @@ first request. Only tools are offered.
 
 | Tool | What it does |
 |---|---|
-| `launch` | Start an APK (`apk`, `options`, `window`, `fresh` (default), `record`). Answers with the first screen. |
+| `launch` | Option values cannot start with `--`. Start an APK (`apk`, `options`, `window`, `fresh` (default), `record`). Answers with the first screen. |
 | `instances`, `quit` | List, stop. `instance` is optional while only one runs. |
 | `tap` | By `ref` (`e3`), `text` (exact, else substring), a unique `selector`, or `x`,`y`. Multiple text matches return their refs. Use `count` or `sequence` for several taps with one screen diff. |
 | `type`, `key`, `swipe`, `back`, `open_url` | `type` may tap a `ref`/`tap_text`/`selector` first. `swipe` by `direction` or coordinates (sent as `drag`: it scrolls the distance, no fling). |
@@ -296,3 +296,13 @@ the whole screen returned 49 rows in 902 bytes and took three commands. After th
 reply stopped at 30 changes (619 bytes), while the full list had 68 rows (1,202 bytes).
 Opening About returned six changes in 297 bytes. With only three rows in the dialog, a full
 read was smaller at 203 bytes. Compare both kinds of reply when changing the server.
+
+## Using the optional interpreter
+
+Run `./apksim mcp --engine art --apps DIR` on macOS or Linux for a directory of trusted
+APKs. The owner selects the engine when starting the server. The guest runs offline and
+clients cannot load host plugins or native code. Discover supported calls with `tools/list`.
+These include launching an app, interacting with nodes, typing, taking screenshots,
+changing display settings and inspecting a tree, point or node. Cursor, claims, events,
+recording, Compose names and recomposition counts are unavailable. See [ART](art.md) for
+the isolation limits before using this mode.

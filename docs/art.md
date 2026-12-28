@@ -1,0 +1,571 @@
+# Optional DEX interpreter
+
+Run a trusted APK without Robolectric or the Android CLI using `--engine art`. This experimental engine
+executes the APK's DEX instructions in apksim's own interpreter. It provides a subset of Android
+activities, Views, Compose and services. The host JDK provides memory management, core library operations and desktop graphics.
+It does **not** run AOSP's native ART, Android's full framework, or Google's [droidsim](droidsim-engine.md).
+
+Choose it per launch. Omitting `--engine` keeps the normal apksim runtime and its APK compatibility. An unsupported
+call ends the run with a diagnostic. Neither runtime switches to the other after a failure.
+
+## First launch
+
+The Apple Silicon macOS package includes the opt-in engine and its Java runtime.
+Run `apksim --engine art --headless --no-network APP.apk` with a trusted APK. The first ART launch
+builds a class archive in `cache/cds/art.jsa` under apksim's user state folder. Later launches reuse it.
+Moving or upgrading the installation causes the archive to be rebuilt.
+
+For a source checkout, use a HotSpot JDK 17 or newer. No Android SDK, Gradle build or apksim setup is needed.
+On macOS and Linux, the build and launcher prefer a JDK 22+ installation for SQLite. Set
+`APKSIM_JDK` to a JDK home to pin a specific version. Run
+
+```bash
+scripts/build-art.sh
+./apksim --engine art --headless --control 7400 testapks/keyboard-fixture/keyboard-fixture.apk
+```
+
+On [Windows](windows.md) run locally in PowerShell without Docker or WSL.
+
+```powershell
+.\scripts\build-art.ps1
+.\apksim.ps1 --engine art --headless --control 7400 .\testapks\keyboard-fixture\keyboard-fixture.apk
+```
+
+In another terminal, use Python 3 to drive the same activity on either platform.
+
+```bash
+python3 scripts/drive.py 7400 'type Hello' 'keyboard soft on' 'keyboard show' 'tap-text Check keyboard' nodes stats 'shot screen.png' quit
+```
+
+On Windows the Python command may be `python`. The APK's click listener reads the keyboard insets and updates
+the text to `ime: visible=true`. Omit `--headless` for a Swing window where a display is available.
+Click to tap, use Tab or the arrow keys for focus, Enter to click and Escape for Back.
+
+## Test an app and drive it from another process
+
+Use a trusted app and the test APK built against it. These two forms run the same tests. The second
+uses the Python runner on macOS or Linux and writes JUnit XML.
+
+```bash
+./apksim --engine art --no-network --headless --timeout 90 --instrument TEST.apk APP.apk
+./apksim instrument --engine art --xml results.xml APP.apk TEST.apk -- --no-network --headless
+```
+
+Add `-e log true` before the app in the first command to list tests, or `-e class pkg.Test#method` to
+select one. The interpreter runs guest DEX, including JUnit 4 rules, parameterized tests, suites and
+custom runners. For test APKs without JUnit in their DEX, the built-in runner supports one public
+static `@ClassRule` field declared as `ExternalResource`. Other rules require bundled JUnit.
+Discovery alone does not exercise a test. Unsupported calls and failed assertions
+fail the run. A fresh guest normally starts for each method. Tests with class fixtures can share a guest.
+The main looper can be driven by Espresso. UiAutomator can inspect views and virtual
+nodes, rotate the display, and send keys and gestures. Espresso can inject Back while it drives
+the main looper. UiAutomation can capture the display and returns null if a secure window is visible.
+Gaps remain in AndroidX test APIs,
+accessibility events, runner listeners and Test Storage. Use the default
+engine for worker pools, coverage, recordings and failure bundles. Instrumentation takes seed files
+but does not write to a persistent slot.
+
+Use `--location LAT,LNG` for a simulated fix before application startup. Over control, use
+`location LAT LNG`, `location run`, `location bike`, `location drive`, `location` or `location none`.
+The phone starts with GPS and passive providers enabled and no coordinates. A request for the
+current location can wait up to 30 seconds for the first simulated fix. Supplying coordinates
+also enables the network and fused providers. The app still needs location permission.
+Use `location none` to disable updates and discard the previous fix.
+GPX files, Play services and pending-intent subscriptions are outside this implementation.
+
+Run `sensor list` to see the simulated hardware and current values. Try `sensor tilt -45 0`,
+`sensor light 300`, `sensor proximity near` or `sensor reset`. Set initial values with
+`--sensor light=300 --sensor tilt=-45:0`. The guest sees sensors for its device profile and
+permissions. SensorEventListener callbacks run on their handler. There is no direct channel,
+dynamic sensor or legacy SensorListener support. A hinge sensor reports a flat display.
+
+The simulated phone has no SIM. With phone state permission the app sees an out-of-service
+radio. Notification policy reads return snapshots. Changing Do Not Disturb still requires access.
+During instrumentation, UiAutomation can grant and revoke normal and dangerous permissions
+for the target in that test VM. These overrides do not persist or grant access on the host.
+
+A trusted local [service plugin](../examples/service-plugin/README.md) can register packages and
+bound services before the application starts. Repeat `--plugin FILE.jar` for several. The portable
+API uses a shared descriptor and primitive Binder requests on both engines. The optional ART
+adapter supports a small subset of Android APIs used by existing plugins. A plugin runs as host
+code and can access host files and the network even when the guest runs offline.
+
+For an interactive instance add `--adb auto` to a launch. Connect adb to the printed loopback port.
+Try `adb shell input tap 100 200`, `adb exec-out screencap -p`, `adb shell uiautomator dump` or
+`adb pull /sdcard/window_dump.xml`. Use `adb forward tcp:0 tcp:PORT` or
+`adb forward tcp:0 localabstract:NAME` to reach a guest Java or translated ARM64 stream listener.
+This also works offline. It cannot reach a host port. Filesystem sockets and reverse forwarding are unavailable.
+
+With Android SDK Build Tools under `ANDROID_HOME` or `ANDROID_SDK_ROOT`, `adb install -t TEST.apk`
+can install one instrumentation package up to 128 MiB. The SDK's `lib/apksigner.jar` must verify both
+packages with the same signers and the test manifest must target the running package.
+`adb shell am instrument -w [-r] [-e KEY VALUE] PACKAGE/RUNNER` runs a separate offline guest with
+a 90 second timeout. The original activity stays open. The runner starts with fresh data and has
+no native access or plugins. Ordinary app installs and split packages are unsupported.
+
+ADB has no authentication.
+Do not enable it on a shared host. It cannot be combined with a control token.
+
+The ART runners for `apksim instrument` and `apksim maestro` skip `defaults.conf`. A direct
+`apksim --engine art` launch still reads it unless you pass `--no-defaults`.
+
+On macOS or Linux, `./apksim maestro --engine art APP.apk flow.yaml` uses the installed Maestro 2.2.0
+libraries to run one flow headlessly. `./apksim mcp --engine art --apps DIR` serves a smaller set
+of [MCP tools](mcp.md) for trusted local APKs offline. Neither command switches engines on failure.
+
+## Run the Compose sample
+
+Build the interpreter with a **HotSpot JDK 22 or newer** to include the SQLite adapter. It uses
+the system library (`libsqlite3.so.0`, `libsqlite3.dylib` or Windows' `winsqlite3.dll`). A JDK 17–21
+build can still run apps that do not use SQLite. Build the [sample app](https://github.com/aglose/apksim/tree/main/testapks/composeapp)
+with the Android SDK if the debug APK is missing. Then run
+
+```bash
+./apksim --engine art --headless --control 7400 testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
+```
+
+In another shell, tap the floating button, save a place, rename the first trip in SQLite and capture a screenshot.
+
+```bash
+python3 scripts/drive.py 7400 'tap-text Add' 'tap-text Save Item 1' 'tap-text Trips' 'tap-text Rename' nodes 'shot trips.png' stats quit
+```
+
+The app's Kotlin code runs from the APK, including event handlers, filters, database operations and state
+updates. So does Compose itself: the runtime, layout, gestures, animations, Material components and text input are
+the APK's own classes, and the engine supplies only the Android classes below them. `nodes` and `tap-text` read the
+semantics that Compose reports to Android's accessibility services.
+The same APK also has a View-based screen at `--activity SecondActivity` and a timer demo at
+`--activity TimerActivity`.
+
+## Scope
+
+- Single local APK, binary Android manifest, multidex, programmatic Views, explicit activity launches,
+  bundles, activity results and lifecycle callbacks. Dialogs can stack and restore basic view state
+  on recreation. Touch listeners can receive taps, drags and two-finger pinches. Gesture controls
+  deliver a short event sequence without replaying every intermediate position.
+- `android.graphics` draws in software through Java2D: layers, clips, every `PorterDuff` and `BlendMode`, path
+  operations and effects, all bitmap configurations, gradients, bitmap and composed shaders, color filters, blurs,
+  shadows, `RenderNode`, `RenderEffect` and `Picture`. PNG, JPEG, GIF and WebP decode, and WebP is written without
+  loss whatever quality is asked. `RuntimeShader` compiles the AGSL language to JVM code that runs on all processor
+  cores. A costly shader over the whole screen (several layers of noise) takes about a tenth of a second a frame. Every XML drawable is supported, including ripples, adaptive icons and animated vectors.
+- Text has a phone's metrics: whole-pixel advances, kerning, ligatures and other font features, weighed line
+  breaks, justification, right-to-left text, spans and joined emoji. The engine brings its own Roboto, Noto Serif,
+  Droid Sans Mono, Noto symbols, the signs of Noto Sans CJK (card suits, sun, telephone) and Noto Color Emoji, so text
+  wraps and looks alike on every host, in Flutter apps too. Characters they lack, such as Chinese, Arabic and emoji newer than Unicode 12, come from the host's fonts and
+  look different on each. The first such character takes a fraction of a second while the host loads its fonts. Apps' own TrueType, OpenType, icon and variable
+  fonts work. Private-use characters use only app and bundled fonts, so a Windows system icon cannot take the
+  place of a missing app glyph. There is no hyphenation dictionary: only hyphens in the text break a word.
+- Text larger than its view is scrolled to its cursor or its start, with or without focus. Taps and selection
+  use the same scroll position as the text. Icons tinted from a color selector use its themed default color
+  when the app requests a single color.
+- The [device probe](conformance.md) checks 4,105 answers from the app and activity against
+  an API 37 emulator. In the Mac run, 3,557 matched and 548 differed. The reasons are in
+  `testapks/composeapp/device-probe-art-known.tsv`. This is a separate comparison from
+  `scripts/art-parity.py`, which compares ART directly with the default engine. Run the comparison
+  again with `--network-profile offline` to see which differences depend on the reported network.
+  Both runs keep `--no-network` and count missing answers.
+- The app starts on unmetered Wi-Fi. Use `--network-profile offline` to start in airplane mode and
+  `network online` to reconnect. This works for normal launches and the initial profile also applies to
+  each instrumentation guest. Other profiles are `online`, `3g`, `lossy`, `latency:MS` and
+  `bandwidth:KBPS`. Guest Java sockets and URL connections follow the delay and bandwidth
+  settings. UDP, NIO channels and native sockets do not. Use `--no-network`
+  for a run that must stay offline. It takes precedence over either profile and disables the radios.
+  The default engine still reports a network under `--no-network` unless its profile is also `offline`.
+  JobScheduler, and with it WorkManager, handles latency, deadlines, periods, back-off, content triggers
+  and work queues while the app is open. A job
+  that needs a network waits when there is none, and one that needs an idle device waits for good.
+- Compose apps run the Compose version in their APK, minified or not. The engine does not recognise Compose calls, so
+  there is no list of supported components. A missing Android call below Compose stops the app and is named in the log.
+  Menus, dialogs, bottom sheets, date pickers and `AndroidView` work in the apps tried. Taps, flings and animations take real
+  time, so wait for a change before checking for it. Compose costs time and memory here: see [Measuring it](#measuring-it).
+- `android.os.FileObserver` reports changes the app makes to its own files. Windows added through `WindowManager` must belong
+  to an activity. Overlays above other apps are refused, as without the permission on a phone.
+- Like the default engine, ART treats a requested permission from another app as granted at install time
+  when its protection level is unknown. The other app and its data remain unavailable. Unknown Android
+  permissions stay denied.
+- A request for a runtime permission brings up the phone's question, one per group, and nothing after two refusals. The
+  answers last until the app closes. The levels are those of Android 17, which also asks before an app that targets it
+  may reach the local network. A question asked together with a trip to a system screen, such as access to all files, waits
+  until that screen closes. With `--headless --control`, the app stays visible while a request waits for
+  `permission allow` or `permission deny`. Use `permission status` to see pending requests and grants, or start with
+  `--permissions screen` to show the dialog in a headless run too.
+- Real worker threads, monitors, wait and notify, handler threads with separate queues, executors, futures and
+  `java.util.concurrent`. The main thread handles UI and control commands. A guest can block it. One app can have
+  512 live threads. An uncaught exception on a background thread ends the app, also while its main thread waits.
+  At a `--timeout` the engine prints what each of the app's threads was doing. A thread that ends notifies those who
+  wait on its `Thread` object, and a static initializer may wait for a thread that calls methods on the class's objects.
+- An allocation that is too large throws an `OutOfMemoryError` the app can catch. A class whose superclass or interface
+  is neither in the APK nor on Android cannot be loaded: `Class.forName`, `new` and static members throw
+  `NoClassDefFoundError`, and `ClassLoader.loadClass` a `ClassNotFoundException`, so an app's fallback for an optional
+  library runs.
+- The app looper reports the process ID through `Process.myTid()` and `Os.gettid()`. Workers
+  use Linux thread IDs when available and distinct guest IDs elsewhere.
+- `Parcel` carries every type a phone's does, Parcelable classes, bundles, binders and descriptors among them, up to
+  16 MiB each. `Binder`, `Messenger`, bound and started services, broadcasts, content providers and pending intents
+  work inside the app. There are no other apps to call.
+- Activities go through their manifest: aliases, launch modes, results, stacks, saved state, configuration changes and
+  `recreate`. The `recreate` command rebuilds the whole stack, including stopped activities. A call to
+  `Activity.recreate()` from the app rebuilds only that activity.
+  The control command `home` puts the app behind the home screen, stopped with its state saved, `resume`
+  brings it back, and `process-death` makes the activity again as after Android ended the process. While the app is
+  behind the home screen, commands that need it on the screen answer `error`. The platform's own fragments
+  (`android.app.Fragment`), their dialogs, lists, back stack and loaders work, without transitions between them. So do the
+  platform's preferences (`android.preference`: settings activities with headers, fragments, dialogs, nested screens).
+  Equalizers and the other audio effects keep their settings, as nothing plays through them.
+- Notifications have channels, groups, styles and actions, and the app can read its active ones. Alarms, clipboard, shortcuts,
+  app settings, storage volumes, media routes, HTML text and cookies answer as on a phone. There is no home screen to show or pin shortcuts on.
+- A game or player can draw with `lockCanvas` on a `SurfaceView`, a `TextureView` or a `Surface` from a thread of its own.
+  `ImageReader` and `ImageWriter` pass RGBA frames only, and `PixelCopy` reads a window or a surface.
+- Content providers take batches of operations. `DownloadManager` downloads while the network is on, and waits with
+  `--no-network`. Phone numbers are formatted by the North American plan; another country's plan is refused with its name.
+- Credential Manager has no provider: a sign-in request hears that there are no credentials. `HttpEngine` sends its requests
+  over HTTP/1.1, without a cache or two-way streams. A `PdfDocument` is written with each page as a picture.
+- `--network replay FILE.har` serves recorded HTTP and HTTPS responses to URLConnection and
+  HTTP/1 clients including OkHttp. Replay uses no external connections. A missing request returns
+  HTTP 599 and fails the test unless the test checks and clears it with `network unmatched clear`.
+  Use the online profile to make recorded responses reachable. Recording, HTTP/2, WebSockets,
+  native traffic replay and custom matching options remain unsupported.
+- The simulated Bluetooth adapter starts on. Use `--bluetooth off`, then `bluetooth on`, `off`
+  or `toggle`. Add a peripheral with `--ble heart-rate` or `--ble battery`. The control commands
+  are `ble add PRESET[:ADDRESS]`, `ble remove ADDRESS|all` and `ble rssi ADDRESS DBM`.
+  Guest legacy advertisements are visible to simulated scans. A2DP service listeners receive
+  callbacks on the main looper when the adapter switches on or off. Closing the proxy cancels
+  pending callbacks. There are no paired audio devices, host radio access,
+  GATT connection, extended advertising, manufacturer data or PendingIntent scan delivery.
+- `MediaExtractor` reads local MP4, M4A, 3GP, WebM and Ogg Opus samples. `MediaMuxer` writes
+  encoded H.264, HEVC, MPEG-4 video and AAC samples into guest MP4 and 3GP files.
+  Writing through a file descriptor preserves the caller's file position.
+  `MediaMetadataRetriever` reads track information, duration and dimensions from those local
+  containers. For still frames from H.264 and HEVC video, set the host environment variable
+  `APKSIM_ART_FFMPEG` to the absolute path of a trusted, current FFmpeg executable with
+  `-fps_mode passthrough` or `-vsync passthrough` support. FFmpeg is optional and is not bundled.
+  The decoder runs as a separate process with your account's privileges. Use only trusted media.
+  The decoder receives encoded video through a pipe and returns pixels. It receives no guest path or URL.
+  Without a decoder, time-based frame requests return null and indexed requests throw
+  `IllegalStateException`. This option does not provide playback or Android `MediaCodec` support.
+  The device has no camera, microphone, sound output, NFC or fingerprint reader.
+  A media player fails to prepare and an `AudioTrack` plays in silence at the right speed.
+- Java EGL10 and EGL14 have a software display. `ActivityManager.getDeviceConfigurationInfo()`
+  reports OpenGL ES 2.0. A thread can create an ES 2 context, clear an RGBA buffer or a
+  scissored region, read RGBA bytes and swap frames to a surface or texture. Each side is limited to 4096 pixels.
+  A swap waits for the display, 60 times a second. `GLSurfaceView` runs its renderer on a thread of its own over this, in both
+  render modes, through pauses, resumes and size changes. The CPU renderer supports `glDrawArrays` triangles, strips and fans
+  with a client float position array and a uniform or literal RGBA fragment color. Unsupported shader
+  syntax fails compilation with a diagnostic. Blending, depth and stencil tests, culling and texture sampling
+  are unavailable. Translated ARM64 calls to `glGetString` and `glGetError` see the Java context on the same
+  thread. Native EGL creation and ES 1 and ES 3 contexts remain unavailable.
+- The public `java.*` and `javax.*` API of the JDK that Android has too is there for the app: its classes can extend
+  and implement library types, and both sides see one object. Reflection, `Proxy`, method handles, `VarHandle`,
+  atomics, `Unsafe` fields and serialization work on the app's own classes. A type Android lacks (`java.awt`, for one)
+  is missing for the app as well. Files, processes, properties, threads, class loading and `System.exit` stay inside
+  the app: it cannot start a host program or read a host file. Stack traces name the app's methods without line numbers.
+- `java.io`, `java.nio.file`, `android.system.Os` and `ParcelFileDescriptor` share one set of files with modes, pipes
+  and the `/proc` files apps read. Symbolic links, `mmap` and sockets through `Os`, file watching and
+  `FileStore` are refused with their name.
+- SQLite is the host's own library through `java.lang.foreign`, so it needs a JDK 22 or newer. Transactions,
+  write-ahead logging, cursor windows, triggers, bound types and Android's exceptions work as Room and SQLDelight use
+  them. Functions written in Java for SQL and `SQLiteRawStatement` do not.
+- Android's security providers answer under their names with the JDK's algorithms. An app can add, remove and reorder
+  providers, its own Bouncy Castle or Conscrypt among them, and that changes nothing outside the app. The host JDK
+  still applies its provider checks. On Windows, Oracle JDK 22.0.2 refused the fixture's unsigned cipher provider. The Android key
+  store makes and keeps real keys in memory for one launch. A key that needs the user to unlock the device is refused.
+- `android.icu` has locales, dates, numbers, plurals, collation, breaks and units from the JDK's data. Its wording
+  can differ from a phone's for rare locales, and unit names are translated for Latin-script languages only. There are
+  no calendars other than the Gregorian one.
+- Network service discovery finds the services the app itself registers, not those on your network.
+- [JNI](art-jni.md) needs a separate `--allow-native` opt-in. Linux can load some same-architecture
+  Android ELF libraries with the optional bridge. macOS, Linux amd64 and Windows x64 can interpret ARM64
+  libraries directly from an APK. Pass `--translate-arm64` to select ARM64 in a multi-ABI app.
+  The [coverage and release APK checks](art-jni.md) describe which calls work. Host JNI builds also work
+  on Windows, macOS and Linux.
+- Layouts, styles, theme attributes, menus, animations and drawables come from the app's compiled resources, or from the
+  part of the platform's that apps can name. AppCompat, Material, ConstraintLayout, RecyclerView and ViewPager2 run from
+  the app's own code on the engine's views. Platform dialogs, popup windows, lists, spinners, action bars, search fields,
+  number wheels, calendars, clocks and their dialogs are there, and so are tabs, magnifiers and remote views. A group with
+  `addStatesFromChildren` looks focused or pressed when a child is, as Material's text fields do. Scene
+  transitions run (between scenes and on the popups an app gives them to, not between activities), drags go from view to view and into text fields, and `PixelCopy` reads the window. Edges stretch in no
+  list: one that scrolls past its end glows. The keyboard and the system bars come and go in one step, so an app that
+  asks to move them itself is told no. No text classifier is installed, and a `VideoView` says it can't play the video.
+  Text is selected and its handles moved by hand, with the platform's bar of actions, and `setTextFilterEnabled` lists
+  filter by typing. A long list with `setFastScrollEnabled` has its handle, with the section it passes. Apps that target Android 15 or later draw behind the system bars, as they must on a phone. Control and a letter
+  reaches the view with focus, the screen and then the options menu. `viewtree`
+  prints the views with their sizes in the default engine's format. A web page or a contact that an app hands to another
+  app gets a notice on the screen, since no such app is installed.
+- The APK stays open while the app runs, and can still be replaced or deleted, on Windows too. Layouts, drawables and
+  assets read after a rebuild come from the new file, as code and the resource table do not: start the app again.
+- By default a `WebView` shows plain local markup, links and pictures. On macOS 14 or newer,
+  `--webview offline` opts into the local WebKit bridge for supported local documents. This option
+  needs the native adapter and is unavailable in instrumentation. Remote browsing, printing and
+  reading PDF files remain unsupported. Missing calls can interrupt an interaction after launch.
+- `--locale TAG` selects the device locale (default `en-US`). The resource reader handles scalar strings,
+  integers, booleans and colors with default, language, region and SDK qualifiers. Asset reads are capped
+  at 8 MiB per file. Try `--locale pt-BR testapks/locale-fixture/locale-fixture.apk` to see the application
+  log its localized greeting and finish.
+- **Use trusted APKs only.** The interpreter lacks Android's verifier and process isolation. It bypasses the
+  default engine's sandbox. Guest files, SQLite databases and preferences live for one launch unless
+  you choose `--data-slots NAME`. ART keeps its own files separate from the default runtime.
+  Use `--fresh` to start that slot empty and `--data-file` or `--sdcard-file` for initial files.
+  The app's files may take 1 GiB in 100,000 entries. Large ones are kept in temporary files. Host JNI has unrestricted host access.
+  The control client can write a screenshot to a path on the host. Use a token on a shared machine.
+- Supported launch options include `--activity NAME`, `--ez KEY true|false`, `--device NAME`, `--appearance light|dark`, `--font-scale FACTOR`, `--soft-keyboard`, `--permissions ask|screen|grant|deny`, `--headless`, `--shot FILE`,
+  `--exit-after-first-frame`, `--control PORT|auto`, `--control-token-file FILE` and `--timeout SEC`.
+  There is no host autofill. For an offline run, leave native code disabled or explicitly select
+  `--allow-native --translate-arm64 --no-network`. This combination forces the Java interpreter for guest
+  ARM64 libraries and excludes host JNI. There is no standby, translation cache or dependency on the normal runtime's jars.
+- Control listens on IPv4 loopback. Try `ping`, `ui tree`, `ui find text=Save`, `settle`, `config`, `display`, `device tablet`, `rotate`, `appearance dark`, `fontscale 1.3`, `network offline`, `frames`, `fps`, `activity`, `stack`, `nodes`, `viewtree`, `insets`, `tap X Y`, `tap-text LABEL`,
+  `drag X Y X2 Y2`, `hover X Y` (the mouse with no button down), `pinch CX CY FROM TO`, `key NAME [COUNT] [ctrl|shift|alt|meta]`, `type TEXT`, `keyboard status`, `back`, `backgesture start X Y left|right`, `backgesture progress X Y P`, `backgesture cancel|commit`, `recreate`, `home`, `resume`, `process-death`, `logcat on|off`, `shot FILE`, `redraw`, `stats` and `quit`.
+  `backgesture` is a back swipe: an app that opted in to platform back gets its progress, and `start` answers where Back
+  would go (`target=app|activity|home`).
+  `redraw` draws the current screen and answers with a checksum of its pixels, without writing a file.
+  `open URI` can deliver a matching scheme to the current exported singleTop activity. It does not
+  open a host browser. Prefix a command with `checked` to get an explicit `ok` or `failed`. Exit status is 0 for completion,
+  2 for invalid options, input or unsupported APIs, 10 for an uncaught guest exception and 124 for a timeout.
+
+## Measuring it
+
+`stats` includes `frames`, `heapUsedMb`, `footprintMb`, `cpuMs`, `pid`, `engine=art`, loaded DEX classes and
+executed instructions. Heap and footprint are in MiB. The footprint covers the Java process, including native
+graphics allocations. It uses Linux RSS, macOS physical footprint or the Windows working set. On Windows,
+if PowerShell cannot report the working set, ART asks `tasklist` for the same process. An unavailable
+reading is -1. A separate shell used to start the process is outside this figure.
+`frames` grows by at most 60 a second, the rate of the display, however often an app asks to be redrawn. It stands
+still on an unchanged screen. A control command that changes something draws at once.
+`jitMethods`, `jitClassKb` and `jitMs` say how many DEX methods and loops were compiled, into how many KiB
+of JVM classes, and in how much time. `jitFailed` counts those that stay interpreted.
+With ARM64 translation, `arm64Calls` counts JNI method invocations, `arm64Instructions` counts guest
+execution steps including bridge traps, and `arm64Bytes` counts live guest mappings in bytes. These
+mappings use the Java heap and are already included in the process footprint.
+
+```bash
+python3 scripts/bench.py 5 --engine art --cold --headless --mem testapks/focus-fixture/focus-fixture.apk
+python3 scripts/art-check.py
+python3 scripts/art-check.py --compare 3 --min-saving 50
+```
+
+The last command also needs a working default runtime on Linux or macOS. It alternates cold headless launches
+of each engine after warming their caches. It samples `stats` six seconds after the first frame, using the
+idle interval and comparison from `scripts/startup-gate.py`. For each APK the median must stay within the
+`scripts/footprint-gate.json` idle allowance of 5% plus 2 MiB above the local default engine. The optional
+`--min-saving 50` also requires the interpreter's median to be at least 50% lower on **each** screen. Build the sample and enable SQLite for
+both of the sample's activities to take part. The Mac startup gate, warm starts and standby measurements
+remain separate.
+
+An example on Linux x86-64 with JDK 24.0.2, using three pairs per screen and standby disabled, gave these
+process medians. Results depend on the host, JDK and APK.
+
+| Screen | Default idle RSS | Interpreter idle RSS | Default used heap | Interpreter used heap |
+|---|---:|---:|---:|---:|
+| Focus fixture | 169 MiB | 70 MiB | 11 MiB | 4 MiB |
+| Keyboard fixture | 175 MiB | 70 MiB | 12 MiB | 4 MiB |
+| Sample APK, `SecondActivity` | 210 MiB | 91 MiB | 18 MiB | 4 MiB |
+
+On a Mac the two are close. `footprintMb` there is macOS's physical footprint, which leaves out clean
+pages mapped from files. The default engine maps its classes from such a file and trims itself when idle, so its number
+is low, although its RSS is mostly higher. Medians of two to three launches on an Apple Silicon Mac with JDK
+24, 6 to 8 seconds after the first frame:
+
+| App | Default footprint | Interpreter footprint |
+|---|---:|---:|
+| A notes app (views) | 62 MB | 61 MB |
+| A unit converter (views) | 62 MB | 73 MB |
+
+This small sample uses more memory than in the default engine, and more time. Three alternating launches with standbys off, 9 seconds after the
+first frame. The tap times run from the command to the new screen's text, for three tabs:
+
+| Sample APK, Compose home | Default engine | Interpreter |
+|---|---:|---:|
+| First frame | 850 to 925 ms | 1,320 to 1,390 ms |
+| Footprint | 76 MB | 143 MB, now 85 MB |
+| RSS | 188 MB | 243 MB |
+| First tap on each tab | 50 to 155 ms | 150 to 270 ms |
+| Later taps, median | 27 ms | 82 ms |
+
+The 85 MB are from later launches of the interpreter alone, with the class archive and the idle collection below. Whole apps
+use less than in the default engine. After the taps of `scripts/art-ready.py`, two recreations and 8 seconds of quiet, each of 27
+apps had a smaller footprint, by 9 to 54 MiB for Compose apps and 22 to 75 MiB for apps with views.
+
+The build also writes `work/art.jsa`, the engine's own classes in the form the JDK maps (36 MB on disk), and `work/art.options`,
+which the launchers pass to the JVM. It saves about 10 MB for each app and starts it earlier. It fits only the JDK that built it.
+Another one ignores it. To start the engine with `java` yourself, add `@work/art.options` after `@art/jvm.options`.
+
+An app with frequent timers can keep drawing between collections. After a large burst of
+allocations ART can reclaim memory sooner, with at least eight seconds and 50 times the
+previous collection pause between busy collections. This can interrupt a frame on a busy host.
+
+For apps using JNI the launcher allows a larger heap. Only the optimizing compiler profile
+(Flutter and plain JavaScript bundles) also increases the C1 inlining limit. Raising it for
+every APK with a native library increased compilation time and footprint on Compose screens.
+
+The launcher sets `MallocSpaceEfficient=1` for this engine. Without it macOS keeps the memory of finished JIT compilations
+resident, which adds 13 to 50 MB. Set the variable yourself to choose another value.
+
+These screens ran with native code disabled. The [ARM64 comparison](art-jni.md) uses a separate
+two-worker APK with native code enabled and checks the result after each recreation.
+
+## How DEX code runs
+
+When a class loads, the engine indexes its methods. It keeps an execution counter and compiler state
+only for methods it resolves. Reading `stats` does not create those records for unused methods.
+
+Every method starts in the interpreter. One that has executed 3,000 instructions, or a loop still running after 1,024
+turns, is compiled on a background thread to a JVM class. Later calls use it, and a running loop moves over at its next
+turn. A library method called 48 times from one place gets a direct JDK call there. All of this
+happens in plain Java on JDK 17 and newer, and no app code is kept between launches. For a suspected miscompile, compare with
+
+```bash
+java @art/jvm.options -Dapksim.art.jit=false -jar work/art.jar --headless app.apk                          # interpret only
+java @art/jvm.options -Dapksim.art.jitSync=true -Dapksim.art.jitThreshold=0 -jar work/art.jar --headless app.apk   # compile all
+```
+
+`-Dapksim.art.jitTrace=true` logs each compiled method. `scripts/art-check.py` runs the language fixture
+(`testapks/vm-fixture`) in all three ways against the answers of a JVM. To measure throughput, or two builds against
+each other on real APKs, use
+
+```bash
+python3 scripts/art-bench.py --ms 500
+python3 scripts/art-bench.py --only none --jar before.jar --jar work/art.jar app.apk
+```
+
+`art/jvm.options` stops the JVM at its first compiler (C1). On an M-series Mac, letting it go on to C2 made the
+benchmark's loops up to 7 times faster, but doubled the CPU time of a launch and added 17 to 50 MiB, and app
+startup got no faster. The launchers use C2 (`art/jvm-c2.options`) only for Flutter apps, whose native code
+draws every frame, and React Native apps with a bundle of plain JavaScript, which their native code compiles. Set `-XX:TieredStopAtLevel=4 -XX:CICompilerCount=3` after the options file to try it on a compute-heavy app.
+
+Java methods that an app calls are reached by native reflection for their first 200 calls and by a method handle
+after that (`HostCode`): each handle costs the JDK new classes and a fifth of a millisecond, a call by reflection a fifth of a
+microsecond, and most methods are called only a few times. `MetaspaceSize` avoids a full collection while an app starts.
+
+The first tap on a screen runs mostly engine code that the JVM has not compiled yet, so what counts there is how much of it a
+call passes. The platform's answer to a call is looked for along a route that is worked out once for each type (`Route`),
+and the class files of compiled methods are written without strings for their constants (`ClassBytes`). Medians of five
+interleaved launches of each build, from the tap to the new screen, M-series Mac, JDK 24:
+
+| First tap that opens a screen | Before | After | CPU instructions |
+|---|---:|---:|---:|
+| A weather app's settings (Compose) | 225 ms | 205 ms | 15% fewer |
+| A podcast app's first tab (views) | 133 ms | 108 ms | 15% fewer |
+| Its second tab | 107 ms | 84 ms | 18% fewer |
+| A dialog of a notification app (views) | 201 ms | 174 ms | 14% fewer |
+
+First frames came 0 to 18% sooner. Tried and left out, with no gain beyond the noise: young generations of 12 and
+16 MB, which collect less often and pause longer, two or three C1 threads, lower C1 thresholds, and filling the straight part of
+round-cornered shapes as rectangles.
+
+## Stress and compatibility checks
+
+```bash
+python3 scripts/art-check.py --cycles 200 --compose-cycles 500
+python3 scripts/art-corpus.py --rounds 2 --jobs 3 --sample-activities --report work/art-corpus.json
+python3 scripts/art-corpus.py --rounds 10 --require-all path/to/trusted.apk
+python3 scripts/art-corpus.py --pinned markor,notepad --rounds 3 --report work/art-pinned.json
+```
+
+The first command checks activity recreation, deeper navigation and Back, then repeatedly saves and
+unsaves a place, changes tabs, renames a trip, opens a dialog and checks state. It records memory after
+32 seconds of quiet and fails on growth over 32 MiB. On Windows add `--windows pwsh` or
+`--windows powershell` to `art-check.py`.
+
+On the same Linux host, 200 recreation and navigation cycles took the View screen from 91 to
+93 MiB RSS.
+On an Apple Silicon Mac the Compose loop's idle footprint was 194 MB after 25 cycles and 209 MB after 60.
+The first 25 cycles load and compile the app's Compose code, so the check compares with the idle footprint after them.
+These checks use the control channel and headless layout. They do not measure sustained GPU load.
+
+A first frame alone does not make an app usable. `python3 scripts/art-ready.py --set scripts/art-ready-dev.json` runs
+a scripted interaction in real apps, recreates them and can compare their screens with the default engine's
+([Is the ART engine ready?](art-ready.md)).
+
+The corpus check runs each case in a fresh process with APK native code disabled. It distinguishes
+a rendered first frame, an app finishing before a frame, unsupported input or APIs, guest exceptions,
+timeouts and engine errors. Inconsistent outcomes, engine errors and timeouts fail the run. Use
+`--require-all` to fail on unsupported cases and guest exceptions too. With no APK arguments or pinned names it uses
+tracked fixtures, excluding test APKs. With `--pinned` it reuses or downloads the named builds
+from `scripts/corpus.json` using the [corpus](corpus.md) cache and SHA-256 checks. A missing download
+fails the command before any launches. Select only apps you trust. `--sample-activities` adds the compiled sample's enabled
+components. Some need special intents or services. A first frame alone says nothing about later
+interaction or pixel fidelity.
+
+An Apple Silicon Mac with JDK 24 completed one offline launch of each target with no engine error or timeout. This sample measures the repository's own fixtures and activities. It cannot predict an
+unrelated app's compatibility.
+
+| Target | First frame | Finished before drawing | Unsupported | App exception |
+|---|---:|---:|---:|---:|
+| 33 fixture APKs, default activity | 27 | 2 | 1 | 3 |
+| 78 sample activities and aliases | 75 | 1 | 0 | 2 |
+
+The early finishes are the Kotlin reflection and locale fixtures and an activity that only posts a notification.
+The launch-priority fixture contains a manifest and resources without executable code.
+Three exceptions come from native libraries disabled in this check, one from an activity
+that needs extras from its caller, and one from a library fixture that checks a setting
+supplied only by the default runtime. NativeActivityTest exercises the native-only fixture
+separately with ARM64 interpretation enabled. See the JSON report for the first
+failure of each target.
+
+## Recent issue reproductions
+
+On macOS the two engines pass the five offline cases in `scripts/art-issues.py` for Guard, Pool,
+Ids, Cursor and Keyboard. The commands are `python3 scripts/art-issues.py --engine apksim`
+and `python3 scripts/art-issues.py --engine art`. They use reduced fixtures. Guest Binder and
+descriptor ownership need their own checks. The Linux results below refer to the indicated
+earlier revision.
+
+These headless checks compare a source build at `218cc95b` with the optional engine on Linux x86-64
+and JDK 24. The tests exercise the reported operations in small APKs. They do not establish that
+the reporters' complete apps run, or that other platforms have the same results.
+
+| Report and operation | Default engine | Optional engine |
+|---|---|---|
+| [#1455](https://github.com/aglose/apksim/issues/1455) Main-thread guard | Posted back to the blocked looper and timed out | Took the immediate branch. Two workers had distinct IDs |
+| [#1565](https://github.com/aglose/apksim/pull/1565) and [#1566](https://github.com/aglose/apksim/issues/1566) Parcel reads and copies | Failed all four checks on this revision | Read zero at the end, past the end and on a short read without advancing. Overwrote the selected bytes on append |
+| [#1366](https://github.com/aglose/apksim/issues/1366) Older NDK lookup of `ro.build.version.sdk` | Returned an empty value | Returned 37, matching Java and the native API level function |
+| [#1190](https://github.com/aglose/apksim/issues/1190) Exported JNI method in a dependency | Resolved after only the parent was loaded | Resolved after only the parent was loaded |
+| [#1194](https://github.com/aglose/apksim/issues/1194) Raise the core pool size before the maximum | Passed | Passed |
+| [#1519](https://github.com/aglose/apksim/issues/1519) Inspect three small view IDs ten times with `nodes` | No invalid-ID warnings | No invalid-ID warnings |
+| [#1269](https://github.com/aglose/apksim/issues/1269) App hides the software keyboard | Stayed hidden | Stayed hidden |
+| [#1221](https://github.com/aglose/apksim/issues/1221) D-pad and Tab on a phone and TV | 21 checks passed | 21 checks passed |
+
+Run the comparisons from a checkout with both engines built. The issue runner exits nonzero when any
+tested behavior differs from the expected Android result, including the differences above. Logs go to
+`work/art-issues/ENGINE/`. Omit `--native` to skip compiling and loading the test ELF libraries.
+The same-architecture native check needs Linux, a C compiler and the [optional bridge](art-jni.md).
+To exercise ARM64 translation on Linux x86-64, set `ZIG` to the absolute path of Zig 0.13 and run
+`python3 scripts/art-issues.py --arm64 --case NativeIds --cycles 500`. This cross-compiles the
+same C source, packages only ARM64 libraries and checks that the interpreter executed JNI.
+It covers the native thread ID, SDK property callback and dependency tests for #1455, #1366 and #1190.
+On Linux x86-64 the translated test passed 500 recreations, totaling 1,503 JNI calls. Guest mappings
+stayed at 337,842 bytes and idle RSS grew from 72 to 76 MiB. The guest proc filesystem check covers
+only existence of the current thread and process directories.
+
+```bash
+python3 scripts/art-issues.py --engine apksim --rounds 3 --native
+python3 scripts/art-issues.py --engine art --rounds 3 --native
+python3 scripts/focus-check.py
+python3 scripts/focus-check.py --engine art
+python3 scripts/art-issues.py --case Guard --cycles 500
+python3 scripts/art-issues.py --native --case NativeIds --cycles 500
+```
+
+The last two commands each completed 500 recreations of the activity in one process. After a
+32-second cooldown, idle RSS went from 69 to 74 MiB for the guard and from 71 to 74 MiB for
+the JNI check. Used heap ended at 3 MiB in both. The checks require at least one new frame per
+recreation and allow up to 32 MiB of idle RSS growth.
+
+The guard waits at most 400 ms when it would otherwise block forever. The native check loads the
+parent library from a worker, compares the managed IDs with Bionic's `gettid`, `pthread_gettid_np`
+and `syscall(SYS_gettid)`, and checks that each reported task directory exists. Direct kernel
+instructions and host JNI libraries can still see the underlying JVM thread. The keyboard check
+covers visibility and insets only. The Parcel checks omit Binder, descriptor ownership and
+uninitialized gaps. The SDK probe stops before MapLibre initialization or rendering.
+
+For [#1297](https://github.com/aglose/apksim/issues/1297), both engines give the 52 answers of an emulator without a
+credential provider, through Android's Credential Manager and androidx's. `scripts/art-check.py` compares them on this engine.
+
+### Compare the two engines directly
+
+Build the probe with `(cd testapks/composeapp && ./gradlew :probe:assembleDebug)` and build both
+runtimes. Run `python3 scripts/art-parity.py --json work/runtime-answers.json` on macOS or Linux.
+Add `--instrument APP.apk TEST.apk` with the Compose sample and its test APK for a third context.
+This runs the same probe offline and headless on each engine. The command exits nonzero for a
+different, missing or timed out answer. The report compares the two actual runs, including shared
+exceptions. Agreement does not by itself prove correct Android behavior. Keep the independent
+[device checks](conformance.md) for that.

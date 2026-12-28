@@ -3,6 +3,38 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## Standalone ART containers
+
+The ART kit's MediaExtractor and MediaMuxer dispatch through KitNatives into MediaSamples and
+MediaOutput. The guest owns the cursor. A duplicate remains open after the calling stream is closed.
+MediaOutput takes a private offset so truncating and extending the MP4 leaves the caller's position alone.
+Ordinary descriptor duplicates still share a position. MediaSamplesTest checks this with a pre-sized file.
+The reader bounds reads to the descriptor range and interleaves selected tracks by presentation time.
+ContainerReader uses the default engine's Mp4, WebM and OggOpus parsers. ContainerWriter sends
+the same Mp4Writer output to GuestFiles, with no host path lookup. Both build scripts compile those
+JDK-only classes. Run art/kit/build.sh after a DEX API change. MediaSamplesTest checks sliced files,
+WebM, Ogg Opus, seek and release. MediaFilesTest round-trips H.264 with B-frames, HEVC and AAC
+through both engines. Neither container API decodes pictures or plays audio.
+
+The ART MediaMetadataRetriever keeps a MediaExtractor for its input and releases the old one on
+replacement. ContainerReader gets metadata from the parsed tracks. It converts a time to a presentation
+index by counting samples with earlier timestamps. MediaSamplesTest covers descriptor slices,
+replacement, track properties and time selection even without an external decoder.
+
+Only when the host sets APKSIM_ART_FFMPEG to an absolute executable path can FrameReader decode
+H.264 or HEVC pictures. Before the first decode, the engine checks whether the executable accepts
+`-fps_mode passthrough` or the older `-vsync passthrough` with `-version`. These probes have no
+media input and time out after five seconds each. A decode failure never retries the guest data.
+The engine sends parameter sets and whole groups of samples in decoding order through
+a pipe. FFmpeg reorders B frames before trimming by index, applying rotation and scaling. The kit
+creates the requested Android bitmaps from ARGB pixels. This assumes closed groups of pictures with
+one displayed frame per sample. There is no seeking into open groups, remote input or audio decoding.
+A request is limited to 4,096 encoded samples, 32 MiB input, 512 output frames and 12,582,912 pixels
+of total output, with a 15-second process timeout. The helper gets no guest filenames or URLs.
+Use only a trusted binary and media. Set the variable when running scripts/art-automation-check.py
+with --compose-apks to require three additional AndroidX tests, including a rotated sequence across
+two key frames. The class also has two tests restricted to Robolectric by their own assumptions.
+
 ## Video
 WebRTC (libwebrtc in the APK) works end to end: `bionic_net.c` translates sockets and emulates the netlink
 interface dump; `HostNetworks` shows the host's interfaces to ConnectivityManager (libwebrtc ignores unnamed ones);

@@ -21,6 +21,7 @@ CHECKS = [
     ("Every image check has a CI leg", ["scripts/ci-leg.sh", "--check"]),
     ("What a change makes CI run", ["scripts/ci-changes-check.sh"]),
     ("Version of the fork's Linux build", ["scripts/fork-linux-version-check.sh"]),
+    ("Diff privacy checks", [sys.executable, "scripts/check-private-check.py"]),
     ("The Flutter fixture's build in CI", ["scripts/ci-flutter-apk.sh", "--check"]),
     ("Flutter run output", [sys.executable, "scripts/flutter-run-output-check.py"]),
     ("Fork Mac routing", [sys.executable, "scripts/check-fork-routing.py"]),
@@ -43,6 +44,7 @@ CHECKS = [
     ("page proxy check", ["scripts/check-page-proxy.sh"]),
     ("tab relay check", ["scripts/check-tab-relay.sh"]),
     ("network fetch check", ["scripts/check-net-fetch.sh"]),
+    ("Standalone DEX interpreter", ["bash", "-c", 'scripts/build-art.sh && "$1" scripts/art-check.py', "art", sys.executable]),
     ("Translator check", ["scripts/check-translator.sh"]),
     ("Stub census check", ["scripts/stub-census.sh"]),
     ("Mapped resource tables check", ["scripts/check-mapped-resources.sh", DEBUG_APK]),
@@ -147,6 +149,7 @@ CHECKS = [
     ("serve-audio-check self-test", [sys.executable, "scripts/serve-audio-check.py", "--self-test"]),
     ("What a failed quick check prints", [sys.executable, "scripts/run-quick-checks.py", "--self-test"]),
     ("Approval of outside pull requests", [sys.executable, "scripts/outside-approval.py", "--self-test"]),
+    ("Agent reviews of pull requests", [sys.executable, "scripts/agent-review.py", "--self-test"]),
 ]
 
 
