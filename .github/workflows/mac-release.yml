@@ -223,6 +223,6 @@ jobs:
             printf '%s\n' "" "### Mac" "" \
               "\`$name.tar.gz\` is the same commit for Apple Silicon Macs, built by \`mac-release.yml\`. It needs no JDK. Its first launch builds a startup cache in the background, and launches after that are faster." \
               "" \
-              "It is not notarized by Apple, so macOS refuses a copy that a browser downloaded. Fetch it with \`curl -LO\`, or run \`xattr -dr com.apple.quarantine $name\` on the unpacked folder." >> notes.md
+              "It is not notarized by Apple, so macOS refuses a copy that a browser downloaded. Fetch it with \`curl -LO\`, or run \`xattr -d com.apple.quarantine $name.tar.gz\` before unpacking it." >> notes.md
             gh release edit "$tag" --notes-file notes.md
           fi
