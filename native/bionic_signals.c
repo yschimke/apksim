@@ -1,6 +1,7 @@
 // Signals, for both bionic shims (bionic.c on macOS, linux/bionic_linux.c). They belong to the JVM: a handler or a mask
 // of a library's would break it. So nothing here installs a handler, changes a mask of the host's or waits for one of its
-// signals. What an app sets is only remembered, but for Go's handler of a fault in its own code (rawsyscalls.c,
+// signals (but watch, which blocks all for the moment it starts a thread of apksim's, so that the thread has them
+// blocked). What an app sets is only remembered, but for Go's handler of a fault in its own code (rawsyscalls.c,
 // raw_handler); its masks are kept here, for each thread, and a signal it sends to itself while it is blocked is pending
 // here, until it is unblocked or taken (sigtimedwait and its kin, signalfd). docs/internals/native.md "Signals".
 // Bionic's sigset_t is 8 bytes (glibc's 128, macOS's 4), and the signals' numbers in this file are Linux's.
@@ -17,7 +18,6 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
-#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -131,13 +131,7 @@ enum { MOST = 8192 };  // pending signals: a real-time signal past them is EAGAI
 static void grab(void) { pthread_mutex_lock(&lock); }
 static void release(void) { pthread_mutex_unlock(&lock); }
 static void thread_ends(void *);
-static _Atomic char left_over;  // a signal found its descriptor full: the next read may have made room for it
-// Nothing is pending in a child, and what its parent queued must not go into the descriptor they share a second time.
-static void in_child(void) {
-  for (Thread *t = threads; t; t = t->next) t->pending = NULL;
-  to_process = NULL, queued = 0, left_over = 0;
-  release();
-}
+static void in_child(void);
 static void init(void) {
   pthread_key_create(&key, thread_ends);
   pthread_atfork(grab, release, in_child);  // a child sets its masks before it runs its program
@@ -221,9 +215,18 @@ typedef struct SignalFd {
   ino_t ino;                // the app's end, by any number
   uint64_t set;
   int full;                 // had no room since the last refresh
+  int watched;              // a thread waits until it has some (refill), and frees it
   struct { unsigned to; int signo; } sent[512];  // the records in the pipe, first the oldest; to: a thread's serial, 0 the process
 } SignalFd;
 static SignalFd *signal_fds;
+
+// Nothing is pending in a child, and what its parent queued must not go into the descriptor they share a second time.
+static void in_child(void) {
+  for (Thread *t = threads; t; t = t->next) t->pending = NULL, t->waiting = 0;  // the waiting ones are the parent's
+  for (SignalFd *f = signal_fds; f; f = f->next) f->watched = 0;  // its thread is the parent's
+  to_process = NULL, queued = 0;
+  release();
+}
 
 // Forgets the records that have been read and the descriptors that were closed.
 static void refresh(void) {
@@ -232,6 +235,11 @@ static void refresh(void) {
     f->full = 0;
     struct pollfd p = {f->end, POLLOUT, 0};
     if (poll(&p, 1, 0) == 1 && p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+      if (f->watched) {  // refill, which this wakes, comes here again
+        f->set = 0, f->ino = 0, f->count = 0;
+        at = &f->next;
+        continue;
+      }
       close(f->end);
       *at = f->next;
       free(f);
@@ -261,46 +269,75 @@ static uint64_t unread(unsigned to) {
   }
   return b;
 }
+static void watch(SignalFd *f);
 static int write_to(SignalFd *f, unsigned to, const ASiginfo *i) {
   ARecord r = {.signo = (uint32_t)i->signo, .error = i->error, .code = i->code, .pid = (uint32_t)i->pid, .uid = i->uid,
                .value_int = (int)i->value, .value_ptr = i->value};
   if (!(f->set & BIT(i->signo))) return 0;
-  if (f->full || f->count == sizeof f->sent / sizeof f->sent[0] || write(f->end, &r, sizeof r) != sizeof r) return f->full = left_over = 1, 0;
+  if (f->full || f->count == sizeof f->sent / sizeof f->sent[0] || write(f->end, &r, sizeof r) != sizeof r) {
+    f->full = 1;
+    if (!f->watched) watch(f);
+    return 0;
+  }
   f->sent[f->count].to = to, f->sent[f->count++].signo = i->signo;
   return 1;
 }
-// Moves what the descriptors ask for of t's signals and the process's into them, but for what a thread is waking up to
-// take. What does not fit stays pending, until a read has made room (signals_read) or a later call.
-static void feed(Thread *t) {
-  Queued **lists[] = {&t->pending, &to_process};
-  // Twice when one was full: a read that emptied it before left_over was set did not see that, and none may follow.
-  for (int again = 0, full = 1; full && again < 2; again++) {
-    if (!signal_fds) return;
-    refresh();
-    full = 0;
-    for (int l = 0; l < 2; l++) {
-      for (Queued **at = lists[l]; *at;) {
-        Queued *q = *at;
-        SignalFd *f = q->holder && q->holder->waiting & BIT(q->info.signo) ? NULL : signal_fds;
-        while (f && !write_to(f, l ? 0 : t->serial, &q->info)) full |= f->full, f = f->next;
-        if (f) free(cut(at));
-        else at = &q->next;
-      }
-    }
+// Moves what the descriptors ask for of a list into them, but for what a thread is waking up to take. What does not fit
+// stays pending, until refill or a later call.
+static void move(Queued **at, unsigned to) {
+  while (*at) {
+    Queued *q = *at;
+    SignalFd *f = q->holder && q->holder->waiting & BIT(q->info.signo) ? NULL : signal_fds;
+    while (f && !write_to(f, to, &q->info)) f = f->next;
+    if (f) free(cut(at));
+    else at = &q->next;
   }
 }
+// t's signals and the process's.
+static void feed(Thread *t) {
+  if (!signal_fds) return;
+  refresh();
+  move(&t->pending, t->serial);
+  move(&to_process, 0);
+}
 
-// After each read of an app's, of any descriptor: signals that a full one had no room for go into it. All threads', as
-// the reader may have taken another's. One load of a flag when there are none, which is always but after a burst.
-void signals_read(void) {
-  if (!left_over) return;
-  int e = errno;
-  enter();
-  left_over = 0;
-  own();  // the process's signals need one to go in with
-  for (Thread *t = threads; t; t = t->next) if (t->pending || to_process) feed(t);
-  release();
-  errno = e;
+// The thread of a descriptor that was full: writes the signals left over as the app makes room, by whatever way it reads
+// (a system call of its own, stdio and Java come through no shim), and ends when all are in. Every thread's, as any may
+// have found it full.
+static void *refill(void *arg) {
+  SignalFd *f = arg;
+#ifdef __APPLE__
+  pthread_setname_np("apksim-signalfd");
+#else
+  pthread_setname_np(pthread_self(), "apksim-signalfd");
+#endif
+  for (int more = 1; more;) {
+    struct pollfd p = {f->end, POLLOUT, 0};
+    poll(&p, 1, -1);  // also ends when the app has closed it
+    enter();
+    refresh();
+    for (Thread *t = threads; t; t = t->next) move(&t->pending, t->serial);
+    move(&to_process, 0);
+    more = f->full;
+    if (!more) {
+      f->watched = 0;
+      refresh();
+    }
+    release();
+  }
+  return NULL;
+}
+static void watch(SignalFd *f) {
+  pthread_t t;
+  pthread_attr_t a;
+  sigset_t all, before;
+  sigfillset(&all);
+  pthread_attr_init(&a);
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  pthread_sigmask(SIG_SETMASK, &all, &before);  // the process's signals are for the JVM's threads
+  f->watched = !pthread_create(&t, &a, refill, f);  // without one the rest waits for another signal
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  pthread_attr_destroy(&a);
 }
 
 // Keeps a signal for `to`, or with to NULL for the process, if it is blocked or waited for: 1. 0: it is not, and is the
@@ -495,6 +532,8 @@ static int s_signalfd(int fd, const uint64_t *set, int flags) {
     }
 #ifdef __APPLE__
     fcntl(f->end, F_SETNOSIGPIPE, 1);  // the JVM ignores it on both, once it is up
+#else
+    fcntl(f->end, F_SETPIPE_SZ, (int)(sizeof f->sent / sizeof f->sent[0] * sizeof(ARecord)));  // more with large pages, and refill would not wait
 #endif
     f->dev = s.st_dev, f->ino = s.st_ino, f->set = *set & ~NEVER;
     enter();
@@ -668,26 +707,6 @@ static char *s_strsignal(int s) {
   return text;
 }
 
-// The host's, but for signals_read. (The Mac's read and __read_chk are events_read, in bionic_events.c.)
-static ssize_t s_readv(int fd, const struct iovec *to, int n) {
-  ssize_t r = readv(fd, to, n);
-  signals_read();
-  return r < 0 ? fail(errno) : r;
-}
-#ifdef __linux__
-static ssize_t s_read(int fd, void *to, size_t n) {
-  ssize_t r = read(fd, to, n);
-  signals_read();
-  return r;
-}
-ssize_t __read_chk(int fd, void *to, size_t n, size_t room);
-static ssize_t s_read_chk(int fd, void *to, size_t n, size_t room) {
-  ssize_t r = __read_chk(fd, to, n, room);
-  signals_read();
-  return r;
-}
-#endif
-
 typedef struct { const char *name; void *fn; } Entry;
 #define E(a, b) {a, (void *)b}
 void *signals_lookup(const char *name) {
@@ -703,10 +722,6 @@ void *signals_lookup(const char *name) {
       E("kill", s_kill), E("raise", s_raise), E("pthread_kill", s_pthread_kill), E("tgkill", s_tgkill), E("strsignal", s_strsignal),
       E("__libc_current_sigrtmin", s_sigrtmin), E("__libc_current_sigrtmax", s_sigrtmax),
       E("sys_siglist", signal_texts), E("sys_signame", signal_names),
-      E("readv", s_readv),
-#ifdef __linux__
-      E("read", s_read), E("__read_chk", s_read_chk),
-#endif
   };
   for (size_t i = 0; i < sizeof table / sizeof table[0]; i++) {
     if (!strcmp(table[i].name, name)) return table[i].fn;
