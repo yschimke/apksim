@@ -1,5 +1,6 @@
 package dev.apksim.car;
 
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -78,6 +79,15 @@ public final class FixtureCarService extends CarAppService {
       @NonNull
       @Override
       public Screen onCreateScreen(@NonNull Intent intent) {
+        // The car's own service, which the library's CarHardwareManager is made with: null and an exception without one.
+        try {
+          Object car = Class.forName("android.car.Car").getMethod("createCar", Context.class).invoke(null, getCarContext());
+          Object properties = car.getClass().getMethod("getCarManager", String.class).invoke(car, "property");
+          Object list = properties.getClass().getMethod("getPropertyList").invoke(properties);
+          Log.i("CarFixture", "the car connected, properties " + list);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+          Log.i("CarFixture", "the car did not connect: " + e + " " + e.getCause());
+        }
         return new MenuScreen(getCarContext());
       }
 

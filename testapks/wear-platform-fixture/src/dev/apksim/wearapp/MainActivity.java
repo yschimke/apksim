@@ -17,6 +17,8 @@ import com.google.android.wearable.compat.WearableActivityController;
 import com.google.wear.Sdk;
 import com.google.wear.services.ambient.AmbientManager;
 import com.google.wear.services.remoteinteractions.RemoteInteractionsManager;
+import com.google.wear.services.watchfaces.watchfacepush.ListWatchFaceSlotsResponse;
+import com.google.wear.services.watchfaces.watchfacepush.WatchFacePushManager;
 import java.util.List;
 
 public class MainActivity extends Activity {
@@ -73,6 +75,19 @@ public class MainActivity extends Activity {
 
     AmbientManager am = Sdk.getWearManager(this, AmbientManager.class);
     if (am != null) am.registerAmbientCallback(getMainExecutor(), modernAmbientCb);
+
+    WatchFacePushManager faces = Sdk.getWearManager(this, WatchFacePushManager.class);
+    if (faces != null) {
+      faces.listWatchFaceSlots(getMainExecutor(), new OutcomeReceiver<ListWatchFaceSlotsResponse, WatchFacePushManager.ListException>() {
+        @Override public void onResult(ListWatchFaceSlotsResponse slots) {
+          Log.i(TAG, "FACES " + slots.getInstalledWatchFaceSlots().size() + " of " + slots.getAvailableSlotCount());
+          faces.removeWatchFace("none", getMainExecutor(), new OutcomeReceiver<Void, WatchFacePushManager.RemoveException>() {
+            @Override public void onResult(Void result) { Log.i(TAG, "FACES removed"); }
+            @Override public void onError(WatchFacePushManager.RemoveException e) { Log.i(TAG, "FACES error " + e.getErrorCode()); }
+          });
+        }
+      });
+    }
 
     updateStatus();
   }

@@ -13,6 +13,7 @@ import android.location.Location;
 import android.net.Uri;
 import android.os.IBinder;
 import android.os.Process;
+import android.os.StrictMode;
 import android.os.UserHandle;
 import dev.apksim.plugin.ActivityResultHandler;
 import dev.apksim.plugin.ApksimPlugin;
@@ -341,7 +342,16 @@ public final class Plugins {
     } catch (RuntimeException e) {
       System.err.println("[apksim] plugin command " + args[0] + ": background: " + e);
     }
-    String r = handler.handle(args);
+    // What a plugin reads or writes to answer is not the app's own doing: its StrictMode policy must not judge it
+    // (penaltyDeath ended an app at the first command that opened preferences).
+    StrictMode.ThreadPolicy policy = StrictMode.getThreadPolicy();
+    StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.LAX);
+    String r;
+    try {
+      r = handler.handle(args);
+    } finally {
+      StrictMode.setThreadPolicy(policy);
+    }
     return r != null && fails(r) ? Answers.failed(r) : r;
   }
 

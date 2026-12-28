@@ -138,7 +138,7 @@ for _ in $(seq 1 60); do
   grep -q 'the app crashed' "$out/runtime.log" && break
   sleep 0.25
 done
-for line in 'navigation: surface 1920x1080 at 160 dpi' 'navigation: click' 'navigation: scroll' 'navigation: surface gone' 'alert dismissed' \
+for line in 'the car connected, properties []' 'navigation: surface 1920x1080 at 160 dpi' 'navigation: click' 'navigation: scroll' 'navigation: surface gone' 'alert dismissed' \
     'java.lang.IllegalStateException: no template today'; do
   grep -Fq -- "$line" "$out/runtime.log" || { echo "car-check: not in the app's log: $line" >&2; exit 1; }
 done

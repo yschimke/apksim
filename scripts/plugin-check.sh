@@ -60,6 +60,7 @@ public final class DemoPlugin implements ApksimPlugin {
   private final StringBuffer places = new StringBuffer();
   private String greeting = "default";
   private boolean installed;
+  private boolean kept;
   private boolean early;
   private final java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
 
@@ -180,6 +181,21 @@ public final class DemoPlugin implements ApksimPlugin {
         return true;
       }
     });
+    // The app forbids what a plugin's answer needs: that is not the app's doing.
+    ctx.addCommand("demostrict", args -> {
+      android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+      if (args[1].equals("on")) {
+        main.post(() -> android.os.StrictMode.setThreadPolicy(
+            new android.os.StrictMode.ThreadPolicy.Builder().detectAll().penaltyDeath().build()));
+        return "ok";
+      }
+      ctx.application().getSharedPreferences("demo-strict", 0).edit().putString("a", "b").commit();
+      main.post(() -> {
+        kept = !android.os.StrictMode.getThreadPolicy().toString().equals(android.os.StrictMode.ThreadPolicy.LAX.toString());
+        android.os.StrictMode.setThreadPolicy(android.os.StrictMode.ThreadPolicy.LAX);
+      });
+      return "ok kept=" + kept;
+    });
     ctx.addCommand("ui broken", args -> "error: a part that fails");
     ctx.addCommand("ui demo", args -> "a part of ui, " + args.length + " words");
     ctx.addCommand("ui find", args -> "in place of apksim's own");
@@ -273,6 +289,7 @@ HOOKS="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'location 12.5 1' 'location no
 # A command whose changesApp throws without an argument runs all the same.
 CHANGE="$(python3 "$ROOT/scripts/drive.py" "$PORT" demochange 'demochange status' 'demochange now')"
 # The calls it hears of. A command with a thread of its own, one that fails there, a part of `ui`, `ui`'s own beside it, and a name apksim has.
+STRICT="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'demostrict on' 'demostrict read' 'demostrict on' 'demostrict read' 2>&1 || true)"
 PARTS="$(python3 "$ROOT/scripts/drive.py" "$PORT" democalls demoslow 'checked demoslow now' 'ui demo x' 'checked ui broken' 'ui stats' size 2>&1 || true)"
 # In place of a command that only reads, a plugin's is still a write under a write lease.
 LEASE="$(python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' claim 2>&1; python3 "$ROOT/scripts/drive.py" "$PORT" 'ui find x' 'ui stats' 'claim --force' 'claim release' 2>&1 || true)"
@@ -287,6 +304,7 @@ echo "$LEASE"
 for WANT in 'heard [getInstalledPackages[5], getString[' ', android_id]] and answered, first before onInstall' 'waited on apksim-plugin-demoslow' 'failed error: demoslow takes nothing' 'a part of ui, 3 words' 'failed error: a part that fails' 'ui stats -> {'; do
   grep -qF "$WANT" <<<"$PARTS" || { echo "FAIL: no '$WANT' in: $PARTS" >&2; exit 1; }
 done
+grep -q "ok kept=true" <<<"$STRICT" || { echo "FAIL: the app's StrictMode policy judged a plugin's command, or is gone after it: $STRICT" >&2; exit 1; }
 if grep -q "the plugin's size" <<<"$PARTS"; then echo "FAIL: a plugin's command hid apksim's: $PARTS" >&2; exit 1; fi
 grep -qE "callAs=true shared=true connection=true testRun=false credential=true places=(none;)?(12.5;)+none;" <<<"$HOOKS" || { echo "FAIL: a call as another app, a shared file, a connection, a service of Robolectric's or the location: $HOOKS" >&2; exit 1; }
 grep -q "greeting=hi_plugin" <<<"$OUT" || { echo "FAIL: missing option value in $OUT" >&2; exit 1; }

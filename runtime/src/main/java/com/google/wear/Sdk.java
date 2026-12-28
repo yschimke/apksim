@@ -132,7 +132,7 @@ public final class Sdk {
       return (T) TilesManager.INSTANCE;
     }
     if (managerClass == WatchFacePushManager.class) {
-      return (T) WatchFacePushManager.getInstance();
+      return (T) new WatchFacePushManager(context);
     }
     return null;
   }

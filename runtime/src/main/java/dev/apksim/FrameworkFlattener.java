@@ -1050,6 +1050,12 @@ public final class FrameworkFlattener {
     return cw.toByteArray();
   }
 
+  /**
+   * The lists a car's service answers with (CarServices). They load a library no framework jar has, to send one that is too
+   * large for a binder call through shared memory: none is sent here.
+   */
+  private static final String LARGE_PARCELABLE = "com/android/car/internal/LargeParcelable";
+
   private static byte[] rewriteClass(byte[] bytes, ShadowIndex shadows, Set<String> hasStaticInit,
       Set<String> noShadowInHierarchy, Set<String> hasRoboData, Map<String, String> superOf,
       Map<String, String> movedStatics, Stats stats) {
@@ -1109,6 +1115,11 @@ public final class FrameworkFlattener {
             if (EXPAT_PARSER.equals(owner) && "staticInitialize".equals(name)) {
               super.visitMethodInsn(Opcodes.INVOKESTATIC, "dev/apksim/NativeExpat", "load", "()V", false);
               modified[0] = true;
+            }
+            if (cls.startsWith(LARGE_PARCELABLE) && "java/lang/System".equals(owner) && "loadLibrary".equals(name)) {
+              super.visitInsn(Opcodes.POP);
+              modified[0] = true;
+              return;
             }
             if (opcode == Opcodes.INVOKESTATIC && "newInstance".equals(name) && descriptor.startsWith("()")
                 && ("javax/xml/parsers/SAXParserFactory".equals(owner) || "javax/xml/parsers/DocumentBuilderFactory".equals(owner))) {

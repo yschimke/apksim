@@ -2438,8 +2438,8 @@ public class Host {
 
   /**
    * What the instance starts, and `restart` starts again: --activity's activity, else the manifest's first MAIN/LAUNCHER
-   * one (else MAIN/HOME, see AppInfo), with the intent a device gives it: MAIN and its filter's category (LAUNCHER, or
-   * HOME for a home app), or the component alone for an activity with no MAIN filter, as `am start -n` sends. An
+   * one (on a TV MAIN/LEANBACK_LAUNCHER, else MAIN/HOME, see AppInfo), with the intent a device gives it: MAIN and its
+   * filter's category (LAUNCHER, a TV's LEANBACK_LAUNCHER, or HOME for a home app), or the component alone for an activity with no MAIN filter, as `am start -n` sends. An
    * alias stays the component; start() makes its targetActivity.
    */
   private static Intent startIntent() {

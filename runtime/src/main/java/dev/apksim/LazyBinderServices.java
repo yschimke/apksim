@@ -79,6 +79,7 @@ public final class LazyBinderServices {
       IBinder b = Plugins.systemService(name);
       if (b != null) return b;
     }
+    if ("car_service".equals(name)) return Device.current().auto() ? CarServices.car() : null;
     if (!"healthconnect".equals(name)) return simService(name);
     if (Boolean.TRUE.equals(IN_MISS.get())) return null;
     IN_MISS.set(Boolean.TRUE);

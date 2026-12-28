@@ -74,6 +74,8 @@ echo "final wearapp status: $STATUS_LINE"
 for expected in "sdk=37" "wearOs=5.0" "vScroll=128" "rotaryDev=true" "scrollY=256" "stem=1" "ambient=true/true/true"; do
   grep -q "$expected" <<<"$STATUS_LINE" || { echo "FAIL: missing '$expected' in: $STATUS_LINE" >&2; exit 1; }
 done
+grep -q "WearApp.*FACES 0 of 1" "$TMP/watch.log" && grep -q "WearApp.*FACES error 2" "$TMP/watch.log" \
+  || { echo "FAIL: Watch Face Push did not list the app's slots, or removed one that is not there" >&2; exit 1; }
 
 echo "==> 3. The phone opens what the watch asks for (RemoteInteractionsManager)"
 PWPORT=17471
