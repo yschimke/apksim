@@ -2,7 +2,7 @@
 """Checks `apksim mcp` (docs/mcp.md): speaks the protocol to the server over stdio (both eras), runs a journey on the
 test app, and measures an action's answer against a full nodes dump.
 
-  mcp-check.py [--apk APK] [--keep DIR]
+  mcp-check.py [--apk APK] [--keep DIR | --bench]
 
 Journey: tap the FAB and read the new count from the answer, rename a trip on Trips, dark appearance, save a recording,
 and the refusals (an APK outside the allowed folders, a launch option off the allow-list, a path in a record name).
@@ -12,9 +12,75 @@ import argparse, json, os, re, subprocess, sys, tempfile, time, zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ap = argparse.ArgumentParser()
 ap.add_argument("--apk", default=os.path.join(ROOT, "testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"))
-ap.add_argument("--keep", help="output folder to keep (default: a temporary one)")
+mode = ap.add_mutually_exclusive_group()
+mode.add_argument("--keep", help="output folder to keep (default: a temporary one)")
+mode.add_argument("--bench", action="store_true", help="measure ComposeApp tool calls instead of running the checks")
 args = ap.parse_args()
 apk = os.path.realpath(args.apk)
+
+
+def bench(folder):
+    """Time the server's tool handlers directly so we can count control commands without logging their contents."""
+    import mcp
+    from unittest.mock import patch
+
+    server = mcp.Server(argparse.Namespace(apps=[os.path.dirname(apk)], out=folder, max=1, window=False, apksim=None))
+    send = mcp.Instance.cmd
+    commands = 0
+
+    def counted(*args, **kwargs):
+        nonlocal commands
+        commands += 1
+        return send(*args, **kwargs)
+
+    def measure(screen, tool, **params):
+        nonlocal commands
+        commands = 0
+        mcp.DEADLINE[0] = time.time() + mcp.LIMITS["launch" if tool == "launch" else "call"]
+        start = time.monotonic()
+        reply = server.action(tool, params) if tool in mcp.ACTIONS else getattr(server, "t_" + tool)(params)
+        elapsed = (time.monotonic() - start) * 1000
+        # Launch and diffs can be truncated. Count just the rows delivered, including removals.
+        rows = len(re.findall(r"^(?:[+~-] )?e\d+\b", reply, re.M))
+        print("%s\t%s\t%d\t%d\t%d\t%.1f" % (screen, tool, rows, len(reply.encode()), commands, elapsed), flush=True)
+        return reply
+
+    def visit(screen, expected, tool, **params):
+        measure(screen, tool, **params)
+        full = measure(screen, "nodes")
+        if expected not in full:
+            raise SystemExit("did not reach %s (missing %r)" % (screen, expected))
+        return full
+
+    print("screen\ttool\tnodes\tbytes\tcommands\tms")
+    try:
+        with patch.object(mcp.Instance, "cmd", counted):
+            visit("Home", "FAB clicks: 0", "launch", apk=apk)
+            home = visit("Counter", "FAB clicks: 1", "tap", x=733, y=1533)
+            scrolled = visit("List", "Item ", "swipe", direction="up")
+            if not set(re.findall(r"Item \d+", scrolled)) - set(re.findall(r"Item \d+", home)):
+                raise SystemExit("swipe did not reveal another item")
+            visit("Menu", "Reset counter", "tap", text="More options")
+            visit("Dialog", "About ComposeApp", "tap", text="About")
+            visit("List", "Item ", "tap", text="Close")
+            visit("Trips", "Italian vacation", "tap", text="Trips")
+            visit("Note", "packing", "type", tap_text="Trip note", text="packing")
+            visit("Settings", "Preferences", "tap", text="Settings")
+            # The shader draws pixels only. Its tab label is also present on the other three screens.
+            shader = visit("Shader", "Shader", "tap", text="Shader")
+            if any(text in shader for text in ("Preferences", "Item ", "Italian vacation")):
+                raise SystemExit("did not reach Shader")
+    except mcp.Fail as e:
+        raise SystemExit(str(e))
+    finally:
+        server.shutdown()
+
+
+if args.bench:
+    with tempfile.TemporaryDirectory(prefix="mcp-bench-") as folder:
+        bench(os.path.realpath(folder))
+    sys.exit(0)
+
 out = os.path.realpath(args.keep or tempfile.mkdtemp(prefix="mcp-check-"))
 os.makedirs(out, exist_ok=True)
 fails = []
@@ -122,8 +188,10 @@ if not fab:
 check(len(fab) == 1, "the FAB is one clickable entry: " + " ".join(fab))
 c.ok("record", action="start")
 c.ok("tap", text="Trips")
-t = c.ok("type", tap_text="Trip note", text="a  b ")
-check("a  b" in t or "typed 5 chars" in t, "type keeps its spaces: " + t.splitlines()[0])
+note = "a  b \n\n café"
+t = c.ok("type", tap_text="Trip note", text=note)
+check(t.startswith("typed %d chars ok" % len(note)) and json.dumps(note, ensure_ascii=False) in c.ok("nodes"),
+      "Trip note keeps spaces, a blank line and Unicode")
 c.ok("tap", text="Home")
 
 t = c.ok("tap", ref=fab[0])
@@ -289,6 +357,8 @@ FAKE = textwrap.dedent("""\
                 else:
                     f.write(('{"count":0,"nodes":[]}' if w == "ui" else "ok 1") + "\\n")
                 f.flush(); continue
+            if mode == "err" and w == "type64":
+                f.write("error: rejected " + line); f.flush(); continue
             if mode == "err" and w not in ("nodes", "activity", "config", "settle", "quit", "events"):
                 f.write("error: nope\\n"); f.flush(); continue
             if w == "quit":
@@ -366,9 +436,64 @@ conn.rf.readline.return_value = "ok\n"
 with patch.object(mcp, "left", return_value=0.05):
     mcp.Instance.cmd(conn, "tap 3 4")
 check(conn.sock.settimeout.call_args[0] == (0.05,), "a late tap gets only the remaining 50 ms")
+
+# Change the screen between handing out refs and dispatching input. Keep the real parsing and diff.
+def changed_screen(before, after, refresh=False):
+    server = mcp.Server.__new__(mcp.Server)
+    inst = Mock(id="a1", tree=mcp.Tree())
+    server.inst = {inst.id: inst}
+    inst.tree.update(mcp.parse_nodes(before))
+    if refresh:
+        inst.tree.update(mcp.parse_nodes(after))
+    commands = []
+
+    def cmd(text):
+        commands.append(text)
+        return {"nodes": after, "activity": "x.Main", "settle 2500 150": "settled"}.get(text, "ok")
+
+    inst.cmd = cmd
+    try:
+        reply = server.t_tap({"ref": "e1"})
+    except mcp.Fail as error:
+        reply = str(error)
+    return reply, [c for c in commands if c.startswith("tap ")]
+
+
+def rename(y, tag):
+    return '[0,%d,40,%d] clickable id="%s" ; [2,%d,10,%d] desc="Rename" ; ' % (y, y + 20, tag, y, y + 10)
+
+
+first, second = rename(0, "row-1"), rename(40, "row-2")
+t, taps = changed_screen(first + second, rename(0, "row-2") + rename(40, "row-1"))
+check(taps == ["tap 20 50"] and "e1 shifted from 20,10 to 20,50" in t and "no change" in t,
+      "the ref follows its folded box's id when two identical icons trade places")
+t, taps = changed_screen(first, rename(0, "row-2"))
+check(not taps and "occupied" in t, "a replacement icon with the same label and position gets no tap")
+t, taps = changed_screen(first, first + '[0,0,50,35] clickable text="Confirm" ; ')
+check(not taps and "occupied" in t and "Confirm" in t, "a new control overlapping a still visible target blocks input")
+duplicates = rename(0, "") + rename(40, "")
+t, taps = changed_screen(duplicates, duplicates)
+check(taps == ["tap 20 10"], "two rows with the same label stay tappable on an unchanged screen")
+t, taps = changed_screen(duplicates, rename(40, ""))
+check(not taps and "ambiguous" in t, "a vanished row does not redirect a tap to its sibling")
+for y in (0, 40):
+    t, taps = changed_screen(duplicates, rename(y, ""), refresh=True)
+    check(not taps and "not on screen" in t, "a refresh retires both duplicate refs when only y=%d remains" % y)
+t, taps = changed_screen('[0,0,40,20] clickable id="delete" ; ', '[0,40,40,60] clickable id="delete" ; ')
+check(not taps and "no longer" in t, "a repeated resource id alone cannot move an unlabelled target")
+t, taps = changed_screen(first, '[0,60,20,80] text="Closed" ; [0,80,20,90] field text="draft" ; ')
+check(not taps and "no longer on screen" in t and "Closed" in t and "draft" not in t,
+      "a missing target reports fresh labels without field contents")
+
 # --- an instance's `error:` answer is the tool's error; a targeted swipe names one node; a fractional density passes
 q, qc = stuck("err", 5)
 qc.ok("launch", apk=apk)
+for bad in ("", "a\nb\rquit", "a\tb", "a\n\ud800"):
+    t, res = qc.tool("type", text=bad, ref="e1")
+    check(res.get("isError") and t.startswith("text:"), "invalid text rejected before tapping")
+t, res = qc.tool("type", text="abc")
+check(res.get("isError") and "line 1" in t and "YWJj" not in t and "abc" not in t,
+      "a failed type hides even the encoded text")
 for tool, kw in (("tap", dict(x=5, y=5)), ("key", dict(key="ENTER")), ("back", {}), ("swipe", dict(direction="up")),
                  ("device", dict(setting="appearance", value="dark")), ("open_url", dict(url="apksim://x"))):
     t, res = qc.tool(tool, **kw)

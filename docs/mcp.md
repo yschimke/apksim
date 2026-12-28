@@ -166,6 +166,18 @@ second starts 40 to 300 ms after the first ends, so keep the default for one. Th
 All taps share one `--call-timeout`. A malformed list sends no taps. If a target disappears or time
 runs out partway through, check the confirmed tap count and the current screen before retrying.
 
+### Typing multiple lines
+
+On the test app's Trips tab, enter two lines in the note field with one call.
+
+```json
+{"tool":"type","arguments":{"tap_text":"Trip note","text":"Train  09:30\nCafé at noon"}}
+```
+
+`type` preserves spaces and presses Enter for each `\n`, including blank lines. Use this in a multiline field.
+In a single-line field Enter can submit the form or move focus before the next line. Tabs, carriage returns
+and other ASCII control characters below space are refused before tapping. The call waits once after typing.
+
 ### Waiting for a change
 
 On `tap`, `type`, `key`, `swipe` and `back`, give `until` a selector to wait for a matching visible node
@@ -195,11 +207,17 @@ tap 734,1486 ok | MainActivity
 ```
 
 By default the server waits for `settle`, reads `nodes`, and lists `+` added, `-` removed and `~` changed
-nodes against the last answer. A reference (`e1`) is never reused and stays with a node while it is on screen (the same
-text, or the same place with other text). A text-less clickable box holding one text node is folded into it, so a
+nodes against the last answer. A reference (`e1`) stays with a node of the same kind and id while it is on screen
+(the same text, or the same place with other text). A text-less clickable box holding one text node is folded into it, so a
 nav item or list row is one line; the answer lists changed, then added, then removed nodes, and more than 30 end with a pointer to `nodes` (so on a
 new screen it is what went that is cut, not what came). A node line is
 `ref "label" click|field`.
+
+Before acting on a ref, MCP checks the live screen again. A tap follows a matching label that moved
+and reports the old and new coordinates. If a label changed between calls, identical rows moved,
+or another clickable control appeared over the target, MCP refuses the input. The error can name
+the new control or show up to three new labels. Call `nodes` for fresh refs. For lists that can
+reorder, prefer a unique test tag. Identical rows can swap places without changing the screen dump.
 
 ### Selectors
 
@@ -259,3 +277,22 @@ Measured on the test app (2026-11-10, Mac, headless):
 
 A typical action answer is 18% of the Trips screen's full dump, and the gap grows with the screen: the dump scales with
 what is on screen, the answer with what changed.
+
+### Measure a change to the server
+
+Run `APKSIM_STANDBY=0 python3 scripts/mcp-check.py --bench --apk APP.apk` with the ComposeApp debug APK.
+Use the same APK and host for both runs. This mode runs a separate journey. Each step prints two tab-separated
+rows, one for the action and one for a full `nodes` read of the resulting screen. It checks the screen before
+moving on, including that a swipe showed new items and the About dialog opened.
+
+The columns give the screen, tool, node lines delivered (including removals, excluding changes past the
+answer limit), UTF-8 bytes of the whole text reply, control commands and wall time in milliseconds.
+Timing covers the server's tool handler and its waits, excluding JSON-RPC and stdio. Shader animates
+continuously, so its calls can spend most of their time waiting for `settle`.
+
+One run on Linux x86_64 with the 0.107.0 image and test APK, using the server at 1911ef81.
+The counter tap by coordinate returned one change in 70 bytes and took five commands. Reading
+the whole screen returned 49 rows in 902 bytes and took three commands. After the swipe the
+reply stopped at 30 changes (619 bytes), while the full list had 68 rows (1,202 bytes).
+Opening About returned six changes in 297 bytes. With only three rows in the dialog, a full
+read was smaller at 203 bytes. Compare both kinds of reply when changing the server.

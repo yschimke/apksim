@@ -12,7 +12,9 @@ import android.content.Intent;
  *
  * <p><b>Recognising it:</b> the last start of one of the app's activities that has not landed yet (no activity resumed
  * since); when an exit follows within {@link #WINDOW_MS} of real time it is a restart, and Exits prints
- * {@code [apksim] restart: ...} before anything else. Running instances only: in test runs the exit keeps ending the
+ * {@code [apksim] restart: ...} before anything else. So is an AlarmManager alarm that starts one of the app's activities,
+ * set to go off within {@link #ALARM_MS} after the exit or at most {@link #WINDOW_MS} before it ({@code alarmLine}): the
+ * alarm survives the process on a device. Running instances only: in test runs the exit keeps ending the
  * run, as a killed process fails the instrumentation on a device.
  *
  * <p><b>Launching it again</b> is always a new process, never this JVM again: only a real exit guarantees the app's
@@ -63,6 +65,9 @@ final class Restarts {
     }
   }
 
+  /** Runs in the default process though it declares another ({@link AppProcesses}): the restart it makes is apksim's then. */
+  static final String PHOENIX = "com.jakewharton.processphoenix.PhoenixActivity";
+
   /**
    * ProcessPhoenix 3 starts a helper in a separate process. Its onCreate kills the original PID
    * <em>before</em> starting the activities it was handed. Here both share a PID, so the kill
@@ -70,7 +75,7 @@ final class Restarts {
    * already have timed out or been cleared by a resume. Record the actual pending start now.
    */
   static void beforeCreate(String className, Intent intent) {
-    if (!"com.jakewharton.processphoenix.PhoenixActivity".equals(className)) return;
+    if (!PHOENIX.equals(className)) return;
     try {
       if (intent.getIntExtra("phoenix_main_process_pid", -1) != android.os.Process.myPid()) return;
       java.util.List<Intent> targets = intent.getParcelableArrayListExtra("phoenix_restart_intents", Intent.class);
@@ -104,10 +109,53 @@ final class Restarts {
    */
   static String line(String call) {
     String start = lastStart;
-    if (start == null) return null;
     long ago = (System.nanoTime() - lastStartNanos) / 1_000_000;
-    if (ago > WINDOW_MS) return null;
+    if (start == null || ago > WINDOW_MS) return alarmLine(call);
     return "[apksim] restart: the app started " + start + " " + ago + " ms before " + call + ", restarting its process";
+  }
+
+  /** How far ahead an alarm that starts an activity still counts as a restart's: it fires once the process has gone. */
+  static final long ALARM_MS = 5000;
+
+  /**
+   * The other common restart: {@code AlarmManager.set(RTC, now + 100, PendingIntent.getActivity(launch intent))}, then
+   * {@code System.exit}. The activity manager starts the activity when the alarm fires, in a new process. Looks at the
+   * alarms still pending at the exit (Host fires an RTC alarm once the app's clock reaches it, {@code
+   * fireWallClockAlarms}; an alarm Robolectric keeps in its list after its time stays there): a repeating one, one due later than {@link #ALARM_MS}, and one that went off more than {@link #WINDOW_MS} before the
+   * exit (on a device it fired then, while the app ran) are not a restart's. Times are the app's: the simulated wall
+   * clock for RTC alarms ({@link SimClock}), the uptime clock for ELAPSED_REALTIME ones.
+   */
+  private static String alarmLine(String call) {
+    try {
+      if (TestActivities.testRun()) return null;
+      String pkg = System.getProperty("apksim.package");
+      android.app.Application app = org.robolectric.RuntimeEnvironment.getApplication();
+      android.app.AlarmManager am = app.getSystemService(android.app.AlarmManager.class);
+      if (pkg == null || am == null) return null;
+      for (org.robolectric.shadows.ShadowAlarmManager.ScheduledAlarm a : org.robolectric.Shadows.shadowOf(am).getScheduledAlarms()) {
+        if (a.operation == null || a.interval != 0) continue;
+        org.robolectric.shadows.ShadowPendingIntent pi = org.robolectric.Shadows.shadowOf(a.operation);
+        if (!pi.isActivityIntent()) continue;
+        boolean elapsed = a.type == android.app.AlarmManager.ELAPSED_REALTIME
+            || a.type == android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP;
+        long due = a.triggerAtTime - (elapsed ? android.os.SystemClock.elapsedRealtime() : SimClock.currentTimeMillis());
+        if (due > ALARM_MS || due < -WINDOW_MS) continue;
+        Intent intent = pi.getSavedIntent();
+        if (intent == null) continue;
+        ComponentName c = intent.getComponent();
+        if (c == null) {
+          android.content.pm.ResolveInfo r = app.getPackageManager().resolveActivity(intent, 0);
+          if (r == null || r.activityInfo == null) continue;
+          c = new ComponentName(r.activityInfo.packageName, r.activityInfo.name);
+        }
+        if (!pkg.equals(c.getPackageName())) continue;
+        return "[apksim] restart: the app set an AlarmManager alarm for " + c.getShortClassName() + flags(intent.getFlags())
+            + " due in " + Math.max(due, 0) + " ms before " + call + ", restarting its process";
+      }
+    } catch (Throwable ignored) {
+      // Only a guess at what the exit is.
+    }
+    return null;
   }
 
   /**

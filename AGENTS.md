@@ -96,6 +96,10 @@ owner asks.
 - Work on a branch, push it, `gh pr create`, wait for the required checks, then make it one commit on `main`:
   `gh pr merge N --squash --author-email 7216340+aglose@users.noreply.github.com` (`--rebase` when a PR's commits are
   worth keeping apart).
+- Once review is complete and all four required checks have passed or CI has skipped them, merge without waiting
+  for unrelated advisory jobs. Check each name on the current commit because some jobs appear late. Respect explicit
+  holds and investigate relevant failures. If an advisory job is the only test of the change, wait for it or verify it
+  on `main` (docs/internals/scripts-docs-ci.md, "How long a pull request waits").
 - Keep branches current by rebasing on `origin/main` and `git push --force-with-lease` on your own branch, not by merging
   `main` in. A branch cut from another PR's branch is rebased once that PR lands: `git rebase --onto origin/main
   OLD_PARENT_TIP` (the parent's squash is a new commit, so a plain rebase would replay the parent's commits).
@@ -131,7 +135,9 @@ owner asks.
 
 ## Rules for every session
 - Do not `pkill -f dev.apksim.Main`: the owner may have their own instance open (for example, logged in to their app),
-  and standbys match it too. Quit your instances with `drive.py PORT quit`, standbys with `./apksim --stop-standbys`.
+  and standbys match it too. Quit your instances with `python3 scripts/drive.py PORT quit` (even if an instance appears
+  hung), and standbys with `./apksim --stop-standbys`. If `quit` fails or times out, stop and report it—a port can be
+  reused, so never send a signal to a process based on a port lookup.
 - Do not type or paste the owner's real passwords; they sign in themselves (Cmd+V in the window pastes the
   clipboard; 1Password fills in only Chrome).
   Do not read, print or edit `work/autofill/<package>.properties`, the owner's saved sign-in: what a tool prints stays in

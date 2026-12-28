@@ -78,14 +78,14 @@ final class WearHome {
   /** The tile on the screen, and the one {@link #TILES} leads to: the last one shown, or null for the first. */
   private WearTiles.Shown tile;
   private ComponentName lastTile;
+  /** Of {@link #lastTile}: the container a widget was asked for in, or -1 for the one it prefers. */
+  private int lastContainer = -1;
   /** What was posted when the screen was drawn ({@link #tick}). */
   private String posted = "";
   /** What is over the app's watch face, or null while no such face is on the screen. */
   private LinearLayout over;
   /** The statuses of ongoing activities on the screen, with what each is of. */
   private final Map<TextView, WearOngoing> counting = new HashMap<>();
-  /** Of {@link #lastTile}: the container a widget was asked for in, or -1 for the one it prefers. */
-  private int lastContainer = -1;
 
   /** {@code start}: what a tap on an app in the list does with its launcher intent. */
   WearHome(Application app, Consumer<Intent> start, Supplier<Notifications> notifications) {
@@ -116,9 +116,9 @@ final class WearHome {
     return window != null;
   }
 
-  /** The tile on the screen, or null. */
-  WearTiles.Shown tile() {
-    return tile;
+  /** What to show again to get back to the tile on the screen, or null. */
+  WearTiles.Asked tile() {
+    return tile == null ? null : tile.asked;
   }
 
   /** One of the app's tiles, or a widget in CONTAINER, -1 for the one it prefers. */
@@ -132,7 +132,7 @@ final class WearHome {
   /** The tile {@code by} places from the one shown, or from the face: before the first one is the face, after the last one nothing. */
   private void swipe(int by) {
     List<ComponentName> tiles = WearTiles.carousel(app);
-    int to = (tile == null ? -1 : tiles.indexOf(tile.tile)) + by;
+    int to = (tile == null ? -1 : tiles.indexOf(tile.asked.tile())) + by;
     if (to < 0) show(FACE);
     else if (to < tiles.size()) show(tiles.get(to), -1);
   }

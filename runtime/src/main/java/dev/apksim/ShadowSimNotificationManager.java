@@ -30,8 +30,11 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
   private static Boolean enabledSet;
   private static Integer importanceSet;
 
+  /** A notification of the app. No tag is another one than the tag "null". */
+  private record Key(String tag, int id) {}
+
   /** When each active one was last posted, as a count: Robolectric keeps them in no order, and those of one turn have one time. */
-  private static final Map<String, Long> ORDER = new ConcurrentHashMap<>();
+  private static final Map<Key, Long> ORDER = new ConcurrentHashMap<>();
   private static final AtomicLong POSTS = new AtomicLong();
 
   /** Between tests (SimRunner.resetState, if this class was used). */
@@ -43,26 +46,7 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
 
   /** Its place among those posted: a higher one is newer. */
   static long order(StatusBarNotification sbn) {
-    return ORDER.getOrDefault(key(sbn.getTag(), sbn.getId()), 0L);
-  }
-
-  private static String key(String tag, int id) {
-    return id + "|" + tag;
-  }
-
-  private void post(String tag, int id, Notification notification) {
-    ORDER.put(key(tag, id), POSTS.incrementAndGet());
-    super.notify(tag, id, notification);
-  }
-
-  private void drop(String tag, int id) {
-    super.cancel(tag, id);
-    ORDER.remove(key(tag, id));
-  }
-
-  private void dropAll() {
-    super.cancelAll();
-    ORDER.clear();
+    return ORDER.getOrDefault(new Key(sbn.getTag(), sbn.getId()), 0L);
   }
 
   // An app's other processes have the same notifications and channels (--processes declared).
@@ -74,18 +58,33 @@ public class ShadowSimNotificationManager extends ShadowNotificationManager {
     else post(tag, id, notification);
   }
 
+  private void post(String tag, int id, Notification notification) {
+    ORDER.put(new Key(tag, id), POSTS.incrementAndGet());
+    super.notify(tag, id, notification);
+  }
+
   @Implementation
   @Override
   protected void cancel(String tag, int id) {
-    if (AppProcesses.on) ProcessNotifications.change(ProcessNotifications.CANCEL, tag, id, null, () -> drop(tag, id));
-    else drop(tag, id);
+    if (AppProcesses.on) ProcessNotifications.change(ProcessNotifications.CANCEL, tag, id, null, () -> remove(tag, id));
+    else remove(tag, id);
+  }
+
+  private void remove(String tag, int id) {
+    super.cancel(tag, id);
+    ORDER.remove(new Key(tag, id));
   }
 
   @Implementation
   @Override
   protected void cancelAll() {
-    if (AppProcesses.on) ProcessNotifications.change(ProcessNotifications.CANCEL_ALL, null, 0, null, () -> dropAll());
-    else dropAll();
+    if (AppProcesses.on) ProcessNotifications.change(ProcessNotifications.CANCEL_ALL, null, 0, null, () -> removeAll());
+    else removeAll();
+  }
+
+  private void removeAll() {
+    super.cancelAll();
+    ORDER.clear();
   }
 
   @Implementation

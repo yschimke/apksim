@@ -117,6 +117,19 @@ EOF
 }
 
 modes_runner() {
+  # -e annotation and notAnnotation, in the one process and in test workers (which filter for themselves): of
+  # IgnoredTest's three tests, the @Ignore'd one is left out.
+  local mode
+  for mode in one workers; do
+    python3 scripts/instrument.py --apksim "$INST" app.apk test.apk --xml tests/junit-annotation-$mode.xml \
+      $([ $mode = workers ] && echo --workers 1) -e class dev.apksim.composeapp.IgnoredTest \
+      -e annotation org.junit.Test -e notAnnotation org.junit.Ignore
+    python3 - tests/junit-annotation-$mode.xml <<'EOF'
+import sys, xml.etree.ElementTree as ET
+ran = sorted(c.get("name") for c in ET.parse(sys.argv[1]).iter("testcase"))
+assert ran == ["runs", "skippedByAnAssumption"], f"-e annotation ran: {ran}"
+EOF
+  done
   # Runner listeners (-e listener)
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-listeners.xml -e class dev.apksim.composeapp.RunnerListenersTest \
@@ -126,6 +139,11 @@ modes_runner() {
     --xml tests/junit-badlistener.xml -e class dev.apksim.composeapp.RunnerListenersTest \
     -e listener does.not.Exist || status=$?
   test "$status" = 1
+  # The arguments that runner passes on, in the @ClassRule and @BeforeClass of a run's first class, and what its onCreate
+  # writes, there and in the first test: a run of its own.
+  python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
+    --xml tests/junit-class-fixtures.xml -e runnerState given \
+    -e class dev.apksim.composeapp.ClassFixtureArgumentsTest
   # What a plain run skips: runtime permissions granted at install (--grant-permissions), and leaks of the
   # app's own code counted across tests (systemLimits=strict), which must still refuse nothing the Application
   # registered.
@@ -171,14 +189,33 @@ EOF
 
 modes_uiautomator() {
   # --uia engine (both clocks)
-  classes=dev.apksim.composeapp.UiAutomatorTest,dev.apksim.composeapp.conformance.UiAutomatorConformanceTest,dev.apksim.composeapp.UiaEngineTest
+  classes=dev.apksim.composeapp.UiAutomatorTest,dev.apksim.composeapp.conformance.UiAutomatorConformanceTest,dev.apksim.composeapp.UiaEngineTest,dev.apksim.composeapp.ToastListenerTest
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-uia-engine.xml -e class "$classes" -e uiaEngine true -- --uia engine
-  python3 scripts/ci-no-skips.py tests/junit-uia-engine.xml 23
+  python3 scripts/ci-no-skips.py tests/junit-uia-engine.xml 25
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-uia-engine-realtime.xml -e class "$classes" -e uiaEngine true -e realtimeClock true \
     -- --uia engine --realtime-clock
-  python3 scripts/ci-no-skips.py tests/junit-uia-engine-realtime.xml 23
+  python3 scripts/ci-no-skips.py tests/junit-uia-engine-realtime.xml 25
+  # Repeated queries must still run a pending change, on either clock.
+  local probe=dev.apksim.composeapp.UiaAdaptiveTest
+  local adaptive=$probe,dev.apksim.composeapp.UiaEngineTest
+  # Share only these two processes' cache. The second must load the first one's profile.
+  local cache
+  cache=$(mktemp -d "$PWD/tests/uia-cache.XXXXXX")
+  local with_cache="docker run --rm -v $PWD/tests:/work -v $cache:/opt/apksim/work/cache $IMAGE"
+  python3 scripts/instrument.py --apksim "$with_cache" app.apk test.apk \
+    --xml tests/junit-uia-adaptive.xml -e class "$adaptive" -e uiaEngine true -e uiaAdaptive true -e uiaPollMethod true \
+    -- --uia adaptive --jvm "-Dapksim.uia.pollMethod=$probe#retry"
+  python3 scripts/ci-no-skips.py tests/junit-uia-adaptive.xml 9
+  python3 scripts/instrument.py --apksim "$with_cache" app.apk test.apk \
+    --xml tests/junit-uia-profile.xml -e class "$probe#repeatedQueriesStillRunDelayedWork" \
+    -e uiaAdaptive true -e uiaExpectProfile true -- --uia adaptive
+  python3 scripts/ci-no-skips.py tests/junit-uia-profile.xml 1
+  python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
+    --xml tests/junit-uia-adaptive-realtime.xml -e class "$adaptive" -e uiaEngine true -e uiaAdaptive true -e realtimeClock true \
+    -- --uia adaptive --realtime-clock
+  python3 scripts/ci-no-skips.py tests/junit-uia-adaptive-realtime.xml 9
   # --start-activities
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-start.xml -e startActivities true \
@@ -197,7 +234,7 @@ modes_device() {
   # Health Connect seeded
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-health.xml -e class dev.apksim.composeapp.HealthConnectTest -e healthSeed week -- --health week
-  python3 scripts/ci-no-skips.py tests/junit-health.xml 18
+  python3 scripts/ci-no-skips.py tests/junit-health.xml 19
   # Simulated camera
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-camera-fake.xml -e class dev.apksim.composeapp.CameraTest,dev.apksim.composeapp.CameraLeftOpenTest \

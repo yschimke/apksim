@@ -4,13 +4,16 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.content.res.ApkAssets;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Color;
 import android.os.Binder;
 import android.os.Bundle;
@@ -38,6 +41,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.robolectric.Shadows;
 
@@ -73,6 +77,8 @@ public final class WearTiles {
   private static final Map<ComponentName, Integer> ADDED = new ConcurrentHashMap<>();
   /** The container each widget was last shown in. */
   private static final Map<ComponentName, Integer> CONTAINERS = new ConcurrentHashMap<>();
+  /** The ids of those being added: a service that was never bound has not heard of it, so the next `tile show` adds the same one. */
+  private static final Map<ComponentName, Integer> ADDING = new ConcurrentHashMap<>();
   private static int nextId = 1;
   private static Binder updates;
   /** The service of the last widget's renderer for what its app sends, or null, as nobody answers. The app binds from any thread. */
@@ -251,6 +257,31 @@ public final class WearTiles {
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
   }
 
+  /** What an app holds of {@link #widgetUpdates()}, for one that stays connected while another renderer's widget is shown. */
+  private static final Binder WIDGET_UPDATES = new Binder() {
+    @Override
+    protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+      IBinder now = widgetUpdates();
+      return now != null && now.transact(code, data, reply, flags);
+    }
+  };
+
+  /** Of the widget shown last; before one, the tile host's own. Null, as nobody answers, when that is not loaded. */
+  private static IBinder widgetUpdates() {
+    return widgetUpdates != null ? widgetUpdates : hostUpdates();
+  }
+
+  /** What is sent holds the widget's document. */
+  private static IBinder hostUpdates() {
+    try {
+      return hostLoader == null ? null
+          : (IBinder) hostLoader.loadClass("dev.apksim.tilehost.WidgetView").getMethod("updates").invoke(null);
+    } catch (ReflectiveOperationException | LinkageError e) {
+      System.err.println("[apksim] the tile host takes no widget updates: " + e);
+      return null;
+    }
+  }
+
   /**
    * The system UI's side of {@code TileService.getUpdater(context).requestUpdate(...)}: the app binds this service of the
    * watch's system UI and names the tile whose content changed. The one shown is asked for again; for any other there is
@@ -263,7 +294,7 @@ public final class WearTiles {
     ComponentName service = new ComponentName("com.google.android.wearable.app", "dev.apksim.TileUpdates");
     ExternalBinders.register(service,
         i -> UPDATE_ACTION.equals(i.getAction()) || WIDGET_UPDATE_ACTION.equals(i.getAction()) || service.equals(i.getComponent()),
-        i -> WIDGET_UPDATE_ACTION.equals(i.getAction()) ? widgetUpdates : updates);
+        i -> !WIDGET_UPDATE_ACTION.equals(i.getAction()) ? updates : widgetUpdates() == null ? null : WIDGET_UPDATES);
     TilesManager.added(() -> {
       List<TileInstance> out = new ArrayList<>();
       ADDED.forEach((tile, id) -> out.add(new TileInstance(id, new TileProvider(tile, CONTAINERS.getOrDefault(tile, 0)))));
@@ -320,18 +351,15 @@ public final class WearTiles {
   private static Tile makeTile(Context activity, ComponentName tile, int id, int container) throws Exception {
     boolean widget = isWidget(activity, tile);
     Tile made = TileRenderers.open(activity, tile, id, widget, container);
-    if (made == null) {
-      if (!Files.isRegularFile(hostApk())) throw new NoHost();
-      try {
-        made = new HostTile(activity, tile, id, widget, container);
-      } catch (VirtualMachineError e) {
-        throw e;
-      } catch (Throwable e) {
-        throw new HostBroken(e);
-      }
+    if (made != null) return made;
+    if (!Files.isRegularFile(hostApk())) throw new NoHost();
+    try {
+      return new HostTile(activity, tile, id, widget, container);
+    } catch (VirtualMachineError e) {
+      throw e;
+    } catch (Throwable e) {
+      throw new HostBroken(e);
     }
-    if (widget) CONTAINERS.put(tile, made.container());
-    return made;
   }
 
   /** The plugins' renderers left a tile to the tile host, which is not there. */
@@ -351,14 +379,15 @@ public final class WearTiles {
   /** A tile drawn by the tile host, whose classes are called by name: they see nothing of the runtime. */
   private static final class HostTile implements Tile {
     private final View view;
-    private boolean bound;
 
     HostTile(Context activity, ComponentName tile, int id, boolean widget, int container) throws Exception {
       if (hostLoader == null) {
-        hostAssets = SystemApks.assets(hostApk());
-        hostLoader = SystemApks.loader(hostApk());
+        String apk = hostApk().toString();
+        hostAssets = new AssetManager.Builder().addApkAssets(ApkAssets.loadFromPath(apk)).build();
+        hostLoader = new dalvik.system.PathClassLoader(apk, SystemLoader.get());
       }
-      Context renderer = SystemApks.context(activity, hostAssets, hostLoader);
+      Resources app = activity.getResources();
+      Context renderer = new HostContext(activity, new Resources(hostAssets, app.getDisplayMetrics(), app.getConfiguration()));
       Consumer<String> failed = why -> System.err.println("[apksim] tile " + tile.flattenToShortString() + ": " + why);
       Class<?> type = hostLoader.loadClass(widget ? "dev.apksim.tilehost.WidgetView" : "dev.apksim.tilehost.TileView");
       try {
@@ -373,8 +402,12 @@ public final class WearTiles {
     }
 
     private Object call(String method) throws Exception {
+      return call(method, new Class<?>[0]);
+    }
+
+    private Object call(String method, Class<?>[] types, Object... args) throws Exception {
       try {
-        return view.getClass().getMethod(method).invoke(view);
+        return view.getClass().getMethod(method, types).invoke(view, args);
       } catch (InvocationTargetException e) {
         throw cause(e);
       }
@@ -400,9 +433,8 @@ public final class WearTiles {
     }
 
     @Override
-    public void bind(boolean added) throws Exception {
-      bound = true;
-      call(added ? "add" : "bind");
+    public void bind(BooleanSupplier added) throws Exception {
+      call("add", new Class<?>[] {BooleanSupplier.class}, added);
     }
 
     @Override
@@ -426,13 +458,13 @@ public final class WearTiles {
     }
 
     @Override
-    public IBinder widgetUpdates() throws Exception {
-      return (IBinder) hostLoader.loadClass("dev.apksim.tilehost.WidgetView").getMethod("updates").invoke(null);
+    public IBinder widgetUpdates() {
+      return hostUpdates();
     }
 
     @Override
     public void remove() throws Exception {
-      call(bound ? "remove" : "removeUnseen");
+      call("remove");
     }
 
     @Override
@@ -446,15 +478,61 @@ public final class WearTiles {
     }
   }
 
+  /** The activity's context with the tile host's resources and classes, which protolayout's renderer looks up by id. */
+  private static final class HostContext extends ContextWrapper {
+    private final Resources resources;
+    private final Resources.Theme theme;
+
+    HostContext(Context base, Resources resources) {
+      super(base);
+      this.resources = resources;
+      theme = resources.newTheme();
+      theme.applyStyle(android.R.style.Theme_DeviceDefault, true);
+    }
+
+    @Override
+    public Resources getResources() {
+      return resources;
+    }
+
+    @Override
+    public AssetManager getAssets() {
+      return resources.getAssets();
+    }
+
+    @Override
+    public Resources.Theme getTheme() {
+      return theme;
+    }
+
+    @Override
+    public ClassLoader getClassLoader() {
+      return hostLoader;
+    }
+  }
+
+  /** A tile that was shown, or a widget and its container: a number of {@link #CONTAINER_NAMES}, or -1 for the one it prefers. */
+  record Asked(ComponentName tile, int container) {}
+
+  /** TILE's service is there. Whether it is to hear that the user added it: not if another view of it was first. */
+  private static boolean added(ComponentName tile) {
+    Integer id = ADDING.remove(tile);
+    if (id != null) ADDED.put(tile, id);
+    return id != null;
+  }
+
   /** One tile on the screen: in an activity of its own ({@link TileActivity}), or on the watch's own screens ({@link WearHome}). */
   static final class Shown {
-    final ComponentName tile;
-    /** For a widget: a number of {@link #CONTAINER_NAMES}, or -1 for the one it prefers. */
-    final int container;
+    final Asked asked;
+    private final ComponentName tile;
     private final Context context;
     private final Consumer<View> screen;
     private final Runnable taken;
     private Tile shown;
+    /** For a widget: its renderer's side of the updates that the app sends. */
+    private IBinder answers;
+    /** It was told that it is in front, and not yet that it is not. */
+    private boolean entered;
     /** Why the renderer could not be used, or null. What goes wrong with a tile is the renderer's own to say. */
     private String error;
 
@@ -462,7 +540,7 @@ public final class WearTiles {
     Shown(Context context, ComponentName tile, int container, Consumer<View> screen, Runnable taken) {
       this.context = context;
       this.tile = tile;
-      this.container = container;
+      asked = new Asked(tile, container);
       this.screen = screen;
       this.taken = taken;
     }
@@ -475,9 +553,11 @@ public final class WearTiles {
         failed(missing());
         return;
       }
-      boolean first = !ADDED.containsKey(tile);
+      Integer id = ADDED.get(tile);
+      if (id == null) id = ADDING.computeIfAbsent(tile, t -> nextId++);
       try {
-        shown = makeTile(context, tile, first ? nextId : ADDED.get(tile), container);
+        shown = makeTile(context, tile, id, asked.container);  // from here on, what throws has it closed
+        if (WearTiles.isWidget(context, tile)) CONTAINERS.put(tile, shown.container());
         screen.accept(shown.view());
       } catch (NoHost e) {
         failed(e.getMessage());
@@ -488,24 +568,29 @@ public final class WearTiles {
         broken(e);
         return;
       }
-      if (WearTiles.isWidget(context, tile)) widgetUpdates = (IBinder) call(Tile::widgetUpdates);
-      run(t -> t.bind(first));
+      if (WearTiles.isWidget(context, tile) && call(Tile::widgetUpdates) instanceof IBinder b) widgetUpdates = answers = b;
+      run(t -> t.bind(() -> added(tile)));
       if (shown == null) return;
-      if (first) ADDED.put(tile, nextId++);
       if (inFront) enter();
     }
 
     void enter() {
       current = this;  // also when its activity comes back after a tile was shown elsewhere
+      entered = shown != null;
+      // Another widget, or this one in another size, may have been shown since, when the user comes back to this one.
+      if (answers != null) widgetUpdates = answers;
+      if (WearTiles.isWidget(context, tile) && call(Tile::container) instanceof Integer c) CONTAINERS.put(tile, c);
       run(Tile::enter);
     }
 
     void leave() {
+      entered = false;
       run(Tile::leave);
     }
 
     /** It is not on the screen any more, though the user still has it. */
     void close() {
+      if (entered) leave();
       run(Tile::close);
       shown = null;
       if (current == this) current = null;
@@ -528,12 +613,16 @@ public final class WearTiles {
           .replaceAll("\\R", " "));
       why.printStackTrace();
       if (old == null) return;
-      try {
-        old.close();  // unbinds the service, if it can
-      } catch (VirtualMachineError e) {
-        throw e;
-      } catch (Throwable e) {
-        // It is the one that does not work.
+      boolean left = !entered;
+      entered = false;
+      for (Tell last : left ? List.<Tell>of(Tile::close) : List.<Tell>of(Tile::leave, Tile::close)) {  // unbinds the service, if it can
+        try {
+          last.to(old);
+        } catch (VirtualMachineError e) {
+          throw e;
+        } catch (Throwable e) {
+          // It is the one that does not work.
+        }
       }
     }
 
@@ -558,9 +647,11 @@ public final class WearTiles {
 
     /** What the user does to a tile they no longer want: the app hears of it, and a later `tile show` adds a new one. */
     private void takeAway() {
+      if (entered) leave();
       run(Tile::remove);
       shown = null;
       ADDED.remove(tile);
+      ADDING.remove(tile);
       TAKEN.add(tile);
       current = null;
       taken.run();

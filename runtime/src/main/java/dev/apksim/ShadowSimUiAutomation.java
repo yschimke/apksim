@@ -5,6 +5,7 @@ import static org.robolectric.Shadows.shadowOf;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
+import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Implementation;
@@ -59,6 +61,36 @@ import org.robolectric.util.ReflectionHelpers;
 @Implements(UiAutomation.class)
 public class ShadowSimUiAutomation extends ShadowUiAutomation {
   @org.robolectric.annotation.RealObject private UiAutomation real;
+  /** The shadow of the UiAutomation made last in this test: Maestro's driver gets one, and listens on it for toasts ({@link Uia#announce}). */
+  private static final AtomicReference<ShadowSimUiAutomation> LATEST = new AtomicReference<>();
+
+  public ShadowSimUiAutomation() {
+    LATEST.set(this);
+  }
+
+  /** At each test's setup: that UiAutomation and its listener are gone. */
+  static void forgetLatest() {
+    LATEST.set(null);
+  }
+
+  /**
+   * A live instrumentation ended, or never started: its UiAutomation is forgotten if it is the newest one, and one
+   * that another package's instrumentation made since is not.
+   */
+  static void forgetOwnedBy(Instrumentation owner) {
+    ShadowSimUiAutomation s = LATEST.get();
+    if (s == null || owner == null) return;
+    Object shadow = Shadow.extract(owner);
+    if (shadow instanceof ShadowInstrumentation && ReflectionHelpers.getField(shadow, "uiAutomation") == s.real) {
+      // Another package may have connected while we were checking the owner.
+      LATEST.compareAndSet(s, null);
+    }
+  }
+
+  static UiAutomation latestReal() {
+    ShadowSimUiAutomation s = LATEST.get();
+    return s == null ? null : s.real;
+  }
   private AccessibilityServiceInfo serviceInfo = new AccessibilityServiceInfo();
   /** Window ids for the roots, stable for as long as the root lives (UiAutomator compares them). */
   private static final java.util.Map<ViewRootImpl, Integer> WINDOW_IDS = new java.util.WeakHashMap<>();
@@ -668,6 +700,7 @@ public class ShadowSimUiAutomation extends ShadowUiAutomation {
    * under them. Returns once the window has handled it.
    */
   static boolean deliver(android.view.InputEvent event, boolean sync) {
+    if (UiaAdaptive.ON && Uia.active()) UiaAdaptive.input(event);
     if (event instanceof android.view.MotionEvent m
         && m.isFromSource(android.view.InputDevice.SOURCE_CLASS_TRACKBALL)) {
       // ViewRootImpl gives a trackball move to the focused window's views; Robolectric (and the Host's queue) would

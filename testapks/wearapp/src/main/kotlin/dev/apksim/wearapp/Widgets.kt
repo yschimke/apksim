@@ -8,7 +8,6 @@ import android.content.Intent
 import androidx.compose.remote.core.Operation
 import androidx.compose.remote.core.RemoteComposeBuffer
 import androidx.compose.remote.core.operations.DrawTextOnCircle
-import androidx.compose.remote.core.operations.PathCombine
 import androidx.compose.remote.core.operations.TextData
 import androidx.compose.remote.core.operations.layout.ClickModifierOperation
 import androidx.compose.remote.core.types.IntegerConstant
@@ -43,6 +42,10 @@ import kotlinx.coroutines.launch
 
 /** It never answers the first request, and updates itself once the asker has given up. Its service has no metadata. */
 class LateWidget : GlanceWearWidget() {
+  override suspend fun onAdded(context: Context, widgetHandle: ActiveWearWidgetHandle) {
+    added++
+  }
+
   override suspend fun provideWidgetData(context: Context, params: WearWidgetParams): WearWidgetData {
     if (!asked) {
       asked = true
@@ -52,11 +55,12 @@ class LateWidget : GlanceWearWidget() {
       }
       awaitCancellation()
     }
-    return WearWidgetDocument(background = green) { Line("Late") }
+    return WearWidgetDocument(background = green) { Line("Late added $added") }
   }
 
   private companion object {
     @Volatile var asked = false
+    @Volatile var added = 0
   }
 }
 
@@ -94,15 +98,11 @@ class CounterWidget : GlanceWearWidget() {
       }
     }
     if (params.containerType == ContainerInfo.CONTAINER_TYPE_LARGE) return document
-    // As some apps write one: the numbers its clicks send are all inside the first click. And with an operation that a watch
-    // has, though not every player of Remote Compose documents does.
+    // As some apps write one: the numbers its clicks send are all inside the first click.
     return Rewritten(document) { operations ->
       val numbers = operations.filterIsInstance<IntegerConstant>()
       operations.removeAll(numbers)
       operations.addAll(operations.indexOfFirst { it is ClickModifierOperation } + 1, numbers)
-      val text = operations.filterIsInstance<TextData>().first().mTextId
-      operations += DrawTextOnCircle(
-        text, 0f, 0f, 1f, 0f, 0f, DrawTextOnCircle.Alignment.CENTER, DrawTextOnCircle.Placement.OUTSIDE)
     }
   }
 
@@ -112,15 +112,19 @@ class CounterWidget : GlanceWearWidget() {
   }
 }
 
-/** Its document has an operation that no watch had when this was written. */
-class NewerWidget : GlanceWearWidget() {
+/** Its document has an operation, text on a circle, that AndroidX's player refuses in a Glance Wear document. */
+class RefusedWidget : GlanceWearWidget() {
   override suspend fun provideWidgetData(context: Context, params: WearWidgetParams): WearWidgetData =
-    Rewritten(WearWidgetDocument(background = green) { Line("Newer") }) { it += PathCombine(1000, 1001, 1002, 0) }
+    Rewritten(WearWidgetDocument(background = green) { Line("Refused") }) { operations ->
+      val text = operations.filterIsInstance<TextData>().first().mTextId
+      operations += DrawTextOnCircle(
+        text, 0f, 0f, 1f, 0f, 0f, DrawTextOnCircle.Alignment.CENTER, DrawTextOnCircle.Placement.OUTSIDE)
+    }
 }
 
-@AssociateWithGlanceWearWidget(NewerWidget::class)
-class NewerWidgetService : GlanceWearWidgetService() {
-  override val widget: GlanceWearWidget = NewerWidget()
+@AssociateWithGlanceWearWidget(RefusedWidget::class)
+class RefusedWidgetService : GlanceWearWidgetService() {
+  override val widget: GlanceWearWidget = RefusedWidget()
 }
 
 /** What Glance has no way to write: [data]'s document after [edit] has changed its operations. */

@@ -14,6 +14,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
@@ -55,6 +56,9 @@ class WebViewNavigationTest {
   /** What onPageFinished does. */
   @Volatile private var atEnd: (WebView, String) -> Unit = { _, _ -> }
 
+  /** What the callbacks of a failed load do, by the first word of what is heard of them. */
+  @Volatile private var within: (String, WebView) -> Unit = { _, _ -> }
+
   @get:Rule val timeout: Timeout = Timeout.seconds(120)
 
   private fun argument(name: String) = InstrumentationRegistry.getArguments().getString(name) == "true"
@@ -90,8 +94,8 @@ class WebViewNavigationTest {
         hear("started $url")
         if (view.url != url && view.url != "about:blank") wrong += "getUrl() ${view.url} in onPageStarted $url"
       }
-      override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { hear("visited $url") }
-      override fun onPageCommitVisible(view: WebView, url: String) { hear("visible $url") }
+      override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { hear("visited $url"); within("visited", view) }
+      override fun onPageCommitVisible(view: WebView, url: String) { hear("visible $url"); within("visible", view) }
       override fun onPageFinished(view: WebView, url: String) {
         hear("finished $url")
         if (view.progress != 100) wrong += "progress ${view.progress} in onPageFinished $url"
@@ -99,6 +103,7 @@ class WebViewNavigationTest {
       }
       override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         hear("error ${request.url} ${error.description} ${if (request.isForMainFrame) "main" else "part"}")
+        within("error", view)
       }
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         hear("asked ${request.url}${if (request.isForMainFrame) "" else " part"}${if (request.isRedirect) " redirect" else ""}")
@@ -107,9 +112,24 @@ class WebViewNavigationTest {
       }
     }
     web.webChromeClient = object : WebChromeClient() {
-      override fun onReceivedTitle(view: WebView, title: String?) { hear("title $title") }
+      override fun onReceivedTitle(view: WebView, title: String?) { hear("title $title"); within("title", view) }
     }
     web
+  }
+
+  /** What an app hears of a load that fails: WebView's own page for the error comes after onPageFinished. */
+  private fun failed(to: String, error: String) =
+    listOf("started $to", "error $to $error main", "finished $to", "visited $to", "title $errorTitle", "visible $to")
+
+  /** A device's is in the language it was started in: what it says is [theErrorPageIsNamedInTheAppsLanguage]'s to check. */
+  private val errorTitle by lazy {
+    val before = heard.toList()
+    val web = web()
+    onMain { web.loadUrl("myapp://none") }
+    waitFor("the error page") { heard.contains("visible myapp://none") }
+    heard.clear()
+    heard.addAll(before)
+    onMain { web.title!! }
   }
 
   private fun WebView.put(html: String, base: String = BASE) = loadDataWithBaseURL(base, html, "text/html", "utf-8", null)
@@ -269,18 +289,18 @@ class WebViewNavigationTest {
     val data = "data:text/html,<title>c</title>3".let { it to it.replace("<", "%3C").replace(">", "%3E") }
     end(data.second) { web.loadUrl(data.first) }
     end("myapp://no") { web.loadUrl("myapp://no") }
-    assertEquals("about:blank, a, b, c, myapp://no 4", titles())
+    assertEquals("about:blank, a, b, c, $errorTitle 4", titles())
     end(data.second) { web.goBack() }
     assertEquals("3", text(web))
     end(BASE) { web.goBack(); web.goBack() }
     assertEquals("1", text(web))
-    assertEquals("about:blank, a, b, c, myapp://no 1", titles())
+    assertEquals("about:blank, a, b, c, $errorTitle 1", titles())
     end("about:blank") { web.goBack() }
     assertEquals(false, onMain { web.canGoBack() })
     end(data.second) { web.goBackOrForward(3) }
     end("myapp://no") { web.goForward() }
     assertTrue("$heard", heard.contains("error myapp://no net::ERR_UNKNOWN_URL_SCHEME main"))
-    assertEquals("about:blank, a, b, c, myapp://no 4", titles())
+    assertEquals("about:blank, a, b, c, $errorTitle 4", titles())
     for (i in 1..60) load(web, "<title>$i</title>")
     assertEquals("as many as a device keeps", 50, onMain { web.copyBackForwardList().size })
     onMain { web.clearHistory() }
@@ -299,7 +319,7 @@ class WebViewNavigationTest {
       Triple("about:blank", { it.loadUrl("about:blank") }, listOf("started about:blank", "visited about:blank", "visible about:blank", "finished about:blank")),
       Triple("two loads", { it.loadUrl(ONE); it.put("<p>other</p>", OTHER) }, listOf("started $OTHER", "visited about:blank", "visible $OTHER", "finished $OTHER")),
       Triple("reload", { it.reload() }, listOf("started $BASE", "visited about:blank", "visible $BASE", "title There", "finished $BASE")),
-      Triple("an address that cannot be", { it.loadUrl("myapp://no") }, listOf("started myapp://no", "error myapp://no net::ERR_UNKNOWN_URL_SCHEME main", "finished myapp://no")),
+      Triple("an address that cannot be", { it.loadUrl("myapp://no") }, failed("myapp://no", "net::ERR_UNKNOWN_URL_SCHEME")),
       Triple("stopLoading", { it.stopLoading() }, emptyList()),
       Triple("stopLoading and a script", { it.stopLoading(); it.loadUrl("javascript:kept = 6") }, emptyList()),
       Triple("goBack", { it.goBack() }, listOf("started $BASE", "visited about:blank", "visible $BASE", "title Before", "finished $BASE")))
@@ -353,23 +373,27 @@ class WebViewNavigationTest {
   @Test fun aViewThatIsForgottenAnswersWhatIsOpen() {
     val restless = "<script>setInterval(() => location.href = 'myapp://' + Math.random(), 3)</script>"
     override = { _, _ -> true }
-    val held = ArrayList<WebView>()  // until they ask: a browser that has just started takes longer than a collection
+    // Keep the views reachable until they have started asking, or an early GC collects them before WebKit sends anything.
+    val kept = ArrayList<WebView>()
     val gone = (1..5).map {
       val web = web(keep = false)
       onMain { web.put(restless) }
-      held += web
+      kept += web
       WeakReference(web)
     }
     waitFor("questions") { heard.count { it.startsWith("asked") } > 20 }
-    held.clear()
+    kept.clear()
     waitFor("the views to be collected", 30) {
       System.gc()
       Thread.sleep(50)
       gone.count { it.get() == null } >= 4  // the last may still be in a register or a message
     }
     quiet(500)
-    onMain { web(keep = false).put(restless) }
-    waitFor("more questions") { heard.count { it.startsWith("asked") } > 40 }
+    heard.clear()
+    val left = web(keep = false)
+    onMain { left.put("<script>setInterval(() => location.href = 'myapp://left/' + Math.random(), 3)</script>") }
+    waitFor("more questions") { heard.count { it.startsWith("asked myapp://left/") } > 20 }
+    onMain { assertTrue(left.settings.javaScriptEnabled) }
   }
 
   /** WebKit says nothing of a page that was let go and then stopped: `settle` must not wait for it for good, and the app hears an end. */
@@ -397,6 +421,8 @@ class WebViewNavigationTest {
     for ((what, change) in changes.filter { !(chromium && "data: address" in it.first) }) for (i in 1..3) {
       val (scripts, hears) = change
       load(web, start)
+      // A late picture of the initial page could otherwise settle a cancelled navigation.
+      waitFor("the initial page to be drawn", 3) { settled() }
       heard.clear()
       first.set(scripts.second)
       evaluate(web, scripts.first)
@@ -414,6 +440,7 @@ class WebViewNavigationTest {
     // Each frame adds the next before it has ended, so the page has turns of its own between them and still loads.
     val frames = "<body><script>var left = 40; function more() { if (left-- > 0) document.body.append(Object.assign(document.createElement('iframe'), " +
       "{srcdoc: '<script>for (const t = Date.now(); Date.now() < t + 20;); parent.more()<' + '/script>'})) } more()</script>"
+    val stays = context.checkSelfPermission(android.Manifest.permission.INTERNET) != android.content.pm.PackageManager.PERMISSION_GRANTED  // the page does, and has no error page after it
     val errors = mapOf("https://bank.invalid/" to unreached, "myapp://x" to "net::ERR_UNKNOWN_URL_SCHEME")
     for ((to, error) in errors) for (stops in listOf(false, true)) {
       heard.clear()
@@ -422,7 +449,7 @@ class WebViewNavigationTest {
       if (stops) onMain { web.stopLoading() }
       waitFor("the page's own end", 5) { settled() }
       quiet(50)
-      assertEquals(listOf("started $BASE", "visited about:blank", "visible $BASE", "asked $to", "started $to", "error $to $error main", "finished $to"),
+      assertEquals(listOf("started $BASE", "visited about:blank", "visible $BASE", "asked $to") + failed(to, error).filter { !it.startsWith("title") }.take(if (stays || to.startsWith("myapp")) 3 else 5),
         heard.filter { !it.startsWith("title") && (it != "finished $BASE" || !network || to.startsWith("myapp")) })
     }
   }
@@ -498,7 +525,7 @@ class WebViewNavigationTest {
       onMain { web.put("<p>a", OTHER); web.loadUrl("myapp://no"); if (stops) web.stopLoading() }
       waitFor("the end") { heard.contains("finished myapp://no") }
       quiet(300)
-      assertEquals("stops: $stops", listOf("started myapp://no", "error myapp://no net::ERR_UNKNOWN_URL_SCHEME main", "finished myapp://no"), heard)
+      assertEquals("stops: $stops", failed("myapp://no", "net::ERR_UNKNOWN_URL_SCHEME"), heard)
     }
   }
 
@@ -514,12 +541,159 @@ class WebViewNavigationTest {
     assertEquals("\"\"", evaluate(web, "location.hash"))
   }
 
-  /** One WebKit drops each time it is asked for it. */
+  /** What an app hears of WebView's error page, as on a phone: a new title only where it is one, and that a reload is one. */
+  @Test fun aFailedLoadHasAnErrorPage() {
+    val web = web()
+    load(web, start)
+    val reloads = CopyOnWriteArrayList<Boolean>()
+    onMain {
+      val client = web.webViewClient
+      web.webViewClient = object : WebViewClient() {
+        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { reloads += isReload; client.doUpdateVisitedHistory(view, url, isReload) }
+        override fun onPageCommitVisible(view: WebView, url: String) = client.onPageCommitVisible(view, url)
+      }
+    }
+    fun end(what: String, hears: List<String>, move: () -> Unit) {
+      heard.clear()
+      onMain(move)
+      waitFor("the end of $what") { heard.any { it.startsWith("visible") } }
+      quiet(100)
+      assertEquals(what, hears, heard)
+    }
+    val titled = listOf("visited myapp://no", "title $errorTitle", "visible myapp://no")
+    end("a load", titled) { web.loadUrl("myapp://no") }
+    assertEquals(listOf("myapp://no", errorTitle), onMain { listOf(web.url, web.title) })
+    end("reload()", titled - "title $errorTitle") { web.reload() }
+    end("the same address again, which has a title anew", titled) { web.loadUrl("myapp://no") }
+    assertEquals(listOf(false, true, true), reloads)
+    assertEquals("one entry", 2, onMain { web.copyBackForwardList().size })
+    end("back", listOf("visited about:blank", "visible $BASE", "title There")) { web.goBack() }
+    assertEquals("There", onMain { web.title })
+    assertEquals("the entry keeps it", errorTitle, onMain { web.copyBackForwardList().getItemAtIndex(1).title })
+    end("forward, from a page of another title", titled) { web.goForward() }
+    end("another address", titled.map { it.replace("myapp://no", "myapp://other") }) { web.loadUrl("myapp://other") }
+    end("back, from an error page", titled - "title $errorTitle") { web.goBack() }
+    assertEquals(listOf(false, true, true, false, false, false, false), reloads)
+  }
+
+  /** Many apps have a page of their own for it, and load that from onReceivedError: it is not to be covered, whichever callback it comes from. */
+  @Test fun theAppsOwnErrorPageStays() {
+    val to = "myapp://no"
+    val all = failed(to, "net::ERR_UNKNOWN_URL_SCHEME")
+    val own = listOf("started $OTHER", "visited about:blank", "visible $OTHER", "title Own", "finished $OTHER")
+    // What is heard of the failed load by then; onPageFinished is its end in any case.
+    for ((where, before) in listOf("error" to all.take(3), "visited" to all.take(4), "title" to all.take(5), "visible" to all)) {
+      val web = web()
+      load(web, start)
+      heard.clear()
+      within = { event, view -> if (event == where) { within = { _, _ -> }; view.put("<title>Own</title>own", OTHER) } }
+      onMain { web.loadUrl(to) }
+      waitFor("the app's page from $where") { heard.contains("finished $OTHER") }
+      quiet()
+      assertEquals("from $where", before + own, heard)
+      assertEquals("from $where", "Own", onMain { web.title })
+      assertEquals("from $where", "own", text(web))
+    }
+  }
+
+  @Test fun aFallbackThatAlsoFailsHasItsOwnErrorPage() {
+    val first = "myapp://a"
+    val second = "myapp://b"
+    val expected = failed(first, "net::ERR_UNKNOWN_URL_SCHEME").take(3) + failed(second, "net::ERR_UNKNOWN_URL_SCHEME")
+    for (fromError in listOf(true, false)) {
+      val web = web()
+      heard.clear()
+      if (fromError) within = { event, view ->
+        if (event == "error") {
+          within = { _, _ -> }
+          view.loadUrl(second)
+        }
+      }
+      onMain {
+        web.loadUrl(first)
+        if (!fromError) web.loadUrl(second)
+      }
+      waitFor("both failures") { heard.contains("finished $second") }
+      quiet()
+      assertEquals("from onReceivedError: $fromError", expected, heard)
+      assertEquals(listOf(second, errorTitle), onMain { listOf(web.url, web.title) })
+    }
+  }
+
+  @Test fun returningFromAnErrorRestoresTheTitleToTheApp() {
+    val web = web()
+    val page = "file:///android_asset/web/next.html"
+    onMain { web.loadUrl(page) }
+    waitFor("the page") { heard.contains("finished $page") && heard.contains("title Next") }
+    evaluate(web, "history.pushState(null, '', '#pushed'); 0")
+    waitFor("the second entry") { heard.contains("visited $page#pushed") }
+    onMain { web.loadUrl("myapp://no") }
+    waitFor("the error page") { heard.contains("visible myapp://no") }
+    heard.clear()
+    onMain { web.goBackOrForward(-2) }
+    waitFor("back to the page") { heard.contains("finished $page") }
+    quiet()
+    assertEquals("Next", onMain { web.title })
+    assertEquals(listOf("title Next"), heard.filter { it.startsWith("title ") })
+  }
+
+  @Test fun aViewDestroyedInAFailedLoadIsSilent() {
+    val to = "myapp://no"
+    val all = failed(to, "net::ERR_UNKNOWN_URL_SCHEME")
+    for ((where, before) in listOf("visited" to all.take(4), "title" to all.take(5))) {
+      val web = web(keep = false)
+      load(web, start)
+      heard.clear()
+      within = { event, view -> if (event == where) { within = { _, _ -> }; view.destroy() } }
+      onMain { web.loadUrl(to) }
+      waitFor(where) { heard.any { it.startsWith(where) } }
+      quiet()
+      assertEquals("from $where", before, heard)
+    }
+  }
+
+  /** Its app has heard no title yet, though the list it was given has one. */
+  @Test fun aRestoredErrorPageHasItsTitleSaid() {
+    val state = android.os.Bundle()
+    val web = web()
+    onMain { web.loadUrl("myapp://no") }
+    waitFor("the error page") { heard.contains("visible myapp://no") }
+    onMain { web.saveState(state) }
+    val other = web()
+    heard.clear()
+    onMain { other.restoreState(state) }
+    waitFor("the error page again") { heard.contains("visible myapp://no") }
+    assertEquals(1, heard.count { it == "title $errorTitle" })
+    assertEquals(errorTitle, onMain { other.title })
+  }
+
+  /** Chromium's words for it, which a device takes once, when it starts the app: here they follow the language. */
+  @Test fun theErrorPageIsNamedInTheAppsLanguage() {
+    assumeTrue("a device's is read once", runCatching { Class.forName("dev.apksim.Host", false, WebView::class.java.classLoader) }.isSuccess)
+    val names = mapOf("en-US" to "Webpage not available", "en-AU" to "Web page not available", "pt-BR" to "Página da Web não disponível", "pt-PT" to "Página Web não disponível",
+      "es-MX" to "Página web no disponible", "de-AT" to "Webseite nicht verfügbar", "ja-JP" to "ウェブページへのアクセス不可", "zh-Hans-CN" to "网页无法打开", "zh-Hant-TW" to "網頁無法使用",
+      "he-IL" to "דף האינטרנט אינו זמין", "nb-NO" to "Nettsiden er ikke tilgjengelig", "sr-Latn-RS" to "Veb-stranica nije dostupna", "eo" to "Webpage not available")
+    val was = Locale.getDefault()
+    val web = web()
+    try {
+      assertEquals(names, names.mapValues { (tag, _) ->
+        Locale.setDefault(Locale.forLanguageTag(tag))
+        heard.clear()
+        onMain { web.loadUrl("myapp://$tag") }
+        waitFor("the error page in $tag") { heard.contains("visible myapp://$tag") }
+        onMain { web.title }
+      })
+    } finally {
+      Locale.setDefault(was)
+    }
+  }
+
+  /** One WebKit drops each time it is asked for it. (A phone's WebView 159 has the text there, at about:blank.) */
   @Test fun aLoadThatNeverStartsIsAnError() = onScreen { web ->
     val base = "javascript:1"
     onMain { web.put("text", base) }
-    waitFor("the end") { heard.contains("finished $base") }
-    assertEquals(listOf("started $base", "error $base net::ERR_FAILED main", "finished $base"), heard)
+    waitFor("the end") { heard.contains("visible $base") }
+    assertEquals(listOf("started $base", "error $base net::ERR_FAILED main", "finished $base", "visited $base", "title $errorTitle", "visible $base"), heard)
     waitFor("nothing to be drawn", 3) { settled() }
     load(web, start)
   }
@@ -575,7 +749,7 @@ class WebViewNavigationTest {
       Triple("loadDataWithBaseURL", { it.put("<p>other</p>", OTHER) }, listOf("started $OTHER", "visited about:blank", "visible $OTHER", "finished $OTHER")),
       Triple("loadUrl", { it.loadUrl(ONE) }, listOf("started $ONE", "visited $ONE", "visible $ONE", "title One", "finished $ONE")),
       Triple("another slow page", { it.loadUrl("$TEST://page/slow?ms=30") }, listOf("$TEST://page/slow?ms=30").flatMap { listOf("started $it", "visited $it", "visible $it", "title /slow", "finished $it") }),
-      Triple("an address that cannot be", { it.loadUrl("https://no.invalid/") }, listOf("started https://no.invalid/", "error https://no.invalid/ $unreached main", "finished https://no.invalid/")))
+      Triple("an address that cannot be", { it.loadUrl("https://no.invalid/") }, failed("https://no.invalid/", unreached)))
     // The app's own load, or where the page went; sooner and later; in a view with a page and in a new one.
     for ((what, end, hears) in endings) for (own in listOf(true, false)) for (after in listOf(0L, 5L, 30L, 400L)) {
       val web = if (own && after != 5L) web().also { load(it, start) } else web()
@@ -712,7 +886,7 @@ class WebViewNavigationTest {
       quiet(100)
       val hears = when {
         taken -> listOf("finished $to")
-        to.startsWith("myapp") -> listOf("started $to", "error $to net::ERR_UNKNOWN_URL_SCHEME main", "finished $to")
+        to.startsWith("myapp") -> failed(to, "net::ERR_UNKNOWN_URL_SCHEME")
         else -> listOf("started $to", "visited $to", "visible $to", "title /two", "finished $to")
       }
       assertEquals("own $own, taken $taken", (if (own) emptyList() else listOf("asked $from")) + "asked $to redirect" + hears, heard)

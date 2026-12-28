@@ -4,10 +4,172 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Layout notes
-- `scripts/critical-thunk-check.sh` (Linux, in the quick checks) calls the code that stands before a `@CriticalNative` method's function, for this architecture and, under qemu, arm64 (native.md).
+- `scripts/check-temp-cleanup.py` (CI quick check) checks the EXIT traps in `check-train-status.sh`,
+  `check-state-folders.sh`, `check-migrate-state.sh`, `check-sandbox-writes.sh`, `check-avd.sh` and
+  `standby-folder-check.sh`. Keep `mktemp -d` in its own assignment under `set -e` and reject an empty
+  result before `cd`. Bash can succeed at `cd ""`, making the checkout the target of `rm -rf`. The check
+  copies only setup through the first trap into a disposable tree and records cleanup arguments with a
+  stand-in `rm`. It stops if the first trap is missing or unrecognized. The standby check gets an empty
+  APK and a stand-in launcher. Failed, empty and missing paths must stop before cleanup. A link must
+  resolve to its physical directory even with a conflicting `CDPATH`. Use `cd -P` as well as `pwd -P` so a
+  `..` after a link follows the same path as `mktemp`.
+- `scripts/check-linux-vpn.sh` checks routing batches, validation, JDK and Conscrypt socket descriptors and, with
+  TUN and NET_ADMIN, test reset. `scripts/vpn-live-check.sh` runs the VPN fixture in the Linux `device` lane,
+  checking the relay's socket mark, DNS, routing, restart, warm launcher disconnect and reconnection (network.md).
+  It reads each rule list and route query in full before matching. With `pipefail`, an early `grep -q` match can
+  leave `ip` writing to a closed pipe and report a missing rule that was there.
+- `scripts/special-access-check.py PORT` (app leg, access-fixture with `--permissions screen`) drives the two
+  Settings lists and switches, declines and confirms accessibility, checks the app after Back and the size and focus
+  of the PiP guide through recreation and process death, and cancels and accepts a runtime permission dialog.
+  A second session in the same slot (`--restored`) checks both grants at launch.
+- `python3 scripts/shared-jvm-check.py` (Mac, by hand) compares the keyboard and focus fixtures on one
+  Host and on two. It builds a temporary local service plugin from `scripts/shared-jvm/` with the checkout's
+  JDK and links test resources into temporary APKs with the local Android SDK's aapt2. With
+  `--compose-clock COMPOSE_APK CLOCK_APK` it runs the supplied Compose sample and Clock 7.1 directly.
+  On the first Home, `FixturePair` gets the guest APK from SystemLink. `AppClasses.isolated` and `LiveInstrumentation.Loader`
+  load its code. `GuestPackage` parses the manifest and gives that package its own LoadedApk, Application,
+  ContextImpls, AssetManager and Resources. Overriding the loader on LoadedApk covers the window's
+  DecorContext too. A wrapper around the activity base alone left it using the JVM's loader. As in
+  AndroidTestEnvironment, the test data directory is distinct from the two explicit protected storage
+  directories. Using the credential directory as the default made preferences fail the user-unlocked check.
+  ActivityController.of would attach the primary Application. Instead the plugin calls ActivityReflector
+  with the guest context and Application before setup. The manifest's AppComponentFactory creates both
+  the Application and the activity when present. Guest data lives in the instance's temporary folder.
+  A directory reused across JVMs let Clock remember the previous run's tab. Check it starts fresh and
+  let the input settle before going Home. Recheck the attach sequence and private Host stack on upgrades.
+  Each Home delivers UI_HIDDEN synchronously after Host.arrange stops the current root. The plugin checks
+  both roots are stopped and hidden and exchanges the sole controller on the stack with the parked one.
+  For the first switch the driver sends Resume. On warm switches the plugin queues it at the front
+  of the main looper. Home sets hiddenBy only after UI_HIDDEN returns, so a synchronous Resume in the
+  callback would miss it. The queued operation checks the incoming root, records Host.frames and
+  invokes the usual Resume control. The driver reads the marker from the new part of this JVM's log
+  and waits for a later frame and the expected nodes. `--compare-switch` measures both ways on one
+  Host per run, in driver, queued, queued, driver order. Outside timed switches, `memory moderate` asks
+  `ContextCheck` to inspect both packages while one is stopped, including the hidden window's cached
+  surface control. Each process must exit cleanly with no `VRI-cache` warnings. Only the two tested
+  pairs with one activity each fit this arrangement. See [measurements and limits](../multi-app.md#two-fixtures-in-one-jvm).
+- `--tiles --compose-clock COMPOSE_APK CLOCK_APK` on the same script selects `TiledDesktop`.
+  It builds a third APK from `scripts/shared-jvm/notes/`. The primary activity's first resume posts
+  guest setup to its decor. Each activity starts in a non-modal 395 × 680 window. Host picks the
+  touched window and captures the gesture. A Window.Callback proxy lets DesktopWindow raise it
+  on DOWN via Host.windowsInOrder, preserving the other two windows' relative order. Presses
+  outside all three are consumed because Host otherwise falls back to the bottom window.
+  The caption and resize grip draw on the decor overlay. Reserve caption space with content
+  padding since DecorView rewrites margins on insets changes. Drag positions come from the frame
+  at DOWN plus raw screen deltas, including UP. CANCEL restores the original frame. Updating
+  Window attributes makes Android lay out the app again. Invalidate on moves too. Tile all
+  restores the original columns independently of stacking order. Home stops and hides
+  both guests with the primary. Restart destroys their controllers and reuses the guest Applications.
+  Clock builds RemoteViews when stopped with its stopwatch running. That asks the primary Application
+  for a package context, so register the guests with the package manager or Home crashes.
+  GuestPackage gives each guest base context a JobScheduler namespace before attach. Otherwise
+  BackgroundWork retries Clock's indexing job with the primary class loader every time it is due.
+  Guest jobs remain pending. Recheck ContextImpl's service cache and the window callbacks on upgrades.
+  `--window` checks the background Mac window, `--interactive` leaves it open for manual use.
+  See [three live windows](../multi-app.md#three-live-windows-in-one-jvm).
+- `python3 scripts/shared_jvm.py NEW_DIR --apps A.apk B.apk ...` copies two to six trusted APKs to
+  fixed filenames and builds only the desktop plugin. It reuses the audit and compat manifest readers
+  (including exported flags, launcher filter boundaries and required splits) and rejects duplicate
+  packages before publishing the directory. TiledDesktop reads the ordered `apksim.peer.N` properties.
+  GuestPackage selects an enabled, exported MAIN/LAUNCHER entry by priority, DEFAULT and manifest order.
+  Keep an alias as the intent component and instantiate its target through the guest loader.
+  DesktopWindow uses one or two rows, with the last row widened when needed. Tile all uses the initial
+  input order, independent of subsequent focus changes. `python3 scripts/shared-jvm-check.py --apps`
+  tests malformed inputs, a pair and six apps in the background shell. The alias fixture deliberately
+  reuses the primary's class name and DEX, with a disabled higher-priority launcher. Add
+  `--compose COMPOSE_APK` to exercise Compose as a guest in the pair. The script checks input,
+  focus, Home, Recents, moving and resizing a second-row window, one JVM and exit.
+- `python3 scripts/shared-jvm-check.py --stacks` compiles Steps once and uses aapt2 to link its
+  manifest with three different package names. The class names and DEX are identical, as are
+  request codes at the same depth. Check the exact contents of each stack, the active window,
+  input through the background shell and the lifecycle phase at result delivery. Focus is
+  posted, so wait for ViewRootImpl after a stop or restart. The test also finishes the primary
+  root before both guests, then goes Home and returns to a guest child. See
+  [shared JVM stacks](../multi-app.md#one-shared-task-in-the-mac-shell).
+- `python3 scripts/shared-jvm-check.py --cross-app` compiles `scripts/shared-jvm/crossapp/`
+  (`CrossApp`, `Worker`, `Forward`, `Board`, `Secret`) once and links three packages (Alpha, Beta,
+  Gamma) with aapt2, then runs them in the background Mac shell. It exercises explicit and implicit
+  cross-package launches across primary and guests, `getCallingPackage()` / `getCallingActivity()` /
+  `getReferrer()`, post-`finish()` Parcel isolation of extras and results, a three-app nested chain,
+  `FLAG_ACTIVITY_FORWARD_RESULT`, explicit and implicit non-exported refusals,
+  `FLAG_ACTIVITY_NEW_TASK` / `singleTask` cross-slot raising with `onNewIntent` and empty-slot
+  revival, window move/resize persistence across a child return, Back and committed predictive Back,
+  Home and Recents mid-flight, `restart`, and idle footprint plus 12 timed cross-app round trips.
+  `TiledDesktop` parses the primary APK alongside guests and guards `ExternalBinders.registerPackage`
+  with `getPackageInfo` so `SystemLink` `<queries>` entries are not overwritten. See
+  [shared task](../multi-app.md#one-shared-task-in-the-mac-shell).
+- `python3 scripts/shared-jvm-check.py --ipc` compiles `scripts/shared-jvm/ipc/` (`IpcApp`) and
+  links three packages (Alpha, Beta, Gamma) with aapt2, then checks in-JVM IPC and guest jobs in
+  the background Mac shell: guest `ContentProvider` installation before `Application.onCreate()`,
+  `EchoService` over `DesktopBinders` (distinct caller virtual UID, `clearCallingIdentity`/
+  `restoreCallingIdentity`, 1,000-call microbenchmark printing idle MiB and mean µs/call,
+  `FLAG_ONEWAY`, bidirectional callback `IBinder`, pipe `ParcelFileDescriptor`, `linkToDeath`),
+  `PrivateService` `SecurityException`, `startService`/`stopService`, `PublicProvider` and
+  `PrivateProvider` (`SecurityException`, `grantUriPermission`, `revokeUriPermission`, cross-app
+  Intent `FLAG_GRANT_READ_URI_PERMISSION`), broadcasts (`RECEIVER_EXPORTED` vs
+  `RECEIVER_NOT_EXPORTED`, `setPackage`, manifest `<receiver>`), and guest `JobScheduler`
+  (default and `sync` namespaces, automatic tick, `jobs` and `jobs run PKG ID`).
+- `python3 scripts/shared-jvm-check.py --tasks` compiles `scripts/shared-jvm/tasks/` (`TasksApp`)
+  and links two packages (Alpha, Beta), checking distinct `getTaskId()`, package-scoped
+  `ActivityManager.getAppTasks()`, `documentLaunchMode` (`intoExisting` and `always`),
+  `FLAG_ACTIVITY_NEW_DOCUMENT`, `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_MULTIPLE_TASK`,
+  `finishAndRemoveTask()`, distinct `android:taskAffinity`, `setExcludeFromRecents(true)`,
+  `moveToFront()`, Back closing dynamic task roots, and real Mac shell per-task Recents (`tasks`,
+  `recents-cards`, tap non-focused card to focus, swipe-up single task card to close only that
+  task while siblings stay alive in the same JVM).
+- `python3 scripts/shared-jvm-check.py --isolation` compiles `scripts/shared-jvm/isolation/`
+  (`IsolationApp`) and links three packages (Alpha with `VIBRATE`, Beta, Gamma), checking
+  distinct virtual UIDs in `[10000..19999]`, `getOpPackageName`, `getPackagesForUid`/
+  `getNameForUid`, `checkSelfPermission`, cross-UID `checkCallingPermission`, and four Java
+  crash containment scenarios in one surviving JVM (Beta main-thread crash with `DeathRecipient`
+  + `onServiceDisconnected` + cross-app `startActivityForResult` cancellation + pending job
+  teardown, `NEW_TASK` revival, `View.onDraw` Trap A/B sync-barrier recovery, and Gamma
+  background-thread crash), a crash whose top frame is a class all three bring, a guest's `recreate()`, dark mode in every window, a device
+  broadcast to receivers that are not exported (also after `restart`), an ordered broadcast through
+  `goAsync()` receivers, and one Intent object started twice at a private activity,
+  an aborted ordered broadcast, a zone change
+  that each app's manifest receiver gets once, a guest whose launcher is a splash for a private screen, and a crash
+  with library frames only.
+- `python3 scripts/shared_jvm.py NEW_DIR COMPOSE_APK [CLOCK_APK]` prepares the Mac shell's explicit
+  `--shared-jvm` directory from trusted local inputs. It checks the package names of the copied APKs
+  with aapt2 before publishing the directory. Without Clock, the local Stopwatch activity ticks
+  only while resumed and uses elapsedRealtime across Home. `scripts/shared-jvm-check.py --shell
+  --compose COMPOSE_APK` builds in temporary storage, opens the dock icon in the real background shell
+  and sends coordinates and text through it. The JVM port supplies windows, accessibility, raw pixels
+  and restart. The latency sample waits for the shell's shown counter and the expected app nodes.
+  `--tiles --compose COMPOSE_APK` runs the same APKs without the shell. See
+  [shared task](../multi-app.md#one-shared-task-in-the-mac-shell).
+- `python3 scripts/shell-standby-check.py APP.apk PEER.apk THIRD.apk` (Mac, by hand) opens three launchable
+  fixtures in a background window with a private state folder. It checks the waiting JVMs at Home,
+  after each handoff, and when a closed app reopens. Each app's PID must be one of the ready standbys.
+- `scripts/headless-os.py` runs `apksim os --headless APP.apk PEER.apk [THIRD.apk]` (Mac release and Linux image).
+  One asyncio loop reads SystemLink messages. It launches only the supplied paths and gives each instance
+  the others' manifests with repeated `--peer`. Peers start on demand with `--no-activity`. Concurrent requests
+  stagger launches until the previous child handles its first command, sends a system message or exits.
+  Releasing on a system message lets an app in startup ask another for a provider. A peer with no port
+  after 30 s is killed and reaped like a crashed peer. A stopped launcher in a local run cancelled one
+  pending result after 30.08 s. The next launch worked and SIGTERM reaped all three JVMs in 0.40 s.
+  Request tokens belong to one caller and one receiving process until a result, unbind or exit. Commands
+  run in order per destination, except for provider replies on independent connections. A receiver can be
+  waiting for a provider inside the preceding command. The apps exchange Binder transactions directly.
+  `scripts/headless-os-routing-check.py` (quick checks) tests cancellation, lost acknowledgements, overlapping
+  results, two callers using the same ID, broadcasts, cold launch order, timeouts, restarts and shutdown
+  in memory. A restart invalidates the caller's routes even if its PID stays the same.
+  `RemoteServices.Binding` unlinks its Binder death recipient on unbind or timeout. After six bind/unbind
+  cycles the live JVM histogram showed six retained recipients before the fix and zero afterwards.
+  `scripts/headless-os-check.py APP_DEBUG.apk PEER_DEBUG.apk` (by hand, the Compose app and its peer)
+  checks discovery, a private bind, lazy startup, service calls and callbacks, files, provider access,
+  broadcast URI grants, activity results, cancellation, peer death, a new bind and teardown. It prints
+  the time from a tap to the UI reporting connection, the app's timed 10,000-call loop and memory samples.
+  Append `testapks/result-fixture/result-fixture.apk` to ask a third app for a result while the first waits
+  for the second. The check kills that third child and verifies the outer answer and binding survive.
+  See [two apps](../multi-app.md#two-app-measurements) and [three apps](../multi-app.md#three-app-measurements).
+  `crossapp-check.py` also starts a peer with `--no-activity` after a launch that populated its class hints.
+  HotSpot's class-load log must show its MainActivity only after `system activate`, with the binding intact.
 - `scripts/check-activity-results.py` (the app part of ci-smoke, on the committed `testapks/result-fixture/result-fixture.apk`;
   `build.sh` there rebuilds it with Android SDK 36) checks nested result delivery, window focus (a late dialog's window
   hidden under a stopped activity) and finish-time snapshots in a headless instance. See test-app.md, “Test APKs”.
+- `scripts/critical-thunk-check.sh` (Linux, in the quick checks) calls the code that stands before a `@CriticalNative` method's function, for this architecture and, under qemu, arm64, and registers one with each allocation failing in turn (native.md).
 - `scripts/aaudio-output-check.sh` (Mac, default output device) checks PCM16 and float callback output, mono and stereo
   channel masks, mute, pause, flush and restart. `scripts/aaudio-launch-check.sh` (Mac, built runtime, Android SDK 35,
   build-tools 36 and NDK r27) builds a small JNI APK and checks the SDK property, `dlopen` and `dlsym` on cold and
@@ -29,12 +191,19 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   of the flick must end where it did.
 - `scripts/check-adb-push.sh` (CI quick check) runs `AdbPushCheck.java` on in-memory sync streams. It checks an
   unrelated sibling, interrupted and malformed packets, failed rename, retry and overlapping pushes (adb.md).
+- `scripts/check-handoff-restore.sh` (CI quick check, `HandoffRestoreCheck`) runs serve's WebSocket admission in memory
+  with a synthetic local APK and cached URL. It checks failed unpack, busy starts, retry, one-use restore and cleanup.
+  `node scripts/handoff-retry-check.cjs` (CI quick check) runs the page's fallback handlers with simulated sockets
+  and time. A busy refusal offers a retry until expiry. Admission, cancellation and a different app drop the offer.
+- `scripts/check-beam-restart-recordings.sh` (CI quick check, `BeamRestartRecordingsCheck`) drives a beam `Session`
+  against a fake instance process in temp directories to verify undownloaded recordings survive app restarts before
+  `beamCaches()` discards the old PID tree, symlinks are refused, and concurrent `copyOut` callers coordinate safely.
 - `scripts/check-window-times.sh` (CI, `run-quick-checks.py`) checks the times those touches get (`WindowTimes`) on a
   simulated clock, with random gestures and stalls.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with
   `fetch-testapp.sh` when there is no JDK 24 or Android SDK; retries Gradle `deps` on HTTP 429 after
   20 and 60 seconds, as hosted Mac runners can hit Maven Central’s rate limit), `jdk.sh` (sourced: finds the JDK 24 every build script
-  uses; `build.sh` records it in `work/jdk.path` for the launcher), `build.sh` (Java → `work/apksim.jar`), `build-native.sh`, `train.sh` (AOT cache; `check-train-status.sh`, a quick check, has its exit statuses),
+  uses; `build.sh` records it in `work/jdk.path` for the launcher), `build.sh` (Java → `work/apksim.jar`), `build-native.sh` (rebuilds only stale Mac native targets and multi-file `.o` units in parallel under a `work/native-build/lock` `flock`, tracking sources, `-MD -MF` transitive headers with mid-compile edit detection, compiler binary/version, macOS SDK path/version, tracked env vars and exact recipes under `work/native-build/`, sweeping orphaned `.tmp.<pid>` files and publishing atomically by rename into `work/runtime/` only when every target succeeds; supports `--clean` / `FORCE=1`, `-v` / `--verbose` (`APKSIM_NATIVE_VERBOSE=1`), `-j N`, and opt-in `APKSIM_NATIVE_CC`, `APKSIM_NATIVE_CFLAGS` and `APKSIM_NATIVE_LDFLAGS`; `build-native-check.py`, a CI quick check, covers unchanged, single-source, shared/transitive header, flag/SDK/compiler/recipe, mid-compile edit race, stale temp sweep, lock serialization, missing-output, `--clean`/`FORCE=1`, atomic rename, forced failure and clean-equivalence cases with a stand-in compiler everywhere plus real `clang` and `nm -gU` checks on macOS), `train.sh` (AOT cache; `check-train-status.sh`, a quick check, has its exit statuses),
   `check-apk-training.py` (quick check, runs the per-APK builder with a stand-in launcher to check slot isolation,
   restart, cache reuse and cleanup on interrupted and overlapping runs),
   `bench.py` (launch times, cold and warm; `--mem` adds footprints; `--load cores,2x` adds launches beside that many spinning processes, interleaved with quiet ones; `--headless`; in the Linux image `--cold` only, mounted at `/opt/apksim/scripts`), `compare.py` (`compare.py RUNS APK... [--cold] [--hold SEC] [--no-android-cli]`: the same APK headless on apksim and, when the user's own Android CLI is installed (`ANDROID_CLI_APKSIM=1 android apksim -- APK --headless --instance NAME`; flags and log lines taken from its own `help` output and log, checked against droidsim 0.1.0; a different build may change them), interleaved with the order alternating each run, after one unmeasured launch per tool; wall time from starting the launcher to each tool's own first-frame log line, read on this script's clock, and footprint `--hold` seconds (default 10) after it, with apksim's standby beside an instance; prints the load average and warns when the machine is busy. The Android CLI leg is skipped, apksim measured alone, when `android` is missing, has no `apksim` command or asks for input (its first-run download is never accepted for the user). Needs the Mac, not run in CI, run by hand before a release note quotes a comparison. The Android SDK License Agreement (https://developer.android.com/studio/terms, read 2026-12-16) has no benchmark, results-disclosure or confidentiality clause, so the README quotes this script's numbers; rerun it on a quiet machine before changing them), `beam-bench.py` (beamed sessions through an agent of its own, in a temporary state folder with a clone of the startup cache (or `--state`; it stops when the launcher would not use that cache, unless `--no-startup-cache`), as a trusted page: page start to first frame for a build the agent never saw, the same build again, and a second build of the same app with the same DEX files (`--mode new|same|sibling`); with the instance's own counts of classes translated ahead and saved; by hand), `startup-gate.py` (CI's startup-time gate: this build against an anchor
@@ -65,6 +234,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   and the runner options).
   `docs/examples/parallel-tests.yml` shows a multi-suite job on a hosted Mac, a persistent Mac or a Linux runner
   (docs/parallel.md "Runner recipes"). The experiment and the remaining measurements are in docs/throughput-plan.md.
+  `snapshot-state-check.py` (quick checks) intercepts `snapshot.py` launches with synthetic slots, sign-in
+  settings, startup caches and crashes. A direct run makes a private child of STATE its workers' `APKSIM_HOME`
+  and `-Dapksim.cacheRoot`. `--fresh` clears slots under that child, while `Autofill.load` still uses the
+  parent. Only the framework AOT files and framework cache entries are copied in. Background training is off.
+  Shot/diff staging stays in a space-free temporary folder. Workers write straight to fresh report logs, even
+  on failure (#952). The driver reads the port with `pread` on that file without moving the writer's offset.
+  After shutdown, ordinary failures release the private cache too. A native dump or crash recording keeps it.
+  The default report and crawl.py's shared Worker still use the caller's state.
   Other scripts include `scene.py` (a scene: roles with their own APK, device and options driven step by step,
   waiting on one another, against one shared fixture; `scene-check.sh` in CI; docs/scenes.md), `snapshot.py` (ci-smoke.sh keeps the instance logs from each pass as snapshot-*.log, #952; screenshot tests: screens × device/appearance/locale/fontscale matrix against
   goldens, HTML report, `--update`; see docs/snapshots.md), `visual-diff.py` (the pull request's visual diff against the default branch: `report`, `default-branch`, `guard`;
@@ -109,6 +286,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The Mac release check
   passes its installed launcher for the extra APK cases. On a Mac the 55 MB Home Assistant APK in corpus.json took 0.58–0.79 s
   for a scan including process startup, the 123 MB mpv APK 0.11–0.17 s (three runs each).
+  `coverage-check.py` (ci-smoke's replay leg, docs/coverage.md) gives each invocation a fresh directory under OUT
+  so a rerun keeps previous reports. With `--local` the image gets its mount-relative path and `instrument.py` also
+  gets its host path. Only the intentional repeat of the one-process suite reuses a report directory.
   `coverage-diff.py` / `coverage-diff-check.py` (changed lines of a PR against merged coverage; CI quick check on made-up
   files; docs/coverage.md "Changed lines"),
   `native-census.py` (CI quick check: every NDK symbol has a status in `scripts/native-census.tsv`, the shims' tables and the
@@ -172,18 +352,21 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Each of these three takes `--jar PATH`, for its own proof: a copy of the jar with one behaviour broken must fail
   it.
   `gpu-check.py PORT` (GPU rejection reasons and interval reset on a settled test app, ci-smoke app leg,
-  or `--metal APP.apk` on a Mac for two isolated launches recording and reusing the Shader tab's pipeline, and a `fast-drag` over it that must stay on the GPU),
+  or `--metal APP.apk` on a Mac for two isolated launches recording and reusing the Shader tab's pipeline, a
+  `fast-drag` that must stay on the GPU, and unchanged pixels after evicting scaled bitmap copies),
   `input-order-check.py PORT [--limits]` (Back, keys and text before and after an `open` reach the screen they were sent to, Back on the root activity and in the three-button bar too, reads answered meanwhile; ci-smoke's app leg; `--limits`: the 5 s and 20 s waits instead, the first on `apksim://edittext?window=never`, which takes its window away before its first layout, on the `--sysfs` instance of the leg's shorter lane; the log line for text no window takes is in `crossapp-check.py`),
   `agent-controls-check.py PORT` (two clients, lease takeover, cursor toggle, IME transfer to and from an editor and retention under a confirmation alert, independent event reads in ci-smoke's app leg),
   `control-echo-check.py` (CI quick check, no instance: `drive.py` and `ctl.py` against a fake control socket with a made-up string; the instance must get each command whole, and the clients print its length, not the text; control-commands.md),
   `check-control-failures.py` (CI quick check, reads the source: an `error: ` or `usage: ` answer of a control command that is not marked with `Answers.failed`; `--self-test` alone needs no source; control-commands.md),
   `service-plugin-check.sh` (Mac native CI and locally, JDK 24 after build.sh, optional ANDROID_JAR for SDK stubs):
   compile the example and a separate client, check invalid selections, bind and transact, close after a failed
-  install, reset across four tests and verify a plain launch loads no plugin classes (external-binders.md),
+  install, reset across all five manifest fixture tests, for plugins with `lasting=true` too, and verify a plain launch loads no plugin classes (external-binders.md),
   `external-binders-check.sh [APK] [APKSIM_ROOT]` (runs `selftest external-binders` and `dev.apksim.ExternalBindersIsolationTest` in one JVM under `SimRunner`: lazy allocation, synthetic package merge, multi-service & rebind tokens, and instrumentation teardown isolation; in `ci-smoke.sh` app leg),
   `fused-location-pilot-check.sh [APK] [TEST_APK]` (manual source-checkout check for `--experimental-gms-location` #1011; not in `ci-smoke.sh` since the Docker image does not stage `work/experimental/`: out-of-JAR check, disabled baseline, fine/coarse-only/date-line/revoked/cleared/fresh-launch fixes, and `FusedLocationInstrumentTest` under `--instrument`),
   `permission-request-check.py PORT` (runtime permission requests of a framework Fragment and of an activity on `apksim://permissions`: noticed, asked in order, answered once, and across `recreate`, `process-death` and `restart`; ci-smoke's app leg),
-  `mcp-check.py` (both MCP protocol eras, a test-app journey including a double tap, a stand-in that reveals a target between taps and counts settles, the agent controls across an app restart, process death with an unsaved draft and a saved back stack, errors and timeouts),
+  `mcp-check.py` (both MCP protocol eras, a test-app journey including a double tap, a stand-in that reveals a target between taps and counts settles, the agent controls across an app restart, process death with an unsaved draft and a saved back stack, errors and timeouts.
+  `--bench` runs the server in process to count `Instance.cmd` calls without storing arguments.
+  It measures each ComposeApp action and full screen read separately, docs/mcp.md),
   `webrtc-check.py PORT` (H.264 over a peer connection into the test app's `webrtc` module: frames decoded, the four
   colours and a moving square by pixels, then frames with a rotation, mirrored and cut to the layout in a TextureView, a
   SurfaceViewRenderer, a FrameListener's bitmap and an ImageReader, a SurfaceTexture's frames by their times, and with `--gles on`, by hand, in an encoder's Surface; ci-smoke's app leg; `--url` from a WHEP server, by hand),
@@ -191,11 +374,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `frame-order-check.sh PORT [DIR]` (a frame's drawing comes before the messages it posted, and once, on `apksim://frame-order`, frame commit callbacks run once per registration, and a view or a Compose layer such a message moves is in every frame; ci-smoke's app leg),
   `flutter-engine-strings.py VERSION|FILE...` (whether a Flutter version's debug engine has the strings the loader changes for Dart's JIT, native.md "Flutter": downloads the engine, 12 to 190 MB; by hand, for a new Flutter release),
   `flutter-check.py [APK] [--launcher PATH] [--only CASE,...] [--list]` (Flutter apps with the APK's own engine, on `testapks/flutter-fixture`: a case per feature, each from the app's own lines, `shot`'s pixels and `nodes`; logs and pictures in `work/flutter-check`; by hand, about two minutes, on a Mac with ANGLE or in the Linux image with the checkout mounted, `--launcher /opt/apksim/apksim`, where the frame times are not judged and `text_pasted` is skipped; needs the APK from the fixture's `build.sh`; CI runs it in the image, `ci-smoke.sh`'s part `flutter`, "Flutter in CI" below),
-  `flutter-run-check.py [APP.apk]` (`flutter run` twice and `flutter attach` with the pinned SDK on the Flutter fixture: reload keeps the count, restart does not, by pixels; Mac, by hand, about two minutes),
-  `test-window-check.py` (Mac, by hand: `--window` with `--instrument` shows each test's screen, issue 881), `maestro.py`, `maestro-lifecycle.yaml`, `maestro-text.yaml`, `maestro-link.yaml`, `maestro-launch.yaml`, `maestro-screenshot.yaml` (with `maestro-screenshot-check.py`, by hand), `maestro-containers.yaml` (with `maestro-containers-check.py`, by hand: layouts with `importantForAccessibility=no` stay visible to Maestro) and `maestro-check.yaml` (local Maestro lifecycle, typing, links after stopApp, one activity after launchApp, screenshots and direct adb tests, see adb.md), `maestro-link-check.py` (CI quick check: how maestro.py starts the app, and maestro.py with the app stopped, against a stand-in worker, no Maestro or adb), `maestro-launcher-check.py` (CI quick check: the arguments `apksim maestro` passes, `--startup-cache` only with the install's own AOT cache, against a fake python3), `maestro-classes-check.py` (CI quick check: a maestro run leaves the launcher's cache/classes unchanged, keeps its APK's own folder between runs and gives another APK none of its packs, against a stand-in launcher, with the split-folder, unwritable-state and 14-day pruning cases; `check-class-cache-hints.sh` (CI quick check) has the launcher's `-D` options with a fake JVM, `ClassCacheMaestroCheck`'s folders, and `ClassCacheSeedCheck` (a seed read by a real ClassCache changes no file or time, and a SIGTERM stop saves); `check-sandbox-writes.sh` has the sandbox's side, on a Mac), `adb-check.py` (the adb device as a tool's on-device server uses it, and `logcat -v long -v epoch` and `-B` as Android Studio and liblog read them, see "adb device"; `--update APK UISERVER_APK [SERIAL]`: `adb install` of another build of the running app, in ci-smoke's app leg, and without SERIAL, by hand, on cold, warm and `--adb emulator` launches of its own with what is refused, a build that crashes as it starts and a restart that fails), `perfetto-check.py` (Perfetto tracing: `--trace`/`--trace-samples`, control `trace start`/`stop`, `adb shell perfetto` and `atrace`, validating emitted `.perfetto-trace` protobuf packets, slices, counters and callstack samples; in `ci-smoke.sh` app leg), `adb-emu-check.py` (`--adb emulator`: listed as `emulator-N`, `adb emu ping|avd|status|kill`, a wrong console token refused, the exit line; Mac, by hand; issue 879), `avd-check.py` (`apksim avd`, issue 878: install's files, Android Studio's own sdklib and EmulatorCommandBuilder and adblib console run against the AVD through `avd-studio-probe.java`, Start's command lines run as Studio runs them, Stop by `adb emu kill` and by SIGTERM, a second AVD, FATAL lines, a stale lock, Studio's Wipe Data, uninstall; all in a scratch HOME and SDK clone with a private adb server, and it fails if the real SDK or `~/.android/avd` changed; Mac, by hand), `video-check.py` (recorded
+  `flutter-run-check.py [APP.apk] [--out DIR]` (`flutter run` twice and `flutter attach` with the pinned SDK on the Flutter fixture: reload keeps the count, restart does not, by pixels; Mac, by hand, about two minutes).
+  Each run prints and keeps its own `work/flutter-run-check/run-*` directory. An explicit DIR must be new or empty,
+  outside the fixture and free of symlinks along its path. The check never clears earlier runs. It refuses links
+  in the files it copies from the fixture. `flutter-run-output-check.py` exercises output handling with a fake
+  build failure (CI quick check, no SDK or simulator).
+  `test-window-check.py` (Mac, by hand: `--window` with `--instrument` shows each test's screen, issue 881), `maestro.py`, `maestro-lifecycle.yaml`, `maestro-text.yaml`, `maestro-link.yaml`, `maestro-launch.yaml`, `maestro-screenshot.yaml` (with `maestro-screenshot-check.py`, by hand), `maestro-toast.yaml` (with `maestro-toast-check.py`, by hand: a shown toast reaches the UiAutomation listener, as Maestro's `assertVisible` on its text needs; CI: the `ci-smoke.sh` app leg's `screenreader on` / `toast` step), `maestro-restart.yaml` (with `maestro-restart-check.py`, by hand: an app that restarts its own process with an alarm and exits, and the flow goes on against the new process; `maestro-link-check.py` covers the proxy's side in CI) and `maestro-containers.yaml` (with `maestro-containers-check.py`, by hand: layouts with `importantForAccessibility=no` stay visible to Maestro) and `maestro-check.yaml` (local Maestro lifecycle, typing, links after stopApp, one activity after launchApp, screenshots and direct adb tests, see adb.md), `maestro-link-check.py` (CI quick check: how maestro.py starts the app, and maestro.py with the app stopped, against a stand-in worker, no Maestro or adb), `maestro-launcher-check.py` (CI quick check: the arguments `apksim maestro` passes, `--startup-cache` only with the install's own AOT cache, against a fake python3), `maestro-classes-check.py` (CI quick check: a maestro run leaves the launcher's cache/classes unchanged, keeps its APK's own folder between runs and gives another APK none of its packs, against a stand-in launcher, with the split-folder, unwritable-state and 14-day pruning cases; `check-class-cache-hints.sh` (CI quick check) has the launcher's `-D` options with a fake JVM, `ClassCacheMaestroCheck`'s folders, and `ClassCacheSeedCheck` (a seed read by a real ClassCache changes no file or time, and a SIGTERM stop saves); `check-sandbox-writes.sh` has the sandbox's side, on a Mac), `adb-check.py` (the adb device as a tool's on-device server uses it, and `logcat -v long -v epoch` and `-B` as Android Studio and liblog read them, see "adb device"; `--update APK UISERVER_APK [SERIAL]`: `adb install` of another build of the running app, in ci-smoke's app leg, and without SERIAL, by hand, on cold, warm and `--adb emulator` launches of its own with what is refused, a build that crashes as it starts and a restart that fails), `perfetto-check.py` (Perfetto tracing: `--trace`/`--trace-samples`, control `trace start`/`stop`, `adb shell perfetto` and `atrace`, validating emitted `.perfetto-trace` protobuf packets, slices, counters and callstack samples; in `ci-smoke.sh` app leg), `adb-emu-check.py` (`--adb emulator`: listed as `emulator-N`, `adb emu ping|avd|status|kill`, a wrong console token refused, the exit line; Mac, by hand; issue 879), `avd-check.py` (`apksim avd`, issue 878: install's files, Android Studio's own sdklib and EmulatorCommandBuilder and adblib console run against the AVD through `avd-studio-probe.java`, Start's command lines run as Studio runs them, Stop by `adb emu kill` and by SIGTERM, a second AVD, FATAL lines, a stale lock, Studio's Wipe Data, uninstall; all in a scratch HOME and SDK clone with a private adb server, and it fails if the real SDK or `~/.android/avd` changed; Mac, by hand), `video-check.py` (recorded
   video over `--control`: selftest on the H.264 fixture clip, `apksim://video`, no HEVC decoder listed; `--hevc` for an
   image built with it: the HEVC clip and the Settings clip; CI runs it in both Linux
-  images from `ci-smoke.sh`), `multiapp-check.sh` (`apksim os`: two apps from the home screen, 120 fps in the window with the other in the background, gestures (home, recents, quick switch along the bar, Back from the edges, the drawer), predictive back, three-button navigation, the notification shade and quick settings, an icon moved on home, the weather line, cached icons, an app closed and reopened, a cross-app result that stays pending across a task switch and then arrives once, quit ends every app, SIGTERM ends one still starting, an HTTP request to the control port runs nothing; Mac only, by hand; `--parse-check` runs the nodes parsers on any host and is one of CI's quick checks; docs/multi-app.md), `os-headless-check.py` (`apksim os --headless`: the test app and the peer opened, left and closed through its control port, a result, Back, a service, a provider and a broadcast across them; `ci-smoke.sh`), `surfacewatch-check.sh` (the shared-surface feed through `native/surfaceclient.m` on the test app: 120 fps, release protocol, rings, late attach; Mac only, by hand; docs/shared-surfaces.md), `choreographer-check.sh` (CI's quick checks: `native/alooper.c` compiled as it is, with a simulated clock and a stand-in for its Java side (`choreographer-check.c`): the vsyncs a native thread's AChoreographer runs at on 60 to 240 Hz displays and under a cap, and that such a thread is attached to the JVM once), `native-pace-check.py [APK] [--port N] [--case NAME]...` (by hand, on a Mac, about 40 s, `apksim://nativepace`: descriptor callbacks on the main thread within 1 ms at the median, AChoreographer's interval and frame age there and on a thread of native code's own, 120 Hz reported, `--max-fps 60`, a viewer's display of 60 and 240 Hz, the screen left before its checks began, frames that throw under `-Dapksim.crashes=log`, an unbuffered touch request that outlived its gesture; not in `mac-native`, whose shared runner its limits are too tight for: kept to the efficiency cores it failed four checks, its callbacks 157 ms apart, so nothing in CI covers these; native.md `alooper.c`), `swipe-check.py` (a timed swipe flings, a held press does not scroll; `ci-smoke.sh`), `ui-inspect-check.py` (the `ui` inspection on `apksim://inspect`: tree, provenance, ids, `since`, hit test, details, names, recomposition counts, attributes; `--minified` on the R8 build type, where Compose is read from accessibility; `ci-smoke.sh`, both, and the minified leg also checks that the build's baseline profile is found, parsed and matched to its DEX file at its first launch), `timer-check.py` (app timers
+  images from `ci-smoke.sh`), `multiapp-check.sh` (`apksim os`: two apps from the home screen, 120 fps in the window with the other in the background, gestures (home, recents, quick switch along the bar, Back from the edges, the drawer), predictive back, three-button navigation, the notification shade and quick settings, an icon moved on home, the weather line, cached icons, an app closed and reopened, a cross-app result that stays pending across a task switch and then arrives once, a service-only peer with no frames or feed until opened, the last activity releasing the watch and a fresh frame after reattaching, a smaller Recents preview including its Screenshot budget and full size on return, fresh frames after a gesture or card switch, the same PID and binding after repeated opens, cancellation on peer exit, cold provider and broadcast without UI, quit ends every app, SIGTERM ends one still starting, an HTTP request to the control port runs nothing; Mac only, by hand; `--parse-check` runs the nodes parsers on any host and is one of CI's quick checks; docs/multi-app.md), `os-headless-check.py` (`apksim os --headless`: the test app and the peer opened, left and closed through its control port, a result, Back, a service, a provider and a broadcast across them; `ci-smoke.sh`), `surfacewatch-check.sh` (the shared-surface feed through `native/surfaceclient.m` on the test app: 120 fps, release protocol, rings, late attach; Mac only, by hand; docs/shared-surfaces.md), `choreographer-check.sh` (CI's quick checks: `native/alooper.c` compiled as it is, with a simulated clock and a stand-in for its Java side (`choreographer-check.c`): the vsyncs a native thread's AChoreographer runs at on 60 to 240 Hz displays and under a cap, and that such a thread is attached to the JVM once), `native-pace-check.py [APK] [--port N] [--case NAME]...` (by hand, on a Mac, about 40 s, `apksim://nativepace`: descriptor callbacks on the main thread within 1 ms at the median, AChoreographer's interval and frame age there and on a thread of native code's own, 120 Hz reported, `--max-fps 60`, a viewer's display of 60 and 240 Hz, the screen left before its checks began, frames that throw under `-Dapksim.crashes=log`, an unbuffered touch request that outlived its gesture; not in `mac-native`, whose shared runner its limits are too tight for: kept to the efficiency cores it failed four checks, its callbacks 157 ms apart, so nothing in CI covers these; native.md `alooper.c`), `swipe-check.py` (a timed swipe flings, a held press does not scroll; `ci-smoke.sh`), `ui-inspect-check.py` (the `ui` inspection on `apksim://inspect`: tree, provenance, ids, `since`, hit test, details, names, recomposition counts, attributes; `--minified` on the R8 build type, where Compose is read from accessibility; `ci-smoke.sh`, both, and the minified leg also checks that the build's baseline profile is found, parsed and matched to its DEX file at its first launch), `timer-check.py` (app timers
   against real time and onUserInteraction per input path, on the test app's `apksim://timer`; `--looper-only`, in CI smoke: a HandlerThread's timers on a still screen, and with `--hold-loop DEBUG_PORT` its messages to the main thread with the loop held where it decides to sleep on, `jdi/HoldLoop.java`), `idle-zoo-check.py` (`settle` against each source of "the app still has work" on `apksim://idle-zoo`, alone and in combinations, known failures in `idle-zoo-known.txt`; also against `--max-fps 10` with `--tag maxfps10`; by hand, not in CI), `bundle-index-check.py` (the bundle index and its merge, no apksim; CI quick check), `bundle-check.py` (failure
   bundles, see "Instrumentation tests"), `observer-gate.py` (a suite run plain and with every observer on, bundles
   of all tests, movies, the flight recorder's net and db channels and coverage, compared test by test: same tests, same
@@ -228,7 +415,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `gles.sh` (`apksim gles`: ANGLE from Google, native.md "Native EGL"), `gles-pin.py URL` (by hand: the lines it pins an emulator package with), `gles-check.py` (quick checks: the installer against a server of its own, the licence question in a terminal, damaged and refused
   downloads, the search compared with `Gl.libraryDir`; `--launch FLUTTER.apk DIR` by hand on a Mac: what a Flutter app and a native crash (`gaps-fixture`) say without a library, and that Flutter draws with an installed one cold, warm and beamed. The warm case needs normal memory pressure, as standbys quit above it: before it looked for the launcher's `cold launch:` line, it passed without one),
   `check-launch-config.sh` (the launcher's saved-options loader and `launch-config.sh`; `finder.sh` is Mac-only),
-  `runner-hook-check.py` (CI quick check: the self-hosted Mac's job-started hook, `runner-job-started.sh`, on 26 made-up events, forks, `main` and
+  `runner-hook-check.py` (CI quick check: the self-hosted runners' job-started hook, `runner-job-started.sh`, on 41 made-up events, forks, `main` and
   other jobs among them; a refusal must kill the process that stands for the runner's worker; about 5 s),
   `check-gnu-tools.sh` (CI quick check, issue 1113: GNU's tools ahead of macOS's in PATH, as with Homebrew coreutils'
   `gnubin`. Fails on a BSD-only call through PATH in any script, workflow or runtime class (`stat -f`, `cp -c`, `date -r`,
@@ -241,7 +428,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `check-migrate-state.sh` (CI quick check: linked scratch, failed moves, partial copies, collisions and concurrent
   retries in disposable homes. A stand-in launch opens a test slot only after migration succeeds),
   `watch-round-check.py` (the device sensor loop in `ci-smoke.sh` compares default and raw watch screenshots pixel by pixel and checks identical phone PNGs),
-  `skin-check.py` (`apksim skin` against a frame drawn with a known hole), `share-check.py` and `share-swarm.java` (a
+  `skin-check.py` (`apksim skin` against a frame drawn with a known hole),
+  `check-skins.sh` (CI quick check, `dev.apksim.skin.SkinsCheck`: `--force` backup/restore replacement under fault-injected moves and staged PNG/cover validation in a disposable store), `share-check.py` and `share-swarm.java` (a
   shared serve session's view-only link and many viewers at once, see "apksim serve"), `rec-check.py` (the flight recorder against the test app and the network fixture: every channel, a checkpoint read
   back, the saved bundle, a crash bundle), `crash-capture-check.py` (CI quick check in disposable JVMs, no APK or
   sockets, checks the last response in startup and running crash bundles and a standalone HAR, an earlier save
@@ -317,6 +505,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `changed_files`, and `force_fresh`); a structure read before it was whole (`hold`, `early`); unlabeled bar buttons that
   made any two screens of an activity pass for one (`alike`); a stored path that stopped on an explored screen and had
   its transitions dropped (`reattach`, `cut_off`).
+  In a seed diff, `explore_seeded` keeps the view from another selected path when the screen's own path
+  failed or was never selected. `unread_seed` marks copied text and `unread_controls` marks missing control
+  reads separately. `SeedCompare` still checks available text and pixels before reporting `unknown`.
+  `crawl-diff-seed-check.py` covers both path orders and a crash between reading text and collecting controls.
+  `pr-evidence.py` omits the no-change sentence for a walked unknown (`walk_comment_ok`).
   A walk with no failed control still had wrong transitions, found by trying a random sample again slowly from launch data: a tab
   that was left takes taps for 100-300 ms after it is gone from the tree (`layered`, `uncover`: a full settle, ~1 s in an app whose
   tab names pop up, so only after a move inside one activity); the replay that proves a new screen lost its own tap and
@@ -380,10 +573,16 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `--hermetic` (docs/ci-network-replay.md: unanswered requests or no network channel is INCONCLUSIVE, exit 2; a base that differs on a non-crash recording is labelled BASELINE NOT REPRODUCED; `redact` strips credentials and id-like path segments from what verify prints); `--base-option`/`--new-option` give one build its own launch options; `pr-evidence-check.py APP [OUT] [--image IMAGE]`
   checks it on the test app, the "fix" a `--feature android.hardware.bluetooth_le=false` launch whose line the Bluetooth
   screen shows, in `ci-smoke.sh`'s crawl part inside the image; a replay applies the flags a recording was made with
-  over its own, so the recording is made without that flag; `docs/skills/apksim-bug-to-pr/SKILL.md` is a Claude Code
+  over its own, so the recording is made without that flag; `pr-evidence-two-apks-check.py` (issue 1025, same lane) runs
+  the offline two-APK check on `testapks/replay-fix-fixture` (`replay-fix-base.apk` vs `replay-fix-fixed.apk`, same
+  throwaway signing key, distinct SHA-256), repeating `verify` twice and checking the diff region against the changed
+  TextView bounds plus full `run`; `docs/skills/apksim-bug-to-pr/SKILL.md` is a Claude Code
   skill a user's repository copies),
   `playout-check.cjs` (Node, CI quick-checks job via `run-quick-checks.py`, serve.html's decoded queue under simulated network jitter,
   startup and idle feedback, a slower display, delayed stills, a hidden tab, clock changes, resizing and teardown),
+  `report-isolation-check.cjs` (Node, CI quick-checks job via `run-quick-checks.py`, serve.html + report.html session switch
+  isolation: canvas clearing and per-session frame ownership before screenshot capture, draft note and inspector detail reset,
+  in-flight capture cancellation, and hosted vs Beam agent recording download routing),
   `serve-check.py` (a running `apksim serve` driven as a browser tab, see
   "apksim serve"; `check_still`: still frames, docs/serve.md "Stream"), `netem-check.py` (measures `apksim serve` VP9 and
   H.264 streams, adaptive vs pinned bitrate, across `tc netem` RTT/loss/bandwidth grids in two Docker containers on a
@@ -412,8 +611,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   and the track goes on, a write queued after its track's release opens no encoder, a release behind a full queue is
   not dropped; `OpusEncoder` where work/runtime has it: mono and stereo, closed twice, used after closing), `restart-check.py APK` (an app restarting its own process is launched again, docs/restart.md: a plain
   launch cold and warm, the processors' files read before and after, a serve session and, on a Mac, a beam session with an agent and state folder of its own;
-  `--serve-url URL` checks a running server's session only, which ci-smoke's serve leg runs), `test-aot-check.py` (by hand, test app: the startup cache of a pair of APKs for test processes, `APKSIM_TEST_AOT`: which processes leave lists, one build, which use it and which do not, and that a test process does not define the last launch's classes ahead, and `instrument.py --workers` with and without the cache, its first worker filling the APKs' caches: used, no list left; launch.md), `slot-check.sh` (a data slot's /sdcard and Settings across launches, `SlotDevice`, and `--data-file`), `class-cache-fill-check.sh` (`apksim --prepare`: two at once, one
-  with nothing to do, a pack cut short, tests after it translating nothing, a listing while another process keeps the locks, a test APK's packs in the folder of its app's, and no class lost between test processes that save together; ci-smoke's device leg), `exit-check.py` (how a test run's process ends: with `_exit`, passing or failing, a worker after its units, a worker or pooled process given nothing; through the JVM's exit with `--jvm -Xlog` or `--debug`, and, outside an image, with `JAVA_TOOL_OPTIONS`, with `-XX:+PerfDataSaveToFile`, whose file must be there, and for a run that records a startup cache, which must write its whole configuration; ci.yml's `options` leg, in the image), `native-loader-check.sh` (Mac, ci.yml's `mac-native` job: `native-tmpfile-check.c` (an anonymous stream without changing another thread's signal mask), `NativeLoaderTest`, `NativeBitmapTest`, `DexLoadingTest`, `ProcFilesTest`, `CaFolderTest`, `TimeZoneFileTest`, `InotifyTest`, `DescriptorOwnershipTest` and the `Os` tests, three shared memory tests in beam's sandbox, `NativeEglTest` (skipped without a GLES library), `native-stubs-check.py`, the loader tests again with `--move-shared-data`, `--skip-library` and `-Dapksim.nativeFallthrough=true`, two of them in a French locale, then `native-overflow-check.sh`; fails when a test was skipped in every run; ~10 s once built), `native-overflow-check.sh` (Mac, in `mac-native`: ELF code that overflows its stack on a Java thread and on a library thread ends with `exit 134: native crash: stack overflow (...)` naming the library, not a silent SIGILL; issue 876, native.md), `show-taps-check.py APK [--window] [--apksim COMMAND]` (Show taps against the test app's `apksim://taps`: off and `show_touches` unset at a fresh launch, `debug taps on|off|toggle` and the app reading 1/0 at once, taps and a long press reaching the app with it on, `--setting system:show_touches=1` turning it on and the next launch of the slot off again: ci-smoke's device leg, inside the image; `--window`, on a Mac, by hand: a spot around a held finger in `wshot` with it on and none with it off, none after the release, a second finger's spot that follows its moves, no spot flashing again where a lifted finger was on a later tap, none for the move of a finger that is not down, none left by a finger that lifts while the app is in the background, and never one in `shot`), `check-thread-priority.sh` (Mac, by hand: a headless instance's main, drawing and VM threads at a foreground app's priority, none with `-Dapksim.noBoost=true`; `ThreadQos`), `check-memory-pressure.sh` (`Host.Memory`: no collection during a launch or for pressure that was there before it, one for a rise afterwards; the level from a file), `standby-pool-check.sh` (`APKSIM_STANDBYS`: launches started together after a pool filled are all warm; ci-smoke's device part, in a container with `--init`), `standby-race-check.sh` (11 `--spawn-standby` 1 ms apart leave exactly one standby, its pid claimed and its socket answering: once a spawner's clean-up removed a fresh claim, two booted and the loser took the winner's socket with it; ci-smoke's device part), `standby-folder-check.sh` (a launch, cold or warm, from a folder the sandbox denies runs in `/`, from any other in the launch's own, and a command's relative path is looked up in the launch's; a Mac and an APK, in a temporary HOME; not in CI), `serve-standby-check.py` (`apksim serve --max 1`: a standby ready before the session opens, none while the only session runs, one again once it ends; ci-smoke's serve leg, beside a read-only `work/cache` launch that must exit 2 with its one-line message, cold and warm), `standby-memory-check.sh` (no standby into memory already short: serve starts none, a standby asked for declines before its warm-up and leaves no claim, and one boots once memory is back; the level from a file through `JAVA_TOOL_OPTIONS`; ci-smoke's device part), `app-processes-check.sh [APK]` (an app's `android:process` components with `--processes declared`, by the fixture in testapks/process-fixture: app-processes.md; ci-smoke's device part), `crossapp-check.py` (cross-app activities with the script as the system process, over `SystemLink`'s protocol: package visibility by `<queries>`, the test app's startActivityForResult answered and declined by the peer fixture, an activity that is not exported refused, a pick answered by the app's own picker and by the peer's; the peer's AIDL service bound and called with a callback and a one-way call, ParcelFileDescriptors handed each way with their offset, 10,000 calls timed (under 1 ms each), a service that is not exported refused, unbinding, the peer's content provider used from the test app (the main thread waiting for it, the caller's identity, a file, one that is not exported refused), an explicit broadcast with a URI grant answered by the peer's broadcast, and the binding's death when the peer ends; ci-smoke's device part, when the peer APK was built), `relaunch.sh PORT APK [LOG] [OPTIONS...]` (restarts the instance on PORT with the current build and waits for its first frame; OPTIONS go to apksim before the APK, `--window-x 900` without any; an argument starting with `-` is never the log; asks for a quit only when something listens, so a free port starts at once; an empty LOG is the default one; an apksim that exits before its first frame, such as for a mistyped option, fails at once with its last line, as the launcher stays the instance's process cold or warm; issue 1175; `check-relaunch.sh`, a stub apksim, no JVM, in `run-quick-checks.py`),
+  `--serve-url URL` checks a running server's session only, which ci-smoke's serve leg runs), `test-aot-check.py` (by hand, test app: the startup cache of a pair of APKs for test processes, `APKSIM_TEST_AOT`: which processes leave lists, one build, which use it and which do not, and that a test process does not define the last launch's classes ahead, and `instrument.py --workers` with and without the cache, its first worker filling the APKs' caches: used, no list left; launch.md), `slot-check.sh` (a data slot's /sdcard and Settings across launches, periodic saves before exit including replacement and deletion with adb, `SlotDevice`, and `--data-file`), `class-cache-fill-check.sh` (`apksim --prepare`: two at once, one
+  with nothing to do, a pack cut short, tests after it translating nothing, a listing while another process keeps the locks, a test APK's packs in the folder of its app's, and no class lost between test processes that save together; ci-smoke's device leg), `exit-check.py` (how a test run's process ends: with `_exit`, passing or failing (an Application or class fixtures that fail in an environment set up ahead of the fixtures too), a worker after its units, a worker or pooled process given nothing; through the JVM's exit with `--jvm -Xlog` or `--debug`, and, outside an image, with `JAVA_TOOL_OPTIONS`, with `-XX:+PerfDataSaveToFile`, whose file must be there, and for a run that records a startup cache, which must write its whole configuration; ci.yml's `options` leg, in the image), `native-loader-check.sh` (Mac, ci.yml's `mac-native` job: `native-tmpfile-check.c` (an anonymous stream without changing another thread's signal mask), `NativeLoaderTest`, `NativeBitmapTest`, `DexLoadingTest`, `ProcFilesTest`, `CaFolderTest`, `TimeZoneFileTest`, `InotifyTest`, `DescriptorOwnershipTest` and the `Os` tests, three shared memory tests in beam's sandbox, `NativeEglTest` (skipped without a GLES library), `native-stubs-check.py`, the loader tests again with `--move-shared-data`, `--skip-library` and `-Dapksim.nativeFallthrough=true`, two of them in a French locale, then `native-overflow-check.sh`; fails when a test was skipped in every run; ~10 s once built), `native-overflow-check.sh` (Mac, in `mac-native`: ELF code that overflows its stack on a Java thread and on a library thread ends with `exit 134: native crash: stack overflow (...)` naming the library, not a silent SIGILL; issue 876, native.md), `show-taps-check.py APK [--window] [--apksim COMMAND]` (Show taps against the test app's `apksim://taps`: off and `show_touches` unset at a fresh launch, `debug taps on|off|toggle` and the app reading 1/0 at once, taps and a long press reaching the app with it on, `--setting system:show_touches=1` turning it on and the next launch of the slot off again: ci-smoke's device leg, inside the image; `--window`, on a Mac, by hand: a spot around a held finger in `wshot` with it on and none with it off, none after the release, a second finger's spot that follows its moves, no spot flashing again where a lifted finger was on a later tap, none for the move of a finger that is not down, none left by a finger that lifts while the app is in the background, and never one in `shot`), `check-thread-priority.sh` (Mac, by hand: a headless instance's main, drawing and VM threads at a foreground app's priority, none with `-Dapksim.noBoost=true`; `ThreadQos`), `check-memory-pressure.sh` (`Host.Memory`: no collection during a launch or for pressure that was there before it, one for a rise afterwards; the level from a file), `standby-pool-check.sh` (`APKSIM_STANDBYS`: launches started together after a pool filled are all warm; ci-smoke's device part, in a container with `--init`), `standby-race-check.sh` (11 `--spawn-standby` 1 ms apart leave exactly one standby, its pid claimed and its socket answering: once a spawner's clean-up removed a fresh claim, two booted and the loser took the winner's socket with it; ci-smoke's device part), `standby-folder-check.sh` (a launch, cold or warm, from a folder the sandbox denies runs in `/`, from any other in the launch's own, and a command's relative path is looked up in the launch's; a Mac and an APK, in a temporary HOME; not in CI), `serve-standby-check.py` (`apksim serve --max 1`: a standby ready before the session opens, none while the only session runs, one again once it ends; ci-smoke's serve leg, beside a read-only `work/cache` launch that must exit 2 with its one-line message, cold and warm), `standby-memory-check.sh` (no standby into memory already short: serve starts none, a standby asked for declines before its warm-up and leaves no claim, and one boots once memory is back; the level from a file through `JAVA_TOOL_OPTIONS`; ci-smoke's device part), `app-processes-check.sh [APK]` (an app's `android:process` components with `--processes declared`, by the fixture in testapks/process-fixture: app-processes.md; ci-smoke's device part), `crossapp-check.py` (cross-app activities with the script as the system process, over `SystemLink`'s protocol: package visibility by `<queries>`, the test app's startActivityForResult answered and declined by the peer fixture, an activity that is not exported refused, a pick answered by the app's own picker and by the peer's; the peer's AIDL service bound and called with a callback and a one-way call, ParcelFileDescriptors handed each way with their offset, 10,000 calls timed (under 1 ms each), a service that is not exported refused, unbinding, the peer's content provider used from the test app (the main thread waiting for it, the caller's identity, a file, one that is not exported refused), an explicit broadcast with a URI grant answered by the peer's broadcast, and the binding's death when the peer ends; ci-smoke's device part, when the peer APK was built), `relaunch.sh PORT APK [LOG] [OPTIONS...]` (restarts the instance on PORT with the current build and waits for its first frame; OPTIONS go to apksim before the APK, `--window-x 900` without any; an argument starting with `-` is never the log; asks for a quit only when something listens, so a free port starts at once; an empty LOG is the default one; an apksim that exits before its first frame, such as for a mistyped option, fails at once with its last line, as the launcher stays the instance's process cold or warm; issue 1175; `check-relaunch.sh`, a stub apksim, no JVM, in `run-quick-checks.py`),
   `both.py`/`vshift.py` (emulator comparison),
   `device-probe-check.py APP TEST PROBE`, `gen-device-probe.py` and `gen-probe-sweep.py` (the device-difference probe against an API 37
   emulator's table, the table, and the probe's list of SDK getters; they share `device_probe.py`; instrumentation-tests.md, CI's `options` leg),
@@ -438,7 +637,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   [community reports](../../CONTRIBUTING.md)),
   `relocate-libs.java` (run by `build.sh`: `work/runtime/lib`, the runtime's class path, from `work/lib` with the
   runtime's own libraries relocated under `apksim.relocated.`; translator-and-caches.md "The runtime's libraries"),
-  `build-client.sh` (`work/dist/apksim-launcher.jar` from `client/`) and `client-check.sh` (`client-check/ClientCheck.java` compiled against that jar alone. CI quick check with `--no-launch`, as that job has no native runtime: a launcher that is missing, ends at once or never answers, and, against a stand-in app (`FakeApp`), a crash or a `close` during a command, an app that ignores `quit`, and a program that ends without `close`; `client/examples/LiveView.java` compiles (it needs a screen, so nothing runs it). ci-smoke's app leg with `--image IMAGE`, against the image's launcher on its JRE: also ready, commands, a screenshot, live frames (the wire format, viewport, a slow reader, how a stream ends), `quit`, `--timeout`'s 124, a bad APK, a launch too slow for its deadline, two apps on one device (`beside`: frames that follow the app in front, one log, the changes told), no process or file left),
+  `build-client.sh` (`work/dist/apksim-launcher.jar` from `client/`) and `client-check.sh` (`client-check/ClientCheck.java` compiled against that jar alone. CI quick check with `--no-launch`, as that job has no native runtime: a launcher that is missing, ends at once or never answers, and, against a stand-in app (`FakeApp`), a crash or a `close` during a command, an app that ignores `quit`, and a program that ends without `close`; `client/examples/LiveView.java` compiles (it needs a screen, so nothing runs it). ci-smoke's app leg with `--image IMAGE`, against the image's launcher on its JRE: also ready, commands, a screenshot, live frames (the wire format, viewport, a slow reader, Home with a viewer and a viewer joining after Home, how a stream ends), `quit`, `--timeout`'s 124, a bad APK, a launch too slow for its deadline, two apps on one device (`beside`: frames that follow the app in front, one log, the changes told), no process or file left),
   `library-fixture-check.sh` (CI quick check, and `--launch-only` in ci-smoke's app leg, which has no built checkout: `testapks/library-fixture`'s own
   Guava `Joiner` and Bouncy Castle provider are the ones its code gets, statically through `link-check.java` and by
   launching it; `bouncy-castle-check.java`, its static half's second step: the runtime's relocated Bouncy Castle loads all
@@ -448,7 +647,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `navbar-check.py` (on a Mac only, by hand, starts its own instances: the scrim behind the navigation bar with buttons and none with
   gestures, also changed while the app runs, on `testapks/navbar-fixture`; control-commands.md, `bars`),
   `credentials-check.py` (by hand, starts its own instances, or `--serial` for a device: what Credential Manager answers without a provider, through the
-  framework and through androidx, on `testapks/credentials-fixture`; storage-and-device.md, `EmptyServices`),
+  framework and through androidx, on `testapks/credentials-fixture`; storage-and-device.md, `EmptyServices`. Use a disposable
+  device with no other installer running. Each run checks for the package across users, refuses replacement and reads
+  logcat from the device time before launch without clearing it. Uninstall requires a confirmed install and an unchanged
+  APK path. Checking and removing are separate commands. `credentials-device-check.py` exercises these guards with fake adb replies in CI quick checks),
   `known-gaps-check.py` (`--static` a CI quick check, the launches in ci-smoke's app leg and on the Mac: `testapks/gaps-fixture`'s
   ignored manifest declarations, first WebView page, SMS and recording, and native crashes say so, word for word as
   `apksim compat` does, and an app that meets none says nothing; a startup that ends on one suggests `--engine droidsim`; robolectric-overrides.md "Known gaps"),
@@ -471,9 +673,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `.apkm` and a folder, each launched `--locale de-DE` to its first frame, the base alone refused, and with adb on the
   PATH `adb install-multiple` of the running set and of another build; a launch that fails prints the fixture's lines
   and the crash with its first stack lines; translator-and-caches.md "Split APKs"),
-  `manifest-fixture-check.sh` (ci-smoke's app leg, and the Mac: 57 install, process, component, `<property>` and back-callback facts of
-  `testapks/manifest-fixture` against its `expected.txt`, for two processes' names, four in a test run, and a
-  provider's constructor that fails the second time failing the run),
+  `manifest-fixture-check.sh` (ci-smoke's app leg, and the Mac: 60 install, process, component, `<property>` and back-callback facts of
+  `testapks/manifest-fixture` against its `expected.txt`, for two processes' names, five tests in a test
+  run (four of facts, one that a `@ClassRule` and `@BeforeClass` get the run's arguments), and a provider's constructor
+  that fails the second time failing the run),
   `check-launch-locale.sh` (the Mac and the image: `testapks/locale-fixture`, which logs its locale and a string in its
   Application's onCreate, launched with `--locale pt-BR`, `--locale pt` and `-Dapksim.locale`; the locale is in effect there; then the app's own
   locale, set by a launch (`-Dlocalefixture.setLocale`) and kept by the slot for the next, which wins over `--locale`),
@@ -523,7 +726,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `shadow-check.py` (on a Mac only, by hand, starts its own two instances: a blurred path shadow and a hardware layer that did not
   change are not drawn again, and look as stock HWUI draws them, on `testapks/shadow-fixture`; rendering.md "What HWUI's CPU pipeline drew again"),
   `picture-check.py` (the same way: after each step on `testapks/picture-fixture` the screen is what stock HWUI draws, and a
-  TextureView's new picture was repainted alone where nothing else shows it),
+  TextureView's new picture was repainted alone where nothing else shows it), `kept-frame-check.py` (the same way, one instance of `testapks/glframe-fixture`, a TextureView
+  drawn with EGL: headless with `-Dapksim.lazyRaster=true` its frames are kept and not read, and `shot`, `adb screencap`, a frame stream, `record` and
+  `adb screenrecord` each get the current frame and leave the screen undrawn again; after a resize, a rotation, from the
+  background, with `EGL_BUFFER_PRESERVED`, after the surface or the context was destroyed, and with OpenGL ES 1, which
+  reads each frame),
   `hwui-patch-check.py` (CI quick check: the HWUI in `work/lib` is the build `native/hwuipatch.c` was checked against),
   `make-media.sh` (test clips), `make-signing-fixtures.sh` (the signed APKs of `VerifiedSigningInfoTest`, by apksigner; it prints the certificate digests the test needs), `docker-build.sh` and `ci-smoke.sh` (Linux image, CI; the image's build stage itself checks `libvtdecoder.so` on a clip per codec, media.md, and `libh264enc.so` with `native/linux/h264enc_bench.c --selftest`: keyframes only when asked, every frame decoding at once, the PSNR floor, the conversion against its reference, opening at 20000 and 100000 kbps, only JNI exports and no OpenH264 or FFmpeg linked; serve-and-beam.md "Linux encoder";
   `libvp9enc.so` with `vp9enc_check.c`; `libaudioenc.so` with `native/linux/opusenc_check.c`: a tone per channel decoded
@@ -540,7 +747,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `index`, `tag`, `check-image`), `promote-release-check.py` (CI quick check: it on a fake registry that wants a
   token and redirects blob reads, made-up runs and a made-up tarball, and `INERT` against release.yml's `paths-ignore`
   on every file in the repository; no network, under a second) `ci-leg.sh`, `ci-tests.sh`, `ci-lanes.sh`,
-  `ci-changes.sh`, `ci-builder.sh`, `ci-class-apks.sh`, `ci-load-image.sh`, `ci-fetch-artifact.py`, `ci-flutter-apk.sh` and `ci-visual-diff.sh` (what `ci.yml`'s jobs
+  `ci-changes.sh`, `ci-builder.sh`, `ci-class-apks.sh`, `ci-load-image.sh` (and its offline quick check `ci-load-image-check.py`: `--testapp` overlap, early-exit/SIGTERM reaping, container cleanup, and `linux-minified` download ordering), `ci-fetch-artifact.py`, `ci-flutter-apk.sh` and `ci-visual-diff.sh` (what `ci.yml`'s jobs
   run, "How long a pull request waits"; `ci-changes.sh --files < LIST` says what a list of files starts;
   see "Releases" and "Releases from candidates"),
   `gen-device-skins.java` (every built-in skin, see `Fold`), `fold-frames.m` (the fold animation rendered
@@ -566,7 +773,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   launch-time budget: what it measures, why against a fixed anchor, moving the anchor), `test-cpu-gate.md` (the same for a test run's CPU: shapes, measured spread, budget), `conformance.md` (libraries'
   documented behaviour here against an emulator, `scripts/conformance.py`: the table per library, causes fixed and left),
   `api-levels.md` (a spike that ran the API 30 framework: how far it got, what broke, what `--api 30` would cost),
-  `uiautomator-engine.md` (`--uia engine`: UiAutomator's idle waits, gesture time and accessibility events decided
+  `uiautomator-engine.md` (`--uia engine` and `--uia adaptive`: UiAutomator's idle waits, gesture time and accessibility events decided
   in-process; a prototype), `corpus.md` (the offline app corpus: what it checks, how to add an app, the findings and
   which are real), `stub-census.tsv` and `stub-census-registered.txt` (generated: every framework native and what
   covers it; `scripts/stub-census.sh`).
@@ -927,11 +1134,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Without a match within a minute the job uses GitHub. `scripts/check-fork-routing.py` runs each lookup with a
   stand-in for GitHub, including a late reservation and fallback. The guest hook checks the approval before checkout. The persistent hook still refuses all forks.
   `mac-native` (by default on `macos-15`; after `build`, for its APKs; on pull requests only when `native/`,
-  the Java of the loader, `/proc`, file descriptors, `android.system.Os` or GLES (`gl/Gl`; `loader_re` in scripts/ci-changes.sh lists the classes), the fixture libraries or their tests, MediaCodec's encoders or `XmlSaxTest`
+  the Java of the loader, `/proc`, file descriptors, `android.system.Os` or GLES (`gl/Gl`; `loader_re` in scripts/ci-changes.sh lists the classes), the fixture libraries or their tests, MediaCodec's encoders, indexed video retrieval or `XmlSaxTest`
   change, always on `main`; not required): `setup.sh --no-train`
   with no SDK in sight, as release.yml's `package` job builds, then `native-loader-check.sh` (with `NativeEglTest` and
   `GlesTest`'s multisample case on the runner's emulator's ANGLE, whose build it prints), `nativeactivity-check.py`,
-  `MediaCodecsTest` (media.md "Encoders") and `XmlSaxTest` (macOS's Expat). Its first runs here found
+  `MediaCodecsTest` (media.md "Encoders"), `MediaFilesTest` (VideoToolbox batches, which Linux decodes one picture at a time)
+  and `XmlSaxTest` (macOS's Expat). Its first runs here found
   the timerfd race native.md describes.
 
   `.github/workflows/issue-claims.yml` runs [issue claims](../../CONTRIBUTING.md#claim-an-issue)
@@ -980,6 +1188,43 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   cache, `throughput.py` in one container beside `instrument.py`) and `mac` (`macos-15`, built and cached as `mac-native`,
   then trained) measure the test app's suite. The table is each job's summary, the JSON, logs and JUnit XML its artifact.
   Not run yet: GitHub starts a dispatched workflow only once the file is on `main` (checked with actionlint).
+
+## Main failure triage
+
+`main-triage.yml` listens to failed main pushes, checks out only main's `scripts/main-triage.py` and has read access.
+The optional webhook is the `MAIN_TRIAGE_URL` secret in an environment named `main-triage`, restricted to the main
+branch. It receives only the workflow name and run id. The receiver must independently check the current failures
+before doing anything. A run that went green, an old attempt, a PR and a cancellation replaced by the next push
+need no repair. Deduplicate deliveries by run id at the receiver. Consecutive failures of the same step
+can be different regressions. Advisory-only failures wait for the periodic sweep. Run the script without arguments
+with authenticated gh for a periodic second look, including repeated failures and scheduled checks.
+
+The script distinguishes an unavailable hosted runner by its annotation, leaves retries to retry-hosted-runner.yml
+and reports a real failure alongside a cancellation. It leaves out aggregate gates when their dependencies failed.
+A category directs investigation, never a reason to change code or retry by itself. No model reads the logs for
+routing. `scripts/main-triage-check.py` checks the selection and payload with fake Actions responses.
+
+## Targeted Linux PR checks
+
+`scripts/ci-pr.py plan` in the build selects a subset of the nine Linux legs for narrow changes, taking the union
+over paths (including both sides of a rename). Every other job stays, including privacy, quick checks, the minified
+app, startup and release checks. All subsets keep app smoke, the observer, replay and the whole device suite. Unknown paths,
+mixed changes outside the list, native, translator, sandbox and startup internals keep all nine. A bad diff fails the
+build. `scripts/ci-leg.sh --check` gets the complete list from the selector.
+
+Set the repository variable `FAST_PR_MODE=enabled` to allow a smaller set on the first attempt of a same-repository
+PR. The build checks the last completed, non-cancelled push for ci, main-commits, startup-gate and release on main.
+Failure or no evidence keeps all legs. A reduced run checks again at linux-smoke and blocks if health has changed.
+Re-run **all** jobs to restore the full matrix. Unset the variable to turn off selection for new runs. Forks, main,
+tags and manual runs always select all legs. The release gate checks the full list independently.
+
+When all legs run on an eligible diff, linux-smoke compares the completion times of the proposed and full sets of
+dependencies and flags a missed failure. This estimates Linux time only, without predicting runner contention.
+Before widening the list, replay the paths against recent PR runs and check failed jobs across **all** attempts,
+including cancelled runs. Compare timings only for matching job layouts. The Dec 19–26, 2026 replay found 32
+eligible runs out of 674 internal runs. One failed sign-in replay on a change to crossapp-check.py passed on retry,
+so every subset keeps replay. The 12 completed runs with the current layout showed a median finish advantage of
+zero seconds. Fewer jobs can free runners even when the same job finishes last. Offline tests in `scripts/ci-pr-check.py`.
 
 ## How long a pull request waits
 
@@ -1083,6 +1328,80 @@ median and for some jobs never.
 
 Not done: Macs and runners are the account's. With 40 jobs at once (GitHub Pro) the same replay gives 7.5 on average;
 with no limit it would be under 7, which is `changes`, `build` and one leg.
+
+## A self-hosted Linux runner
+
+The repository variable `LINUX_RUNNER` (JSON, as `STARTUP_GATE_RUNNER`: docs/startup-gate.md "A self-hosted Mac") sends
+`ci.yml`'s `minified`, `instrument-checks` and `quick-checks` and `release.yml`'s `apks` to a self-hosted x86_64 Linux
+machine, for the first attempt of pull requests from this repository's own branches:
+
+```bash
+gh variable set LINUX_RUNNER --body '["self-hosted","Linux","X64"]'   # use the machine
+gh variable delete LINUX_RUNNER                                       # back to ubuntu-latest
+```
+
+These jobs compile or check without the image, so little goes through the machine's own connection. `changes` stays on
+GitHub's: it reads a secret. A job sent there waits while the machine is off. Delete the variable first, then cancel the
+run and start it again: another attempt always uses GitHub's runners. The four jobs read no repository secret, but each
+holds a job token: keep it read-only (`contents: read`).
+
+The machine needs what the jobs take from `ubuntu-latest`, but no `sudo`:
+
+- the Android SDK with `ANDROID_HOME`, its licences accepted (Gradle fetches a platform that is missing);
+- JDK 17 as `JAVA_HOME_17_X64`;
+- on the `PATH`: a C compiler, `git`, `curl`, `python3`, `node`, `unzip`, `zstd` and `gh`;
+- Chrome (or `APKSIM_CHROME`): without it `appmap-check.py` skips its page and still passes, so the required check says
+  less than on GitHub's runner;
+- memory for `minified`, whose R8 may take 6 GB: an 8 GB virtual machine without swap had a process killed (the build
+  still passed), and none with compressed swap in memory (zram).
+
+The list is from reading the jobs' scripts, so compare a first run there with GitHub's before trusting it. Give each job a
+fresh virtual machine with a just-in-time runner, throw it away after the job, and keep it off the machine and its network
+from outside the guest.
+
+As on the Mac, the condition in the workflow is only routing. What keeps forks off the machine is its job-started hook,
+`scripts/runner-job-started.sh`, which refuses every other job there. Install the hook before setting the variable, check
+once on the real runner that it refuses (docs/startup-gate.md "Check the hook once", with this machine's labels), and copy
+it again whenever it changes.
+
+## Agent review and PR workflow
+
+Local tool-use rules for agents reviewing diffs, tracking pull requests and running local scripts (without changing
+launcher defaults or adding runtime dependencies):
+
+- **Batching known review reads** (`.claude/agents/pr-reviewer.md`). Resolve the review head commit once
+  (`headRefOid` from the PR snapshot, or `git rev-parse HEAD` in a worktree); do not cache mutable branch refs across
+  sessions or pushes. Run independent context reads in parallel where the host supports it. When shell reads run one at
+  a time, group known short ranges at that pinned commit into one bounded call rather than repeated single-range calls:
+  read each tracked file once for multiple ranges, and prefer a simple bounded batch (such as `git cat-file --batch`
+  over pinned object specs) across multiple files before adding a dedicated tool. Label every path and range, check
+  each read for failure (`pipefail` when piping `git show` to `sed`; `git cat-file --batch` exits 0 for a missing path
+  and prints `<spec> missing`), distinguish missing files from empty ranges, bound output size and fall back to smaller
+  batches on truncation. Keep the full diff, mandatory `AGENTS.md` / `.claude/rules/*.md` / `docs/internals/*.md`
+  reads, privacy checks (`scripts/hooks/check-private`) and follow-up reads for missing context. (On a Mac, synthetic
+  3-line slices compared against separate sequential tool calls dropped from 702.5 ms to 230 ms median when chained in
+  one call and to 44 ms when read from one blob for 16 ranges of one pinned file, and from 750 ms to 130 ms for 12
+  distinct files via one `git cat-file --batch` call.)
+- **PR metadata, checks and completion notifications.** Take one initial PR snapshot with
+  `gh pr view N --json title,body,files,headRefName,headRefOid,baseRefName,state,statusCheckRollup` instead of separate
+  metadata and check-status calls. Keep `pr-reviewer` strictly read-only and non-polling. In the owning session, when
+  blocked waiting for CI checks or review, prefer the host's completion notifications or PR watch over repeated polling
+  (`sleep` loops or repeated `gh pr checks` calls); exempt skills that explicitly require a foreground watch (such as
+  `.claude/skills/release/SKILL.md`), and allow one `gh pr checks N --required --watch` call when the host has no PR
+  watch. Preserve every required gate (`linux-smoke`, `startup-gate`, `release-checks`, `outside-approval`, and the
+  `pr-reviewer` pass). Do not reuse a cross-session status cache and do not enable GitHub auto-merge
+  (`.claude/hooks/guard-command.py` blocks `--auto` because it squashes with the account email instead of the noreply
+  address). On completion, take one fresh read of the PR
+  (`gh pr view N --json headRefOid,state,mergeStateStatus,statusCheckRollup`) to verify `headRefOid` still matches the
+  reviewed/pushed commit and that all four required check names (`linux-smoke`, `startup-gate`, `release-checks`,
+  `outside-approval`) are present on that head and have passed or been skipped by CI (some required checks appear late).
+- **Local jobs: fewer empty continuation turns.** Keep host-specific wait defaults outside the `apksim` launcher and
+  shared runtime. For local builds, checks and scripts (`build.sh`, `train.sh`, `run-quick-checks.py`, `*-check.*`),
+  request a longer bounded first wait (for example 10–15 s) only when no independent work or interactive input is
+  pending, instead of repeated 1 s continuation loops. Preserve streamed progress output, cancellation and the final
+  exit status so immediate failures, early actionable output and interactive prompts still surface promptly. Do not use
+  this pattern for PR or CI monitoring; use host completion notifications / PR watch there instead (or a single
+  `gh pr checks N --required --watch` when a skill requires a foreground watch or the host has no PR watch).
 
 ## Flutter in CI
 
@@ -1190,3 +1509,5 @@ fixture's tiles and widget with it, after the complications; `wear-tile-pixels.p
 APK with the fixture and puts it in the same cache entry and `wearapp` artifact, as the image does not ship it, and
 `ci-smoke.sh` names it with `WEAR_TILE_HOST`. It has a `gradle.properties` of its own too: in CI, R8 ran out of Metaspace
 with Gradle's default, and the build hung until the job's time was up.
+`scripts/renderer-plugin-check.sh APK OUT [IMAGE]` (part `wear`, 7 s) has a plugin draw some of them (external-binders.md "A renderer for tiles and
+widgets"). It compiles `scripts/renderer-plugin/` first, so it needs a JDK, with the image too.

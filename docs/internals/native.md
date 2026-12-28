@@ -238,9 +238,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   trampoline that rebuilds stack arguments. On ART these calls are the quickest there are; here they are
   not. On Linux they cost those few instructions more than another native method's. On the Mac each takes the trampoline's longer path,
   which saves and restores the argument registers, where a method whose arguments all fit in registers jumps straight to its function.
-  A method ART would not allow (not static, or with an object) is called as it was. Tests: `criticalfixture.c` /
-  `NativeLoaderTest.criticalNativesGetTheirArgumentsAlone`; `scripts/critical-thunk-check.sh` for both architectures of Linux.
-  Not done: classes of an instrumentation installed over adb (`LiveInstrumentation`), and natives registered without a
+  A method ART would not allow (not static, or with an object) is called as it was. One whose call cannot be made is refused, as its
+  function would take JNIEnv* and the class for its arguments: `RegisterNatives` returns JNI_ERR with an `UnsatisfiedLinkError` that
+  says why, also in the log, and registers none of the array; one bound by its exported name stays without a function, so calling it
+  throws. That is for want of memory, and on the Mac also for more than 48 arguments on the stack (55 ints) or of trampolines. Tests: `criticalfixture.c` /
+  `NativeLoaderTest.criticalNativesGetTheirArgumentsAlone` and `aCriticalNativeThatCannotBeCalledIsRefused`;
+  `scripts/critical-thunk-check.sh` for both architectures of Linux, also with each allocation failing.
+  Not done: classes of an instrumentation installed over adb (`LiveInstrumentation`), an array whose functions are all outside the
+  app's libraries (libc's, or code made at run time), whose class is not asked about, and natives registered without a
   signature that matches the DEX file's, which fail anyway.
 - `ioctl` (Mac only; Linux has glibc's) translates Linux request numbers: TIOCOUTQ/SIOCOUTQ
   (0x5411, SO_NWRITE on sockets and host TIOCOUTQ on other descriptors, checked on TCP and a pseudo-terminal by `tiocoutq.c`), FIONBIO, FIONREAD, FIOASYNC, and FIOCLEX/
@@ -417,7 +422,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     `basename`/`dirname` (Linux), `glob` (above; macOS's `gl_matchc` is an int), `nl_langinfo`
     (other item numbers; its stub's NULL crashed the usual `strcmp(nl_langinfo(CODESET), "UTF-8")`), `getpwuid`, `getgrgid`
     and their kin (the app's user and group, not the Mac's or the image's), `gethostname` (Mac: "localhost"), and every stdio function that
-    takes a `FILE`, for code that has `stdin` as `&__sF[0]` (`fgets` read through it as a FILE). The Mac's
+    takes a `FILE`, for code that has `stdin` as `&__sF[0]` (`fgets` read through it as a FILE), including `fgetpos`,
+    `fgetpos64`, `fsetpos` and `fsetpos64` on both hosts through `ftello`/`fseeko` (Android's `fpos_t`/`fpos64_t` are
+    8-byte `off_t`, whereas glibc's are 16-byte structs; checked by `fposfixture.c` / `FposTest`). The Mac's
     `sendfile`, `accept4`, `getnameinfo`, `getifaddrs`, `mkostemp`, `lseek`'s SEEK_DATA and SEEK_HOLE, and a few names macOS lacks
     (`ftruncate64`, `pread64`, `pwrite64`, `preadv64`, `pwritev64`, `memalign`, `getrandom`, `eventfd_read`). An app's `fclose` or `freopen` of a standard stream
     leaves the process's own open. `hsearch` (macOS's `hdestroy` frees the app's keys), `popen` and `fopen` with "e"
@@ -733,7 +740,21 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `codeWrittenAgainRunsAsLastWritten` (a function written over 2,000 times and run each time); both end the
   process without it. Not done: the instruction in code a library writes at run time.
 - `crashnotes.c` (Mac and Linux): what a native crash's summary says besides the signal: a library's unimplemented
-  imports, the last of them called, and on macOS the line for a library's own system call (host.md "Fatal signals").
+  imports, the last of them called, on macOS W^X / `mprotect` code-page events (`elf-wx`, issue 1289), and on macOS the line for a library's own system call (host.md "Fatal signals").
+- Active code-page `mprotect` guard on macOS (`bionic.c` `s_mprotect`, `resumes_in`; issue 1289): on Apple
+  Silicon's 16 KB pages, a library that rounds a target address to `sysconf(_SC_PAGESIZE)` and calls
+  `mprotect(..., PROT_READ | PROT_WRITE)` (without `PROT_EXEC`) can sweep in the calling thread's own executing code
+  page, causing an immediate `SIGBUS` on return from `mprotect`. `s_mprotect` checks the one address the
+  call returns to: its direct caller, or the library code that made a `syscall()` or raw `svc` (`elf_caller`). Callers
+  further up the stack are not checked: a helper may unlock its caller's page, write to it and lock it again. If that
+  address falls in the page-aligned range and `PROT_EXEC` is being cleared, it refuses with `EACCES` (keeping the page
+  executable), logs a one-time diagnostic naming the library and range, and records it in `elf-wx` (`crash_note_wx_self`).
+  Legitimate W↔X toggling on non-active pages (`codefixture.c` `rewritten_code`, Dart JIT, V8) still succeeds; if
+  `mprotect` removes `PROT_EXEC` from another executable `PT_LOAD` range (`elf_is_code_range`) of a loaded module,
+  `crash_note_wx_strip` tracks it (and `crash_note_wx_restore` clears it when `PROT_EXEC` is restored), and RWX
+  refusals (`warn_rwx_refused_once`) name the calling library and record `crash_note_wx_rwx` so `--crash-summary` links
+  both to any subsequent crash. `codefixture.c` `mprotect_self_code` / `NativeLoaderTest.mprotectDoesNotStripExecuteFromActiveCodePages`
+  and `CrashCheck` (`scripts/check-crash.sh`).
 - `jnigraphics.c` (Mac and Linux): libjnigraphics' `AndroidBitmap_*` for ELF code, through `NativeBitmaps` (see "Video").
 - `atrace.c` (Mac and Linux): libandroid's `<android/trace.h>` (`ATrace_isEnabled`, `ATrace_beginSection`, `ATrace_endSection`, `ATrace_beginAsyncSection`, `ATrace_endAsyncSection`, `ATrace_setCounter`), through `NativeTrace` into `PerfettoTracer`; `ATrace_isEnabled` is a single atomic load when tracing is off.
 - `sharedmem.c` (Mac and Linux), "Shared memory" (issue 1173): the NDK's `ASharedMemory_create`, `getSize`, `setProt` and
@@ -846,7 +867,7 @@ How it works:
   has a few hundred bytes left). `linux_syscall` maps arm64 Linux's numbers to the shim's functions (`calls[]`), so a raw `openat`
   and an imported one are the same code; results are negative error numbers and errno is not touched. An unknown number
   is said once and gets ENOSYS. bionic's `syscall()` goes the same way now, which had five numbers before.
-- On Linux the kernel answers, but for `dup3` over 1 or 2 in this process (`raw_dup3`; a child Go clones does get it).
+- On Linux the kernel answers, but for `dup3` over 1 or 2 in this process (a child Go clones does get it) and, while the Linux main-thread TID swap is active (storage-and-device.md `/proc` `task`), TID-bearing syscalls (`gettid`, `set_tid_address`, `tkill`, `tgkill`, `rt_tgsigqueueinfo`, `timer_create` with `SIGEV_THREAD_ID`, `fcntl` `F_SETOWN_EX`/`F_GETOWN_EX` with `F_OWNER_TID`, `perf_event_open`, `sched_*`, `setpriority`/`getpriority`, `ioprio_*`), `/proc` `openat`/`readlinkat`, and PI `futex` operations (`bionic_linux_futex_pi`), dispatched via `raw_linux_svc` / `raw_linux_dispatch` without touching `errno` or other registers. `raw_linux_svc` saves its register frame on the stack (`Block`'s stack for the outer call, below the current `sp` when `Block.in_call` is already set) so a signal handler interrupting a raw call may invoke raw syscalls safely (for remaining edge cases — forked-child visibility of parent TIDs, `sigaltstack` `SS_ONSTACK` nesting, and hand-crafted thread CPU clock IDs — see #1625).
 - `dup2`/`dup3` over 1 or 2 are answered and not done, whoever asks (`bionic_keeps_output`, both hosts).
 - `setresuid`/`setresgid` (and raw) take -1 or the app's own id for each, and give EPERM for another, as the kernel does
   for a process without privileges; the host's ids are never changed. `getresuid`/`getresgid`, `setfsuid`/`setfsgid`, `dup3` and a `mincore` that
@@ -865,7 +886,7 @@ daemon on the Mac. In the image its screen shows an error: a raw `openat("/stora
 `devicepaths.c`, which only the C library's calls go through. Reading a 25 MB library's code for sites takes under 2 ms once in
 memory, and loading read all of it before too (for `mrs`).
 
-Not done: a WireGuard tunnel was not brought up (`VpnService`). On the Mac: Go's SIGURG preemption (a goroutine that loops without
+Not done: a WireGuard tunnel on macOS (`VpnService` on Linux Docker is supported with `--cap-add=NET_ADMIN --device /dev/net/tun`, see `docs/linux-docker.md` and `docs/internals/network.md`). On the Mac: Go's SIGURG preemption (a goroutine that loops without
 calls is not interrupted) and its profiler's timers; child processes (`clone` is ENOSYS) and a raw thread `exit`; futex
 operations other than WAIT, WAKE, their BITSET forms (Rust's thread parking, whose deadline is absolute: answered with ENOSYS, each idle
 tokio worker kept a core busy; the bits are not looked at, a wake reaches every waiter; `libcfixture.c` `futex`) and the PI locks (next section), so
@@ -901,23 +922,22 @@ itself does this. On a device the linker writes relocations into data only; here
   four are kept from the start for that (Go is told the same in every library, and each takes one).
 - *The log*: gomobile puts its pipe over 1 and 2 with a `syscall` that `bionic_keeps_output` does not see. The log goes to a copy of stderr made when Go first asks, before the pipe. So does what the loader and the shim say themselves (`bionic_log_fd`): functions and libraries with no implementation, and what comes ahead of an abort (assertions, FORTIFY, `android_set_abort_message`), as the process may end before Go reads its pipe. A process with no Go library logs to stderr as before.
 - `gofixture.c` / `NativeLoaderTest.goGetsAThreadSlotOfItsOwnOnX86` and `loggingGoesOnWithGosPipeOverStderrOnX86`. Not done: file descriptors 1 and 2 themselves stay
-  gomobile's, so what apksim, the JVM or a test run prints on them once its library is loaded comes out through Go's reader as `GoLog` lines on stderr, and the last of it can be lost at the end (arm64 does not do the `dup3`, `raw_dup3`), the JVM's own crash report too; a process that starts itself again in place (`nativeExec`, host.md) keeps the two, whose reader is gone by then, so it prints nothing; and another library than Go's that puts a pipe over 2 by its own `syscall`.
+  gomobile's, so what apksim, the JVM or a test run prints on them once its library is loaded comes out through Go's reader as `GoLog` lines on stderr, and the last of it can be lost at the end (arm64 intercepts `dup3` in `raw_linux_svc` / `raw_linux_dispatch`), the JVM's own crash report too; a process that starts itself again in place (`nativeExec`, host.md) keeps the two, whose reader is gone by then, so it prints nothing; and another library than Go's that puts a pipe over 2 by its own `syscall`.
 
 ### Futexes that know their owner
-`FUTEX_LOCK_PI`, `FUTEX_LOCK_PI2`, `FUTEX_TRYLOCK_PI` and `FUTEX_UNLOCK_PI` (`rawsyscalls.c`, macOS; issue 1166), for `syscall()` and a library's own `svc`.
+`FUTEX_LOCK_PI`, `FUTEX_LOCK_PI2`, `FUTEX_TRYLOCK_PI` and `FUTEX_UNLOCK_PI` (`rawsyscalls.c` on macOS, issue 1166; `linux/bionic_linux.c`'s `bionic_linux_futex_pi` on Linux while the main-thread TID swap is active), for `syscall()` and a library's own `svc`.
 libdispatch, under every Swift app, has them for its internal locks: free, a thread puts its `gettid` in the word and takes it out without a call; the first
-time two threads met at one, `FUTEX_LOCK_PI` answered ENOSYS and libdispatch ended the process (SIGTRAP in `_dispatch_unfair_lock_lock_slow`).
+time two threads met at one, `FUTEX_LOCK_PI` answered ENOSYS and libdispatch ended the process (SIGTRAP in `_dispatch_unfair_lock_lock_slow`). On Linux, when the Android main thread's tid is swapped with `pid`, kernel PI futexes would write the real kernel tid into the word and fail `EPERM` on unlock after a userspace fast-path acquire, so the userspace handler serves every thread of the process while the swap is active (without the swap, Linux asks the kernel).
 - The rules are those of the kernel's `kernel/futex/pi.c` (read in v6.12): a waiter sets `FUTEX_WAITERS` in the word, so that the owner's own compare-and-swap fails
   and it calls `FUTEX_UNLOCK_PI`, which puts the longest waiter's tid in the word (with `FUTEX_WAITERS`, always) and wakes only that one. EDEADLK for a lock one has,
   EPERM for leaving one that is another's, ESRCH for an owner that is no thread of the process, EINVAL when somebody wrote over the word while others waited, EAGAIN from a refused try
   (which sets `FUTEX_WAITERS` too). `FUTEX_LOCK_PI`'s deadline is absolute on CLOCK_REALTIME, `FUTEX_LOCK_PI2`'s on CLOCK_MONOTONIC unless `FUTEX_CLOCK_REALTIME` is there.
-- The waiters are in a list by the word's address (64 of them, each under an `os_unfair_lock`), each asleep on a word of its own stack.
+- The waiters are in 64 hash buckets (under `os_unfair_lock` on macOS, `pthread_mutex_t` on Linux), each waiter asleep on a word of its own stack. On Linux, private PI futexes key by virtual address while shared ones (without `FUTEX_PRIVATE_FLAG`) resolve their `MAP_SHARED` backing identity `(dev, ino, file_offset)` from `/proc/self/maps` so aliased mappings share one waiter queue.
 - An owner that ends with the lock: the kernel hands it on with `FUTEX_OWNER_DIED` as the thread exits. Here the longest waiter looks twice a second whether the owner is still there
-  (`proc_pidinfo`), so it gets the lock up to half a second later. Robust lists stay ignored (`set_robust_list`): with nobody waiting the word keeps the dead thread's tid, and the next one gets ESRCH.
-- Not done: priority inheritance itself (the waiters queue in the order they came), a word in memory shared with another process, `FUTEX_WAIT_REQUEUE_PI` and `CMP_REQUEUE_PI`,
+  (`proc_pidinfo` on macOS, `tgkill(getpid(), bionic_tid_swap(owner), 0)` on Linux), so it gets the lock up to half a second later. Robust lists stay ignored (`set_robust_list`): with nobody waiting the word keeps the dead thread's tid, and the next one gets ESRCH.
+- Not done: priority inheritance itself (the waiters queue in the order they came); a word in memory shared with another process (on Linux while the TID swap is active, `tgkill(getpid(), owner, 0)` returns `ESRCH` for an owner in another process so a cross-process PI lock looks abandoned, #1625); `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI` (ENOSYS on macOS; still passed through to the kernel on Linux, where the lock word uses real kernel tids, #1625);
   and EDEADLK for a circle of locks: two threads that each wait for the other's stay asleep (or until their deadline), where the kernel follows the owners and refuses the second.
-- `futexfixture.c` / `NativeLoaderTest.piFutexesKeepTheirOwnerInTheWord`, `aPiFutexIsHandedToTheThreadThatWaits` and `contendedPiFutexesLetOneThreadIn` (12 threads, 3 locks); in the Linux image the
-  same tests ask the kernel. Not run: an app with libdispatch.
+- `futexfixture.c` / `NativeLoaderTest.piFutexesKeepTheirOwnerInTheWord`, `aPiFutexIsHandedToTheThreadThatWaits`, `contendedPiFutexesLetOneThreadIn` (12 threads, 3 locks), `sharedPiFutexesMatchAcrossAliasedMappings` (Linux), and `rawfixture.c` / `rawPiFutexesAgreeWithMainThreadTid`. Not run: an app with libdispatch.
 
 ### Realm
 realm-java 10.19.0 (issue 1179) opens a database, writes, reads, watches for changes from another thread and encrypts, on the Mac. Two things stopped it:
@@ -1118,6 +1138,13 @@ rewriting a particular reference will succeed or whether a missing import will b
   like adrp. Each review of the move found another class. `--skip-library NAME` makes the app's
   `System.loadLibrary(NAME)` throw without trying (`ElfLoader.skipped`; not DT_NEEDED or dlopen). Every loader error
   names the library's APK entry (`lib/arm64-v8a/NAME.so`) (issue 137).
+- Standalone JIT engines on Apple Silicon (#1457): native libraries that allocate JIT code pages via `mmap` +
+  `mprotect(PROT_READ | PROT_WRITE | PROT_EXEC)` (for example, standalone V8 builds separate from WebView) receive
+  `EACCES` on Apple Silicon macOS and can abort in their page allocator (V8's `CHECK_EQ(ENOMEM, errno)`), while
+  `bionic.c`'s `warn_rwx_refused_once` logs the refusal once. Starting V8 `--jitless` in the app avoids RWX allocations,
+  though builds without a Wasm interpreter omit `globalThis.WebAssembly` and can break embedder code that expects it.
+  Keep V8-specific hooks out of `elfloader.c`: treat this as a documented Apple Silicon W^X limitation (Linux hosts do
+  not have this restriction) unless a generic mechanism is found.
 - A `.so`'s code pages are mapped from the extracted file (`elfloader.c` `load_segment`), not copied, so pages nothing
   patches stay clean (a large app's WebRTC library: 6.1 of 10.9 MB). macOS refuses `mmap(PROT_EXEC)` of a file but
   allows `mprotect` to read+execute of a private file mapping; if refused, the range is copied as before. Never rewrite

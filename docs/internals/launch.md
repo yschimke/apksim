@@ -24,7 +24,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (docs/beam.md "Versions"). `apksim avd ...` and `apksim emulator ...` (`scripts/avd.sh`, issue 878, adb.md
   "Android Studio's Device Manager") are handled there too: an AVD's shim names the launcher, and `emulator` ends by
   running the launcher again with `--avd`, which the pin then applies to. The pin and its releases are in `~/.apksim-versions`, never under the state folder: apps
-  may write that, and the launcher runs the pin unsandboxed. `scripts/check-use.sh` (CI) checks both.
+  may write that, and the launcher runs the pin unsandboxed. `scripts/check-use.sh` (CI) checks both. It runs the
+  stand-ins with a clean environment and a private HOME, TMPDIR and XDG_STATE_HOME: changing HOME alone left the
+  fake state-folder pin writing to the caller's Linux state folder. Check `mktemp` before changing directory or
+  setting the cleanup trap: in bash, `cd ""` can succeed in the checkout.
   `apksim gles [status|install|remove]` (`scripts/gles.sh`, native.md "Native EGL") is there as well: one copy for every version.
   The beam agent changes the pin too, for a page (`VersionSwitch`, docs/beam.md "Versions", issue 768): the launcher
   gives `apksim beam` the install's folder in `APKSIM_INSTALL`, kept across the hand-off, since a pinned release
@@ -68,7 +71,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   site's APK; `APKSIM_AOT_RELOCATE=1` keeps the JDK's relocation for any other launch, read as a JVM starts. In the
   Linux image the default address is free, 60 of 60 launches, and the gain is ~38 MB of each process moved from private
   memory to file pages its other processes share, not a smaller resident size); and `MallocSpaceEfficient=1` in the
-  JVM's environment (macOS;
+  JVM's environment and the Mac `os` shell's (macOS;
   `MallocSpaceEfficient=0` keeps the default), without which macOS's malloc keeps freed memory dirty and counted for
   good (the JIT's arenas after a launch, a busy screen's buffers; `malloc_zone_pressure_relief` returns none of it;
   seen on macOS 26.1, and the variable is not in malloc's man page: an OS that ignores it behaves as before). On Linux
@@ -89,7 +92,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   outside test runs (`InvokeDynamicSupport`: one ShadowMap for the process's life, so call sites other than managers'
   bind to a `ConstantCallSite`, ~1-1.5 MB less Tenured; `HeapTrim` also clears `InstallState.frameworkProtection` on
   idle full trims, and `Host.Memory` runs another full trim on a later idle only when footprint rose >32 MB above what
-  the last full trim left, at most once every 30 s).
+  the last full trim left, at most once every 30 s). An instance that already trimmed while running only
+  services gets one startup trim after its first UI too (host.md).
+  On macOS a cold app with `--peer` and a current per-APK archive raises only C1's
+  `Tier3InvocationThreshold` from 200 to 512. This leaves back-edge thresholds alone, so loops still
+  compile promptly. Standbys, single apps and instrumentation keep their settings. The extra first-frame
+  time without the per-APK archive was too high (1.00–1.02 s to 1.14–1.58 s in two headless pairs).
+  See [the two JVMs](../multi-app.md#memory-before-and-after-the-first-screen) for the cached runs.
   0.96.0 had `-Xmn16m -Xms32m -XX:MetaspaceSize=32m`, which made warm launches slower: more young collections, and on
   a large app a full one ("Metadata GC Threshold") before the first frame. Interleaved on one Mac, headless, against
   those flags: warm first frame 280 -> 266 ms (test app, 36 launches each) and 431 -> 386 ms (a large R8 app, 24 each;
@@ -146,7 +155,8 @@ directory on a device; `user.dir` stays the launch's (`scripts/standby-folder-ch
 folder does the same in the launcher (`CWD_DENIED`, with `-Duser.dir`). Left there it drew only by luck: HotSpot enters
 `hsperfdata_USER` to set up its perf data and cannot go back, as opening `.` is denied, so that folder became both the
 app's directory and its `user.dir`. If the client is killed
-(Ctrl-C, closed terminal, `kill`), the instance quits. Before waiting, a standby runs
+(Ctrl-C, closed terminal, `kill`), the instance runs the `Standby.onHalt` hooks before halting, so the next
+launch finds no VPN rules or DNS override from this one (`scripts/vpn-live-check.sh`). Before waiting, a standby runs
 `StandbyWarmup` as a Robolectric test with no APK: the sandbox `Host` reuses, the native runtime, an application,
 then one round of a bare framework activity (no views and no HWUI frame since PR 830, which cut a waiting standby to
 ~44 MB), so call sites Robolectric links through invokedynamic and framework classes are done, plus the host's networks,
@@ -219,6 +229,12 @@ A4, 2026-12-13, ~147 MB on `v0.88.0`, ~350 MB before 2026-11-14).
   in 1.5 GiB on arm64 (1 GiB does not fit four sessions with or without it). The image builds `libstandby.so` and
   `apksim-client` from the same sources. The plain launcher's Linux default was left off: nothing measured it outside
   serve, and a one-app container pays for a standby it never uses.
+- The Mac shell's internal `--spawn-standby FLAGS N --reserve` counts live claims across all eight slots
+  before looking for the first free one. After a handoff slot zero can be empty with slot one still
+  ready. A new standby boots with a pool size of one to suppress automatic chaining. Exit 75 tells
+  the shell a second slot could be needed after the first is ready. It retries at half-second intervals
+  at most twelve times while demand is unchanged. This is a target, not a hard limit on a shared pool.
+  A concurrent launch can still consume a slot or leave an extra JVM booting. No existing JVM is stopped.
 - **Who refills** (`-Dapksim.standbyRefill`, always passed, from `APKSIM_STANDBY_REFILL`): an instance starts the
   next standby itself unless it is `false`. serve sets `APKSIM_STANDBY_REFILL=0` for its instances and refills itself
   (`Serve.warmStandby`: at its start, a second after each session's first frame, and as a session ends), and starts
@@ -592,7 +608,7 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
 - `Standby`, `StandbyWarmup`: warm launches (see "Warm launches").
 - `HeapTrim`, `native/heaptrim.c` (`libheaptrim`): the Java heap's unused pages given back while an instance or a
   standby is idle (docs/perf-plan.md, "Memory, 2026-11-14"). The serial collector keeps every page it has touched:
-  the 64 MB young generation is dirty for good after its first fill, and the old generation keeps what it held
+  the young generation stays dirty after its first fill, and the old generation keeps what it held
   before a full collection. `HeapTrim.idle(boolean full)` (Host.Memory: after startup's first 3 s idle, drops lazy
   `DexFile`/`ClassCache` indices and cached `URLJarFile`s, advances the SoftReference clock with a GC, and if still
   idle runs `trim(true)` to clear dead SoftReferences and compact Tenured; `-Dapksim.idleFullTrim=false` disables;
@@ -606,22 +622,26 @@ before the hand-off and after the first frame (`jcmd` cannot attach inside the s
   pages (`mmap` MAP_FIXED over the range, what HotSpot's own commit does; `madvise` MADV_DONTNEED on Linux), only
   above each space's top and only whole pages. Even when disarmed (`busy()`), if a full GC shrinks the old generation
   by more than 1 MB below its prior high-water mark, `gc_finish` immediately discards the freed Tenured tail pages
-  without touching Eden/survivors (keeping active video/bitmap/shader footprints flat after bursts). The launcher also
+  (keeping active video/bitmap/shader footprints flat after bursts). When `NativeMemory` fills eden to force a
+  collection during a scroll, the callback also discards the free pages of eden. An atomic count brackets the fills
+  so overlapping requests work independently of `busy()`. Clearing the filler reference before the next allocation
+  keeps a megabyte of garbage out of the survivor spaces. The launcher also
   sets `-XX:SurvivorRatio=4 -XX:MaxHeapFreeRatio=25 -XX:MinHeapFreeRatio=10` (with `-Xmn24m`) so short-lived video
   and bitmap buffers stay in the survivor spaces rather than overflowing into Tenured, and `scripts/relocate-libs.java`
   strips the dead `finalize()` methods on Robolectric's `Asset$_FileAsset` and `Asset$_CompressedAsset` (which
   otherwise pinned multi-megabyte media `byte[]` buffers on `Finalizer` during video playback). `busy()` (Host's next
-  frame or input, a standby's hand-off) disarms full/young-space trimming, so a running app's young collections cost
-  what they did. The spaces are found through libjvm's own structure table
+  frame or input, a standby's hand-off) disarms idle trimming. Ordinary young collections leave eden alone.
+  The spaces are found through libjvm's own structure table
   (`gHotSpotVMStructs`, by name: Universe::_collectedHeap, SerialHeap's generations, their ContiguousSpaces' bottom,
   end and top), and Java arms only if what was read adds up to `Runtime.totalMemory()` and UseSerialGC is on: any
   other JDK layout or collector leaves it off. Never discard at any other time: outside a collection's pause a
   thread may be allocating there. `-Dapksim.heapTrim=false` (cold launches) or `APKSIM_HEAP_TRIM=0` (a standby
   boots before a launch's options exist) turn it off; `-Dapksim.heapTrim.log=true` prints each trim.
-  `scripts/check-heap-trim.sh` (CI, `HeapTrimCheck`) runs it on a plain JVM with a small heap, twice (roomy and
-  tight): the spaces must be found on the JDK in use (an unknown layout otherwise turns it off silently), a trim
-  must return eden's pages, and checksummed objects must survive trims at every young and full collection while
-  three threads allocate. Run it after any change to heaptrim.c and before moving to another JDK.
+  `scripts/check-heap-trim.sh` (CI, `HeapTrimCheck`) runs it on a plain JVM with three heaps (roomy, app settings,
+  tight). The spaces must be found on the JDK in use (an unknown layout otherwise turns it off silently), both an
+  idle trim and a forced young collection while busy must return eden's pages, and checksummed objects must survive
+  trims at every young and full collection while three threads allocate. Run it after any change to heaptrim.c
+  and before moving to another JDK.
 - `SimRunner`: points Robolectric at the APK. **FlatSandboxBuilder/FlatLoader** load the framework from the app
   class loader rather than Robolectric's instrumenting loader, so the JVM AOT cache can hold it. It also registers
   extra shadows. In running instances (not test runs) `android.os.Trace` is a device nobody traces

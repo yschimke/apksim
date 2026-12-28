@@ -73,7 +73,8 @@ final class ActivityResults {
   // Across apps (SystemLink): this app's requests waiting on another app's activity, by id; and this app's activities
   // the system started for another app's request, with the token their result goes back under.
   private final Map<Integer, Request> elsewhere = new java.util.HashMap<>();
-  private final Map<ActivityController<? extends Activity>, Integer> forOther = new IdentityHashMap<>();
+  // (Another process's ending takes from it on any thread; a controller has no equals of its own.)
+  private final Map<ActivityController<? extends Activity>, Integer> forOther = new java.util.concurrent.ConcurrentHashMap<>();
   private int nextId = 1;
   private Request picking;
   private int pickTicket = -1;
@@ -87,6 +88,51 @@ final class ActivityResults {
   /** An in-app activity started for a result: its result goes to the requester when it finishes. */
   void started(ActivityController<? extends Activity> c, Request request) {
     inApp.put(c, request);
+  }
+
+  /** Transfers an in-app pending request away from {@code child} (FLAG_ACTIVITY_FORWARD_RESULT), or null if none. */
+  Request takePending(ActivityController<?> child) {
+    return child == null ? null : inApp.remove(child);
+  }
+
+  /** Immediately answers {@code r} with RESULT_CANCELED (refused target or for-result across tasks). */
+  void cancel(Request r) {
+    if (r != null) deliver(r, Activity.RESULT_CANCELED, null);
+  }
+
+  /** Cancels any pending result where {@code done} was the callee (e.g. crashed activity), notifying surviving requester. */
+  void cancelCallee(ActivityController<? extends Activity> done) {
+    if (done == null) return;
+    Integer token = forOther.remove(done);
+    if (token != null) SystemLink.result(token, Activity.RESULT_CANCELED, null);
+    Request r = inApp.remove(done);
+    if (r != null) deliver(r, Activity.RESULT_CANCELED, null);
+  }
+
+  /** Drops any pending requests whose requester is {@code gone} (e.g. crashed activity), closing any open picker it owned. */
+  void cancelRequester(ActivityController<? extends Activity> gone) {
+    if (gone == null) return;
+    inApp.values().removeIf(r -> r.record() == gone);
+    elsewhere.values().removeIf(r -> r.record() == gone);
+    if (picking != null && picking.record() == gone) {
+      closePicker();
+      picking = null;
+    }
+  }
+
+  /** {@code was} was relaunched as another record: it still owes, and is owed, the same results. */
+  void rebuilt(ActivityController<? extends Activity> was, ActivityController<? extends Activity> now) {
+    Request owed = inApp.remove(was);
+    if (owed != null) inApp.put(now, owed);
+    Integer token = forOther.remove(was);
+    if (token != null) forOther.put(now, token);
+    inApp.replaceAll((c, r) -> rebuilt(r, was, now));
+    elsewhere.replaceAll((id, r) -> rebuilt(r, was, now));
+    if (picking != null) picking = rebuilt(picking, was, now);
+  }
+
+  private static Request rebuilt(Request r, ActivityController<?> was, ActivityController<? extends Activity> now) {
+    return r.record() != was ? r : new Request(now, r.intent(), r.code(), r.target());
   }
 
   /** A for-result intent the system starts in another app: the id its result comes back under. */
@@ -106,8 +152,14 @@ final class ActivityResults {
 
   /** Answers other apps' requests RESULT_CANCELED, as when the activities they started go away (restart, rebuild). */
   void cancelForOthers() {
-    for (int token : forOther.values()) SystemLink.result(token, Activity.RESULT_CANCELED, null);
+    for (int token : forOther.values()) answerOther(token, Activity.RESULT_CANCELED, null);
     forOther.clear();
+  }
+
+  /** To the system, or in another process of the app to the stand-in in its default one. */
+  private static void answerOther(int token, int code, Intent data) {
+    if (AppProcesses.other()) AwayActivities.finished(token, code, data);
+    else SystemLink.result(token, code, data);
   }
 
   /** An activity started here for another app's request: its result goes back to the system under {@code token}. */
@@ -122,15 +174,34 @@ final class ActivityResults {
   }
 
   void finished(ActivityController<? extends Activity> done) {
-    Integer token = forOther.remove(done);
-    if (token != null) {
-      ShadowActivity s = shadowOf((Activity) done.get());
-      SystemLink.result(token, s.getResultCode(), s.getResultIntent());
-    }
+    answerOther(done);
     Request r = inApp.remove(done);
     if (r == null) return;
     ShadowActivity s = shadowOf((Activity) done.get());
-    deliver(r, s.getResultCode(), s.getResultIntent());
+    Intent data = s.getResultIntent();
+    if (data != null && !done.get().getPackageName().equals(r.requester().getPackageName())) {
+      if (DesktopIpc.active) {
+        DesktopProviders.grantForIntent(done.get().getPackageName(), r.requester().getPackageName(), data);
+      }
+      android.os.Parcel parcel = android.os.Parcel.obtain();
+      try {
+        data.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        data = Intent.CREATOR.createFromParcel(parcel);
+      } finally {
+        parcel.recycle();
+      }
+    }
+    deliver(r, s.getResultCode(), data);
+  }
+
+  /** What DONE answers another app, or a stand-in in the app's default process, if one of those started it. Once; any thread. */
+  void answerOther(ActivityController<? extends Activity> done) {
+    Integer token = forOther.remove(done);
+    if (token != null) {
+      ShadowActivity s = shadowOf((Activity) done.get());
+      answerOther(token, s.getResultCode(), s.getResultIntent());
+    }
   }
 
   /** The types [intent] picks from: its own, or what the photo picker or the MediaStore collection it names has. */
@@ -584,8 +655,12 @@ final class ActivityResults {
   }
 
   private static void deliver(Request r, int code, Intent data) {
-    if (r.requester().isDestroyed()) return;
+    Activity requester = r.requester();
+    if (requester == null || requester.isDestroyed()) return;
+    if (data != null) data.setExtrasClassLoader(requester.getClassLoader());
     // receiveResult looks up the code by Intent.FilterComparison, which ignores extras.
-    shadowOf(r.requester()).internalCallDispatchActivityResult(r.target(), r.code(), code, data);
+    Runnable dispatch = () -> shadowOf(requester).internalCallDispatchActivityResult(r.target(), r.code(), code, data);
+    if (DesktopIpc.active) DesktopIpc.withPackage(requester.getPackageName(), dispatch);
+    else dispatch.run();
   }
 }

@@ -1,23 +1,21 @@
 #!/bin/bash
-# Renderers that a plugin brings (docs/internals/plugins.md "Renderers"): the fixture's tiles and widget drawn by a view of the plugin's
-# and by classes from an APK it loads, and a face in the Watch Face Format drawn by another package's runtime.
-# renderer-plugin-check.sh WEAR.apk WATCHFACE.apk FORMATFACE.apk OUTPUT [IMAGE]   Needs scripts/build-tile-host.sh first, or WEAR_TILE_HOST=FILE.
+# A plugin's renderer for tiles and Wear widgets (docs/internals/external-binders.md "A renderer for tiles and widgets"): what it draws,
+# what it fails at and what it leaves to apksim.
+# renderer-plugin-check.sh WEAR.apk OUTPUT [IMAGE]   Needs scripts/build-tile-host.sh first, or WEAR_TILE_HOST=FILE.
 # With IMAGE the plugin is compiled here, against the image's runtime, and all else runs in it.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$root"
-image="${5:-}"
+image="${3:-}"
 # A GitHub runner's JAVA_HOME is older than the runtime's classes.
 if [[ -n "$image" ]]; then export APKSIM_JDK="${APKSIM_JDK:-${JAVA_HOME_25_X64:-${JAVA_HOME_25_ARM64:-}}}"; fi
 source "$root/scripts/jdk.sh"
-out="$(mkdir -p "$4" && cd "$4" && pwd)"
+out="$(mkdir -p "$2" && cd "$2" && pwd)"
 port="${WEAR_PORT:-7553}"
 host="${WEAR_TILE_HOST:-$root/work/runtime/wear-tile-host.apk}"
 [[ -f "$host" ]] || { echo "renderer-plugin-check: no tile host at $host" >&2; exit 1; }
 rm -rf "$out/classes" "$out/control.log"
 cp "$1" "$out/wear.apk"
-cp "$2" "$out/runtime.apk"
-cp "$3" "$out/face.apk"
 built="$root"
 if [[ -n "$image" ]]; then
   built="$out/image"
@@ -35,12 +33,11 @@ mkdir -p "$out/classes/META-INF"
   -d "$out/classes" "$root/scripts/renderer-plugin/Renderers.java"
 printf 'api=1\nid=renderers\nclass=check.Renderers\n' >"$out/classes/META-INF/apksim-plugin.properties"
 "$JDK/bin/jar" cf "$out/renderers.jar" -C "$out/classes" .
-cp "$host" "$out/plugin-tiles.apk"  # writable, as a user's file is
 rm -f "$out/host.apk"  # apksim's own, which comes later
 in="$out"
 if [[ -n "$image" ]]; then in=/work; fi
 args=(--headless --device watch --no-activity --permissions grant --control "$port" --plugin "$in/renderers.jar"
-  --jvm "-Dapksim.tileHost=$in/host.apk" --jvm "-Dcheck.tiles=$in/plugin-tiles.apk" --jvm "-Dcheck.runtime=$in/runtime.apk")
+  --jvm "-Dapksim.tileHost=$in/host.apk")
 if [[ -n "$image" ]]; then
   name=apksim-renderer-plugin-$$
   docker run -d --name "$name" -p "127.0.0.1:$port:$port" -v "$out:/work" "$image" --control-bind 0.0.0.0 "${args[@]}" wear.apk >/dev/null
@@ -72,41 +69,48 @@ shown() {
   drive 'settle 10000 300' >>"$out/control.log"
 }
 
-expect 'a view of its own' '-> ok' 'tile show ClockTile'
+expect 'a tile' '-> ok' 'tile show ClockTile'
 shown 'Drawn by a plugin'
-expect 'its calls' '.ClockTile shown id=1 widget=false ae' tile
-expect 'a refresh' 'aer' 'tile refresh' tile
-expect 'classes from its APK' '-> ok' 'tile show CounterTile'
-shown 'Count 0 on round'
-expect 'who drew it' '.CounterTile plugin shown requests=1 renders=1' tile
-grep -Fq 'renderer: id=1 widget=false aerlc' "$out/runtime.log" || { echo 'renderer-plugin-check: the first tile was not left and closed' >&2; exit 1; }
-expect 'a click' '-> tapped' 'tap-text Add'
-shown 'Count 1 on round'
+expect 'its calls' '.ClockTile shown id=1 container=-1 ea' 'settle 10000 300' tile
+expect 'a refresh' 'ear' 'tile refresh' tile
+expect 'the same tile again' '-> ok' 'tile show ClockTile'
+expect 'which was added already' '.ClockTile shown id=1 container=-1 eb' 'settle 10000 300' tile
+grep -Fq 'renderer: id=1 container=-1 earlc' "$out/runtime.log" || { echo 'renderer-plugin-check: the first one was not left and closed' >&2; exit 1; }
+expect 'a tile taken away' 'no tile' 'tile remove' 'wait 500' tile
+grep -Fq 'renderer: id=1 container=-1 eblx' "$out/runtime.log" || { echo 'renderer-plugin-check: the tile was not removed' >&2; exit 1; }
+if grep -Fq 'second renderer' "$out/runtime.log"; then echo 'renderer-plugin-check: the second renderer was asked for a tile that the first one took' >&2; exit 1; fi
+expect 'a widget' '-> ok' 'tile show CounterWidgetService small'
+expect 'its container' '.CounterWidgetService shown id=2 container=2 ea' 'settle 10000 300' tile
+# The app asks for an update (p), and what is sent to the service for new content comes (u), in either order.
+expect 'its app has new content' '-> ok' 'tile refresh'
+sent=
+for _ in $(seq 1 40); do
+  if drive tile | tee -a "$out/control.log" | grep -Eq 'container=2 ear(pu|up)'; then sent=1; break; fi
+  sleep 0.25
+done
+[[ -n "$sent" ]] || { echo 'renderer-plugin-check: an update did not reach the renderer' >&2; exit 1; }
 expect 'a renderer that throws' '-> ok' 'tile show BrokenTile'
 shown 'Tile error: its renderer failed'
 expect 'why' 'AssertionError: no such luck' tile
-expect 'a tile it leaves to apksim' '-> ok' 'tile show DeepTile'
+expect 'one that throws later' '-> ok' 'tile show DeepTile'
+shown 'Drawn by a plugin'
+expect 'its answer' 'IllegalStateException: not again' 'tile refresh' tile
+shown 'Tile error: its renderer failed'
+grep -Eq 'renderer: id=[0-9]+ container=-1 earlc$' <(grep -v 'id=1 ' "$out/runtime.log") || { echo 'renderer-plugin-check: the one that threw was not left and closed' >&2; exit 1; }
+expect 'one that throws before it is on the screen' '-> ok' 'tile show LateWidgetService small'
+shown 'Tile error: its renderer failed'
+expect 'why' 'IllegalStateException: no container' tile
+grep -Eq 'renderer: id=[0-9]+ container=2 c$' "$out/runtime.log" || { echo 'renderer-plugin-check: the one that threw early was not closed' >&2; exit 1; }
+expect 'a tile it leaves, with no tile host' '-> ok' 'tile show CounterTile'
 shown 'Tile error: no tile host at'
+grep -Fq 'second renderer: .CounterTile' "$out/runtime.log" || { echo 'renderer-plugin-check: the second renderer was not asked' >&2; exit 1; }
 echo "not an APK" >"$out/host.apk"
-expect 'one that is no APK' '-> ok' 'tile show DeepTile'
+expect 'with a broken one' '-> ok' 'tile show CounterTile'
 shown 'Tile error: the tile host does not work'
 cp "$host" "$out/host.apk"
-expect 'the same, drawn by apksim' '-> ok' 'tile show DeepTile'
-shown 'Layout depth exceeds maximum allowed depth'
-expect 'a widget' '-> ok' 'tile show CounterWidgetService small'
-shown 'Type 2 187x72'
-expect 'what its app sends' '-> tapped' 'tap-text Tap'
-shown 'Taps 1'
-expect 'a tile that is not on the screen' '-> ok' 'tile remove ClockTile' 'wait 500'
-grep -Fq 'renderer: id=1 widget=false x' "$out/runtime.log" || { echo 'renderer-plugin-check: the tile was not removed' >&2; exit 1; }
-expect "another package's runtime" '-> ok dev.apksim.formatface' "watchface show $in/face.apk"
-ok=
-for _ in $(seq 1 30); do
-  drive "shot $in/face.png" >>"$out/control.log"
-  if python3 "$root/scripts/wear-watch-face-pixels.py" "$out/face.png" 000040 00FFFF 2>"$out/pixels.log"; then ok=1; break; fi
-  sleep 0.5
-done
-[[ -n "$ok" ]] || { cat "$out/pixels.log" >&2; exit 1; }
+expect 'and with one' '-> ok' 'tile show CounterTile'
+shown 'Count 0 on round'
+expect 'who drew it' '.CounterTile shown requests=1 renders=1' tile
 [[ -z "$image" ]] || rm -rf "$built"
 drive quit >/dev/null
-echo "A plugin's renderers drew the fixture's tiles, widget and face; what it left was apksim's"
+echo "A plugin's renderer drew a tile and a widget; what it left was apksim's"

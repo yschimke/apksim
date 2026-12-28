@@ -55,6 +55,8 @@ final class ControlCheck {
         && logged("notifications reply 1 a b").equals("notifications reply 1 (3 characters)")
         && logged("db a.db SELECT 1").equals("db a.db (8 characters)") && logged("content query content://a/b where=c").equals("content query (21 characters)") && logged("prefs set f k string v").equals("prefs set f k (8 characters)")
         && logged("prefs put f k v").equals("prefs put (5 characters)"));
+    expect("log: a binder endpoint stays private",
+        logged("checked system bound 7 12345:abcdef 2").equals("checked system bound 7 (endpoint hidden)"));
     for (String sql : new String[] {"SELECT 1", "with x as (select 1) select * from x", "EXPLAIN QUERY PLAN SELECT 1", "PRAGMA user_version", "PRAGMA table_info('a')"}) {
       expect("db: reads: " + sql, AppData.Sql.reads(sql));
     }
@@ -120,7 +122,26 @@ final class ControlCheck {
     expect("clock: real", SimClock.command(new String[] {"clock", "real"}).endsWith(" (real)") && Math.abs(SimClock.currentTimeMillis() - System.currentTimeMillis()) < 1000);
   }
 
+  // An adb shot with two pixels of different colours. The renderer can keep them in either order.
+  private static void screencap() {
+    for (boolean bgra : new boolean[] {false, true}) {
+      java.nio.ByteBuffer frame = java.nio.ByteBuffer.allocateDirect(8);
+      frame.putInt(bgra ? 0x332211ff : 0x112233ff).putInt(bgra ? 0x995577ff : 0x775599ff);
+      RawScreencap shot = new RawScreencap("unused");
+      shot.copy(frame.asReadOnlyBuffer(), 1, 2, bgra);
+      expect("screencap: little-endian header, then RGBA from " + (bgra ? "BGRA" : "RGBA"),
+          java.util.Arrays.equals(shot.bytes, java.util.HexFormat.of().parseHex("01000000020000000100000000000000112233ff775599ff")));
+      for (int alpha : new int[] {0, 127, 254}) {
+        frame.put(7, (byte) alpha);
+        RawScreencap translucent = new RawScreencap("unused");
+        translucent.copy(frame, 1, 2, bgra);
+        expect("screencap: alpha " + alpha + " leaves the shot to PNG", translucent.bytes == null);
+      }
+    }
+  }
+
   public static void main(String[] args) throws Exception {
+    screencap();
     log();
     clock();
     answers();

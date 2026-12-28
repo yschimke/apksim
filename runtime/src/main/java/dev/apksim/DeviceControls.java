@@ -38,6 +38,7 @@ import org.robolectric.android.controller.ActivityController;
 final class DeviceControls {
   private final Application app;
   private final ArrayDeque<ActivityController<? extends Activity>> stack;
+  DesktopTasks desktop;
   private int w;
   private int h;
   private int rotation;  // quarter turns clockwise from the device's natural orientation
@@ -51,7 +52,7 @@ final class DeviceControls {
   /** The watch's own screens while they are in front of the app (--launcher), else null. */
   private WearHome wearHome;
   /** The tile the app in front was started from, which Back leads to, or null. */
-  private WearTiles.Shown startedFrom;
+  private WearTiles.Asked startedFrom;
   /** The affinity of the task each activity is in, as far as the list of apps has asked ({@link #startFromLauncher}). */
   private final java.util.Map<ActivityController<? extends Activity>, String> taskOf = new java.util.WeakHashMap<>();
   private final Permissions permissions;
@@ -180,6 +181,11 @@ final class DeviceControls {
     SlotDevice.applyFontScale();
     Cutouts.set(System.getProperty("apksim.cutout", "none"));  // the launcher refuses another name
     SystemBars.launchOptions();
+  }
+
+  /** `a11y show`'s sheet. */
+  static void showAudit(String result) {
+    SimWindow.ask("Accessibility audit", result.replace(" ; ", "\n"), new String[] {"OK"});
   }
 
   /** True while the app is behind the home screen or the lock screen: nothing to draw, a tap brings it back. */
@@ -311,9 +317,9 @@ final class DeviceControls {
       return false;
     }
     String name = AppInfo.activityClass(wanted.getClassName());
-    if (mode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP) return task.get(task.size() - 1).get().getClass().getName().equals(name);
+    if (mode == android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP) return AwayActivity.className(task.get(task.size() - 1).get()).equals(name);
     if (mode != android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK && mode != android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE) return false;
-    for (ActivityController<? extends Activity> c : task) if (c.get().getClass().getName().equals(name)) return true;
+    for (ActivityController<? extends Activity> c : task) if (AwayActivity.className(c.get()).equals(name)) return true;
     return false;
   }
 
@@ -382,6 +388,11 @@ final class DeviceControls {
     if (!keyboard.shown()) return false;
     keyboard.dismiss(rootViews());
     return true;
+  }
+
+  /** The app asked for an activity; one a tapped notification's broadcast or service starts brings the app forward. */
+  void startedByApp() {
+    if (notifications != null) notifications.started();
   }
 
   ActivityResults results() {
@@ -555,12 +566,14 @@ final class DeviceControls {
   /** Called every loop turn: keeps the app's clipboard and the Mac's in step, and the system bars' colours. */
   /** True while a permission, biometric, file-picker or web sign-in prompt needs timely polling. */
   boolean busy() {
-    return signingIn || (hiddenBy == null && !stack.isEmpty() && permissions.isPending()) || Biometrics.isPending() || results.isPending();
+    boolean hasActivity = desktop != null ? desktop.hasLiveActivity() : !stack.isEmpty();
+    return signingIn || (hiddenBy == null && hasActivity && permissions.isPending()) || Biometrics.isPending() || results.isPending();
   }
 
   void tick() {
     applyWindowResize();
-    if (hiddenBy == null && !stack.isEmpty()) permissions.tick();
+    boolean hasActivity = desktop != null ? desktop.hasLiveActivity() : !stack.isEmpty();
+    if (hiddenBy == null && hasActivity) permissions.tick();
     Biometrics.tick();
     results.tick();
     if (signingIn) {
@@ -593,7 +606,7 @@ final class DeviceControls {
     if ((notifications != null || LazySystemServices.isLoaded("notification")) && !AppProcesses.other()) notifications().tick();
     if (wearHome != null) wearHome.tick();
     followShowTaps();
-    if (BackgroundWork.used(app) || LazySystemServices.isLoaded("jobscheduler")) background().tick();
+    if (DesktopIpc.active || BackgroundWork.used(app) || LazySystemServices.isLoaded("jobscheduler")) background().tick();
     if (SimWindow.isHeadless()) return;
     if (clipboard == null) {
       clipboard = (ClipboardManager) app.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
@@ -649,9 +662,13 @@ final class DeviceControls {
     }
   }
 
+  private ArrayDeque<ActivityController<? extends Activity>> focusedStack() {
+    return desktop == null ? stack : desktop.focused();
+  }
+
   /** Whether the top activity asks for dark status bar icons and a dark navigation handle (light bars). */
   private boolean[] darkBars() {
-    ActivityController<? extends Activity> top = stack.peek();
+    ActivityController<? extends Activity> top = focusedStack().peek();
     if (hiddenBy != null || top == null) return new boolean[2];
     android.view.WindowInsetsController c = top.get().getWindow().getDecorView().getWindowInsetsController();
     int appearance = c == null ? 0 : c.getSystemBarsAppearance();
@@ -703,7 +720,7 @@ final class DeviceControls {
   /** Handles a control command, or returns null if it is not one of these. */
   String run(String[] a) {
     if (!AppProcesses.on) return runHere(a);
-    String r = ProcessDevice.command(a);
+    String r = AppProcesses.other() && a[0].equals(ProcessDevice.DISPLAY) ? takeDisplay(a) : ProcessDevice.command(a);
     if (r != null) return r;
     r = runHere(a);
     ProcessDevice.done(app, a, r);
@@ -736,7 +753,7 @@ final class DeviceControls {
         return "width=" + w + " height=" + h + " density=" + app.getResources().getDisplayMetrics().density + " rotation=" + rotation * 90
             + " round=" + now.isScreenRound() + " night=" + isNight() + " fontScale=" + now.fontScale + " locales=" + now.getLocales().toLanguageTags()
             + " api=" + android.os.Build.VERSION.SDK_INT + " package=" + app.getPackageName()
-            + " activity=" + (stack.isEmpty() ? "none" : stack.peek().get().getClass().getName())
+            + " activity=" + (stack.isEmpty() ? "none" : AwayActivity.className(stack.peek().get()))
             + " behind=" + (hiddenBy == null ? "none" : hiddenBy) + " kind=" + d.kind() + " name=" + d.name();
       }
       case "clock" -> {
@@ -905,7 +922,7 @@ final class DeviceControls {
         return a.length == 3 || a.length == 2 ? TabFiles.push(a[1], a.length == 3 ? a[2] : "") : Answers.failed("error: usage: devpush DEVICE_PATH BASE64");
       }
       case "system" -> {
-        // system peer APK | deliver TOKEN INTENT | result ID CODE DATA: the system process running several apps
+        // system peer APK | activate | deliver TOKEN INTENT | result ID CODE DATA: the system process running several apps
         // (SystemLink, docs/multi-app.md).
         return system(a);
       }
@@ -1147,7 +1164,7 @@ final class DeviceControls {
       case "a11y" -> {
         // a11y: unlabeled controls, small touch targets, undescribed focusable images. "a11y show": in a sheet too.
         String r = A11yAudit.run(AccessibleWindows.reported(rootViews()), app.getResources().getDisplayMetrics().density);  // the windows accessibility reaches, as `nodes`
-        if (a.length > 1 && a[1].equals("show")) SimWindow.ask("Accessibility audit", r.replace(" ; ", "\n"), new String[] {"OK"});
+        if (a.length > 1 && a[1].equals("show") && !AppProcesses.other()) showAudit(r);  // (another process has no window: AwayCommands.answered)
         return r;
       }
       case "zoom" -> {
@@ -1251,6 +1268,7 @@ final class DeviceControls {
           }
         } else {
           Fold.changed();
+          tellDisplay();
         }
         return r + Fold.describe(w, h, rotation);
       }
@@ -1324,13 +1342,20 @@ final class DeviceControls {
    * non-root one, one not started from the launcher intent, or while the app is already hidden.
    */
   boolean backToHome(Activity a) {
+    var stack = focusedStack();
+    if (desktop != null && desktop.isDynamic(stack)) return false;
     ActivityController<? extends Activity> top = stack.peek();
-    if (hiddenBy != null || top == null || top.get() != a || stack.size() != 1) return false;
+    boolean away = AppProcesses.other();  // the default process knows whether it is the root
+    if (hiddenBy != null || top == null || top.get() != a || stack.size() != 1 && !away) return false;
     Intent in = a.getIntent();
     if (in == null || !Intent.ACTION_MAIN.equals(in.getAction()) || !in.hasCategory(Intent.CATEGORY_LAUNCHER)) return false;
+    if (away) {
+      AwayActivities.back(top);
+      return true;
+    }
     new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
       // Re-checked: the activity may have started another or finished since (super.onBackPressed(); startActivity(...)).
-      if (stack.size() == 1 && stack.peek().get() == a && !a.isFinishing()) hide("home", false);
+      if (stack == focusedStack() && stack.size() == 1 && stack.peek().get() == a && !a.isFinishing()) hide("home", false);
     });  // out of the key's dispatch
     return true;
   }
@@ -1360,13 +1385,14 @@ final class DeviceControls {
       return "ok";
     }
     if (hiddenBy != null && (wearHome == null || wear)) return "already " + hiddenBy;
-    ActivityController<? extends Activity> top = stack.peek();
+    ActivityController<? extends Activity> top = focusedStack().peek();
     if (top == null && !launcher()) return Answers.failed("no activity");
     if (wearHome != null) wearHome.leave();  // the lock screen, over the watch's own
     wearHome = null;
     Crashes.app(() -> {
       if (why.equals("home") && leaving && top != null) top.userLeaving();
-      Host.arrange(new java.util.ArrayList<>(stack), true);  // every visible one stopped and hidden
+      if (desktop != null) desktop.arrange(true);
+      else Host.arrange(new java.util.ArrayList<>(stack), true);  // every visible one stopped and hidden
       if (why.equals("home")) for (ComponentCallbacks2 c : components(app)) c.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
     });
     hiddenBy = why;
@@ -1374,13 +1400,16 @@ final class DeviceControls {
     AgentEvents.note("screen", why);
     if (wear) {
       wearHome = new WearHome(app, this::startFromLauncher, this::notifications);
-      if (startedFrom != null && !leaving && WearTiles.carousel(app).contains(startedFrom.tile)) wearHome.show(startedFrom.tile, startedFrom.container);
+      if (startedFrom != null && !leaving && WearTiles.carousel(app).contains(startedFrom.tile())) wearHome.show(startedFrom.tile(), startedFrom.container());
       else wearHome.show(WearHome.FACE);
       startedFrom = null;
       return "ok";
     }
     FrameStream.hidden(true);
     SharedFrames.hidden(true);
+    // The Mac shell draws its own Home. Its headless instances have no use for a second screen
+    // (a bitmap and a direct buffer per switch). A stream or raw-frame watcher joining later asks streamHidden() for it.
+    if (SimWindow.isHeadless() && !MjpegRecorder.recording() && !FrameStream.active() && !SharedFrames.active()) return "ok";
     ByteBuffer screen = placeholder(why);
     // A stream shows where the app went (a touch there brings it back, as in the window).
     streamHidden(screen);
@@ -1425,9 +1454,10 @@ final class DeviceControls {
     FrameStream.hidden(false);
     SharedFrames.hidden(false);
     AgentEvents.note("screen", "resume");
-    ActivityController<? extends Activity> top = stack.peek();
+    ActivityController<? extends Activity> top = focusedStack().peek();
     if (top != null) {
-      Host.arrange(new java.util.ArrayList<>(stack), false);
+      if (desktop != null) desktop.arrange(false);
+      else Host.arrange(new java.util.ArrayList<>(stack), false);
       top.get().getWindow().getDecorView().invalidate();
     }
     return "ok";
@@ -1546,6 +1576,7 @@ final class DeviceControls {
         }
         if (refused != null) {
           if (token != 0) SystemLink.result(token, Activity.RESULT_CANCELED, null);
+          if (stack.isEmpty() && SystemLink.linked()) SystemLink.send("empty");
           return Answers.failed("error: " + refused);
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -1592,7 +1623,7 @@ final class DeviceControls {
         return results.fromElsewhere(Integer.parseInt(a[2]), code, data);
       }
       default -> {
-        return Answers.failed("usage: system peer APK | deliver TOKEN INTENT | result ID CODE DATA | bind TOKEN INTENT | unbind TOKEN | bound ID ENDPOINT HANDLE | unbound ID | broadcast INTENT");
+        return Answers.failed("usage: system peer APK | activate | deliver TOKEN INTENT | result ID CODE DATA | bind TOKEN INTENT | unbind TOKEN | bound ID ENDPOINT HANDLE | unbound ID | broadcast INTENT");
       }
     }
   }
@@ -1660,6 +1691,7 @@ final class DeviceControls {
     windowsResized();
     showTitle();
     Fold.changed();
+    tellDisplay();
     return r + " (" + (nw > nh ? "landscape" : "portrait") + ", rotation " + rotation * 90 + ")";
   }
 
@@ -1739,6 +1771,7 @@ final class DeviceControls {
       setRotation(app, 0);
     } else {
       naturalRotation(app, rotation);
+      if (displayRotation >= 0) setRotation(app, displayRotation);
     }
     String skinOff = "";
     dev.apksim.skin.Skin skin = Skinning.current();
@@ -1762,6 +1795,7 @@ final class DeviceControls {
     showTitle();
     updateSystemBars();
     Fold.changed();
+    tellDisplay();
     return r + " (" + now.describe() + ", " + w + "x" + h + " px)" + skinOff;
   }
 
@@ -1819,6 +1853,51 @@ final class DeviceControls {
     if (Skinning.current() != null) fillSkinMenu();
     showTitle();
     updateSystemBars();
+    tellDisplay();
+  }
+
+  /** The app's other processes get the display as it is now: the device, its size, how it is turned and folded, its skin. */
+  private void tellDisplay() {
+    if (!AppProcesses.on || AppProcesses.other()) return;
+    Device d = Device.current();
+    String skin = Skinning.name();
+    ProcessDevice.display(new String[] {ProcessDevice.DISPLAY, d.name(), d.kind(), String.valueOf(d.density()), String.valueOf(w), String.valueOf(h),
+        String.valueOf(rotation), String.valueOf(app.getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRotation()), Fold.state().name(), String.valueOf(Fold.angle()), skin == null ? "" : skin});
+  }
+
+  /** In another process, the default one's: what an app there is told, which is not always {@link #rotation} (naturalRotation). -1 until known. */
+  private int displayRotation = -1;
+
+  /** In another process: the default one's display. */
+  private String takeDisplay(String[] a) {
+    Configuration before = new Configuration(app.getResources().getConfiguration());
+    float density = Float.parseFloat(a[3]);
+    int pxW = Integer.parseInt(a[4]), pxH = Integer.parseInt(a[5]), turned = Integer.parseInt(a[6]);
+    Device to = new Device(a[1], a[2], Math.round(pxW / density), Math.round(pxH / density), density);
+    Fold.State state = Fold.State.valueOf(a[8]);
+    float angle = Float.parseFloat(a[9]);
+    boolean folds = state != Fold.state() || angle != Fold.angle();
+    if (folds) Fold.set(state, angle);
+    String was = Skinning.name(), skin = a[10].isEmpty() ? null : a[10];
+    if (!java.util.Objects.equals(was, skin)) {
+      try {
+        if (skin == null) Skinning.off();
+        else Skinning.use(skin);
+      } catch (java.io.IOException e) {
+        return Answers.failed("error: " + e.getMessage());
+      }
+    }
+    int shown = Integer.parseInt(a[7]);
+    boolean turns = shown != app.getSystemService(android.view.WindowManager.class).getDefaultDisplay().getRotation();
+    rotation = turned;
+    displayRotation = shown;
+    String r = reshape(to, pxW, pxH, false, before);
+    if (r.equals("unchanged")) {
+      if (turns) setRotation(app, shown);  // a square display: its size says nothing
+      if (folds) Fold.changed();
+      if (!java.util.Objects.equals(was, skin)) skinChanged();
+    }
+    return r;
   }
 
   /**
@@ -1858,6 +1937,7 @@ final class DeviceControls {
         android.os.Bundle b = states.get(i);
         ActivityController<? extends Activity> c = org.robolectric.Robolectric.buildActivity(was.getClass(), was.getIntent());
         permissions.rebuilt(old.get(i), c);
+        TestActivities.ShadowSimActivity.replaced(was, c.get());
         c.create(b).start().restoreInstanceState(b).postCreate(b);
         if (i == old.size() - 1 && hiddenBy == null) {
           c.resume().visible();
@@ -1940,10 +2020,12 @@ final class DeviceControls {
    * and non-configuration instances kept, the window attached and the stack arranged again. Main thread.
    */
   boolean recreate(ActivityController<?> c) {
+    if (desktop != null) return Host.recreateDesktop(c);
     if (!stack.contains(c)) return false;
     Activity a = c.get();
     c.configurationChange(new Configuration(a.getResources().getConfiguration()),
-        a.getResources().getDisplayMetrics(), 0x80000000);
+        a.getResources().getDisplayMetrics(), Host.RELAUNCH);
+    TestActivities.ShadowSimActivity.replaced(a, c.get());
     Host.arrange(new java.util.ArrayList<>(stack), hiddenBy != null);
     return true;
   }
@@ -1955,8 +2037,14 @@ final class DeviceControls {
   private int changeConfiguration(Configuration config, int changed) {
     int[] n = {0};
     Crashes.app(() -> {
+      if (desktop != null) {
+        n[0] = Host.changeDesktopConfiguration(config, app.getResources().getDisplayMetrics(), changed);
+        return;
+      }
       for (ActivityController<? extends Activity> c : stack) {
+        Activity old = c.get();
         c.configurationChange(config, app.getResources().getDisplayMetrics(), changed);
+        TestActivities.ShadowSimActivity.replaced(old, c.get());
         n[0]++;
       }
       Host.arrange(new java.util.ArrayList<>(stack), hiddenBy != null);

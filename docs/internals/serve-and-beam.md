@@ -122,6 +122,18 @@ the beam sandbox and streams it into the same canvas; the server hands the page 
 which the agent downloads the APK itself (`GET /api/beam/apk`, no token), the tab relaying it when that fails. A move
 to the Mac "With its data" sends `handoff` on the server's socket: the app quits, its slot is packed, and the agent
 downloads it with a ticket (`GET /api/beam/data`) into the slot the app starts in there.
+If the move fails, `Serve.restoreSeed` handles `/ws?restore=TICKET` after registration and before `Session.prepareKept`.
+A claim per pack leaves other starts free while `Catalog.file` resolves the APK (a configured URL has no path)
+and the pack unpacks. A failed restore leaves the pack for retry within the original ticket lifetime. The session
+takes the seed under its stop lock when the pack is removed. A later launch failure still ends that session as usual.
+In `serve.html`, only a fallback socket's `e` with reason `busy` before `i` offers a manual retry. `offerRestore` keeps
+the request in memory for that app and start generation. For ticket expiry the socket measures the server's offset
+from `Date.now()` on its fastest valid sync. It keeps the latest ping's wall time and ignores a round trip over a
+second or one where the clocks disagree by 50 ms or more. Before a usable reply it assumes local time. At fallback
+the page also records the remaining lifetime on the monotonic clock. A refusal or click must beat both original
+deadlines since the monotonic clock can pause during sleep, the wall clock can go back and timers can run late.
+Clock skew and network delay can still affect the estimate. The server checks the ticket itself. A disconnect
+alone cannot tell if the server took the data.
 `--offer-install` (with `--allow-beam`, off by default; `Serve.offerInstall`, `/api/beam`'s `offerInstall`): the page's
 "Run it on your Mac" card (`getMac`, `getMacArm` from the first `draw` of a server session, `getMacFound` through the
 menu's `onchange` and `moveSession`) shows a Mac visitor with no agent the README's install commands and waits for the
@@ -142,7 +154,11 @@ app's network calls and logs) a tab may send `rec on|off [CHANNEL...]`, `rec che
 never a file name: the server writes `STATE/serve/logs/rec-ID/RID.apkrec`, kept a week with the logs, and `GET
 /api/sessions/ID/recordings/RID` streams it. `apksim beam` has the same routes under `/beam/sessions/ID/...` with the
 page's `Origin` and a per-session `key`, recording always allowed; those were not run when this landed.
-`scripts/tabfiles-check.py URL --token FILE` checks the serve routes.
+`scripts/tabfiles-check.py URL --token FILE` checks the serve routes. On a beam app restart (`Session.restartLocked`),
+`keepBeamRecordings()` copies saved recordings out of the outgoing `beam/out/<pid>/rec` into `keptRecDir()` before
+`beamCaches()` moves and discards the old PID tree (refusing symlinked parent/rec directories and files, and waiting on
+any concurrent `copyOut` for the same recording via `Session.copying` so an in-flight GET finishes before the source is
+removed; clean restarts do not call `claimCrashBundle()`); `scripts/check-beam-restart-recordings.sh` checks it.
 
 The report's link opens `GET /trace?app=APP&session=ID&rec=RID`. On **Go live from here** the viewer
 passes the ids, network choice and checkpoint offset to the server page once in this tab's sessionStorage.
@@ -642,6 +658,11 @@ is reported to the caller and never reclaimed automatically (`mcp-check.py`, `ap
 A fatal app exception closes the socket, so `events` with an explicit
 instance id reports exit 10 from the child process after it ends.
 `apksim mcp --apps DIR [--out DIR]` (`scripts/mcp.py`, stdlib Python, protocol 2026-07-28 and the handshake revisions): tools to launch and drive instances over `--control`; each action answers with the node changes since the last answer. Allow-listed launch options, output folder only, `--no-autofill`. With both the server's `--window` and the tool's `window: true`, the launch follows the normal Mac window default (canvas, overridable with `APKSIM_WINDOW`). Otherwise it is headless. docs/mcp.md; `scripts/mcp-check.py` checks it.
+`Tree.update` and `Server.resolve` (#1419 A2) keep the ids of both the label and its folded tap box.
+Between answers, `resolve` requires the exact label and kind. It checks repeated matches against their
+previous centres and refuses new clickable or editable nodes at the tap point. The flat dump has no
+z-order, so this can refuse a tap even if the new control is underneath. `mcp-check.py` swaps two
+Rename icons, drops a row and adds an overlapping button between the two reads.
 `Server.finish_action` (#838) sends `wait until` in place of the final settle when asked, then updates refs and
 runs an optional `ui find` for `read`. `t_steps` calls only the five input tools, keeps the same instance and
 deadline and stops on the first error. The check counts taps across a timeout and stalls a fake instance in a wait.
@@ -651,6 +672,10 @@ leave the reference tree intact for the final diff. `tap` answers when its event
 `text` after the first tap `drawn` sends `settle 500 32 50 tree 100`: without it the lookup read the old screen, and a label
 that moves was tapped at its old place. `tree` ends the wait on a screen that keeps animating. A failed tap stops the
 loop and reports how many were confirmed.
+`t_type` (#1419 A3) checks all the text before tapping. Each LF sends `key ENTER` and each nonempty line
+uses `type64` as in `journey.py`, preserving spaces and Unicode in one command without reading the host clipboard
+(`paste`). The reply reports the character count. Errors omit the rejected line's payload.
+`mcp-check.py` reads a multiline note back on Trips and checks an error from a stand-in that echoes its input.
 
 ## Code notes
 - **An app's restart in a session** (issue 658, docs/restart.md "In a browser tab"; the instance's side is host.md

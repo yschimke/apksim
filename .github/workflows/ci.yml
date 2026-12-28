@@ -24,6 +24,7 @@ name: ci
 on:
   push:
     branches: [main]
+    tags: ['v*']  # full suite for the exact release commit, even a docs tag
   pull_request:
   workflow_dispatch:
 
@@ -112,6 +113,9 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
       affected: ${{ steps.diff.outputs.affected }}
+      legs: ${{ steps.plan.outputs.legs }}
+      proposed: ${{ steps.plan.outputs.proposed }}
+      pilot: ${{ steps.plan.outputs.pilot }}
     env:
       CACHE_REF: ghcr.io/${{ github.repository }}-candidate:buildcache-amd64
       GH_TOKEN: ${{ github.token }}
@@ -124,6 +128,13 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci-changes.sh "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$BASE" "$HEAD_SHA"
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INTERNAL: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          FAST_PR_MODE: ${{ vars.FAST_PR_MODE }}
+        run: python3 scripts/ci-pr.py plan
       # With the same app targeting SDK 28 (app/build-t28/, docs/conformance.md): ci-tests.sh's `options` runs the
       # target-dependent classes on it.
       - name: Build the runtime and the test app (debug, androidTest, uiserver, peer, probe, target 28)
@@ -173,7 +184,11 @@ jobs:
   # half a minute). Only `linux-minified` waits for it. As `build`, it starts at once and reads for itself whether there is
   # code to build.
   minified:
-    runs-on: ubuntu-latest
+    # LINUX_RUNNER sends it to a self-hosted Linux machine, for this repository's own branches
+    # (docs/internals/scripts-docs-ci.md "A self-hosted Linux runner"). A run started again uses GitHub's.
+    runs-on: >-
+      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -211,10 +226,9 @@ jobs:
       - name: Build the Wear Compose fixture and the tile host
         if: steps.diff.outputs.code != 'false' && steps.wear.outputs.cache-hit != 'true'
         working-directory: testapks/wearapp
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         # Maven Central answers 429 to busy runner pools now and then: again after a pause, as linux-build's libraries.
         run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"  # (the runner's own variable: no `env` context has it)
           log="$RUNNER_TEMP/wearapp.log"
           for wait in 20 60 0; do
             if { ../composeapp/gradlew -q assembleDebug assembleDebugAndroidTest --console=plain && ../../scripts/build-tile-host.sh \
@@ -236,7 +250,9 @@ jobs:
   instrument-checks:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -249,7 +265,9 @@ jobs:
   quick-checks:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -275,7 +293,7 @@ jobs:
       fail-fast: false  # every leg's failures from one run
       max-parallel: ${{ github.event_name == 'push' && 3 || 20 }}  # nobody waits for main's: runners for those who do
       matrix:
-        leg: [app, timing, serve, replay, crawl, sweep, suites, options, tools]
+        leg: ${{ fromJSON(needs.build.outputs.legs) }}
     steps:
       - uses: actions/checkout@v4
       - name: Load the image and the test app
@@ -373,10 +391,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: testapp
-          path: testapks/composeapp
+      - name: Load the image and the test app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-load-image.sh --testapp --artifact image
       - uses: actions/download-artifact@v4
         with:
           name: minified
@@ -385,10 +403,6 @@ jobs:
         with:
           name: wearapp
           path: testapks/wearapp/build/outputs/apk
-      - name: Load the image
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-load-image.sh --artifact image
       - name: Checks (minified, wear, share)
         env:
           SHIPPED_IMAGE: apksim:shipped
@@ -419,6 +433,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Reuse this runner. The default pilot measures the same jobs that gate the PR.
+      - uses: actions/checkout@v4
+        if: needs.build.outputs.pilot == 'true'
+        with:
+          sparse-checkout: scripts/ci-pr.py
+          sparse-checkout-cone-mode: false
+      - name: Compare proposed Linux legs or recheck main before accepting fewer
+        if: needs.build.outputs.pilot == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROPOSED: ${{ needs.build.outputs.proposed }}
+          LEGS: ${{ needs.build.outputs.legs }}
+          AFFECTED: ${{ needs.build.outputs.affected }}
+        run: python3 scripts/ci-pr.py report
       - name: Every Linux check passed
         env:
           CHANGES: ${{ needs.changes.result }}
@@ -510,7 +538,7 @@ jobs:
     needs: [changes, build, linux-smoke]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.code != 'false' && needs.changes.outputs.cpu != 'false' && (github.event_name != 'pull_request' || needs.linux-smoke.result == 'success') }}
     concurrency:
-      group: advisory-test-cpu-gate-${{ github.event_name }}
+      group: advisory-test-cpu-gate-${{ github.ref_type == 'tag' && github.run_id || github.event_name }}
       queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -547,7 +575,7 @@ jobs:
     needs: [build, linux-smoke]
     if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && needs.build.result == 'success' && needs.build.outputs.code != 'false' && (github.event_name != 'pull_request' || needs.linux-smoke.result == 'success') }}
     concurrency:
-      group: advisory-visual-diff-${{ github.event_name }}
+      group: advisory-visual-diff-${{ github.ref_type == 'tag' && github.run_id || github.event_name }}
       queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -631,6 +659,9 @@ jobs:
         env:
           FLUTTER_SDK_ROOT: ${{ runner.temp }}/flutter-sdk
         run: JAVA_HOME="$JAVA_HOME_17_X64" scripts/ci-flutter-apk.sh  # (the runner's own variable: no `env` context has it)
+      - name: A release must exercise Flutter
+        if: github.ref_type == 'tag' && steps.cached.outputs.cache-hit != 'true' && steps.built.outputs.ready != 'true'
+        run: exit 1
       - uses: actions/cache/save@v4
         if: steps.built.outputs.ready == 'true'
         with:
@@ -650,7 +681,7 @@ jobs:
     needs: [changes, build, flutter-apk]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.flutter-apk.result == 'success' && needs.flutter-apk.outputs.ready == 'true' }}
     concurrency:
-      group: advisory-flutter-${{ github.event_name }}
+      group: advisory-flutter-${{ github.ref_type == 'tag' && github.run_id || github.event_name }}
       queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -684,7 +715,7 @@ jobs:
     needs: [changes, build, linux-smoke]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.code != 'false' && needs.changes.outputs.arm64 != 'false' && (github.event_name != 'pull_request' || needs.linux-smoke.result == 'success') }}
     concurrency:
-      group: advisory-arm64-${{ github.event_name }}-app  # (with the shortest leg)
+      group: advisory-arm64-${{ github.ref_type == 'tag' && github.run_id || github.event_name }}-app  # (with the shortest leg)
       queue: max
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -730,7 +761,7 @@ jobs:
     needs: [changes, build-arm64, minified, flutter-apk]
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && needs.changes.outputs.arm64 != 'false' && needs.build-arm64.result == 'success' && needs.minified.result == 'success' }}
     concurrency:
-      group: advisory-arm64-${{ github.event_name }}-${{ matrix.leg }}
+      group: advisory-arm64-${{ github.ref_type == 'tag' && github.run_id || github.event_name }}-${{ matrix.leg }}
       queue: max
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -861,7 +892,7 @@ jobs:
                                   needs.route-mac-native.outputs.runner) ||
                                  vars[format('MAC_NATIVE_{0}_{1}_{2}', github.event.pull_request.head.sha,
                                             github.run_attempt == '1' && 'NEW' || github.run_id, github.run_attempt)]) &&
-                                github.run_id || github.event_name }}
+                                github.run_id || github.ref_type == 'tag' && github.run_id || github.event_name }}
       queue: max
     # An operator can reserve one job on a disposable Mac for a reviewed PR head and attempt.
     # The runner must check the approval independently, before checkout (docs/startup-gate.md).
@@ -910,7 +941,7 @@ jobs:
         run: python3 scripts/nativeactivity-check.py
       # AudioToolbox's and VideoToolbox's halves of what the image's suite checks of libavcodec's and OpenH264's, and
       # libexpatparser over macOS's Expat, which the image's suite checks over Ubuntu's.
-      - name: MediaCodec's encoders, Opus and the SAX parser on the Mac's libraries
+      - name: MediaCodec's encoders, indexed video frames, Opus and the SAX parser on the Mac's libraries
         if: ${{ !cancelled() }}
         env:
           APKSIM_STANDBY: '0'
@@ -918,7 +949,7 @@ jobs:
           O=testapks/composeapp/app/build/outputs/apk
           python3 scripts/instrument.py $O/debug/app-debug.apk $O/androidTest/debug/app-debug-androidTest.apk \
             --xml work/native-check/codecs.xml \
-            -e class dev.apksim.composeapp.MediaCodecsTest,dev.apksim.composeapp.XmlSaxTest
+            -e class dev.apksim.composeapp.MediaCodecsTest,dev.apksim.composeapp.MediaFilesTest,dev.apksim.composeapp.XmlSaxTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:

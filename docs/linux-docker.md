@@ -22,10 +22,10 @@ apksim but the image. Pin a version: a new release can change how apps translate
 
 ```bash
 # A whole androidTest suite in one container, JUnit XML beside the APKs (one process per test, 4 at a time)
-docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.107.0 \
+docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.109.0 \
   app-debug.apk app-debug-androidTest.apk --isolate -j 4 --xml junit.xml
 # A library's device-test APK (KMP androidDeviceTest) instruments itself: pass it as both
-docker run --rm -v "$PWD/out:/work" ghcr.io/aglose/apksim:0.107.0 --instrument lib-androidTest.apk lib-androidTest.apk
+docker run --rm -v "$PWD/out:/work" ghcr.io/aglose/apksim:0.109.0 --instrument lib-androidTest.apk lib-androidTest.apk
 ```
 
 A GitHub Actions job (on `ubuntu-24.04`, after the Gradle build of the APKs):
@@ -34,14 +34,14 @@ A GitHub Actions job (on `ubuntu-24.04`, after the Gradle build of the APKs):
       - name: Device tests on apksim
         run: |
           mkdir -p out && cp app/build/outputs/apk/debug/*.apk app/build/outputs/apk/androidTest/debug/*.apk out/
-          docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.107.0 \
+          docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.109.0 \
             app-debug.apk app-debug-androidTest.apk --xml junit.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: apksim-tests, path: out/junit.xml }
 ```
 
-`-e class|notClass|package|notPackage` and `-- --device tablet` pass through as on the Mac (see `instrument.py
+`-e class|notClass|package|notPackage|annotation|notAnnotation` and `-- --device tablet` pass through as on the Mac (see `instrument.py
 --help`). On a 4-CPU runner, run three suites at once (a container each) rather than one after another, split the
 longest with `--shards 2`, and avoid `--isolate` where the suite allows: [parallel.md](parallel.md) has the
 measurements (a large app's tests: 670 s one suite at a time, about 135 s that way). Tests run the Robolectric way on API 37 (AGENTS.md, "Instrumentation tests"), so keep an emulator for
@@ -93,7 +93,8 @@ another). It never fetches anything to launch an APK.
 - **System packages the image installs and a tarball cannot bring.** `libexpat1` (`android.util.Xml.parse` fails without it)
   and `tzdata`, with `tzdata-legacy` for old zone names such as `US/Pacific`: most hosts have the first two. Optional: Mesa for offscreen GLES (`libegl1
   libgles2 libegl-mesa0 libgl1-mesa-dri`), for `apksim serve` the encoders
-  (`libopenh264-7 libvpx9 libopus0`), and for WebView pages `libwebkit2gtk-4.1-0 xvfb libxtst6`. Without the last three a
+  (`libopenh264-7 libvpx9 libopus0`), `iproute2` for an app's `VpnService` in a
+  container (it also needs `--cap-add=NET_ADMIN --device /dev/net/tun`), and for WebView pages `libwebkit2gtk-4.1-0 xvfb libxtst6`. Without the last three a
   WebView stays blank, and the log says so. It never uses your own display.
 - **Locale.** With none set, or `C`, the launcher uses `C.UTF-8`, so paths that are not ASCII work. A locale that the host
   does not have (`LANG=en_US.UTF-8` over ssh, say) leaves Java without UTF-8 names: use one it has, or none.
@@ -425,3 +426,47 @@ When an app uses `WebView` in the Linux image, WebKitGTK runs with `WEBKIT_DISAB
 WebKit's inner bubblewrap sandbox requires user-namespace privileges that unprivileged containers do not grant. Web
 content therefore runs unsandboxed inside the container; treat the container itself as the isolation boundary (and pass
 `docker run --network none` when you want network isolation).
+
+## VPN (`VpnService` on Linux TUN)
+
+An app that opens a layer-3 VPN tunnel through `android.net.VpnService` (such as WireGuard or other Go/native TUN
+engines, or a Java packet loop using `setBlocking(true)`) can run a real tunnel inside a Linux container with its own
+network namespace when started with `--cap-add=NET_ADMIN --device /dev/net/tun` (`--privileged` is not needed):
+
+```bash
+docker run --rm -d --name vpn-sim \
+  --cap-add=NET_ADMIN --device /dev/net/tun \
+  -v "$PWD:/work" apksim:latest --control 7400 /work/app.apk
+```
+
+Use a Docker or Podman container with its own network namespace and its own writable `/etc/resolv.conf`.
+Do not use `--network host` or bind-mount the host's resolver file. A separate network namespace alone can
+still share the host's resolver file, so `-Dapksim.vpn=true` cannot enable TUN outside a container.
+Run at most one VPN instance per network namespace. `establish()` refuses an existing TUN interface,
+routes in table `200`, or policy rules at preferences `100`, `105`, `110`, `120`, or `200`.
+apksim leaves `rp_filter` unchanged. Strict reverse-path filtering can drop replies to protected sockets.
+
+TUN support requires the device and `CAP_NET_ADMIN`. Both `--beam-sandbox` and `--jvm -Dapksim.vpn=false` disable it.
+With `--processes declared`, the VPN opt-out also applies to services running in other app processes.
+
+- `VpnService.prepare()` returns `null` (pre-authorized, no system consent dialog).
+- `VpnService.Builder.establish()` opens `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`), brings up `tun0` with the requested
+  addresses, MTU, routes (`table 200`), excluded routes (`throw`), and DNS servers (`/etc/resolv.conf`, restored on
+  `VpnService.onDestroy()`, `quit`, restart, warm launcher disconnect, test reset and `SIGTERM`), and returns a real
+  `ParcelFileDescriptor` whose `detachFd()` passes the kernel TUN descriptor to the app's VPN engine.
+- `VpnService.protect(int|Socket|DatagramSocket)` sets `SO_MARK = 0x20000` on the socket so Linux policy routing sends
+  protected tunnel sockets through the `main` table (`eth0`) without routing loops, while unmarked container traffic
+  enters `tun0`. For TLS, protect the underlying socket before connecting. Layered JDK and Conscrypt TLS
+  sockets are supported too. `protect` returns `false` for unknown TLS wrappers.
+- `addDisallowedApplication` with the app's own package name (or `addAllowedApplication` omitting it) adds a
+  `uidrange <uid>-<uid> lookup main` rule at preference `105` so the engine's own sockets bypass `tun0` instead of
+  looping. This also bypasses the tunnel for other processes with the same Linux UID. If the app runs as root,
+  use `docker exec --user 65534 vpn-sim ...` to test traffic through the tunnel. Other package names have no
+  separate Linux UIDs in a single-app container.
+
+Outside a container or without the TUN device, Robolectric handles `VpnService`. With the device but without
+`CAP_NET_ADMIN`, `establish()` returns `null` and leaves networking alone. With Android's default
+`setBlocking(false)` (`O_NONBLOCK`), native engines (`detachFd()`/`getFd()`)
+work as on a device, whereas OpenJDK's `FileInputStream.read()` throws `IOException: Resource temporarily unavailable`
+(`EAGAIN`) when no packet is waiting instead of returning `0` as Android's `IoBridge` does—Java packet loops should
+call `VpnService.Builder.setBlocking(true)` (or catch `EAGAIN` / use `Os.read()`). macOS is unchanged.

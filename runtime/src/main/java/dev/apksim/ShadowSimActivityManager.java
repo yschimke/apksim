@@ -3,6 +3,7 @@ package dev.apksim;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Application;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ConfigurationInfo;
 import android.content.res.Configuration;
@@ -15,6 +16,7 @@ import java.util.List;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
 import org.robolectric.shadows.ShadowActivityManager;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -26,6 +28,7 @@ import org.robolectric.util.ReflectionHelpers;
  */
 @Implements(ActivityManager.class)
 public class ShadowSimActivityManager extends ShadowActivityManager {
+  @RealObject private ActivityManager real;
   private static final long MB = 1L << 20;
   // A phone sold with 8 GB: what the kernel leaves of it, what the system and other apps use, what the launcher and
   // low-memory killer keep. The host's own memory is not shown: an app on a 64 GB Mac must not pick tablet-sized caches.
@@ -148,7 +151,10 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
   @Override
   protected List<ActivityManager.AppTask> getAppTasks() {
     List<ActivityManager.AppTask> set = super.getAppTasks();
-    return set.isEmpty() ? AppTasks.get() : set;
+    if (!set.isEmpty()) return set;
+    Context ctx = ReflectionHelpers.getField(this, "context");
+    if (ctx == null && real != null) ctx = ReflectionHelpers.getField(real, "mContext");
+    return AppTasks.get(ctx == null ? null : ctx.getPackageName());
   }
 
   /** The system's own dimensions for it (192 dp square on a phone). */

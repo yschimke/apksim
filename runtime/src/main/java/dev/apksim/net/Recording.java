@@ -618,9 +618,10 @@ final class Recording {
   /**
    * `data` with `secret` replaced by as many `x` wherever it stands; null when it is not there. Each character may be
    * written as itself (UTF-8), percent-encoded (either case of hex; `+` for a space), or as a JSON escape (`\"`, `\\`,
-   * `\/`, a `u` escape of four hex digits: Gson writes `& = ' < >` so), in any mix, so the forms URLEncoder, Uri.encode, org.json, Gson and
-   * the like give are all found. Where the text begins or ends with a letter or digit, the byte beside it must not be
-   * one: "pass" is not found in "passport". Bytes, so a body that is not text is searched too.
+   * `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, or a `u` escape of four hex digits: Gson writes `& = ' < >` so), in any mix, so
+   * the forms URLEncoder, Uri.encode, org.json, Gson and the like give are all found. Where the text begins or ends with
+   * a letter or digit, the byte beside it must not be one: "pass" is not found in "passport". Bytes, so a body that is
+   * not text is searched too.
    */
   static byte[] scrub(byte[] data, String secret) {
     return scrub(data, secret, secret.length());
@@ -669,6 +670,13 @@ final class Recording {
     return at >= 2 && d[at - 2] == '\\' && "nrtbf".indexOf(d[at - 1]) >= 0;
   }
 
+  /** Whether an odd run of backslashes ends at `slash` (so `d[slash]` introduces an escape rather than completing `\\`). */
+  private static boolean oddBackslashes(byte[] d, int slash) {
+    int n = 0;
+    for (int i = slash; i >= 0 && d[i] == '\\'; i--) n++;
+    return (n & 1) == 1;
+  }
+
   /**
    * Where the text ends when it stands at `at` in some mix of its written forms; -1 if it does not (with `wordEnd`, a
    * letter or digit after it does not count). A loop over the characters, keeping every place the text so far can end:
@@ -709,9 +717,10 @@ final class Recording {
       p += 3;
     }
     if (percent) to[m++] = p;
-    // A JSON escape: the two-character ones, and a u escape for each UTF-16 unit.
+    // A JSON escape: the two-character ones (\" \\ \/ \b \f \n \r \t), and a u escape for each UTF-16 unit.
     if (at + 1 < d.length && d[at] == '\\') {
-      if ((cp == '"' || cp == '\\' || cp == '/') && d[at + 1] == cp) to[m++] = at + 2;
+      int esc = jsonEscape(cp);
+      if (esc >= 0 && d[at + 1] == esc && (cp >= ' ' || !oddBackslashes(d, at - 1))) to[m++] = at + 2;
       p = at;
       boolean unicode = true;
       for (char u : Character.toChars(cp)) {
@@ -720,7 +729,14 @@ final class Recording {
           break;
         }
         int v = 0;
-        for (int k = 2; k < 6; k++) v = hex(d[p + k]) < 0 ? -1 << 20 : v << 4 | hex(d[p + k]);
+        for (int k = 2; k < 6; k++) {
+          int h = hex(d[p + k]);
+          if (h < 0) {
+            v = -1;
+            break;
+          }
+          v = v << 4 | h;
+        }
         if (v != u) {
           unicode = false;
           break;
@@ -730,6 +746,18 @@ final class Recording {
       if (unicode) to[m++] = p;
     }
     return m;
+  }
+
+  private static int jsonEscape(int cp) {
+    return switch (cp) {
+      case '"', '\\', '/' -> cp;
+      case '\b' -> 'b';
+      case '\f' -> 'f';
+      case '\n' -> 'n';
+      case '\r' -> 'r';
+      case '\t' -> 't';
+      default -> -1;
+    };
   }
 
   private static boolean startsWith(byte[] d, int at, byte[] w) {

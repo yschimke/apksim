@@ -113,7 +113,10 @@ app is refused with the reason; with `-g`, on `pm install`, `install-multiple` o
 permissions are granted, as `pm grant` would), `am instrument [-w] [-r] [-e K V] PKG/CLASS [&]` runs an instrumentation that
 targets its own package live in this process (`LiveInstrumentation`: its classes in a loader of their own, since such
 servers bring their own Kotlin and AndroidX Test; its own package name and assets; sendStatus/finish print as `am
-instrument` does; it outlives the adb stream that started it, and its receivers go when it finishes; `am force-stop` of its package
+instrument` does; `ShadowSimInstrumentation.waitForIdleSync`/`waitForIdle` post to the main looper instead of adding
+an `IdleHandler`, because on a device the instrumentation has its own empty main looper and here an app's continuous
+animation such as an indeterminate `ProgressBar` keeps a traversal sync barrier at the head of the shared queue so
+`IdleHandler`s never fire, issue 1272; it outlives the adb stream that started it, and its receivers go when it finishes; `am force-stop` of its package
 or another `am instrument` ends it with its local sockets and their connections, as the end of its process does, `LiveInstrumentation.kill`;
 a server that listens on TCP keeps its port, a socket or thread that a
 callback on the main looper starts after `onCreate` stays, since it has the app's class loader, and for Maestro's driver `am force-stop` does nothing and prints nothing), `am broadcast`
@@ -186,7 +189,9 @@ another build too, though its key can be the same.
   back with none after a restart of its own, too.
   A plain install starts the launcher activity, which a device does not do, so that the window shows the new build.
 - Kept: the data slot, runtime permissions (`-g` grants all), `firstInstallTime`, the instrumentations installed beside
-  the app, `/data/local/tmp` (moved to `ID/tmp` before the old process ends: a booting standby sweeps a dead one's scratch folder), the ports. The app gets `MY_PACKAGE_REPLACED` before its first activity. `--data-file` is not written again.
+  the app, `setprop` values (applied to `android.os.SystemProperties` before `Application.attachBaseContext`, with
+  non-numeric `getInt`/`getLong` returning the default via `ShadowSimSystemProperties`; also restored after test resets
+  under `--instrument`, but not handed over on an app's own self-restart in `Restarts` or to secondary processes in `AppProcesses`), `/data/local/tmp` (moved to `ID/tmp` before the old process ends: a booting standby sweeps a dead one's scratch folder), the ports. The app gets `MY_PACKAGE_REPLACED` before its first activity. `--data-file` is not written again.
 - The adb connections go on in the new process (`AdbServer.handOver`, `adopt`), so the serial never goes offline and
   the install's own stream gets its answer, `Success`, from the new instance once the build is loaded, just before the app's own code
   (`AdbServer.loaded`): a build that crashes as it starts is installed, as on a device, but the crash ends the instance, as any does.
@@ -203,8 +208,8 @@ another build too, though its key can be the same.
   locked while in use, deleted when its instance ends or is updated again, and swept (over 10 minutes old and unlocked) by the next install or cache sweep.
 - The next instance has no per-APK startup cache (`APK_AOT_OFF`; the cached classes are the old build's).
 - Checked: `scripts/adb-check.py --update APK UISERVER_APK [SERIAL]` (a running instance, in CI's image too; without SERIAL cold, warm and
-  `--adb emulator` launches of its own, the refusals, a build that crashes as it starts, a restart that fails), `split-fixture-check.sh`. Not done: `testOnly`, `minSdkVersion` and missing-ABI checks, key rotation,
-  apps other than the running one, `adb install` in serve and beam sessions.
+  `--adb emulator` launches of its own, the refusals, a build that crashes as it starts, a restart that fails, `setprop` across `am force-stop` and updates), `split-fixture-check.sh`, `LogTagTest`. Not done: `testOnly`, `minSdkVersion` and missing-ABI checks, key rotation,
+  apps other than the running one, `adb install` in serve and beam sessions, `setprop` across an app's own restart (`Restarts`) or secondary processes (`AppProcesses`).
 
 **`am force-stop` of the app** (`Updates.stop`; agent-device's `open --relaunch` is this, then `am start`). A device ends
 the process and adb goes on; here a new process takes the old one's place, as for an install, with the build that runs
@@ -229,6 +234,21 @@ starts one. The command returns once that process has loaded the app, and the re
 
 ## Code notes
 - `AdbServer`, `AdbShell`, `AdbLog`, `UiDump`: the adb device (`--adb PORT`, see "adb device").
+- Raw `screencap` used to write a temporary PNG, read it with ImageIO and copy every pixel back to RGBA.
+  `RawScreencap` is a `shot --display` queued by the shell with space for a reply in memory. Headless,
+  `Host.copyDisplay` flushes deferred drawing and copies the latest opaque frame under the renderer's lock.
+  It takes the whole rectangle even on a watch, checks the channel order with `NativeBitmaps.bgra()` and keeps
+  no buffer between commands. A window (drawn system UI), a frame with alpha (Skia's rounding when undoing
+  premultiplication), no frame yet or a call already on the main thread still goes through the display PNG.
+  `-p` and names ending in `.png` keep the PNG itself. `ControlCheck` checks both channel orders and the alpha
+  fallback. `scripts/client-check.sh` compares the header and all the pixels with the PNG after a resize, the
+  files with stdout and the error on a read-only path. It checks the direct copy's verbose log line too,
+  since a fallback on every frame would give the same pixels.
+  On a Mac, 12 interleaved pairs against the headless test app's Home screen measured from opening the adb
+  `exec:` stream to reading its whole reply on loopback. Median raw capture time went from 109 to 13 ms at
+  822×1782 and 293 to 38 ms at 2560×1600. PNG took 35 and 34 ms on the phone and 90 ms on both builds on
+  the tablet. Both formats matched byte for byte at those sizes, at 1080×2400 and on a 454×454 watch with lazy
+  raster. No window measured.
 
 `--adb emulator` (issue 879; `EmulatorConsole`): adb's client sends `adb emu CMD` to an emulator's console, not to the
 device: `adb_send_emulator_command` takes the console port from an `emulator-N` serial (N; any other serial fails
@@ -294,6 +314,12 @@ only lists the AVD once it has its shim. `--device` must be a
 name `Device.java` or `Fold.java` knows (`scripts/check-avd.sh` compares the lists) or a size, since the launcher's
 own error would not reach Studio as a `FATAL` line.
 
+**Registration lock.** Before looking up a name, `install` (including repair) and `uninstall` (also `remove`)
+take a nonblocking exclusive `flock` on the AVD home directory itself. This covers aliases of the same home
+and survives replacement of an AVD folder. The shell holds fd 6 through the command. Only uninstall also
+takes the Start lock, always second. Studio and older scripts do not take the home lock. `scripts/check-avd.sh`
+holds it through another path and checks busy refusals and read-only status.
+
 **Start.** Studio runs `shim [-netdelay X -netspeed Y] [boot flags] -avd NAME [-qt-hide-window -grpc-use-token
 -idle-grpc-timeout 300]` with `ANDROID_AVD_HOME` and `ANDROID_HOME` set. `apksim emulator` (bash builtins) takes
 `-avd NAME`/`@NAME`, drops the emulator's options it has no use for (a `WARNING | apksim ignores -x` line for
@@ -350,7 +376,7 @@ Only the detached tree gets recursive cleanup. On rename failure, report whether
 `NAME.avd`, so a surviving folder elsewhere needs manual recovery. If the folder itself is a symlink,
 leave the link and target alone. Removing the registration alone takes the AVD off the list.
 A cleanup error reports the private path. A hard stop can leave a hidden `.apksim-uninstall.*` folder.
-There is no sweep or serialization with concurrent installs. `scripts/check-avd.sh` swaps the registration,
+There is no sweep. `scripts/check-avd.sh` swaps the registration,
 folder and lock separately before detach, injects rename and cleanup failures and checks the next Start
 with a stand-in launcher, including pending and issued wipes.
 
@@ -406,11 +432,24 @@ app, or its last activity finished, `input keyevent` 3 and 4 (Home, Back) do not
 and `isWindowUpdating` are answered for an empty screen, which stands for the launcher (no icon on it to tap). After any
 other end they are not: every call says "App stopped", so `assertNotVisible` cannot pass on a dead app. Exit status 0
 does not tell the two apart: a crash handler of the app's own, or a restart (which `--no-relaunch-on-exit` does not
-carry out), can end in `System.exit(0)`. So maestro.py passes the worker's stderr on through a pipe and looks for Exits'
+carry out: maestro.py starts the app again at its launcher activity when the worker said so, at most 3 times in 60 s;
+`scripts/maestro-restart-check.py`), can end in `System.exit(0)`. So maestro.py passes the worker's stderr on through a pipe and looks for Exits'
 line, `[apksim] exit 0: the last activity, ...`. An app's "quit" button that calls `System.exit(0)` therefore counts as
-stopped, not left. `scripts/maestro-link-check.py` (quick check, against a stand-in worker); the real thing by hand with
+stopped, not left. After a restart a read (`viewHierarchy`, `deviceInfo`, `isWindowUpdating`, `screenshot`) that found the process gone is
+asked of the new process; any other call (a tap, text, a swipe) fails with the driver's status, as whether it was done is not known.
+The restart count starts again at `am force-stop` and `pm clear`, and a loop (a fourth restart within 60 s) is said on stdout. `scripts/maestro-link-check.py` (quick check, against a stand-in worker); the real thing by hand with
 `scripts/maestro-link.yaml`, run with 2.2.0 and 2.13.0 on a Mac. Not done:
 `am start -S` does not stop the app; a plain `--adb` device still ends with its app.
+**A toast.** `ShadowSimToast` announces a shown toast as the system does, a `TYPE_NOTIFICATION_STATE_CHANGED` event of class
+`android.widget.Toast` with its text: to the screen reader's log and to the listener of the test's newest `UiAutomation`
+(`Uia.announce`), which is how Maestro's driver finds a toast for `assertVisible` (`scripts/maestro-toast.yaml`). That UiAutomation is forgotten at each
+test's setup (`SimRunner`, with or without `--uia engine`, and with the engine's connection, before the Application is made: its own
+toast does not reach the last test's listener) and when a live instrumentation ends or fails to start, if that UiAutomation is its own
+(`ShadowSimUiAutomation.forgetOwnedBy` uses compare-and-set to preserve a newer listener installed during cleanup), so a listener an earlier test set hears
+nothing of a later test's toasts (`ToastListenerTest`, two ordered tests, the second's Application showing one; CI runs it in the whole suite and with the
+engine), and one of a stopped or failed server hears none (`adb-check.py`, `toast_listeners`). With the UiAutomator engine off
+(`--uia engine` is off by default) `executeAndWaitForEvent` still does not see it, and every toast is announced as `show()`
+is called, where a device shows them one after another.
 **One launcher activity after `launchApp`.** The driver calls `startActivity` with `getLaunchIntentForPackage` and the
 arguments as extras. The process used to start the launcher activity itself, so this made a second one, and Back showed
 the same screen again. Now the process `launchApp` starts has no activity (`--no-activity`), and the driver's is the

@@ -43,6 +43,8 @@ frame callback that posts itself again for as long as it lives, as performance S
   so a check can tell one delivery from another), one that is not exported, an exported `PeerService` answering
   the AIDL interface `IPeerService` (its `.aidl` files in `peer/src/main/aidl`, which the test app compiles too) and a
   `PrivateService` that is not, an exported `PeerProvider` (notes, a file, `whoami`) and a `SecretProvider` that is not, a manifest `PingReceiver` answering `dev.apksim.peer.PING` with `PONG`, a button that picks a sample from the test app's own picker, and no `<queries>`, so the test app stays invisible to it (`./gradlew :peer:assembleDebug`; `scripts/crossapp-check.py`, `scripts/multiapp-check.sh`).
+  Its AnswerActivity's “Ask third app” starts the result fixture's Client for a result while the original
+  question stays pending (`scripts/headless-os-check.py` with three APKs).
   Its `probe` module (`dev.apksim.probe`, no libraries) is the device-difference probe as a running app: it reads the getters of
   `probe/src/shared`, which `:app`'s androidTest compiles too, from its application context and its Activity, prints them and
   exits (`./gradlew :probe:assembleDebug`; `scripts/device-probe-check.py`, docs/conformance.md).
@@ -106,6 +108,12 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   bars, and fail with `--status-bar on --nav-bar gesture`.
 
 ## Test APKs
+- `testapks/vpn-fixture` runs a Java `VpnService` packet loop and relays UDP through a protected socket or the
+  app's UID bypass. It declares the service in `:vpn` so `scripts/vpn-live-check.sh` can also check the VPN opt-out
+  with `--processes declared` (app-processes.md). Its `build.sh` rebuilds the committed APK.
+- `testapks/access-fixture` declares an overlay permission, an accessibility service and a second one without the
+  required bind permission. Guide shows the public checks and result and resume counts, can stay up in PiP, and
+  asks for CAMERA. Rebuild the committed APK with its build.sh (SDK 36).
 - `testapks/result-fixture` runs the host activity stack through an opaque return, cancellation, a dialog, a
   finish in onCreate, a nested return where the caller finishes in its callback, and a child that finishes while
   an `AlertDialog` still holds window focus. It changes the result and its extras after finish. Run `scripts/check-activity-results.py`
@@ -163,6 +171,9 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/replaced-class-fixture`: an activity each for GLSurfaceView, VideoView, ActivityGroup and TabActivity, one
   with its own EGL code on a SurfaceView, one that checks what TextureViews and SurfaceViews show of it, one that notes what a SurfaceView's callbacks hear, one that plays a movie with each rotation into both kinds of view, and a test APK that uses three of them in a test run and waits for idle while a thread draws into a TextureView; both APKs are committed.
   `scripts/replaced-class-check.sh` (robolectric-overrides.md "Replaced shadows").
+- [Notification permission probe](../../testapks/notification-permission/README.md) (#1016): an unsigned target-33
+  app requests permission and posts once. Its `check.py` compares the callback, enabled state, active notification
+  and simulator listing on fresh allow and deny runs. Android API 32 and 33 comparisons are still open.
 - `testapks/push-fixture`: a receiver for `push` that logs how important its process is, asked on a worker thread as a push
   library does, and posts a notification whose tap starts an activity, a broadcast or a service. Built by its `build.sh`,
   the APK committed. `scripts/push-check.py` (control-commands.md, `notifications`).
@@ -182,6 +193,12 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/picture-fixture`: a TextureView with a new picture only when asked, on a scrolling page under two views that blur
   it; `picturefixture://go?do=STEP&n=N` takes a step N times. Built by its `build.sh`, the APK committed.
   `scripts/picture-check.py` (rendering.md, the same section as the next one).
+- `testapks/glframe-fixture`: a TextureView that a thread draws with EGL, frame K in one colour, so a picture says which
+  frame it shows; `glframefixture://go?do=STEP&n=N` draws frames, runs, resizes, sets `EGL_BUFFER_PRESERVED`, destroys the
+  surface or the context first, reads with `getBitmap` immediately after bursts of swaps, races it with closing and reopening
+  in one context, replaces the context on the same surface,
+  and starts again with OpenGL ES 1, 2 or 3. Built by its `build.sh`, the APK committed.
+  `scripts/kept-frame-check.py` (rendering.md "Window surfaces").
 - `testapks/shadow-fixture`: twelve cards that never change and a dot that moves for ever above them;
   `shadowfixture://show?shadow=S&layer=true` picks the shadow (`none`, `elevation`, `roundrect`, `path`) and puts the cards in a
   hardware layer. Built by its `build.sh`, the APK committed. `scripts/shadow-check.py` (rendering.md "What HWUI's CPU pipeline drew again").
@@ -268,12 +285,12 @@ Both keep the same list state through ambient. See the fixture README for comman
 `LifeActivity` shows the callbacks it got as letters, and `OtherActivity` has a task affinity of its own (wear-home.md).
 `NotifyActivity` posts notifications with a reply and with actions of their own for a watch, and `OngoingTestActivity` two ongoing activities.
 `CounterTile`, `ClockTile`, `BrokenTile`, `DeepTile` and `EagerTile`, all of which is one button, are its tiles (wear-tiles.md).
+`CounterWidget` is its Wear widget, whose texts say what container it was asked for and what events it got.
+In the small container and in a tile's place its document is one Glance does not write: its clicks' numbers are inside the first click.
+`LateWidget` is another, without metadata, which answers only after the request was given up, with how often it was added.
+`RefusedWidget` answers with a document that has an operation that the tile host's player refuses.
 `testapks/wearapp/watchface` is a second app of the same build, for what a watch face and its complications need: androidx.wear.watchface and
 com.google.android.support:wearable, which `ButtonsActivity` uses, have classes of the same names. `CountComplication`, `ClockComplication` and
 `BrokenComplication` are its complications (wear-complications.md); `OldComplication`, of the older library, is in the first app.
 `PlainFace` is its watch face (wear-watch-faces.md): flat colours, one style setting and three complication slots.
 `FormatFace` draws the face of another package, as Google's runtime does for the Watch Face Format, and `testapks/wearapp/formatface` is such a face, with no code.
-`CounterWidget` is its Wear widget, whose texts say what container it was asked for and what events it got.
-In the small container and in a tile's place its document is one Glance does not write: its clicks' numbers are inside the first click.
-`LateWidget` is another, without metadata, which answers only after the request was given up.
-`NewerWidget` answers with a document that has an operation no watch has.

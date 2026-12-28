@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.os.IBinder;
 import android.view.View;
+import java.util.function.BooleanSupplier;
 
 /**
  * Draws the app's tiles and Wear widgets in place of apksim's own renderer ({@link PluginContext#addTileRenderer}).
@@ -24,8 +25,8 @@ public interface TileRenderer {
   /** What is to be shown. */
   interface Request {
     /**
-     * The screen's context, with the app's resources: the tile's activity, the watch's home screen (whose package name is the launcher's),
-     * or the application for a tile that is only removed. The app's package is {@link #service}'s.
+     * The screen's context, with the app's resources: the tile's activity, or the watch's home screen, whose package name is the launcher's.
+     * The app's package is {@link #service}'s.
      */
     Context context();
 
@@ -42,7 +43,10 @@ public interface TileRenderer {
     int container();
   }
 
-  /** One tile or widget. All calls are on the main thread. */
+  /**
+   * One tile or widget. All calls are on the main thread. An exception in the renderer's own callbacks (a service connection, an answer, a
+   * draw) is not caught by apksim, and ends the app as its own would: catch it there, and say it with {@link #status} and the view.
+   */
   interface Tile {
     /** What is put on the screen, always the same one. It fills the screen. */
     View view();
@@ -52,35 +56,38 @@ public interface TileRenderer {
       return 0;
     }
 
-    /** It is on the screen: bind the service and ask for the content. {@code added}: the user has just added it, which the service hears of first. */
-    void bind(boolean added) throws Exception;
+    /**
+     * It is on the screen: bind the service and ask for the content. Ask {@code added} once the service is there. If it says true, the
+     * user has just added the tile and the service has not heard of it: tell it, before the request.
+     */
+    void bind(BooleanSupplier added) throws Exception;
 
     /** It is in front. May be called again without a {@link #leave}, and before the service is there. */
     void enter() throws Exception;
 
-    /** Another screen is in front of it, or it is about to go. */
+    /** Another screen is in front of it, or it is about to go: comes before {@link #remove} and {@link #close} if it was in front. */
     void leave() throws Exception;
 
     /** Ask for the content again, now. */
     void refresh() throws Exception;
 
-    /** The app says that a tile's content has changed. */
+    /**
+     * The app says that a tile's content has changed. An app may say so while it answers a request, each time: a renderer that asks again
+     * at once never ends. apksim's own waits for the answer, and a second between two.
+     */
     default void update() throws Exception {
       refresh();
     }
 
     /**
-     * For a widget: the service that its app binds to send new content, or null for none. Asked for once, before {@link #bind}. The app
-     * gets it until another widget is shown, so it must live on after {@link #close} and may be sent what nobody sees.
+     * For a widget: the service that its app binds to send new content (Glance Wear's {@code IWearWidgetUpdateRequester}). Asked for once,
+     * before {@link #bind}, and not for a tile. The app gets it until another widget is shown, so it must live on after {@link #close}
+     * and may be sent what nobody sees. With null the app gets the one of the widget before, and if there is none its bind is refused,
+     * at which Glance Wear throws in the app.
      */
-    default IBinder widgetUpdates() throws Exception {
-      return null;
-    }
+    IBinder widgetUpdates() throws Exception;
 
-    /**
-     * The user took it away: tell the service, then release everything. Also called without a {@link #bind}, for a tile that is not on the
-     * screen. {@link #close} does not follow.
-     */
+    /** The user took it away: tell the service, then release everything. {@link #close} does not follow. */
     void remove() throws Exception;
 
     /** It is not on the screen any more, though the user still has it: unbind and release everything. */

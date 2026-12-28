@@ -39,7 +39,7 @@ mkdir "$OUT/patherrno-dir"
 "$OUT/patherrno" "$ROOT/work/runtime/libelfloader.dylib" "$OUT/patherrno-dir" || fail=1
 echo "== stubs and the census"
 python3 "$ROOT/scripts/native-stubs-check.py" > "$OUT/stubs.txt" || { grep -v '^ok: ' "$OUT/stubs.txt" || true; fail=1; }
-run default "$LOADER,dev.apksim.composeapp.NativeBitmapTest,dev.apksim.composeapp.DexLoadingTest,dev.apksim.composeapp.ProcFilesTest,dev.apksim.composeapp.CaFolderTest,dev.apksim.composeapp.TimeZoneFileTest,dev.apksim.composeapp.InotifyTest,dev.apksim.composeapp.NativeLogTest"
+run default "$LOADER,dev.apksim.composeapp.NativeBitmapTest,dev.apksim.composeapp.DexLoadingTest,dev.apksim.composeapp.ProcFilesTest,dev.apksim.composeapp.CaFolderTest,dev.apksim.composeapp.TimeZoneFileTest,dev.apksim.composeapp.InotifyTest,dev.apksim.composeapp.NativeLogTest,dev.apksim.composeapp.FposTest"
 "$ROOT/scripts/native-far-check.sh" || fail=1
 echo "== resource limit buffers"
 clang -O2 "$ROOT/testapks/loader-fixture/limits.c" -o "$OUT/limits"
@@ -72,7 +72,8 @@ run statvfs "$OS.OsFilesTest#statvfsTellsOfTheFileSystem" -- --jvm -Dapksim.beam
 # Native EGL and windows, on ANGLE (dev.apksim.gl.Gl.libraryDir's folders).
 # With GlesTest's case for what msaaresolve.c works around in Java's calls: Linux's run of that class has another library.
 GLES="$("$ROOT/scripts/gles.sh" "$ROOT" dir || true)"
-run egl "dev.apksim.composeapp.NativeEglTest${GLES:+,dev.apksim.composeapp.GlesTest#aMultisampledFramebufferKeepsWhatIsDrawn}"
+GLES_TESTS="dev.apksim.composeapp.GlesTest#aMultisampledFramebufferKeepsWhatIsDrawn,dev.apksim.composeapp.GlesTest#javaEglDrawsIntoAnImageReader,dev.apksim.composeapp.GlesTest#javaEglDrawsIntoAStandaloneSurfaceTexture,dev.apksim.composeapp.GlesTest#egl10RendersIntoAWindowSurfaceOfASurfaceTexture"
+run egl "dev.apksim.composeapp.NativeEglTest${GLES:+,$GLES_TESTS}"
 echo "native EGL: ${GLES:-no GLES library on this Mac, so NativeEglTest was skipped}"
 if [[ -n "$GLES" ]]; then  # msaaresolve.c does its work for one build only, whose hash it has
   build="$(LC_ALL=C grep -aoE '[0-9][0-9.]* git hash: [0-9a-f]+' "$GLES/libGLESv2.dylib" | sort -u || true)"
@@ -93,6 +94,9 @@ ran = {name(c) for c in cases if c.find("skipped") is None}
 never = {name(c) for c in cases} - ran - {
     "NativeLoaderTest.nativeStackOverflowIsReported",  # native-overflow-check.sh's
     "NativeLoaderTest.aLibrarysUninitialisedDataIsZeroAfterMadvise",  # Linux only: macOS zeroes no memory for MADV_DONTNEED
+    "NativeLoaderTest.timerCreateAndFcntlSetownExDeliverToMainThread",  # Linux only: tests Linux timer_create(SIGEV_THREAD_ID) and fcntl(F_SETOWN_EX) TID swap
+    "NativeLoaderTest.rawSyscallDispatcherIsReentrantAcrossSignals",  # Linux only: tests Linux arm64 raw_linux_svc reentrancy across signals
+    "NativeLoaderTest.sharedPiFutexesMatchAcrossAliasedMappings",  # Linux only: macOS futex_pi keys by virtual address
 }
 if not sys.argv[2]:
     never = {n for n in never if not n.startswith("NativeEglTest.")}

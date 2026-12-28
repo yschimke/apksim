@@ -52,6 +52,44 @@ final class AdbShell {
     return SET_PROPS.get(name);
   }
 
+  static Map<String, String> setProps() {
+    synchronized (SET_PROPS) {
+      return new java.util.LinkedHashMap<>(SET_PROPS);
+    }
+  }
+
+  /** Stores a handed-over property before the sandbox attaches; {@link #applySetProps()} publishes it. */
+  static void restoreSetProp(String key, String value) {
+    synchronized (SET_PROPS) {
+      if (value.isEmpty()) SET_PROPS.remove(key);
+      else SET_PROPS.put(key, value);
+    }
+  }
+
+  /** Publishes restored {@code setprop} values into Robolectric's {@code ShadowSystemProperties}. */
+  static void applySetProps() {
+    synchronized (SET_PROPS) {
+      var it = SET_PROPS.entrySet().iterator();
+      while (it.hasNext()) {
+        var e = it.next();
+        try {
+          org.robolectric.shadows.ShadowSystemProperties.override(e.getKey(), e.getValue());
+        } catch (IllegalArgumentException ex) {
+          System.err.println("[apksim] setprop " + e.getKey() + ": " + ex.getMessage());
+          it.remove();
+        }
+      }
+    }
+  }
+
+  private static void putProp(String key, String value) {
+    synchronized (SET_PROPS) {
+      org.robolectric.shadows.ShadowSystemProperties.override(key, value.isEmpty() ? null : value);
+      if (value.isEmpty()) SET_PROPS.remove(key);
+      else SET_PROPS.put(key, value);
+    }
+  }
+
   private static final Map<String, String> SET_PROPS = new ConcurrentHashMap<>();
   private static final AtomicInteger SHOTS = new AtomicInteger();
 
@@ -473,8 +511,13 @@ final class AdbShell {
       }
       case "setprop" -> {
         if (args.size() < 2) return usage("setprop NAME VALUE");
-        SET_PROPS.put(args.get(0), args.get(1));
-        return 0;
+        try {
+          putProp(args.get(0), args.get(1));
+          return 0;
+        } catch (IllegalArgumentException e) {
+          print("Failed to set property '" + args.get(0) + "' to '" + args.get(1) + "': " + e.getMessage() + "\n");
+          return 1;
+        }
       }
       case "input" -> {
         return input(args);
@@ -1799,8 +1842,7 @@ final class AdbShell {
       }
       case "jobscheduler" -> {
         java.util.Set<Integer> running = new java.util.HashSet<>();
-        for (String j : control("jobs").split(" ; ")) {
-          if (j.startsWith("[")) continue;  // another process's
+        for (String j : onMain(() -> BackgroundWork.of(app()).runHere(new String[] {"jobs"})).split(" ; ")) {  // this process's alone
           java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+): .* running").matcher(j);
           if (m.find()) running.add(Integer.parseInt(m.group(1)));
         }
@@ -2022,27 +2064,26 @@ final class AdbShell {
       else if (!o.startsWith("-")) file = o;
     }
     Path shot = Path.of(System.getProperty("java.io.tmpdir"), "screencap-" + SHOTS.incrementAndGet() + ".png");
+    png |= file != null && file.endsWith(".png");
+    RawScreencap capture = png ? null : new RawScreencap(shot.toString());
     try {
-      String r = control("shot", "--display", shot.toString());
+      String r = png ? control("shot", "--display", shot.toString()) : control(capture);
       if (!r.equals("ok")) {
         print(r + "\n");
         return 1;
       }
-      byte[] bytes = Files.readAllBytes(shot);
-      if (file != null) {
-        png |= file.endsWith(".png");
-        Path p = Paths.host(file, cwd);
-        if (p == null) {
-          print("Error opening file: " + file + " (Read-only file system)\n");
-          return 1;
-        }
-        Files.write(p, png ? bytes : raw(bytes));
-      } else {
-        out.write(png ? bytes : raw(bytes));
+      Path dest = file == null ? null : Paths.host(file, cwd);
+      if (file != null && dest == null) {
+        print("Error opening file: " + file + " (Read-only file system)\n");
+        return 1;
       }
+      byte[] bytes = png ? Files.readAllBytes(shot) : capture.bytes;
+      if (bytes == null) bytes = raw(Files.readAllBytes(shot));
+      if (dest == null) out.write(bytes);
+      else Files.write(dest, bytes);
       return 0;
     } finally {
-      Files.deleteIfExists(shot);
+      if (png || capture.bytes == null) Files.deleteIfExists(shot);
     }
   }
 
@@ -2449,13 +2490,14 @@ final class AdbShell {
       else if (o.equals("--windows")) windows = true;
       else if (!o.startsWith("-")) file = o;
     }
-    if (!TestActivities.testRun() && !Looper.getMainLooper().isCurrentThread()) ShadowSimUiAutomation.liveSettle(1000);
+    if (!TestActivities.testRun() && !Looper.getMainLooper().isCurrentThread() && !Host.awayInFront) ShadowSimUiAutomation.liveSettle(1000);
     if (!Looper.getMainLooper().isCurrentThread()) {
       while (onMain(() -> LateTrees.waking(Host.rootViews()))) Thread.sleep(10);
     }
     boolean c = compressed;
     boolean w = windows;
-    String xml = onMain(() -> UiDump.xml(c, w));
+    String xml = Host.awayInFront ? control(AwayCommands.UI_DUMP, String.valueOf(c), String.valueOf(w)) : null;
+    if (xml == null || !xml.startsWith("<")) xml = onMain(() -> UiDump.xml(c, w));
     if (xml == null) {
       print("ERROR: null root node returned by UiTestAutomationBridge.\n");
       return 1;
@@ -2484,13 +2526,12 @@ final class AdbShell {
     return 0;
   }
 
-  /** screencap's raw format: width, height, format (1 = RGBA_8888) and dataspace, then the pixels. */
+  /** A window, a translucent frame or no frame yet: decode the usual display PNG. */
   private static byte[] raw(byte[] png) throws IOException {
     java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
     int w = img.getWidth();
     int h = img.getHeight();
-    java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(16 + w * h * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-    b.putInt(w).putInt(h).putInt(1).putInt(0);
+    java.nio.ByteBuffer b = RawScreencap.buffer(w, h);
     int[] row = new int[w];
     for (int y = 0; y < h; y++) {
       img.getRGB(0, y, w, 1, row, 0, w);
@@ -2621,6 +2662,11 @@ final class AdbShell {
    * loop: the few commands a test's shell calls need are done here (see {@link #testRunControl}).
    */
   static String control(String... args) throws InterruptedException {
+    return control(new Control.Pending(args));
+  }
+
+  private static String control(Control.Pending p) throws InterruptedException {
+    String[] args = p.args;
     try {
       if (TestActivities.testRun()) return testRunControl(args);
       if (Looper.getMainLooper().isCurrentThread()) {
@@ -2632,7 +2678,6 @@ final class AdbShell {
     } catch (Exception e) {
       return "error: " + e;
     }
-    Control.Pending p = new Control.Pending(args);
     Control.submit(p);
     return p.await();
   }

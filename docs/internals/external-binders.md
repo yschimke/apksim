@@ -71,7 +71,7 @@ through `PluginContext`. Only this pilot and the Wearable Data Layer's (`wearabl
 The [two client traces](external-service-trace-note.md) share package discovery and lazy service binding.
 `ServicePlugins` exposes those through `dev.apksim.plugin.PluginContext`. The two existing pilot flags
 still use their own implementations. Plugins use ordinary `ExternalBinders.register`, with no reconnection
-of unfinished binds across tests. A client keeping its service in a static across tests needs separate work.
+of unfinished binds across tests, unless they say `lasting=true` (below).
 
 `Main` checks the selected JARs' descriptors before app code. `TestActivities` installs them at the same
 point as the pilots, skipping the runner probe. Each JAR gets its own loader with the platform loader as
@@ -79,10 +79,37 @@ parent. API types and Android's (`android`, `dalvik`, EGL's and GL's interfaces,
 `android.jar` has of `org.json` and `org.xmlpull`) come from the runtime, but not `android.support`, `android.arch` and
 `android.databinding`: they are libraries', and without that rule a plugin with
 androidx.wear.watchface got the app's copy of some of its classes. `SimRunner.resetState` clears bindings, then closes
-plugins and their loaders in reverse order. `Standby.onHalt` covers the process exit paths that skip JVM
+plugins and their loaders in reverse order, but for the loader of a `lasting=true` plugin. `Standby.onHalt` covers the process exit paths that skip JVM
 shutdown hooks. Trusted plugins must stop their own work and avoid putting state in shared classes.
 
 A plugin can also draw the app's tiles, Wear widgets and faces in the Watch Face Format: plugins.md "Renderers".
 
+**`lasting=true` in the descriptor** is for a service whose client the app keeps in a static, as Play services' library does: the app's
+classes stay from one test of a run to the next, and so does the Binder in that client. With a loader per test, the client called into a
+closed one, and a class that nothing had needed before was not found (`NoClassDefFoundError`). Such a plugin has one loader until the process
+ends, and `registerLasting` for its services, so a bind the reset cut off is made again. A service it registers for one test and not for the
+next is refused there (`ExternalBinders.notLasting`).
+- Reset between tests as for any plugin: the instance, its registrations and packages, and `close`. Only its statics stay, and `close` has
+  to reset them. A Binder the app kept belongs to the earlier instance, so state both need goes in a static.
+- It is a choice of the plugin's, and not the rule for all, so that the others start every test with fresh statics whatever `close` does.
+
 `scripts/build.sh` writes the API's interfaces to `work/plugin-api.jar` for plugin authors. See the
 [example](../../examples/service-plugin/) for the format, build and `scripts/service-plugin-check.sh`.
+
+### A renderer for tiles and widgets
+`PluginContext.addTileRenderer(TileRenderer)` lets a plugin draw the app's tiles and Wear widgets in place of the tile host (wear-tiles.md): a
+tool with a renderer of its own, or a newer version of AndroidX's. Renderers are asked in the order they were added each time a tile or
+widget is put on the screen. The first that returns a `Tile` has it. Null leaves it to the next one, and in the end to the tile host, which is not
+needed when a renderer takes every tile. `TileRenderers` holds them; without a plugin nothing loads it but the `tile` command.
+- The renderer gets the screen's context, the service, the tile's id, whether it is a widget and the container asked for. It returns a view, and does
+  what the system UI does on a watch: binds the service, asks for the content, draws it and asks again when that is out of date. The hook is there, and
+  not at "draw this layout", because renderers such as AndroidX's `TileUiClient` do the asking themselves.
+- apksim keeps which tile is shown, the `tile` command, input, screenshots, whether the service has heard that it was added (`bind`'s `added`), and
+  the requests for an update, which it passes on. `WearTiles` talks to the tile host through the same interface.
+- `widgetUpdates` is the service a widget's app binds to send new content. The app keeps it when the widget is off the screen, so it outlives the `Tile`.
+  Without one the bind is refused, and Glance Wear (alpha25) throws in the app.
+- What a renderer throws when apksim calls it is in `tile`'s answer and in the tile's place on the screen, and the app goes on. What it throws in a
+  callback of its own ends the app, as anything on the main thread does.
+
+`scripts/renderer-plugin-check.sh` runs a small one, `scripts/renderer-plugin/Renderers.java`.
+Not done: a renderer in the app's other processes. A plugin's code shares the JDK's, Android's and the API's classes only, so it brings its own AndroidX.

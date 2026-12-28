@@ -35,6 +35,7 @@ STATUS = {
     'ble': ('simulated', '--ble FILE|PRESET, ble', 'scripted peripherals through the framework scanner and GATT'),
     'bluetooth-classic': ('missing', '', 'adapter state only (`bluetooth on|off`); no sockets, A2DP or headset profiles'),
     'network-stats': ('partial', '', 'NetworkStatsManager returns empty usage records, TrafficStats thread tags work'),
+    'vpn': ('partial', '--cap-add=NET_ADMIN --device /dev/net/tun', 'Linux Docker TUN VpnService with policy routing and protect(fd); macOS and unprivileged containers keep Robolectric\'s stand-in'),
     'nfc': ('missing', '', 'no NFC adapter'),
     'telephony-sms': ('missing', '', 'Robolectric TelephonyManager/SmsManager stubs: no radio, SMS or calls'),
     'usb': ('missing', '', 'no USB host or accessory'),
@@ -42,6 +43,7 @@ STATUS = {
     'camera-legacy': ('missing', '', 'android.hardware.Camera (the deprecated API) is not simulated'),
     'microphone': ('partial', '--mic FILE.wav, mic', 'AudioRecord hears a WAV file or a test pattern; MediaRecorder records silence, SpeechRecognizer has no service'),
     'location-manager': ('simulated', 'location, --permissions', 'LocationManager fed by `location LAT LNG|walk|run|bike|drive|gpx`'),
+    'special-access': ('partial', 'Settings intents', 'overlay and accessibility switches for the running APK, no service binding or cross-app windows'),
     'biometrics': ('simulated', 'biometrics, --biometrics', 'BiometricPrompt and FingerprintManager answered by `biometrics`'),
     'keystore': ('partial', '', 'test keystore: keys persist in the clear, no use restrictions enforced'),
     'mediacodec': ('partial', '--video, --audio', 'MediaCodec: H.264, HEVC, VP9, AAC, MP3, Opus decoders, AAC and H.264 encoders, H.264 from a Surface too with --gles on; no AV1/VP8/Vorbis/FLAC'),
@@ -79,6 +81,7 @@ RULES = {
                           ('m', r'^Landroid/bluetooth/BluetoothAdapter;->(listenUsingRfcomm|listenUsingInsecureRfcomm|startDiscovery|getProfileProxy|getBondedDevices)'),
                           ('u', r'^android\.hardware\.bluetooth$')],
     'network-stats': [('t', r'^Landroid/(app/usage/NetworkStats(Manager)?|net/TrafficStats)$'), ('s', r'^netstats$')],
+    'vpn': [('t', r'^Landroid/net/VpnService(\$\w+)*$'), ('p', r'^android\.permission\.BIND_VPN_SERVICE$')],
     'nfc': [('t', r'^Landroid/nfc/'), ('p', r'^android\.permission\.NFC'), ('u', r'^android\.hardware\.nfc'), ('a', r'^android\.nfc\.action\.')],
     'telephony-sms': [('t', r'^Landroid/telephony/(SmsManager|SmsMessage|PhoneStateListener|TelephonyCallback)'),
                       ('m', r'^Landroid/telephony/TelephonyManager;->(getLine1Number|getDeviceId|getImei|getMeid|getSimState|getSimOperator\w*|getNetworkOperator\w*|listen|getCallState|getDataState|registerTelephonyCallback|getSubscriberId|getPhoneType|getNetworkType|getDataNetworkType|getSimSerialNumber)$'),
@@ -93,6 +96,8 @@ RULES = {
                    ('p', r'^android\.permission\.RECORD_AUDIO$'), ('u', r'^android\.hardware\.microphone')],
     'location-manager': [('t', r'^Landroid/location/(LocationManager|LocationListener|Location|GnssStatus|OnNmeaMessageListener)$'),
                          ('p', r'^android\.permission\.ACCESS_(FINE|COARSE|BACKGROUND)_LOCATION$'), ('u', r'^android\.hardware\.location')],
+    'special-access': [('p', r'^android\.permission\.SYSTEM_ALERT_WINDOW$'), ('a', r'^android\.accessibilityservice\.AccessibilityService$'),
+                       ('m', r'^Landroid/provider/Settings;->canDrawOverlays$')],
     'biometrics': [('t', r'^Landroid/hardware/biometrics/'), ('t', r'^Landroidx/biometric/'), ('t', r'^Landroid/hardware/fingerprint/'),
                    ('t', r'^Landroidx/core/hardware/fingerprint/'), ('p', r'^android\.permission\.(USE_BIOMETRIC|USE_FINGERPRINT)$'),
                    ('u', r'^android\.hardware\.fingerprint$')],
@@ -226,7 +231,7 @@ RES_ATTRS = {0x01010003: 'name', 0x0101020c: 'minSdkVersion', 0x01010270: 'targe
              0x0101028e: 'required', 0x01010281: 'glEsVersion', 0x01010024: 'value',
              0x01010591: 'isSplitRequired', 0x0101064e: 'requiredSplitTypes',
              0x01010011: 'process', 0x010103a9: 'isolatedProcess', 0x0101000b: 'sharedUserId',
-             0x0101064d: 'sharedUserMaxSdkVersion', 0x0101000e: 'enabled', 0x01010202: 'targetActivity'}
+             0x0101064d: 'sharedUserMaxSdkVersion', 0x0101000e: 'enabled', 0x01010010: 'exported', 0x01010202: 'targetActivity'}
 
 
 def parse_axml(d, ends=False):

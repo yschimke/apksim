@@ -129,6 +129,7 @@ public final class TestActivities {
       Thread.sleep(millis);  // also its checks: a negative value throws, an interrupt throws
       return;
     }
+    if (UiaAdaptive.ON) millis = UiaAdaptive.pollInterval(millis);
     pumpFor(TimeUnit.MILLISECONDS.toNanos(millis));
   }
 
@@ -697,6 +698,62 @@ public final class TestActivities {
    */
   @Implements(Activity.class)
   public static class ShadowSimActivity extends org.robolectric.shadows.ShadowActivity {
+    // A request before startActivity or in onUserLeaveHint is for the Settings start on this loop turn.
+    // Only a pinned window remains in PiP after Host has drained the starts.
+    private android.app.PictureInPictureParams picture;
+    private android.view.WindowManager.LayoutParams fullSize;
+    private boolean repin;
+
+    @Implementation
+    @Override protected void enterPictureInPictureMode() {
+      if (testRun()) super.enterPictureInPictureMode();
+      else enterPictureInPictureMode(null);
+    }
+
+    @Implementation
+    @Override protected boolean enterPictureInPictureMode(android.app.PictureInPictureParams params) {
+      if (testRun()) return super.enterPictureInPictureMode(params);
+      if (!realActivity.getActivityInfo().supportsPictureInPicture()
+          || !realActivity.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+        return false;
+      }
+      picture = params;
+      return Host.requestGuide(realActivity);
+    }
+
+    @Implementation
+    @Override protected boolean isInPictureInPictureMode() {
+      return testRun() ? super.isInPictureInPictureMode() : fullSize != null || repin || Host.requestedGuide(realActivity);
+    }
+
+    /** Carry the request to the new activity, which has its own full-size window attributes. */
+    static void replaced(Activity old, Activity replacement) {
+      if (old == replacement || !(Shadow.extract(old) instanceof ShadowSimActivity was) || was.fullSize == null) return;
+      ShadowSimActivity now = Shadow.extract(replacement);
+      now.picture = was.picture;
+      now.repin = true;
+    }
+
+    /** A guide is the caller's live window, paused and drawn above Settings without taking its focus or input. */
+    boolean guide(boolean overSettings) {
+      boolean pin = overSettings && isInPictureInPictureMode();
+      repin = false;
+      if (pin) {
+        boolean entering = fullSize == null;
+        if (entering) {
+          fullSize = new android.view.WindowManager.LayoutParams();
+          fullSize.copyFrom(realActivity.getWindow().getAttributes());
+        }
+        SpecialAccessActivity.pin(realActivity, picture);
+        if (entering) realActivity.onPictureInPictureModeChanged(true, realActivity.getResources().getConfiguration());
+      } else if (fullSize != null) {
+        realActivity.getWindow().setAttributes(fullSize);
+        fullSize = null;
+        realActivity.onPictureInPictureModeChanged(false, realActivity.getResources().getConfiguration());
+      }
+      return pin;
+    }
+
     @Implementation
     @Override
     protected void onBackPressed() {
@@ -881,6 +938,7 @@ public final class TestActivities {
     @SuppressWarnings("rawtypes")
     public <T extends Activity> void attachController(ActivityController controller) {
       super.attachController(controller);
+      if (realActivity instanceof AwayActivity a) a.unseen();
       AppTasks.attached(realActivity, controller);
     }
 
@@ -1290,10 +1348,80 @@ public final class TestActivities {
    */
   @Implements(className = "android.app.ContextImpl", isInAndroidSdk = false)
   public static class ShadowSimContextImpl extends org.robolectric.shadows.ShadowContextImpl {
+    private static final java.lang.reflect.Field BINDER_CALLING_IDS = binderField("callingIdsByThread");
+    private static final java.lang.reflect.Field BINDER_CALLING_UID = binderField("callingUid");
+    private static final java.lang.reflect.Field BINDER_CALLING_PID = binderField("callingPid");
+
+    private static java.lang.reflect.Field binderField(String name) {
+      try {
+        java.lang.reflect.Field f = org.robolectric.shadows.ShadowBinder.class.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+      } catch (NoSuchFieldException e) {
+        return null;
+      }
+    }
+
+    private static boolean hasCallingIdentity() {
+      try {
+        if (BINDER_CALLING_IDS != null) {
+          java.util.Map<?, ?> byThread = (java.util.Map<?, ?>) BINDER_CALLING_IDS.get(null);
+          if (byThread != null && byThread.get(Thread.currentThread()) != null) return true;
+        }
+        if (BINDER_CALLING_UID != null && BINDER_CALLING_UID.get(null) != null) return true;
+        if (BINDER_CALLING_PID != null && BINDER_CALLING_PID.get(null) != null) return true;
+      } catch (IllegalAccessException ignored) {
+        // Fall back to default behaviour.
+      }
+      return false;
+    }
+
+    private int ownUid() {
+      android.content.pm.ApplicationInfo ai = self.getApplicationInfo();
+      return ai != null ? ai.uid : android.os.Process.myUid();
+    }
+
+    @Implementation
+    protected int checkSelfPermission(String permission) {
+      if (permission == null) throw new IllegalArgumentException("permission is null");
+      if (DesktopIpc.active) {
+        return self.checkPermission(permission, android.os.Process.myPid(), ownUid());
+      }
+      return org.robolectric.util.reflector.Reflector.reflector(ContextImplReflector.class, self)
+          .checkSelfPermission(permission);
+    }
+
+    @Implementation
+    @Override
+    protected int checkCallingPermission(String permission) {
+      if (permission == null) throw new IllegalArgumentException("permission is null");
+      boolean explicit = hasCallingIdentity();
+      if (!DesktopIpc.active && !explicit) return super.checkCallingPermission(permission);
+      if (!explicit) return android.content.pm.PackageManager.PERMISSION_DENIED;
+      int pid = android.os.Binder.getCallingPid();
+      int uid = android.os.Binder.getCallingUid();
+      if (pid == android.os.Process.myPid() && uid == ownUid()) {
+        return android.content.pm.PackageManager.PERMISSION_DENIED;
+      }
+      return self.checkPermission(permission, pid, uid);
+    }
+
+    @Implementation
+    @Override
+    protected int checkCallingOrSelfPermission(String permission) {
+      if (permission == null) throw new IllegalArgumentException("permission is null");
+      boolean explicit = hasCallingIdentity();
+      if (!DesktopIpc.active && !explicit) return super.checkCallingOrSelfPermission(permission);
+      int pid = explicit ? android.os.Binder.getCallingPid() : android.os.Process.myPid();
+      int uid = explicit ? android.os.Binder.getCallingUid() : ownUid();
+      return self.checkPermission(permission, pid, uid);
+    }
+
     /** Recorded as Robolectric does; a running instance then runs it (BackgroundWork), a test run does not. */
     @Implementation
     @Override
     protected android.content.ComponentName startService(Intent service) {
+      if (DesktopIpc.active) return DesktopServices.startService(self, service);
       android.content.ComponentName c = super.startService(service);
       if (AppProcesses.on && AppProcesses.startService(service)) return c;
       if (!testRun()) BackgroundWork.startService(service);
@@ -1302,11 +1430,49 @@ public final class TestActivities {
 
     @Implementation
     @Override
+    protected android.content.ComponentName startServiceAsUser(Intent service, android.os.UserHandle user) {
+      if (DesktopIpc.active) return DesktopServices.startService(self, service);
+      return super.startServiceAsUser(service, user);
+    }
+
+    @Implementation
+    @Override
     protected boolean stopService(Intent service) {
+      if (DesktopIpc.active) return DesktopServices.stopService(self, service);
       boolean recorded = super.stopService(service);
       Boolean elsewhere = AppProcesses.on ? AppProcesses.stopService(service) : null;
       if (elsewhere != null) return elsewhere;
       return testRun() ? recorded : BackgroundWork.stopService(service);
+    }
+
+    @Implementation
+    @Override
+    protected boolean bindService(Intent intent, android.content.ServiceConnection connection, int flags) {
+      if (DesktopServices.handles(intent)) return DesktopServices.bindService(self, intent, connection, flags, null);
+      return super.bindService(intent, connection, flags);
+    }
+
+    @Implementation
+    @Override
+    protected boolean bindService(Intent intent, int flags, java.util.concurrent.Executor executor,
+        android.content.ServiceConnection connection) {
+      if (DesktopServices.handles(intent)) return DesktopServices.bindService(self, intent, connection, flags, executor);
+      return super.bindService(intent, flags, executor, connection);
+    }
+
+    @Implementation
+    @Override
+    protected boolean bindServiceAsUser(Intent intent, android.content.ServiceConnection connection, int flags,
+        android.os.UserHandle user) {
+      if (DesktopServices.handles(intent)) return DesktopServices.bindService(self, intent, connection, flags, null);
+      return super.bindServiceAsUser(intent, connection, flags, user);
+    }
+
+    @Implementation
+    @Override
+    protected void unbindService(android.content.ServiceConnection connection) {
+      if (DesktopIpc.active && DesktopServices.unbindService(connection)) return;
+      super.unbindService(connection);
     }
 
     // Android 14's forms, with the flags in a BindServiceFlags. Robolectric has only those with an int, so these ran
@@ -1347,10 +1513,15 @@ public final class TestActivities {
     }
 
     // Under `apksim os`, a broadcast also goes to the other apps (RemoteBroadcasts), after this app's own receivers
-    // have it queued.
+    // have it queued. In shared-JVM desktop mode, DesktopBroadcasts handles all delivery directly to bypass
+    // Robolectric's process-wide receiver matcher.
     @Implementation
     @Override
     protected void sendBroadcast(Intent intent) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.send(self, intent, null);
+        return;
+      }
       super.sendBroadcast(intent);
       RemoteBroadcasts.sent(self, intent, null);
     }
@@ -1358,6 +1529,10 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcast(Intent intent, String receiverPermission) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.send(self, intent, receiverPermission);
+        return;
+      }
       super.sendBroadcast(intent, receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
@@ -1365,6 +1540,10 @@ public final class TestActivities {
     @Implementation(minSdk = 33)  // TIRAMISU (not a constant in the instrumented jar)
     @Override
     protected void sendBroadcast(Intent intent, String receiverPermission, Bundle options) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.send(self, intent, receiverPermission);
+        return;
+      }
       super.sendBroadcast(intent, receiverPermission, options);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
@@ -1372,6 +1551,10 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcastAsUser(Intent intent, android.os.UserHandle user) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.send(self, intent, null);
+        return;
+      }
       super.sendBroadcastAsUser(intent, user);
       RemoteBroadcasts.sent(self, intent, null);
     }
@@ -1379,13 +1562,32 @@ public final class TestActivities {
     @Implementation
     @Override
     protected void sendBroadcastAsUser(Intent intent, android.os.UserHandle user, String receiverPermission) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.send(self, intent, receiverPermission);
+        return;
+      }
       super.sendBroadcastAsUser(intent, user, receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
 
     @Implementation
     @Override
+    protected void sendBroadcastAsUser(Intent intent, android.os.UserHandle user, String receiverPermission, Bundle options) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.send(self, intent, receiverPermission);
+        return;
+      }
+      super.sendBroadcastAsUser(intent, user, receiverPermission, options);
+      RemoteBroadcasts.sent(self, intent, receiverPermission);
+    }
+
+    @Implementation
+    @Override
     protected void sendOrderedBroadcast(Intent intent, String receiverPermission) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.sendOrdered(self, intent, receiverPermission, null, null, 0, null, null);
+        return;
+      }
       super.sendOrderedBroadcast(intent, receiverPermission);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
@@ -1394,23 +1596,52 @@ public final class TestActivities {
     @Override
     protected void sendOrderedBroadcast(Intent intent, String receiverPermission, android.content.BroadcastReceiver resultReceiver,
         android.os.Handler scheduler, int initialCode, String initialData, Bundle initialExtras) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.sendOrdered(self, intent, receiverPermission, resultReceiver, scheduler, initialCode, initialData, initialExtras);
+        return;
+      }
       super.sendOrderedBroadcast(intent, receiverPermission, resultReceiver, scheduler, initialCode, initialData, initialExtras);
       RemoteBroadcasts.sent(self, intent, receiverPermission);
     }
 
-    // URI grants to another app (RemoteProviders): kept by the app whose provider the URI is.
+    @Implementation
+    @Override
+    protected void sendOrderedBroadcastAsUser(Intent intent, android.os.UserHandle user, String receiverPermission,
+        android.content.BroadcastReceiver resultReceiver, android.os.Handler scheduler, int initialCode,
+        String initialData, Bundle initialExtras) {
+      if (DesktopIpc.active) {
+        DesktopBroadcasts.sendOrdered(self, intent, receiverPermission, resultReceiver, scheduler, initialCode, initialData, initialExtras);
+        return;
+      }
+      super.sendOrderedBroadcastAsUser(intent, user, receiverPermission, resultReceiver, scheduler, initialCode, initialData, initialExtras);
+      RemoteBroadcasts.sent(self, intent, receiverPermission);
+    }
+
+    // URI grants to another app (DesktopProviders in shared-JVM desktop mode, RemoteProviders under `apksim os`).
     @Implementation
     protected void grantUriPermission(String toPackage, android.net.Uri uri, int modeFlags) {
+      if (DesktopIpc.active) {
+        DesktopProviders.grantUriPermission(self, toPackage, uri, modeFlags);
+        return;
+      }
       RemoteProviders.grant(self, toPackage, uri, modeFlags);
     }
 
     @Implementation
     protected void revokeUriPermission(android.net.Uri uri, int modeFlags) {
+      if (DesktopIpc.active) {
+        DesktopProviders.revokeUriPermission(self, uri, modeFlags);
+        return;
+      }
       RemoteProviders.revoke(self, null, uri, modeFlags);
     }
 
     @Implementation
     protected void revokeUriPermission(String targetPackage, android.net.Uri uri, int modeFlags) {
+      if (DesktopIpc.active) {
+        DesktopProviders.revokeUriPermission(self, uri, modeFlags);
+        return;
+      }
       RemoteProviders.revoke(self, targetPackage, uri, modeFlags);
     }
 
@@ -1479,6 +1710,9 @@ public final class TestActivities {
     interface ContextImplReflector {
       @org.robolectric.util.reflector.Accessor("mPackageInfo")
       android.app.LoadedApk getPackageInfo();
+
+      @org.robolectric.util.reflector.Direct
+      int checkSelfPermission(String permission);
     }
   }
 
@@ -1721,6 +1955,12 @@ public final class TestActivities {
 
       @org.robolectric.util.reflector.Direct
       void callActivityOnPause(Activity activity);
+
+      @org.robolectric.util.reflector.Direct
+      void waitForIdleSync();
+
+      @org.robolectric.util.reflector.Direct
+      void waitForIdle(Runnable recipient);
     }
 
     private static boolean jniConstantsAttempted;
@@ -1863,6 +2103,32 @@ public final class TestActivities {
     }
 
     /**
+     * An instrumentation started over adb (LiveInstrumentation) runs in its own process on a device, with an empty
+     * main looper of its own; here it shares the app's main looper, where a continuous animation (such as an
+     * indeterminate ProgressBar: issue 1272) keeps a traversal sync barrier at the head of the queue so IdleHandlers
+     * never fire. Running a posted Runnable on the main thread waits for what was posted before it, as onCreate's
+     * posts, and not for the app's frame loop to go quiet. Nor for what those posts post themselves, as a device does.
+     */
+    @Implementation
+    protected void waitForIdleSync() {
+      if (LiveInstrumentation.of(self) != null) {
+        self.runOnMainSync(() -> {});
+      } else {
+        org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).waitForIdleSync();
+      }
+    }
+
+    /** As {@link #waitForIdleSync}, for the asynchronous form. */
+    @Implementation
+    protected void waitForIdle(Runnable recipient) {
+      if (LiveInstrumentation.of(self) != null) {
+        if (recipient != null) new android.os.Handler(Looper.getMainLooper()).post(recipient);
+      } else {
+        org.robolectric.util.reflector.Reflector.reflector(InstrumentationReflector.class, self).waitForIdle(recipient);
+      }
+    }
+
+    /**
      * While RunnerApplication probes the test APK's runner: records the class its newApplication asks for and stops
      * there, so no Application is made. Otherwise Instrumentation's own.
      */
@@ -1937,6 +2203,7 @@ public final class TestActivities {
       // A refused connection may also hold a binding that succeeded (the same connection bound before or after); that
       // one is unbound as usual. Only a connection whose every bind was refused has nothing to call back.
       boolean wasRefused = refused.remove(connection);
+      if (DesktopIpc.active) DesktopServices.unbindService(connection);
       // (Both: one connection may be bound to a service here and to another app's.)
       boolean remote = RemoteServices.unbind(connection) | (AppProcesses.on && AppProcesses.unbind(connection));
       boolean external = ExternalBinders.unbind(connection);
@@ -1965,6 +2232,22 @@ public final class TestActivities {
     private int bindHere(Intent intent, int flags, java.util.concurrent.Executor executor, android.content.ServiceConnection connection) {
       // What a test set up through ShadowApplication stays Robolectric's.
       if (setUpByTest(intent)) return ExternalBinders.NOT_HANDLED;
+      if (DesktopIpc.active) {
+        Context caller = RuntimeEnvironment.getApplication();
+        String curPkg = DesktopIpc.currentPackage();
+        if (curPkg != null) {
+          android.app.Application curApp = DesktopIpc.appOf(curPkg);
+          if (curApp != null) caller = curApp;
+        }
+        if (DesktopServices.bindService(caller, intent, connection, flags, executor)) {
+          refused.remove(connection);
+          List<android.content.ServiceConnection> bound = ReflectionHelpers.getField(this, "boundServiceConnections");
+          List<android.content.ServiceConnection> unbound = ReflectionHelpers.getField(this, "unboundServiceConnections");
+          bound.add(connection);
+          unbound.remove(connection);
+          return ExternalBinders.BOUND;
+        }
+      }
       if (!(AppProcesses.on && AppProcesses.bind(intent, flags, executor, connection))
           && !BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, executor, connection)
           && !RemoteServices.bind(intent, flags, executor, connection)) {

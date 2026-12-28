@@ -191,7 +191,7 @@ Finder (opt-in). Details: [saved options](https://github.com/aglose/apksim/blob/
 | `--no-activity` | Start the app's process with no activity: what an app of services alone runs as |
 | `--launcher` | On a watch, leaving the app shows a watch face and the list of its apps (no effect on other devices) |
 | `--glasses` | Connects AI glasses to the phone, with a display of their own, for an app of Jetpack Projected; the [`glasses` command](automation.md) drives them (not in test runs) |
-| `--processes one\|declared` | `declared` runs the app's `android:process` services, receivers and providers in processes of their own ([limits](limitations.md#processes-of-their-own)); `one`, the default, runs them in the app's |
+| `--processes one\|declared` | `declared` runs the app's `android:process` activities, services, receivers and providers in processes of their own ([limits](limitations.md#processes-of-their-own)); `one`, the default, runs them in the app's |
 | `--peer OTHER.apk` | Another app on this app's device, in its PackageManager from its first line (repeatable) |
 | `--engine apksim\|droidsim` | `droidsim` runs the app in the simulator of Google's Android CLI, which you install yourself, with the options and control commands it has an equivalent for ([Google's droidsim as the engine](droidsim-engine.md)) |
 | `--no-relaunch-on-exit` | An app that restarts its own process ends the instance instead of being launched again ([App restarts](restart.md)) |
@@ -276,7 +276,7 @@ at all. The app runs and renders the same in each; click the Dock icon to bring 
 
 | Option | Effect |
 |---|---|
-| `--permissions ask\|grant\|deny` | Runtime permission prompts; `grant` is like `adb install -g`, in test runs too (`instrument.py --grant-permissions`) |
+| `--permissions ask\|screen\|grant\|deny` | Runtime permission prompts; `grant` is like `adb install -g`, in test runs too (`instrument.py --grant-permissions`) |
 | `--biometrics enrolled\|auto` | Start with a fingerprint enrolled, and so with a secure screen lock (`auto` also answers every `BiometricPrompt` with a match, for headless walks and tests) |
 | `--soft-keyboard` | Draw a soft keyboard for text fields, with real IME insets |
 | `--status-bar on\|off`, `--nav-bar gesture\|buttons\|off` | Whether the device has a status bar and a navigation bar, gestures (a 24 dp bar with a handle) or three buttons (a 48 dp bar with Back, Home and Recents, which take the touches on it) (default: phone, foldable and tablet have both, with gestures; desktop and TV neither). A bar that is off is not drawn and gives the app no inset |
@@ -288,6 +288,34 @@ at all. The app runs and renders the same in each; click the Dock icon to bring 
 | `--data-file PATH=VALUE` | A file written into the app's own data folder (`files/`, `cache/`, `shared_prefs/`, `databases/`) before the app starts. Repeatable |
 | `--broadcast 'ACTION;es:K=V;ez:K=true'` | One broadcast to the app's own package, after `Application.onCreate` and before the first activity. Repeatable |
 | `--sysfs /sys/PATH=VALUE` | A hardware state file under `/sys` that the app reads itself (a camera privacy cover's state, say) answers with `VALUE`; the `sysfs` command changes it while the app runs. Repeatable |
+
+### Permission walkthroughs
+
+Use `apksim --permissions screen app.apk` to show runtime requests inside the simulated
+screen. This works headless too. `nodes` and screenshots include the dialog. Tap **Allow** or **Don’t allow**, press
+Back to deny, or send `permission allow` or `permission deny`. One answer covers the request. The default `ask` keeps
+the Mac sheet and waits for a control command when headless.
+
+Two Settings requests have their own pages when the APK asks for overlay access or declares an accessibility service.
+Open them from the app, with any runtime permission policy.
+
+- **Display over other apps** (`ACTION_MANAGE_OVERLAY_PERMISSION`) lists the running app if it declares
+  `SYSTEM_ALERT_WINDOW`. Tap its name, then **Allow display over other apps**. The app can check `Settings.canDrawOverlays`.
+- **Accessibility** (`ACTION_ACCESSIBILITY_SETTINGS`) lists the APK’s accessibility services under **Downloaded apps**.
+  Choose one, tap **Use** and confirm or decline. The app can read the enabled services from `AccessibilityManager`
+  and `Settings.Secure`.
+
+Back goes to the list, then back to the app. Choices stay in the data slot until changed or cleared with `--fresh`.
+An activity that declares picture-in-picture support and calls `enterPictureInPictureMode` can keep a live guide
+over these pages. Call it when opening Settings or in `onUserLeaveHint`. The guide stays in the bottom right and returns
+to full size on leaving Settings. With `--processes declared`, secondary processes read these settings at
+startup. An already running secondary process keeps its earlier values.
+
+These pages simulate permission checks in a running instance. They don’t start an accessibility service, enforce
+overlay window access, draw across APKs, or provide general Android Settings or picture-in-picture controls.
+`--instrument` keeps its existing permission and intent handling.
+
+### Data slots, files and broadcasts
 
 **If you used `--data-slots instance`**, choose a new name for future runs. Older versions could share
 `instance-1` and higher slots with ordinary launches of the same app. The old folders stay in place, including
@@ -453,12 +481,12 @@ under `/sdcard` and change or delete Settings values. Neither is backed up or re
 
 | Option | Effect |
 |---|---|
-| `--plugin FILE.jar` | Load a [trusted local service plugin](https://github.com/aglose/apksim/tree/main/examples/service-plugin) in this process (experimental, repeatable, cold launch). Works with `--instrument`. Only for local launches, not serve, Beam and MCP |
+| `--plugin FILE.jar` | Load a [trusted local service plugin](https://github.com/aglose/apksim/tree/main/examples/service-plugin) in this process (experimental, repeatable, cold launch). It can also draw the app's Wear tiles and widgets in place of apksim. Works with `--instrument`. Only for local launches, not serve, Beam and MCP |
 | `--instrument TEST.apk` | Run a test APK against the app ([below](instrumented-tests.md)) |
 | `-e KEY VALUE` | An instrumentation argument (`class`, `package`, or any your tests read) |
 | `--realtime-clock` | In test runs, the clock follows real time instead of skipping idle time. Needed for an app that asks for frames without end from its start, such as one with a frame-rate monitor |
 | `--precise-waits on\|off\|auto` | With `--realtime-clock`, spin the last part of short waits where the OS wakes sleeps late (VM CI runners); `auto` probes and does nothing on a desktop Mac |
-| `--uia engine\|classic` | In test runs, UiAutomator's idle waits, gesture time and accessibility events decided in-process (`engine`, experimental: docs/uiautomator-engine.md); `classic` is the default |
+| `--uia adaptive\|engine\|classic` | In test runs, `engine` handles UiAutomator waits and gestures in-process. `adaptive` also learns shorter waits for repeated queries. Both are experimental. `classic` is the default. See docs/uiautomator-engine.md |
 | `--start-activities` | In test runs, an activity the app starts comes up, as on a device, instead of only being recorded |
 | `--test-outputs DIR` | In test runs, the Test Storage service's files (what a report library such as Allure writes) go under DIR, laid out as a device's `/sdcard/googletest` |
 | `--mock-maker auto\|keep\|subclass\|inline\|NAME` | Mockito's mock maker for the tests; `auto` is the default |

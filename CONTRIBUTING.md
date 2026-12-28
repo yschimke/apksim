@@ -176,6 +176,11 @@ Run commands from the repository root. Use headless instances with `--control au
 window. Quit only your own instance with `python3 scripts/drive.py PORT quit`. For an existing build in a
 new worktree, follow the separate runtime and cache instructions in AGENTS.md.
 
+**Language.** Keep code under `runtime/` in Java. It shares a class path with the app, so a bundled Kotlin
+standard library could conflict with the app's own copy. Java also avoids loading extra classes at startup
+and keeps the build to plain `javac`. Kotlin is welcome in test apps and in standalone tools that stay off
+the app's class path.
+
 | Change | Local evidence to include |
 |---|---|
 | Java runtime | `scripts/build.sh && scripts/train.sh`, then the affected test. A failed build invalidates the run. |

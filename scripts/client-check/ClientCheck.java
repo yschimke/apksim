@@ -109,6 +109,11 @@ public class ClientCheck {
     Files.writeString(broken, "#!/bin/bash\nexec sleep 60\n");
     String silent = failure(() -> ApksimLaunch.of(broken, apk).readyTimeout(Duration.ofMillis(500)).start());
     check("a launcher that never answers is stopped", silent.startsWith("not ready after 500 ms"), silent);
+    Path kept = Files.writeString(Files.createTempDirectory("client-check").resolve("kept"), "");
+    Files.writeString(broken, "#!/bin/bash\nwhile [[ $1 != --control-token-file ]]; do shift; done\nd=\"$(dirname \"$2\")\"\n"
+        + "rm -r \"$d\" && ln -s '" + kept.getParent() + "' \"$d\" && echo linked\nexit 3\n");
+    String linked = failure(() -> ApksimLaunch.of(broken, apk).start());
+    check("a folder replaced by a link: the link goes, not the files behind it", linked.contains("linked") && Files.exists(kept), linked);
   }
 
   /** A launcher whose app is this program with {@code --fake MODE}. */
@@ -154,6 +159,12 @@ public class ClientCheck {
         } catch (IllegalArgumentException e) {
           check("refuses a feed: " + feed.trim(), true, e);
         }
+      }
+      String linked = failure(app::screenshot);
+      check("a picture that is a link is not read", linked.contains("NOFOLLOW_LINKS"), linked);
+      try (ApksimRawFrames frames = app.rawFrames()) {
+        String odd = failure(() -> frames.next(Duration.ofSeconds(20)));  // told after 5 s, as the app runs on
+        check("a file of frames numbered with a path is refused", odd.contains("NumberFormatException"), odd);
       }
       String old = failure(() -> app.run("ping"));
       check("an apksim that cannot tell a failure is an error, not a success", old.contains("use a newer one"), old);
@@ -298,11 +309,15 @@ public class ClientCheck {
       check("an open stream shows the home screen when the app goes to the background", home != null
           && !Arrays.equals(home.jpeg(), reopened.jpeg()) && !black(home), home);
       last.close();
+      // Leave again without a viewer. A headless instance now skips drawing Home until a stream joins.
+      app.command("resume");
+      app.command("settle");
+      app.command("home");
       Thread.sleep(4000); // past the idle trim, which drops the app's last picture
       app.command("settle");
       last = app.frames();
       ApksimFrame behind = last.next(Duration.ofSeconds(10));
-      check("and with the home screen while the app is in the background", behind != null && behind.deviceWidth() == w
+      check("a stream joining after an unwatched Home starts with the home screen", behind != null && behind.deviceWidth() == w
           && !Arrays.equals(behind.jpeg(), reopened.jpeg()) && !black(behind), behind);
       while (last.next(Duration.ofSeconds(1)) != null) { } // the redraw that a new stream asks for
       app.screenshot(); // a black picture by now, as the app draws nothing in the background
@@ -320,6 +335,34 @@ public class ClientCheck {
     check("a stream ends with the app and says how", ended.startsWith("the app has ended (exit 0"), ended);
     String after = failure(app::frames);
     check("a stream asked for after the end says the same", after.startsWith("the app has ended (exit 0"), after);
+  }
+
+  /** Use a display small enough that shell() delivers the whole frame, including its last pixel. */
+  private static void screencap(ApksimInstance app) throws Exception {
+    app.run("device 181x223@1");
+    app.run("settle");
+    ApksimShellResult png = app.shell("screencap", "-p");
+    var image = ImageIO.read(new ByteArrayInputStream(png.output()));
+    int w = image.getWidth(), h = image.getHeight();
+    var expected = java.nio.ByteBuffer.allocate(16 + w * h * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    expected.putInt(w).putInt(h).putInt(1).putInt(0);
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        int c = image.getRGB(x, y);
+        expected.put((byte) (c >> 16)).put((byte) (c >> 8)).put((byte) c).put((byte) (c >>> 24));
+      }
+    }
+    ApksimShellResult raw = app.shell("screencap", "-d", "0");
+    check("raw screencap matches the display PNG after resize", raw.equals(new ApksimShellResult(0, expected.array(), false)), raw.output().length);
+    String path = "/data/local/tmp/client-check";
+    for (String file : List.of(path, path + ".png")) {
+      ApksimShellResult saved = app.shell("screencap", file);
+      check("screencap to " + file, saved.status() == 0 && saved.output().length == 0
+          && app.shell("cat", file).equals(file.endsWith(".png") ? png : raw), saved);
+    }
+    ApksimShellResult denied = app.shell("screencap", "/system/refused");
+    check("screencap refuses a read-only destination", denied.status() == 1
+        && denied.text().equals("Error opening file: /system/refused (Read-only file system)\n"), denied.status());
   }
 
   private static int[] argb(ApksimRawFrame frame) {
@@ -374,6 +417,8 @@ public class ClientCheck {
     try (var c = java.nio.channels.FileChannel.open(Path.of(made[5]))) {
       all = c.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, 4L * size);
     }
+    var mode = java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(Path.of(made[5])));
+    check("the file of frames is its user's alone", mode.equals("rw-------"), mode);
     Files.delete(Path.of(made[5]));
     line.invoke(channel); // the first frame
     for (int i = 0; i < 3; i++) {
@@ -462,7 +507,7 @@ public class ClientCheck {
       check("and what comes after it", back != null && Arrays.equals(argb(back), argb(app.screenshot())), back);
 
       frames.close();
-      String closed = failure(() -> frames.next(Duration.ofSeconds(5)));
+      String closed = failure(() -> frames.next(Duration.ofSeconds(20)));  // told after 5 s, as the app runs on
       check("a closed raw stream says so", closed.equals("the frame stream is closed"), closed);
       for (int i = 0; i < 50 && !streamThreads(app).isEmpty(); i++) Thread.sleep(100);
       check("the last raw stream closed, its threads are gone", streamThreads(app).isEmpty(), streamThreads(app));
@@ -554,7 +599,8 @@ public class ClientCheck {
     List<String> output = new CopyOnWriteArrayList<>();
     List<ApksimLogLine> log = new CopyOnWriteArrayList<>();
     List<ApksimLaunch.Command> commands = new CopyOnWriteArrayList<>();
-    ApksimInstance app = ApksimLaunch.of(launcher, apk).options("--headless", "--device", "tablet").output(output::add).log(log::add)
+    ApksimInstance app = ApksimLaunch.of(launcher, apk).options("--headless", "--device", "tablet",
+        "--jvm", "-Dapksim.verbose=true").output(output::add).log(log::add)
         .processBuilder(command -> {
           commands.add(command);
           return new ProcessBuilder(command.arguments());
@@ -631,6 +677,7 @@ public class ClientCheck {
         ends = log.subList(turned, log.size()).stream().map(ApksimLogLine::message).filter(m -> m.endsWith("in: DESTROYED")).toList();
       }
       check("all of it, while logcat is turned on and off", ends.size() == 6, ends);
+      screencap(app);
       token = Files.readString(commands.get(0).folder().resolve("token"));
       check("keeps the token out of the arguments and the output",
           !commands.get(0).arguments().toString().contains(token) && !output.toString().contains(token), commands);
@@ -646,6 +693,8 @@ public class ClientCheck {
     check("close ends it with quit", exit.status() == 0 && exit.reason().contains("quit"), exit);
     check("no process is left", ProcessHandle.of(pid).map(p -> !p.isAlive()).orElse(true), pid);
     check("the app's output was passed on", output.stream().anyMatch(l -> l.startsWith("[apksim] ")), output.size());
+    // Wait for exit above so the output reader has drained. The PNG fallback would pass the pixel check too.
+    check("the resized opaque display skips PNG", output.contains("[apksim] screencap: direct RGBA 181x223"), "no direct copy");
     String after = failure(() -> app.command("ping"));
     check("a command after the end says how it ended", after.contains("exit 0"), after);
     app.close(); // twice is once
@@ -671,7 +720,8 @@ public class ClientCheck {
           && l.tag().equals("AndroidRuntime") && l.message().startsWith("FATAL EXCEPTION")), last);
     }
 
-    // A listener that stops for a while: more is logged than the connection (a long tag fills it) and the log hold.
+    // A listener that stops for a while: more is logged than the connection (a long tag fills it), what the sender has in
+    // hand and the log hold, 20,000 lines each for those two.
     CountDownLatch go = new CountDownLatch(1);
     String tag = "Flood" + "d".repeat(2000);
     AtomicInteger flood = new AtomicInteger();
@@ -686,14 +736,15 @@ public class ClientCheck {
         Thread.currentThread().interrupt();
       }
     }).start()) {
-      for (int i = 0; i < 8; i++) busy.shell("log", "-t", tag, "x\n".repeat(4999) + "x");
+      for (int i = 0; i < 10; i++) busy.shell("log", "-t", tag, "x\n".repeat(4999) + "x");
       go.countDown();
       int all = 0;
-      for (int i = 0; i < 100 && all != 40_000; i++) {
+      for (int i = 0; i < 100 && all < 50_000; i++) {
         Thread.sleep(100);
         all = flood.get() + missed.stream().filter(m -> m.contains(" lines of the app's log missed")).mapToInt(m -> Integer.parseInt(m.split(" ")[0])).sum();
       }
-      check("a slow listener is told how many lines it missed", all == 40_000 && !missed.isEmpty(), flood + " read, " + missed);
+      // The count is of every line missed, so also of the few that others may have logged meanwhile.
+      check("a slow listener is told how many lines it missed", all >= 50_000 && all < 50_100 && !missed.isEmpty(), flood + " read, " + missed);
     }
 
     Path notAnApk = Files.writeString(Files.createTempFile("client-check", ".apk"), "not an APK");
@@ -747,7 +798,10 @@ class FakeApp {
           Runtime.getRuntime().halt(0);
         }
         case "checked ping" -> out.println("unknown command: checked"); // as an older apksim
-        default -> out.println("ok"); // auth
+        default -> {
+          if (line.startsWith("shot ")) Files.createSymbolicLink(Path.of(line.substring(5)), Path.of("/etc/hosts"));
+          out.println(line.startsWith("framewatch ") ? "ok framewatch\ns x/y 1 1 4 none" : "ok"); // ok: auth too
+        }
       }
     }
   }

@@ -83,7 +83,8 @@ public class ShadowSimWindowManagerImpl extends ShadowWindowManagerImpl {
   private static boolean canFocus(View v) {
     Object global = android.view.WindowManagerGlobal.getInstance();
     return v.getVisibility() == View.VISIBLE && v.getLayoutParams() instanceof WindowManager.LayoutParams lp && focusable(lp)
-        && !going.contains(v) && !ReflectionHelpers.<java.util.Collection<View>>getField(global, "mDyingViews").contains(v);
+        && !going.contains(v) && !ReflectionHelpers.<java.util.Collection<View>>getField(global, "mDyingViews").contains(v)
+        && !dev.apksim.AwayActivities.behind(v);
   }
 
   /** Gives {@code view}'s window the focus, taking it from every other window. */

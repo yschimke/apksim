@@ -19,7 +19,6 @@ import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Draws through Android's real render pipeline (HWUI display lists on its render thread), which is what
@@ -59,6 +58,9 @@ final class HwRenderer {
   private Image current;
   // Main thread until go.release(), then the raster thread until idle.release().
   private volatile ArrayList<Runnable> inFlightCommits;
+  /** The stand-in this frame is for (AwayActivities), as above: by the time it is drawn another activity may be in front. */
+  private int awayToken;
+  private int[] awayTakes;
   private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
 
   // Looked up once: by name it was a walk up the window's classes for each, in every frame.
@@ -137,6 +139,7 @@ final class HwRenderer {
         }
         SimWindow.present(next.getPlanes()[0].getBuffer());
         if (FrameStream.active()) FrameStream.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
+        if (awayToken != 0) AwayActivities.frame(awayToken, next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight(), awayTakes);
         if (SharedSurface.active()) SharedSurface.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
         if (SharedFrames.active()) SharedFrames.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
         if (FlightRecorder.screen) FlightRecorder.frame(next.getPlanes()[0].getBuffer(), next.getWidth(), next.getHeight());
@@ -173,11 +176,13 @@ final class HwRenderer {
     boolean tracing = dev.apksim.trace.PerfettoTracer.enabled;
     if (tracing) dev.apksim.trace.PerfettoTracer.beginSection("gfx", "HwRenderer.recordOnly");
     try {
+      dev.apksim.video.VideoSurfaces.unseenFrame = true;
       for (View root : roots) {
         if (drawn(root)) recording(root);
       }
       recorded.clear();
     } finally {
+      dev.apksim.video.VideoSurfaces.unseenFrame = false;
       if (tracing) dev.apksim.trace.PerfettoTracer.endSection("gfx");
     }
   }
@@ -348,12 +353,23 @@ final class HwRenderer {
     return result;
   }
 
+  /** Drops cached display lists and pending frame-commit callbacks for a window torn down after a crash. */
+  void dropWindow(View view) {
+    if (view == null) return;
+    recorded.remove(view);
+    recordedCommits.remove(view);
+    RenderNode sw = softwareNodes.remove(view);
+    if (sw != null) sw.discardDisplayList();
+    rootShows = null;
+  }
+
   /** Records the windows bottom-to-top and starts rasterizing them; returns once HWUI has synced. */
   void draw(List<View> roots, Placer placer, ArrayList<Runnable> commits) {
     boolean tracing = dev.apksim.trace.PerfettoTracer.enabled;
     if (tracing) dev.apksim.trace.PerfettoTracer.beginSection("gfx", "HwRenderer.draw");
     try {
     long t0 = System.nanoTime();
+    dev.apksim.video.VideoSurfaces.readAll();  // pictures left unread while nothing showed the screen
     boolean pictures = PictureFrames.waiting();
     if (pictures) {
       finish();
@@ -420,6 +436,8 @@ final class HwRenderer {
       signalSynced();
     });
     dev.apksim.gpu.TrackedRuntimeShader.rasterBusy = true;
+    awayToken = AwayActivities.front == 0 ? 0 : AwayActivities.drawn();
+    if (awayToken != 0) awayTakes = Host.awayTakes();
     go.release();
     try {
       // The callback fires after HWUI has taken its copy; the timeout is only a safety net.
@@ -437,7 +455,11 @@ final class HwRenderer {
   private void recordRoot(ArrayList<Object> shows, ArrayList<View> panels) {
     RecordingCanvas c = rootNode.beginRecording(width, height);
     boolean room = panels != null && dev.apksim.xr.XrScene.drawRoom(c, width, height);  // Full Space: panels in a room
-    if (!room && !(Boolean) shows.get(0)) c.drawColor(0xff000000);
+    // For the default process, whose own windows are below (AwayActivity), what none covers is see-through.
+    if (!room && !(Boolean) shows.get(0)) {
+      if (AppProcesses.other()) c.drawColor(0, android.graphics.BlendMode.CLEAR);
+      else c.drawColor(0xff000000);
+    }
     for (int i = 1; i < shows.size(); i += 4) {
       View root = room ? panels.get(i / 4) : null;
       dev.apksim.xr.XrScene.Placement panel = room ? dev.apksim.xr.XrScene.placement(root) : null;

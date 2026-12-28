@@ -5,6 +5,132 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Code notes
 
+- The opt-in shared desktop uses `DesktopTasks`, holding a `LinkedHashMap<Integer, TaskSlot>`
+  keyed by stable `slotId` (`0..N-1` static per-package slots, `>= N` dynamic tasks),
+  `staticByPkg` and `lastOrder`. Slot 0 keeps Host's original deque and inherits
+  `AppTasks.of(primaryRoot)`; guest static slots and dynamic slots allocate monotonic task IDs
+  via `AppTasks.nextTaskId()` (`AppTasks.assignTask` / `AppTasks.startInTask`). The desktop
+  plugin supplies cross-package manifest resolution (enforcing `enabled` and `exported` across
+  packages), guest controller attach, the focused slot and a
+  `BiConsumer<Map<Integer, Activity>, Integer>` callback to reconcile top windows and raise a
+  target slot. Robolectric's start queue loses the caller, so `AppTasks.requested` records it
+  weakly by intent while a desktop is installed; `DesktopTasks.activityOf` unwraps
+  `ContextWrapper`s and `findActivity` scans all stacks so mixed-package stacks route from the
+  exact calling activity and controller. All desktop starts go through unified
+  `Host.startDesktop` (never `SystemLink`), tracking results by controller so identical class
+  names and request codes across packages stay separate. Only Activity callers (`found != null`)
+  create or forward result requests. Refused or unresolvable intents targeting a desktop package
+  cancel the pending request directly without calling `results.outside` or `openOnHost`
+  (external forwarded intents still route through `results.outside` with the forwarded intent).
+  Multi-task routing in `startDesktop` handles `documentLaunchMode` (`NEVER`, `ALWAYS`,
+  `INTO_EXISTING` via `findDocumentSlot`/`sameDocument`), `FLAG_ACTIVITY_NEW_DOCUMENT`,
+  `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_MULTIPLE_TASK`, distinct `android:taskAffinity`
+  (`findAffinitySlot`, skipping document tasks), cross-slot starts (`FLAG_ACTIVITY_NEW_TASK`,
+  `singleTask`, `singleInstance`, non-Activity callers or an empty source stack), per-slot
+  `AppTasks.bringsToFront`, and static slot revival with a fresh monotonic `taskId` via
+  `DesktopTasks.raise`. Any `forResult` or `FLAG_ACTIVITY_FORWARD_RESULT` request on a
+  cross-slot or task-mode launch is cancelled immediately with `RESULT_CANCELED`
+  (`callingActivity=null`) so `deliverToRunning` can reuse a running target (matching both
+  `packageName` and `className`, checking `basePackage`, and temporarily setting and restoring
+  `Activity.mReferrer` around `onNewIntent`). Same-slot starts push onto the caller's
+  mixed-package stack, set `Activity.mReferrer` to the immediate caller and `callingActivity` to
+  the requester, and handle `FLAG_ACTIVITY_FORWARD_RESULT` by transferring the pending request
+  via `ActivityResults.takePending` (refusing `requestCode >= 0`, preserving the original
+  requester as `callingActivity` and the forwarder as `mReferrer`). Cross-package intents
+  (`prepareDesktopIntent`) and finish-time results (`ActivityResults.finished`) round-trip
+  through a `Parcel` copy, set the recipient's class loader on extras, and apply cross-app URI
+  grants (`DesktopProviders.grantForIntent`). `ShadowSimActivityManager.getAppTasks()` delegates
+  to `AppTasks.get(callingPkg)` for package-scoped `AppTask` handles (`moveToFront()` ->
+  `Host.focusDesktopTask`, `finishAndRemoveTask()`, `setExcludeFromRecents()`).
+  `DeviceControls.backToHome` returns `false` for dynamic desktop tasks so Back finishes the
+  root and `updateActivityStack()` removes emptied dynamic slots. Host reuses
+  `deliverToRunning` and `finishActivities` for each deque, arranges only the affected stack,
+  publishes the tops and restores window order via `Host.desktopWindowsInOrder` (all visible
+  non-stopped activities per slot bottom-to-top, keeping translucent children above paused
+  parents), which tracks `lastOrder` and calls `DesktopTasks.notifyShellTasks()` (also called
+  from `DesktopTasks.arrange(true)` and `setExcludeFromRecents`) to emit deduplicated
+  `[apksim] system: tasks ...` lines bottom-to-top (focused last) for the Mac shell. Control
+  commands: `stack PACKAGE|TASK_ID`, `tasks [PKG]`, `task focus TASK_ID`, `task close TASK_ID`.
+  Stop the group only for Home or lock, never on a primary pause. An empty primary does not end
+  a live desktop, and empty static slots stay empty until a cross-slot launch revives them or
+  `restart` runs. `DesktopTasks.destroyGuests()` destroys dynamic and guest static slots under
+  `DesktopIpc.withPackage`. The guests' Applications live on through `restart`, with the
+  receivers, jobs and services they own. The plugin only puts back providers a crash removed.
+- `Host.relaunchDesktop` recreates a guest's activity (`Activity.recreate()`, and `appearance`, `locale` and
+  the like for every window and each guest's Application). Robolectric's `configurationChange` attaches the
+  new instance to the JVM's one Application, so the plugin makes it, as at a start, and
+  `ActivityResults.rebuilt` and `Permissions.rebuilt` move what it owes and is owed to the new record.
+  `DesktopTasks.CALLERS` (static, as a guest's splash starts its main screen before the desktop is
+  installed) keeps one asker per queued start: with one per Intent, an app that sent
+  the same Intent object twice had no caller the second time and passed the `exported` check.
+- Shared-JVM IPC, virtual UIDs, guest jobs and crash containment:
+  - `DesktopIpc` (public registry, `active` flag, `withPackage` scoping active package and
+    thread context `ClassLoader`) assigns each package a distinct virtual UID in
+    `[10000..19999]` (`uidOf`, `packageOfUid`, `packageOfClass`, `packageOfLoader`).
+    `Permissions` tracks grants per `(Process.myPid(), uid)` when `DesktopIpc.active` (with
+    `cancelFor(pkg)`), `ShadowSimPackageManager` queries `(myPid(), DesktopIpc.uidOf(pkg))`,
+    and `ShadowSimContextImpl` implements AOSP-accurate `checkSelfPermission` /
+    `checkCallingPermission` / `checkCallingOrSelfPermission` alongside per-guest
+    `mOpPackageName` and `mAttributionSource`.
+  - `DesktopBinders` wraps cross-app `IBinder`s in `DesktopBinderProxy` (`queryLocalInterface`
+    returns `null`; sync `transact` runs on the `apksim-desktop-binder` daemon pool;
+    `FLAG_ONEWAY` runs on a per-binder serial FIFO queue), deep-copies `ShadowParcel.ByteBuffer`
+    preserving in-JVM `ParcelFileDescriptor` transit IDs (including pipes and unlinked files)
+    and `ShadowSimParcel.HELD` FDs, wraps/unwraps bidirectional `IBinder`s, copies
+    `Serializable` values with the receiver's `ClassLoader`, propagates calling identity and
+    `withPackage`, supports `linkToDeath`/`unlinkToDeath`, and delivers deaths on
+    `teardown(pkg)`. `DesktopServices` handles `startService`/`stopService`/`bindService`/
+    `unbindService` (enforcing explicit intents, `exported`, `ServiceInfo.permission`, attaching
+    guest services through their own `AppComponentFactory`/`ClassLoader`/`Context`/`Application`,
+    and ticking in Host's loop).
+  - `DesktopProviders` installs guest `ContentProvider`s sorted by `initOrder` descending before
+    `Application.onCreate()`, enforces `exported`/permissions and URI grants
+    (`grantUriPermission`, `revokeUriPermission`, `grantForIntent`), and
+    `ShadowSimContentResolver` intercepts all query/insert/bulkInsert/update/delete/getType/call/
+    applyBatch/stream and `acquire*` paths through per-caller `GuardedProvider`s with
+    `AttributionSource` and `ShadowBinder` calling identity when `DesktopIpc.active`.
+  - `DesktopBroadcasts` (with `ShadowSimBroadcastReceiver.isFor` checking
+    `component.getPackageName()`) unifies dynamic (`RECEIVER_EXPORTED`/`RECEIVER_NOT_EXPORTED`/
+    API 34) and manifest `<receiver>` delivery across primary and guests with Parcel-copied
+    intents, explicit URI grants, ordered chaining and `teardown(pkg)` cleanup. An ordered
+    broadcast waits for a `goAsync()` receiver's `finish()`, at most 10 s, and goes on past one
+    that throws. An `android.*` action sent through the primary Application is the device's own
+    (TimeTick, connectivity) and reaches receivers that are not exported. Binds to a package
+    outside the desktop fall through to the usual path (`DesktopServices.handles`).
+  - `ShadowSimJobScheduler` scopes `JOBS` by `JobScope(pkg, namespace)` with per-package caps
+    and `cancelForPackage(pkg)`. `BackgroundWork` keys jobs by `JobKey(pkg, namespace, id)`,
+    instantiates guest `JobService`s via `DesktopServices.createService` under `withPackage`,
+    ticks from `DeviceControls.tick()` while `DesktopIpc.active`, and updates `jobs`,
+    `jobs run [PKG] ID` and `Dumpsys.jobs`.
+  - `DesktopCrash` provides per-app Java crash containment when `DesktopIpc.active` (disable
+    with `-Dapksim.desktopCrashContainment=false`; uncontainable `OutOfMemoryError` and
+    non-`StackOverflowError` `VirtualMachineError` still exit the JVM). `Host` wraps lifecycle,
+    input and per-root rendering callbacks with `DesktopIpc.withPackage` (recording the
+    innermost thrown package before `finally` unwinds). `DesktopCrash.attribute(Thread,
+    Throwable)` resolves by active `DesktopIpc.currentPackage()` (Tier 1), isolated
+    `ClassLoader` check first on background threads, stack/cause/suppressed walk via
+    `DesktopIpc.packageOfClass` (Tier 2), and main-thread isolated loader fallback (Tier 3),
+    returning `null` for unattributed host bugs. A class
+    that several apps bring (androidx, Kotlin) names none of them, and the walk goes on. With no other
+    frame it is the focused app if that has the class, else the first that does. `Crashes.KillApplication` (honoring
+    `-Dapksim.crashes=log`) and `Host.run()` hand attributed crashes to
+    `Host.crashDesktopPackage` / `containDesktopCrash`: logs via `Crashes.logForPackage`,
+    cancels cross-app `ActivityResults` (`cancelCallee`/`cancelRequester`) and pending
+    `Permissions.cancelFor(pkg)`, detaches windows via `DesktopCrash.forceDetachWindow`
+    (clearing `ViewRootImpl.mIsInTraversal = false` — Trap B — calling `unscheduleTraversals()`
+    and `WindowManagerGlobal.removeView` with `doRemoveView` fallback) and
+    `HwRenderer.dropWindow`, tears down services/binders/providers/broadcasts/jobs
+    (`DesktopIpc.teardown`, keeping `AppEntry` for `NEW_TASK` revival), cleans up main-looper
+    messages, `AnimationHandler` callbacks and background threads
+    (`DesktopCrash.cleanupPackageRuntime`), and calls `DesktopCrash.recoverMainLooper()` to
+    re-schedule surviving main-looper `ViewRootImpl`s stuck with `mTraversalScheduled == true`
+    (Trap A sync-barrier recovery) and re-arm `Choreographer.scheduleFrameLocked` when
+    `mFrameScheduled == false` with non-empty `mCallbackQueues`. Falls back to
+    `Crashes.mainThreadDied` only when `!desktop.hasLiveActivity()`.
+  - Per-guest configuration changes, OS process/sandbox isolation, main-looper ANR isolation
+    and fatal JVM/native crashes stay outside this path. See `scripts/shared-jvm-check.py`
+    `--stacks`, `--cross-app`, `--ipc`, `--tasks` and `--isolation`.
+
 - On activity restart, Android's `WindowManagerGlobal.setStoppedState` can wait indefinitely in
   `Handler.runWithScissors` on a secondary window. Its looper can itself need the host clock.
   `ShadowSimWindowManagerGlobal` collects matching roots and their subwindows under the window lock,
@@ -83,7 +209,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   standby quits (`Footprint.pressure`); not during a launch, and not for a level that was already there when the
   instance started (launch.md "Launches on a busy machine"). Once the screen has been still for 3 s (`-Dapksim.idleTrimMs`, 0 for never) idle GPU/HWUI caches (`TRIM_MEMORY_UI_HIDDEN`; cold `-Dapksim.idleGpuTrim=false` disables) and the heap's
   unused pages go back to the system (`HeapTrim`, launch.md), again whenever the footprint has grown 16 MB past what
-  the last trim left, at most every 10 s; the next frame or input ends it. Before (2026-11-07), slow drags drew ~170 frames a second at 120 Hz, a third never shown
+  the last trim left, at most every 10 s. The next frame or input ends it. A process started for a service can
+  already have taken its first full idle trim before loading the UI. Its first frame resets `firstIdleDone`
+  so the next quiet period can collect the UI startup garbage too. Resuming a task does not reset it.
+  Before (2026-11-07), slow drags drew ~170 frames a second at 120 Hz, a third never shown
   (`-Dapksim.offVsyncFrames=true` restores it). Without a window, `vsync PERIOD_US SHIFT_US` (sent by serve's page
   twice a second) makes a viewer's display the vsync to follow (`SimWindow.remoteVsync`) until 1.5 s pass without
   one. The first frame waits for the bottom window that is
@@ -157,6 +286,18 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   instrumentation retain their separate paths. See scripts/check-activity-results.py.
   A device may defer the stop until a window transition ends. Host stops the caller once covered, so a
   child that finishes during that transition can still see a different sequence (test-app.md, result-fixture).
+  The two special-access starts (`SpecialAccess`, `SpecialAccessActivity`) resolve to a low-priority Settings component
+  for an APK declaring SYSTEM_ALERT_WINDOW or the accessibility service action. AppInfo records that and the
+  supportsPictureInPicture flag in the manifest pass so other APKs skip setup. Host starts a local activity as for
+  Wear tiles, with the APK's context. Back from a detail goes to its list, then finish delivers RESULT_CANCELED and
+  resumes the caller. Both starts work without a result too. The general Settings fallback is unchanged.
+  A caller that enters PiP (also from userLeaving) stays paused. `ShadowSimActivity.guide` saves its window attributes,
+  sizes it to the requested aspect, takes focus and input away and calls onPictureInPictureModeChanged. arrange puts
+  it above Settings and restores it before resume. A request that did not accompany a Settings start expires at
+  the end of that turn, including one from Home. DeviceControls passes the guide parameters to the new caller
+  on recreation and process-death, which saves its own window size before pinning. No auto-entry, dragging,
+  media controls or separate task. A
+  handheld APK declaring both special access and PiP gets the feature unless --feature turns it off.
   The stack is kept as a device's activity manager keeps it (`Host.arrange`, where every
   path that changes it ends: start, finish (of the top or of one below it), `home`/`resume`, configuration changes,
   `recreate`, `process-death`, test runs' launches): the top resumed; below it, while everything above is translucent or floating (a
@@ -281,7 +422,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   names the address `lib/arm64-v8a/NAME.so+0xOFFSET` (checked by a library whose JNI function writes through NULL).
   With an APK library in the crash it also prints the last missing functions native code called (three at most, the
   last one first) and the imports nothing implements of the crashing library and of the one that imports the last one called, from
-  `elf-called` (mapped memory, so a call costs no file write) and `elf-missing` (`native/crashnotes.c`, beside `elf-modules`); and on any crash this run's known gaps
+  `elf-called` (mapped memory, so a call costs no file write) and `elf-missing` (`native/crashnotes.c`, beside `elf-modules`), plus on macOS any W^X `mmap`/`mprotect` refusal or active `mprotect` that stripped execute permission from that library's code pages (`elf-wx`, issue 1289; `CrashCheck`); and on any crash this run's known gaps
   (`known-gaps`, written by `KnownGaps`). A call before the crash is a lead, not proof: another thread may have made it.
   If the app had not drawn yet (no `first-frame` file), such a crash also suggests `--engine droidsim` (launch.md "Other engines").
   Where native code had wanted OpenGL ES that this Mac has no library for, or one that does not load, the line names that instead (`apksim gles install`, or the folder and the reason), drawn or not:
@@ -313,7 +454,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   reaches a warm launch's client (the standby's shutdown hook sent 0 for every exit, and a halt sent nothing: 134).
   `Process.killProcess(myPid())` and `sendSignal(myPid, SIGNAL_KILL)` end a running instance with 137, as a device
   kills the process (Robolectric only recorded the pid and the app ran on; test runs keep that). The test app's
-  `apksim://exit?kind=finish|affinity|handoff|exit|halt|kill|restart|restart-kill` does each (`ci-smoke.sh`). An exit or kill within 1 s of a start of one of the app's activities that has not landed yet (no resume since) is the app restarting its process (`Restarts`, issue 658: ProcessPhoenix and the like): `[apksim] restart: the app started .Act (NEW_TASK|CLEAR_TASK) N ms before CALL, restarting its process; ...` comes first, and the app is launched again as a new process (docs/restart.md; "An app's restart" below). Running instances only. `-Dapksim.traceExit=true`
+  `apksim://exit?kind=finish|affinity|handoff|exit|halt|kill|restart|restart-kill` does each (`ci-smoke.sh`). An exit or kill within 1 s of a start of one of the app's activities that has not landed yet (no resume since), or with an AlarmManager alarm for one of them due within 5 s after it (or at most 1 s before it; `Restarts.alarmLine`, on `SimClock` time), is the app restarting its process (`Restarts`, issue 658: ProcessPhoenix and the like): `[apksim] restart: the app started .Act (NEW_TASK|CLEAR_TASK) N ms before CALL, restarting its process; ...` comes first, and the app is launched again as a new process (docs/restart.md; "An app's restart" below). Running instances only. `-Dapksim.traceExit=true`
   still prints every thread's stack at a JVM shutdown.
 - `ShadowSimProcess` (test runs too; `Exits.ShadowKillableProcess` extends it): `Process.myPid()`, the running process's
   entry and `Os.getpid()` are this process's pid, as native getpid() says (they were 0), and the four start times are
@@ -356,7 +497,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   delays delivery past one second. The smoke test uses a marker file to check that the launcher came back.
 - **An app's restart** (`Restarts`, issue 658, docs/restart.md): `Restarts.started` (every `execStartActivity` of one
   of the app's activities) and `resumed` keep the last start that has not landed; `Exits.appExit`/`killed` call
-  `Restarts.exiting(CALL)` before the exit line. Within 1 s of such a start it prints the restart line and, by
+  `Restarts.exiting(CALL)` before the exit line. Within 1 s of such a start (or with such an alarm, `Restarts.alarmLine`) it prints the restart line and, by
   `-Dapksim.relaunch`: nothing more for `off` (`--no-relaunch-on-exit`) and `session` (serve and beam set
   `APKSIM_RELAUNCH=session`; `Session.restart` launches the next instance, serve-and-beam.md), else `Standby.relaunch`:
   an adopted standby sends the client `R` + the state and halts (launch.md "Warm launches"), a cold JVM `execv`s the same

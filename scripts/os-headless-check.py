@@ -31,7 +31,7 @@ def check(what, right, got=""):
 
 class Shell:
     def __init__(self, *args, connect=True):
-        self.process = subprocess.Popen([LAUNCHER, "os", "--headless", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.process = subprocess.Popen([LAUNCHER, "os", "--headless", *(() if args[0].startswith("--") else ("--control", "auto")), *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.log = []
         for line in self.process.stdout:
             self.log.append(line)

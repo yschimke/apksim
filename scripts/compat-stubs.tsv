@@ -950,7 +950,6 @@ android.opengl.Visibility	computeBoundingSphere([FII[FI)V
 android.opengl.Visibility	frustumCullSpheres([FI[FII[III)I
 android.opengl.Visibility	visibilityTest([FI[FI[CII)I
 android.os.Binder	blockUntilThreadAvailable()V
-android.os.Binder	clearCallingIdentity()J
 android.os.Binder	clearCallingWorkSource()J
 android.os.Binder	flushPendingCommands()V
 android.os.Binder	forceDowngradeToSystemStability()V
@@ -958,7 +957,6 @@ android.os.Binder	getCallingWorkSourceUid()I
 android.os.Binder	getThreadStrictModePolicy()I
 android.os.Binder	isDirectlyHandlingTransactionNative()Z
 android.os.Binder	markVintfStability()V
-android.os.Binder	restoreCallingIdentity(J)V
 android.os.Binder	restoreCallingWorkSource(J)V
 android.os.Binder	setCallingWorkSourceUid(I)J
 android.os.Binder	setGlobalInheritRt(Z)V
@@ -989,8 +987,6 @@ android.os.Debug	getKernelCmaUsageKb()J
 android.os.Debug	getMemInfo([J)V
 android.os.Debug	getMemoryInfo(ILandroid/os/Debug$MemoryInfo;)Z
 android.os.Debug	getMemoryInfo(Landroid/os/Debug$MemoryInfo;)V
-android.os.Debug	getNativeHeapFreeSize()J
-android.os.Debug	getNativeHeapSize()J
 android.os.Debug	getPss()J
 android.os.Debug	getPss(I[J[J)J
 android.os.Debug	getRss()J

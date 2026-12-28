@@ -47,6 +47,8 @@ final class Notifications {
   /** The shell asked to hear of changes (`notifications watch`), and what it last heard. */
   private boolean watched;
   private String watchedSignature = "";
+  /** Until when (System.nanoTime) an activity started by a tap's broadcast or service brings the app forward; 0 for none. */
+  private long tapUntil;
 
   Notifications(Application app, Runnable toFront) {
     this.app = app;
@@ -348,18 +350,32 @@ final class Notifications {
    */
   private void send(PendingIntent intent, Intent fillIn) throws PendingIntent.CanceledException {
     if (!shadowOf(intent).isActivity()) {
+      // Android 12 stops an app that targets it from starting an activity this way (a notification trampoline).
+      if (watched && app.getApplicationInfo().targetSdkVersion < 31) tapUntil = System.nanoTime() + 5_000_000_000L;
       intent.send(app, 0, fillIn);
       return;
     }
     // Asked before the app comes to the front, which a cancelled intent does not do.
     if (shadowOf(intent).isCanceled()) throw new PendingIntent.CanceledException();
     ResolveInfo to = app.getPackageManager().resolveActivity(shadowOf(intent).getSavedIntent(), 0);
-    if (to != null && app.getPackageName().equals(to.activityInfo.packageName)) toFront.run();
+    boolean local = to != null && app.getPackageName().equals(to.activityInfo.packageName);
+    if (local) toFront.run();
     // As PendingIntent.send(), but for no result: Robolectric's own passes request code 0, which Host takes for a start
     // for a result, and so made a second copy of a singleTask activity where the running one gets onNewIntent.
     ReflectionHelpers.callInstanceMethod(ShadowPendingIntent.class, shadowOf(intent), "send",
         from(Context.class, app), from(int.class, 0), from(Intent.class, fillIn), from(PendingIntent.OnFinished.class, null),
         from(Handler.class, null), from(String.class, null), from(Bundle.class, null), from(int.class, -1));
+    if (local && watched) SystemLink.send("foreground");
+  }
+
+  /** An activity start the app asked for. Main thread. */
+  void started() {
+    if (tapUntil == 0) return;
+    boolean tapped = System.nanoTime() - tapUntil < 0;
+    tapUntil = 0;
+    if (!tapped) return;
+    toFront.run();
+    SystemLink.send("foreground");
   }
 
   /**
