@@ -45,7 +45,7 @@ else FAILED=1; echo "FAIL dumpsys jobscheduler: $JOBS"; fi
 reaches "a revoked permission" "permission revoke CAMERA" ":remote false"
 reaches "a granted permission" "permission grant CAMERA" ":remote true"
 DEVICE="DEVICE in :remote"
-# The ART engine has no memory, frozen clock, battery or right-to-left command: those are left out there.
+# The ART engine has no memory, frozen clock, battery, right-to-left or Bluetooth device command: those are left out there.
 reaches "the dark theme" "appearance dark" "remote dark " "$DEVICE"
 reaches "the locale" "locale fr-FR" " fr-FR " "$DEVICE"
 reaches "the font scale" "fontscale 1.3" " font=1.3 " "$DEVICE"
@@ -67,6 +67,9 @@ else FAILED=1; echo "FAIL rtl: $(grep "debug rtl" "$LOG" | tail -3)"; fi
 fi
 python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" "sensor tilt +10 20" > /dev/null
 BIOMETRICS="$(python3 "$HERE/drive.py" "$PORT" "biometrics auto" "biometrics unenroll" "biometrics enroll" 2>&1)"
+[ -n "${ACTIVITIES_HERE:-}" ] || python3 "$HERE/drive.py" "$PORT" \
+  "bluetooth connect 00:11:22:33:44:55 profiles=none uuids=1101 name=Kitchen Scale" "bluetooth connect 00:11:22:33:44:66 battery=70 name=Buds" \
+  "bluetooth disconnect 00:11:22:33:44:55" "bluetooth battery 00:11:22:33:44:66 60" > /dev/null
 sleep 1
 if grep -q "remote\] .*control .*sensor steps 12$" "$LOG"; then echo "PASS a step count that was added to reaches the other process"
 else FAILED=1; echo "FAIL steps: $(grep "sensor steps" "$LOG" | tail -3)"; fi
@@ -95,6 +98,11 @@ if [[ "$BIOMETRICS" == *"error: not supported by the art engine: biometrics"* ]]
 elif [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" = 2 ] && [ "$(grep -c "remote\] .*control .*biometrics auto$" "$LOG")" = 1 ]; then
   echo "PASS and not an automatic match that an unenroll ended"
 else FAILED=1; echo "FAIL biometrics: $(grep "biometrics" "$LOG" | tail -8)"; fi
+SCALE="bluetooth pair 00:11:22:33:44:55 profiles=none class=1f00 uuids=00001101-0000-1000-8000-00805f9b34fb name=Kitchen Scale"
+if [ -n "${ACTIVITIES_HERE:-}" ]; then :  # no such command there
+elif grep -q "remote\] .*control .*$SCALE" "$LOG" && grep -q "remote\] .*control .*bluetooth connect 00:11:22:33:44:66 .*battery=60 name=Buds" "$LOG"; then
+  echo "PASS and the Bluetooth devices as they are now"
+else FAILED=1; echo "FAIL bluetooth: $(grep "bluetooth" "$LOG" | tail -8)"; fi
 reaches "a later change" "network online" " network=on " "$DEVICE"
 answers() {  # NAME, COMMAND, what the answer must have
   LAST="$(python3 "$HERE/drive.py" "$PORT" "$2" 2>&1)"

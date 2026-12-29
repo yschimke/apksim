@@ -38,7 +38,7 @@ RULES = {
     r"scripts/(serve|serve-audio|serve-link|serve-skin|serve-standby|inspector|share)-check\.py": "serve",
     r"scripts/(scene-check\.sh|journey-check\.py|replay-check\.py)": "",
     r"scripts/(crawl|pr-evidence)-check\.py": "crawl sweep",
-    r"scripts/(ble-check\.py|wear(-home|-tile|-weather)?-check\.sh)": "",
+    r"scripts/(ble-check\.py|bluetooth-check\.py|wear(-home|-tile|-weather)?-check\.sh)": "",
 }
 
 
