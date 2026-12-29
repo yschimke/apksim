@@ -463,6 +463,8 @@ struct SimView {
   gboolean from_text;
   gboolean there_from_text;
   gboolean is_app_load;
+  // WebKit has not yet asked about the app's latest load: an earlier one's commit, still on its way, must not end it.
+  gboolean app_undecided;
   int64_t cur_decision_of;
   int64_t told_item;
   gboolean download_pending;
@@ -1322,6 +1324,7 @@ static void handle_same_doc_move(SimView *v, WebKitBackForwardListItem *cur, con
     v->last_bfl_item = cur;
     tag_item_doc_gen(cur, v->doc_gen);
     v->is_app_load = FALSE;
+    v->app_undecided = FALSE;
     free(v->there_url);
     v->there_url = strdup(uri);
     view_settled(v);
@@ -1427,7 +1430,7 @@ static void on_load_changed(WebKitWebView *wv, WebKitLoadEvent ev, gpointer data
     v->to_item_move = FALSE;
     free(v->loading_uri);
     v->loading_uri = NULL;
-    if (v->begun) v->is_app_load = FALSE;
+    if (v->begun && !v->app_undecided) v->is_app_load = FALSE;
     WebKitBackForwardList *bfl = webkit_web_view_get_back_forward_list(wv);
     v->last_bfl_item = webkit_back_forward_list_get_current_item(bfl);
     v->doc_gen++;
@@ -1835,6 +1838,7 @@ static gboolean on_decide_policy(WebKitWebView *wv, WebKitPolicyDecision *decisi
 
     if (!is_new_win && v->loading_file_bytes && starts_ci(url, "file://")) {
       v->loading_file_bytes = FALSE;
+      v->app_undecided = FALSE;  // the latest load is the app's file, asked about here
       g_free(url);
       webkit_policy_decision_use(decision);
       return TRUE;
@@ -1882,6 +1886,10 @@ static gboolean on_decide_policy(WebKitWebView *wv, WebKitPolicyDecision *decisi
         }
       }
     }
+
+    // Only its own address ends the wait: an earlier load's question may still arrive, and is the app's too. A reload
+    // may be of another address than the one kept (after pushState).
+    if (is_mine && (url_matches_app || nav_type == WEBKIT_NAVIGATION_TYPE_RELOAD)) v->app_undecided = FALSE;
 
     if (!is_new_win && (is_mine || is_in_page || is_script)) {
       free(sch);
@@ -3277,6 +3285,7 @@ static char *js_escape_string(const char *s) {
 static void view_load_file_main_ex(SimView *v, const char *url, int64_t token, gboolean of_app, int64_t dec_of) {
   v->load_token = token;
   v->is_app_load = of_app;
+  v->app_undecided = of_app;
   v->cur_decision_of = dec_of;
   v->from_text = FALSE;
   v->starting = TRUE;
@@ -3351,6 +3360,7 @@ static void run_load_now(void *arg) {
   v->bridge_js = a->script ? strdup(a->script) : NULL;
   v->load_token = a->token;
   v->is_app_load = TRUE;
+  v->app_undecided = TRUE;
   v->cur_decision_of = 0;
   v->from_text = (a->base != NULL);
   v->place_active = FALSE;
@@ -3392,6 +3402,7 @@ static void run_load_now(void *arg) {
     if (starts_ci(a->base, "javascript:")) {
       emit1(EV_STARTED, v->ident, 0, a->token, 0, a->base);
       emit3(EV_ERROR, v->ident, -1, 0, 1, a->base, "NSURLErrorDomain", "Unsupported base URL");
+      v->app_undecided = FALSE;
       free_load_arg(a);
       return;
     }
@@ -3439,6 +3450,7 @@ static void run_load_now(void *arg) {
         webkit_web_view_send_message_to_page(v->web, msg, NULL, NULL, NULL);
         g_free(js);
         free(v->there_url); v->there_url = strdup(url);
+        v->app_undecided = FALSE;
         emit1(EV_PLACE, v->ident, a->token, 0, current_item_code(v), url);
         v->force_frame = TRUE;
         view_changed(v);
@@ -3814,6 +3826,7 @@ static void do_decide_ready(void *arg) {
           v->deferred_finish = FALSE;
           v->active_seq = v->load_seq;
           v->is_app_load = FALSE;
+          v->app_undecided = FALSE;
           v->starting = TRUE;
           v->begun = FALSE;
           v->cur_decision_of = a->decision;

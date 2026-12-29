@@ -19,10 +19,13 @@ import org.xmlpull.v1.XmlSerializer;
  * `uiautomator dump`'s XML, as the stock tool writes it (AOSP's cmds/uiautomator DumpCommand and
  * AccessibilityNodeInfoDumper): the active window's accessibility tree read through the same linked nodes UiAutomator
  * gets here ({@link ShadowSimUiAutomation#windowInfos}), so Compose semantics and testTagsAsResourceId ids show. The
- * attributes, their order, the NAF mark, visible-only children, bounds clipped to the display and the serializer
- * (Android's, so escaping and the XML declaration match) are the tool's. `--compressed` leaves out views not important
- * for accessibility, their children taking their place, as the system does when a service does not ask for them;
- * `--windows` dumps every window under `<displays>`, as the tool's option of that name does. Main thread only.
+ * attributes, their order, the NAF mark, visible-only children, bounds clipped to the display (with inverted
+ * parent-clipped rects collapsed to empty via {@link Nodes#boundsInScreen}, omitting invisible, WebView
+ * {@code AccessibilityNodeInfo.offscreen}, empty and off-display children without {@link Nodes}'s virtual-host
+ * ancestor clip) and the serializer (Android's, so escaping and the XML declaration match) are the tool's.
+ * `--compressed` leaves out views not important for accessibility, their children taking their place, as the system
+ * does when a service does not ask for them; `--windows` dumps every window under `<displays>`, as the tool's option
+ * of that name does. Main thread only.
  */
 final class UiDump {
   private UiDump() {}
@@ -127,7 +130,7 @@ final class UiDump {
     for (int i = 0; i < kids.size(); i++) {
       AccessibilityNodeInfo c = kids.get(i);
       // The tool skips null children and those not visible to the user, keeping the others' indices.
-      if (c != null && c.isVisibleToUser()) node(c, s, i, size, compressed);
+      if (c != null && visible(c, size)) node(c, s, i, size, compressed);
     }
     s.endTag("", "node");
   }
@@ -192,11 +195,16 @@ final class UiDump {
     }
   }
 
-  /** The tool's: bounds in screen intersected with the display, empty when outside it. */
+  /** Whether {@code n} is visible to the user with non-empty bounds inside the display. */
+  private static boolean visible(AccessibilityNodeInfo n, Point size) {
+    return n.isVisibleToUser() && !n.getExtras().getBoolean("AccessibilityNodeInfo.offscreen")
+        && !visibleBounds(n, size).isEmpty();
+  }
+
+  /** The tool's: bounds in screen intersected with the display, empty when outside it or inverted by parent clipping. */
   private static Rect visibleBounds(AccessibilityNodeInfo n, Point size) {
-    Rect r = new Rect();
-    n.getBoundsInScreen(r);
-    if (!r.intersect(new Rect(0, 0, size.x, size.y))) r.setEmpty();
+    Rect r = Nodes.boundsInScreen(n, new Rect());
+    if (r.isEmpty() || !r.intersect(0, 0, size.x, size.y)) r.setEmpty();
     return r;
   }
 
