@@ -83,7 +83,7 @@ try (ApksimFrames frames = app.frames()) {
 
 ## Sound
 
-`audio()` gives what the app's AudioTracks and MediaPlayers play, while they play it:
+`audio()` gives what the app's AudioTracks, MediaPlayers and SoundPools play, while they play it:
 
 ```java
 try (ApksimAudio audio = app.audio()) {
@@ -100,7 +100,7 @@ try (ApksimAudio audio = app.audio()) {
 - `next` returns the pieces in order. One stream keeps 4 MB for a slow caller (20 s of stereo at 48 kHz), then drops the oldest; `number()` tells how many.
 - The app also plays on the computer: launch with `--audio mute` to stop that. With `--audio off` nothing arrives.
 - With no stream open the app copies nothing. A stream ends as one of frames does.
-- Not here: Opus, a microphone's sound sent to the app, and what apksim itself keeps silent (`SoundPool`).
+- Not here: Opus, a microphone's sound sent to the app, and a file's format that apksim does not decode (FLAC, AMR).
 
 [`client/examples/LiveView.java`](https://github.com/aglose/apksim/blob/main/client/examples/LiveView.java) is a whole viewer in one file: the app in a Swing window, with
 the mouse and the keyboard.

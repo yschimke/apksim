@@ -3,10 +3,12 @@ package dev.apksim.sound;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.MediaDataSource;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
+import android.media.SoundPool;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
@@ -19,20 +21,24 @@ import java.io.IOException;
 import java.io.InputStream;
 
 /**
- * Plays a steady tone through MediaPlayer in each format, and in each way of the player, for scripts/sound-check.py to
- * hear: a button for each, and the `do` extra of an intent does the same. Each format's tone has a pitch of its own. What
+ * Plays a steady tone through MediaPlayer in each format, and in each way of the player and of SoundPool, for
+ * scripts/sound-check.py to hear: a button for each, and the `do` extra of an intent does the same. Each format's tone has a pitch of its own. What
  * the app sees goes to the log under the tag Sound.
  */
 public class Sounds extends Activity {
   private static final String[] WAYS = {
     "wav", "mp3", "ogg", "opus", "m4a", "movie", "webm", "loop", "pause", "resume", "seek", "speed", "quiet", "stop", "next", "early",
-    "seek-fast", "slow", "source", "source-twice", "beat", "late", "hole", "cut", "seek-end", "call"
+    "seek-fast", "slow", "source", "source-twice", "beat", "late", "hole", "cut", "seek-end", "call",
+    "effect", "effect-mp3", "effects-loop", "effects-pause", "effects-resume", "effects-stop", "fast", "effects-steal",
+    "effects-beat", "effects-opus", "effects-mp4", "effects-hole"
   };
 
   private final Handler handler = new Handler();
   private TextView state;
   private MediaPlayer player;
   private volatile boolean slow;
+  private SoundPool pool;
+  private int stream;
 
   @Override
   protected void onCreate(Bundle saved) {
@@ -119,6 +125,18 @@ public class Sounds extends Activity {
         first.setOnCompletionListener(p -> say("first completed, second playing=" + second.isPlaying()));
         first.start();
       }
+      case "effect" -> effect(R.raw.effect_ogg, 0, 1f);
+      case "effect-mp3" -> effect(R.raw.mp3, 0, 1f);
+      case "effects-loop" -> effect(R.raw.effect_ogg, -1, 1f);
+      case "fast" -> effect(R.raw.effect_ogg, 0, 2f);
+      case "effects-beat" -> effect(R.raw.beat, -1, 1f);
+      case "effects-opus" -> effect(R.raw.beat_opus, -1, 1f);
+      case "effects-mp4" -> effect(R.raw.beat_mp4, -1, 1f);
+      case "effects-hole" -> effect(R.raw.hole, 0, 1f);
+      case "effects-steal" -> steal();
+      case "effects-pause" -> pool.autoPause();
+      case "effects-resume" -> pool.autoResume();
+      case "effects-stop" -> pool.stop(stream);
       default -> say("unknown: " + way);
     }
   }
@@ -155,6 +173,37 @@ public class Sounds extends Activity {
       say("" + e);
     }
     player.start();
+  }
+
+  /** Loads a sound, and plays it once the pool says that it is there. */
+  private void effect(int res, int loops, float rate) {
+    if (pool != null) pool.release();
+    pool = new SoundPool.Builder().setMaxStreams(4)
+        .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build()).build();
+    pool.setOnLoadCompleteListener((p, id, status) -> {
+      stream = p.play(id, 1f, 1f, 1, loops, rate);
+      say("loaded " + id + " status " + status + ", stream " + stream);
+    });
+    try (AssetFileDescriptor fd = getResources().openRawResourceFd(res)) {
+      pool.load(fd, 1);
+    } catch (IOException e) {
+      say("" + e);
+    }
+  }
+
+  /** One stream: a sound of a lower priority is refused, one of the same takes the place of the first, and is unloaded as it plays. */
+  private void steal() {
+    if (pool != null) pool.release();
+    pool = new SoundPool.Builder().setMaxStreams(1).build();
+    int[] ids = new int[2];
+    pool.setOnLoadCompleteListener((p, id, status) -> {
+      if (id != ids[1]) return;  // loaded in order
+      int first = p.play(ids[0], 1f, 1f, 1, 0, 1f), refused = p.play(ids[1], 1f, 1f, 0, 0, 1f);
+      handler.postDelayed(() -> say("steal: first " + (first != 0) + ", refused " + (refused == 0) + ", second "
+          + (p.play(ids[1], 1f, 1f, 1, 0, 1f) != 0) + ", unloaded " + p.unload(ids[1])), 1000);
+    });
+    ids[0] = pool.load(this, R.raw.mp3, 1);
+    ids[1] = pool.load(this, R.raw.effect_ogg, 1);
   }
 
   /** The app's own reader; [twice] is one so slow that a pause and a start come while it reads. */
