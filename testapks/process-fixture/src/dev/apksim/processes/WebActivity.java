@@ -177,7 +177,7 @@ public class WebActivity extends Activity {
   protected void onResume() {
     super.onResume();
     state("resumed");
-    if (todo == null || todo.equals("slow") || todo.equals("late") || todo.equals("through") || todo.equals("see through") || todo.equals("only dialog") || todo.equals("turn see through") || done) return;
+    if (todo == null || todo.equals("slow") || todo.equals("dialog behind") || todo.equals("late") || todo.equals("through") || todo.equals("see through") || todo.equals("only dialog") || todo.equals("turn see through") || done) return;
     done = true;
     switch (todo) {
       case "answer": answer(App.getProcessName()); break;
@@ -243,6 +243,17 @@ public class WebActivity extends Activity {
     }
     if (text != null && text.getText().toString().startsWith("busy")) log("has as it pauses: " + text.getText() + ".");
     pauses++;
+    if ("dialog behind".equals(todo)) {
+      text.postDelayed(() -> {
+        android.app.Dialog d = new android.app.Dialog(this) {
+          @Override public void onWindowFocusChanged(boolean has) { log("dialog focus " + has); }
+        };
+        d.setContentView(new View(this));
+        d.show();
+        log("dialog shown");
+      }, 500);
+      todo = null;
+    }
     if ("slow".equals(todo)) SystemClock.sleep(200);
     if ("answer and end in onPause".equals(todo)) Process.killProcess(Process.myPid());
     state("paused");

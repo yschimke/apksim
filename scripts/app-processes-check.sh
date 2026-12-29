@@ -214,6 +214,13 @@ first "once it has paused" "WebActivity paused" "HereDialog resumed"
 python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "$(am WebActivity)" "wait 1500" > /dev/null
 web "a dialog of the default process takes the focus from it" "$(am HereDialog)" "WebActivity focus false"
 web "and gives it back" "back" "WebActivity focus true"
+FROM="$(wc -l < "$LOG")"
+python3 "$HERE/drive.py" "$PORT" "$(am "WebActivity --es do dialog\ behind")" "wait 1000" "$(am HereDialog)" "wait 1500" > /dev/null
+LAST="$(tail -n "+$((FROM + 1))" "$LOG" | grep -oE "WebActivity dialog .*" | tr '\n' ' ')"
+if [[ "$LAST" == *"dialog shown"* && "$LAST" != *"focus true"* ]]; then echo "PASS nor does a dialog it shows behind that take it"
+else FAILED=1; echo "FAIL a dialog behind another process's: $LAST"; fi
+web "until its activity is in front" "back" "WebActivity dialog focus true"
+python3 "$HERE/drive.py" "$PORT" "back" "wait 300" "back" "wait 500" > /dev/null
 python3 "$HERE/drive.py" "$PORT" "$(am "AnswerActivity --es stay 1")" "wait 1000" > /dev/null
 web "one over the default process's puts that in the background" "$(am WebActivity)" "AnswerActivity is behind, importance 400"
 python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
@@ -442,6 +449,23 @@ web "text that starts it again is typed" "type again" "WebActivity text again"
 python3 "$HERE/drive.py" "$PORT" "wait 1000" > /dev/null
 MADE="$(grep -c "WEB WebActivity created" "$LOG")"
 if [ "$MADE" = 1 ]; then echo "PASS the same start again finds its task"; else FAILED=1; echo "FAIL $MADE were made"; fi
+kill "$PID" 2>/dev/null
+wait "$PID" 2>/dev/null
+# One that shows nothing until its question has been answered.
+APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --control auto --data-slots processcheckask --permissions screen \
+  --activity dev.apksim.processes.AskActivity "$APK" > "$LOG" 2>&1 &
+PID=$!
+for _ in $(seq 1 240); do
+  PORT="$(sed -nE 's/^\[apksim\] control port ([0-9]+).*/\1/p' "$LOG" | head -1)"
+  [ -n "$PORT" ] && python3 "$HERE/drive.py" "$PORT" "nodes" 2> /dev/null | grep -q "Allow" && break
+  sleep 0.25
+done
+sleep 1
+FRAMES="$(python3 "$HERE/drive.py" "$PORT" "frames")"
+if [[ "$FRAMES" == *"frames="[1-9]* && "$FRAMES" != *"no frames"* ]]; then echo "PASS a permission's dialog shows before the first picture"
+else FAILED=1; echo "FAIL a permission's dialog before the first picture: $FRAMES"; fi
+web "and can be answered" "tap-text Allow" "AskActivity answered"
+pixel "which brings the picture" 400 900 3366cc
 kill "$PID" 2>/dev/null
 wait "$PID" 2>/dev/null
 if [[ "$FAILED" == 0 ]]; then echo "app-processes-check: ALL PASSED"; else echo "app-processes-check: FAILED"; exit 1; fi

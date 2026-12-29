@@ -162,6 +162,7 @@ final class AwayActivities {
       Here h = e.getValue();
       Activity a = e.getKey().get();
       if (h.token == front || h.state == 0 || a.getWindow().peekDecorView() == null || !HwRenderer.drawn(a.getWindow().peekDecorView())) continue;
+      h.seen = true;  // its stand-in has a picture now: once in front it has to send its own, be it an empty one
       int[] takes = Host.awayTakes(h.token);
       all.addAll(List.of(h.token, Host.seeThrough(a) ? 1 : 0, takes.length));
       for (int t : takes) all.add(t);

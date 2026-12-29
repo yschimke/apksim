@@ -983,15 +983,16 @@ public class Host {
         if (ranVsync && dev.apksim.trace.PerfettoTracer.enabled) {
           dev.apksim.trace.PerfettoTracer.instant(null, "apksim", "Host.vsync");
         }
-        boolean offVsync = !firstFrame && !ranVsync && vsyncWanted();
+        boolean waits = firstFrame && awaitsPicture();
+        boolean offVsync = (!firstFrame || waits) && !ranVsync && vsyncWanted();
         // Its display vsync is used: the next vsync asked for waits for the display's next one (above).
         if (ranVsync && !OFF_VSYNC_FRAMES) frameAtNanos = 0;
-        boolean want = !controls.hidden() && (firstFrame ? laidOut(roots) && !awaitsPicture() : needsFrame(roots) && capAllowsFrame());
+        boolean want = !controls.hidden() && (waits ? asksOver(roots) && capAllowsFrame() : firstFrame ? laidOut(roots) : needsFrame(roots) && capAllowsFrame());
         if (want && offVsync && !OFF_VSYNC_FRAMES) heldForVsync++;
         else if (want) {
           if (offVsync) offVsyncFrames++;
           render(roots);
-          if (firstFrame) {
+          if (firstFrame && !waits) {
             firstFrame = false;
             AppClasses.onFirstFrame();
             // A service may have used its startup trim before loading any UI. Give the first screen
@@ -1022,7 +1023,9 @@ public class Host {
         }
         // A `ui tree` asked for from the control channel is captured here, after this turn's frame: the main thread has
         // the rest of the frame interval for it (Inspect).
-        if (Inspect.wanted()) {
+        if (Inspect.wanted() && AppProcesses.on && awayTop() != null) {
+          Inspect.moved();
+        } else if (Inspect.wanted()) {
           Activity top = focusedActivity();
           Inspect.serve(roots, frames != framesAtTurnStart, !firstFrame && vsyncWanted(),
               System.nanoTime() - looperStart, w, h, top == null ? null : AwayActivity.className(top));
@@ -1050,7 +1053,7 @@ public class Host {
         // Not a turn that drew or has a frame coming: render() has cleared the dirty flags quiet reads, so a screen that
         // animates without input would otherwise count as still.
         memory.tick(still && frames == framesAtTurnStart && !vsyncWanted(), firstFrame, hw);
-        if (!firstFrame || ShadowChoreographer.getNextVsyncTimeNanos() == 0) pace(last, quiet);
+        if (!firstFrame || waits || ShadowChoreographer.getNextVsyncTimeNanos() == 0) pace(last, quiet);
       } catch (Throwable crash) {
         Throwable unwrapped = unwrapCrash(crash);
         String activePkg = lastThrown == unwrapped ? lastThrownPkg : null;
@@ -4710,6 +4713,13 @@ public class Host {
   /** Whether the activity in front runs in another process that has not drawn it yet: the app's first frame has it. */
   private boolean awaitsPicture() {
     return AppProcesses.on && !stack.isEmpty() && stack.peek().get() instanceof AwayActivity a && !a.isFinishing() && !a.drawn();
+  }
+
+  /** Whether a window of this process's over a stand-in without a picture, a permission's dialog, has something to draw. */
+  private boolean asksOver(List<View> roots) {
+    if (!needsFrame(roots)) return false;
+    for (View r : roots) if (HwRenderer.drawn(r) && TestActivities.activityOf(r) instanceof AwayActivity a && a.getWindow().peekDecorView() != r) return true;
+    return false;
   }
 
   /**

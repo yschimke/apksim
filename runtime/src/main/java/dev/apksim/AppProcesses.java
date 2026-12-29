@@ -24,6 +24,7 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -675,6 +676,7 @@ final class AppProcesses {
    */
   static void sendPending() {
     if (!other()) return;
+    ending = true;
     // Any thread may end the process, with the main one in the middle of a change to what these read: it ends all the same.
     for (Runnable each : List.<Runnable>of(BackgroundWork::tellFinished, AppProcesses::forwardActivities, Host::awayFinishing)) {
       try {
@@ -1529,8 +1531,13 @@ final class AppProcesses {
     }
   }
 
+  /** Whether this process, another than the default one, is about to end. */
+  private static volatile boolean ending;
+
   private static void screen(Handler main, int what, int token, Parcel data) {
     if (other()) {
+      // It would end with this process: the caller finds that dead and starts the activity in the next one.
+      while (ending && what == AwayActivities.START) SystemClock.sleep(1000);
       AwayActivities.ask(what, token, data);
       return;
     }
