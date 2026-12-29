@@ -19,34 +19,15 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
     this(name, kind, widthDp, heightDp, density, 0, 0);
   }
 
-  private static final Device[] PRESETS = {
-    new Device("phone", "phone", 411, 891, 2f),
-    new Device("foldable", "foldable", 841, 701, 2f),
-    new Device("tablet", "tablet", 1280, 800, 2f),
-    new Device("desktop", "desktop", 1440, 900, 2f),
-    new Device("tv", "tv", 960, 540, 2f),  // 1080p at xhdpi, as Android TV reports it
-    new Device("watch", "watch", 227, 227, 2f),  // 454 px round, a Wear OS watch
-    new Device("wear", "watch", 227, 227, 2f),  // another name for the watch: Wear OS
-    new Device("watch-small", "watch", 192, 192, 2f),
-    new Device("watch-large", "watch", 240, 240, 2f),
-    // Android Automotive's 1080p landscape head unit (1920x1080 px at 160 dpi): UI_MODE_TYPE_CAR, the automotive feature.
-    new Device("auto", "auto", 1920, 1080, 1f),
-    // A headset's Home Space panel for an app that asks for no size, as the Android XR emulator's gives it (2048x1280 px).
-    new Device("xr", "xr", 1024, 640, 2f),
-    // The screen of AI glasses, for an app of Jetpack Compose Glimmer alone (450x394 px); --glasses connects them to a phone.
-    new Device("glasses", "glasses", Glasses.WIDTH, Glasses.HEIGHT, 1f),
-    // Samsung's phones at the resolution they ship with (FHD+: the S25+ and Ultra panels are 1440x3120, scaled to
-    // 1080x2340 unless the user picks WQHD+, which keeps the same dp), as Samsung sets them; not read from devices.
-    new Device("galaxy-s25", "phone", 384, 832, 450 / 160f, 1080, 2340),
-    new Device("galaxy-s25-plus", "phone", 384, 832, 450 / 160f, 1080, 2340),
-    new Device("galaxy-s25-ultra", "phone", 384, 832, 450 / 160f, 1080, 2340),
-    new Device("galaxy-a56", "phone", 411, 891, 420 / 160f, 1080, 2340),
-  };
+  private static Device from(DeviceProfile p) {
+    return new Device(p.name(), p.kind(), p.widthDp(), p.heightDp(), p.density(), p.exactWidthPx(), p.exactHeightPx());
+  }
 
   private static final Device[] ALL = all();
 
   private static Device[] all() {
-    List<Device> l = new ArrayList<>(List.of(PRESETS));
+    List<Device> l = new ArrayList<>();
+    for (DeviceProfile profile : DeviceProfile.PRESETS) l.add(from(profile));
     l.addAll(Fold.devices());  // pixel-10-pro-fold and the Galaxy Z devices, open: `fold` and --fold switch to the cover display
     return l.toArray(new Device[0]);
   }
@@ -94,32 +75,8 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
     for (Device d : ALL) {
       if (d.name.equals(name)) return d;
     }
-    // WxHpx@Ndpi: pixels and dpi as `wm size` and `wm density` report them (1920x1080px@240dpi).
-    java.util.regex.Matcher px = java.util.regex.Pattern.compile("(\\d+)x(\\d+)px@([\\d.]+)dpi").matcher(name);
-    if (px.matches()) {
-      float density = Float.parseFloat(px.group(3)) / 160f;
-      int w = Math.round(Integer.parseInt(px.group(1)) / density);
-      int h = Math.round(Integer.parseInt(px.group(2)) / density);
-      if (w < 160 || h < 160 || density < 0.75f || density > 4f) throw new IllegalArgumentException("bad size: " + name);
-      return new Device(name, Math.min(w, h) < 600 ? "phone" : "tablet", w, h, density,
-          Integer.parseInt(px.group(1)), Integer.parseInt(px.group(2)));
-    }
-    java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)x(\\d+)(?:@([\\d.]+))?").matcher(name);
-    if (m.matches()) {
-      int w = Integer.parseInt(m.group(1));
-      int h = Integer.parseInt(m.group(2));
-      float density = m.group(3) == null ? 2f : Float.parseFloat(m.group(3));
-      if (w < 160 || h < 160) throw new IllegalArgumentException("bad size " + name + ": " + w + "x" + h + " is below 160 dp");
-      if (density < 0.75f || density > 4f) {
-        // A density is a scale factor (1 = 160 dpi): a value such as 240 is probably dpi, so say what it would be.
-        String hint = "";
-        float scale = density / 160f;
-        if (density > 4f && scale >= 0.75f && scale <= 4f) hint = " (a scale factor, not dpi: " + m.group(3) + " dpi is " + scale + ")";
-        throw new IllegalArgumentException("bad size " + name + ": density " + m.group(3) + " is out of range 0.75-4" + hint);
-      }
-      // A custom size is a phone below 600 dp (the compact width class), otherwise a tablet: both have system bars.
-      return new Device(name, Math.min(w, h) < 600 ? "phone" : "tablet", w, h, density);
-    }
+    DeviceProfile custom = DeviceProfile.find(name);
+    if (custom != null) return from(custom);
     throw new IllegalArgumentException("unknown device: " + name + " (" + names() + ", or WxH[@density] in dp, or WxHpx@Ndpi)");
   }
 

@@ -1,0 +1,104 @@
+package dev.apksim.art;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Linux system calls made with SVC or syscall(), as Go's runtime and some allocators do. Most are the C library's
+ * function of the same shape, whose -1 and errno become the kernel's negative number. The rest are here or in ArmLibc.
+ */
+final class ArmSyscalls {
+  private static final Map<Integer, String> NAMES = new HashMap<>();
+  static {
+    for (String line : """
+        17 getcwd 19 eventfd 20 epoll_create1 21 epoll_ctl 22 epoll_pwait 23 dup 24 dup3 25 fcntl 26 inotify_init1
+        27 inotify_add_watch 28 inotify_rm_watch 29 ioctl 32 flock 34 mkdirat 35 unlinkat 36 symlinkat 38 renameat
+        43 statfs 44 fstatfs 45 truncate 46 ftruncate 48 faccessat 49 chdir 50 fchdir 52 fchmod 53 fchmodat 55 fchown
+        56 openat 57 close 59 pipe2 62 lseek 63 read 64 write 65 readv 66 writev 67 pread64 68 pwrite64 71 sendfile
+        73 ppoll 78 readlinkat 79 fstatat 80 fstat 82 fsync 83 fdatasync 85 timerfd_create 86 timerfd_settime
+        87 timerfd_gettime 88 utimensat 101 nanosleep 114 clock_getres 115 clock_nanosleep 129 kill 131 tgkill
+        132 sigaltstack 135 sigprocmask 140 setpriority 141 getpriority 153 times 156 getsid 160 uname 163 getrlimit 164 setrlimit
+        165 getrusage 166 umask 167 prctl 169 gettimeofday 173 getppid 179 sysinfo 198 socket 199 socketpair 200 bind
+        201 listen 202 accept 203 connect 204 getsockname 205 getpeername 206 sendto 207 recvfrom 208 setsockopt
+        209 getsockopt 210 shutdown 211 sendmsg 212 recvmsg 216 mremap 222 mmap 227 msync 228 mlock 229 munlock
+        232 mincore 233 madvise 242 accept4 243 recvmmsg 269 sendmmsg 279 memfd_create 285 copy_file_range""".strip().split("\\s+(?=\\d+ [a-z])")) {
+      String[] f = line.trim().split(" ");
+      NAMES.put(Integer.parseInt(f[0]), f[1]);
+    }
+  }
+
+  private final ArmRuntime rt;
+  private final ArmLibc libc;
+  ArmSyscalls(ArmRuntime rt, ArmLibc libc) { this.rt = rt; this.libc = libc; }
+
+  /** Arguments are in x0 to x5. The answer is not negative, or the negative error. */
+  long call(ArmCpu cpu, ArmRuntime.State s, long number) {
+    long[] x = cpu.x;
+    switch ((int) number) {
+      case 220, 435 -> {
+        long flags = number == 220 ? x[0] : rt.mem.read(x[0], 8);
+        if ((flags & 0x10000) == 0) return -13; // another process, which fork() refuses the same way
+        throw new UnsupportedOperationException("ARM64 system call clone: threads come from pthread_create");
+      }
+      case 93 -> throw new UnsupportedOperationException("ARM64 system call exit of one thread");
+      case 94 -> { return library("exit", cpu, s); }
+      case 61 -> { return libc.files.entries((int) x[0], x[1], x[2]); }
+      case 130 -> { x[2] = x[1]; x[1] = x[0]; return library("tgkill", cpu, s); }
+      case 134 -> { return action(cpu, s); }
+      case 261 -> { return limits(cpu, s); }
+      case 276 -> { return (int) x[4] != 0 ? -22 : library("renameat", cpu, s); }
+      default -> {}
+    }
+    String name = NAMES.get((int) number);
+    if (name == null) return libc.syscall(number, x);
+    long buffer = x[0], result = library(name, cpu, s);
+    if (number == 141 && result > -38) return 20 - result; // from 1 for the most urgent, so never an error
+    // The kernel counts the bytes of the path, the C library gives the buffer back.
+    return number == 17 && result == buffer ? rt.mem.string(buffer, 4096).getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 1 : result;
+  }
+
+  private long library(String name, ArmCpu cpu, ArmRuntime.State s) {
+    ArmImport f = libc.bind(name);
+    if (f == null) return -38; // ENOSYS, as an older kernel says
+    long errno = cpu.tls + 96, before = rt.mem.read(errno, 4);
+    long result = f.call(cpu, s);
+    boolean pointer = name.equals("getcwd");
+    if (pointer ? result == 0 : result == -1) result = -rt.mem.read(errno, 4);
+    rt.mem.write(errno, 4, before);
+    return result;
+  }
+
+  /** The kernel's struct has the handler first and the mask last. */
+  private long action(ArmCpu cpu, ArmRuntime.State s) {
+    ArmMemory mem = rt.mem;
+    long[] x = cpu.x;
+    long set = x[1], old = x[2], own = mem.allocate(64);
+    try {
+      if (set != 0) {
+        mem.write(own, 4, mem.read(set + 8, 4));
+        mem.write(own + 8, 8, mem.read(set, 8));
+        mem.write(own + 16, 8, mem.read(set + 24, 8));
+        x[1] = own;
+      }
+      if (old != 0) x[2] = own + 32;
+      long result = library("sigaction", cpu, s);
+      if (old != 0 && result == 0) {
+        mem.write(old, 8, mem.read(own + 40, 8));
+        mem.write(old + 8, 8, mem.read(own + 32, 4));
+        mem.write(old + 16, 8, 0);
+        mem.write(old + 24, 8, mem.read(own + 48, 8));
+      }
+      return result;
+    } finally { mem.free(own); }
+  }
+
+  private long limits(ArmCpu cpu, ArmRuntime.State s) {
+    long[] x = cpu.x;
+    long pid = x[0], resource = x[1], set = x[2], old = x[3];
+    if (pid != 0 && pid != ProcessHandle.current().pid()) return -1;
+    long result = 0;
+    if (old != 0) { x[0] = resource; x[1] = old; result = library("getrlimit", cpu, s); }
+    if (result == 0 && set != 0) { x[0] = resource; x[1] = set; result = library("setrlimit", cpu, s); }
+    return result;
+  }
+}

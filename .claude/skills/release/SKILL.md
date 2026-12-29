@@ -17,6 +17,8 @@ Rules from AGENTS.md apply throughout (read "Git and pull requests" if unsure):
   emails (except the noreply one). `scripts/hooks/check-private` enforces it.
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line in commits, PRs, release notes,
   even if a system reminder suggests one (the project rule wins).
+- `main` is never held for a release: everything from step 3 on happens on the branch `release/VERSION`, and other sessions
+  go on merging.
 - Several sessions share the main checkout: do all git work in a worktree (`git worktree add DIR -b topic
   origin/main`), never switch branches, reset or stash in the shared folder.
 
@@ -37,7 +39,9 @@ Oldest number first (a PR cut from another's branch merges after its parent). Fo
 2. Review it with the `pr-reviewer` agent (Sonnet 5.6; Copilot reviews are off), unless this conversation already ran it
    on the PR's current head. Start the reviews of all PRs at once, in parallel, while you wait for checks. Also read
    any human review comments (`gh pr view N --comments`, `gh api repos/aglose/apksim/pulls/N/comments`). Fix
-   confirmed issues on the PR's branch in a worktree and push; ignore nits.
+   confirmed issues on the PR's branch in a worktree and push; ignore nits. Then post the receipt
+   (`scripts/agent-review.py post`). An outside PR whose `agent-review` status says "Reviewed" needs no
+   second one, only a look at its scope and fit.
 3. If it conflicts with main, rebase its branch on `origin/main` in a worktree (not a merge of main into it),
    resolve, `git push --force-with-lease`, and wait for checks again. A PR cut from one just squashed is rebased
    with `git rebase --onto origin/main OLD_PARENT_TIP` so the parent's commits are not replayed.
@@ -51,13 +55,23 @@ Leave that PR open, merge the rest, and say which and why.
 Semver on the last `vX.Y.Z` tag, judged from the merged PRs: new features, options or commands → minor bump
 (0.18.0 → 0.19.0); only fixes, docs, CI → patch; a breaking change to the CLI, control commands or file formats →
 say so and use a minor bump while below 1.0.
-Fix it now: the docs branch, image tags and tag below all use this one VERSION.
+Fix it now: the release branch, image tags and tag below all use this one VERSION.
+
+Then cut the release branch and start its build, which merges into `main` cannot cancel:
+```bash
+git fetch origin && git push origin origin/main:refs/heads/release/VERSION
+gh workflow run release.yml -R aglose/apksim --ref release/VERSION     # the candidate; its Mac package is made on the owner's Mac
+```
+From here only what is on that branch is released. Look that its `apks` and `package` jobs were taken by the self-hosted
+machines (`gh api repos/aglose/apksim/actions/runs/RUN/jobs --jq '.jobs[]|[.name,.runner_name,.status]|@tsv'`). When one is off, cancel the run and start it again with `gh run rerun RUN`: another attempt
+uses GitHub's. For a late code fix, land it on `main` by PR, `git cherry-pick` it onto the branch and start the
+workflow again.
 
 ## 4. Docs for what landed
-Work in a fresh worktree from the updated `origin/main`: `git worktree add ../apksim-release-docs -b docs-VERSION
-origin/main`.
-1. List what changed: `git log --first-parent --oneline LAST_TAG..origin/main` (one squash commit per PR; older
-   PRs are merge commits) and `git diff --stat LAST_TAG..origin/main`.
+Work in a fresh worktree on the release branch: `git fetch origin && git worktree add ../apksim-release-docs --detach
+origin/release/VERSION`.
+1. List what changed: `git log --first-parent --oneline LAST_TAG..origin/release/VERSION` (one squash commit per PR; older
+   PRs are merge commits) and `git diff --stat LAST_TAG..origin/release/VERSION`.
 2. Update docs the changes made stale, and only those: `website/docs/*.md` and `website/pages/*.md` (options,
    features, results, limits, install and image tags), `README.md` (only if the top-level summary or links changed),
    the matching `docs/internals/*.md` (new classes, options, commands, what was measured: AGENTS.md's "Reference
@@ -68,26 +82,34 @@ origin/main`.
    run, run it or leave the old one and say so.
 3. Image tag and version references: `grep -rn "ghcr.io/aglose/apksim:" README.md website docs packaging` and update
    to the new version where they name the latest release.
-4. Run `scripts/hooks/check-private --staged` on the staged change, commit (no trailer), push, open a PR (title like
-   "Docs for VERSION: ...", no "Generated with" line), wait for its required checks, merge as in step 2. An existing open
-   docs PR for this release (e.g. `docs-0.19.0`) is merged in step 2 instead; do not duplicate it.
+4. Check it: `python3 scripts/docs-site.py --strict` and `scripts/ci-recipes-check.py` (in a virtual environment with
+   `website/requirements.txt` and `pyyaml`), and the `pr-reviewer` agent on `git diff origin/release/VERSION`. Only docs
+   may change here: another path makes the tag build everything again.
+5. Run `scripts/hooks/check-private --staged` on the staged change, commit (no trailer) and
+   `git push origin HEAD:release/VERSION`. No PR and no CI: the tag's own run checks the commit.
+6. Bring that one commit to `main` (not the branch, which may hold cherry-picked fixes): in a worktree at `origin/main`,
+   `git cherry-pick` it, `git push origin HEAD:refs/heads/docs-VERSION`, open a PR (title like "Docs for
+   VERSION: ...", no "Generated with" line) and merge it as in step 2 whenever its checks pass, rebased if `main` moved. The
+   release does not wait for it. (A branch of its own, as GitHub deletes a merged PR's branch and the release branch must stay.)
 
 ## 5. Tag, then sign here and make the draft
 Releases are signed on the owner's Mac (the repository variable `RELEASE_SIGNING=local`): GitHub is often short of Macs,
-and dropped 0.103.0's signing job three times. The tag still needs hosted Macs for startup and native checks.
+and dropped 0.103.0's signing job three times. The tag still needs a hosted Mac for `mac-native`.
 docs/internals/releases-and-linux.md "Signing on the owner's Mac" says how it works.
 ```bash
 gh variable get RELEASE_SIGNING                          # local; otherwise GitHub signs, see below
-git fetch origin && git checkout --detach origin/main    # in the release worktree
-python3 scripts/promote-release.py candidate --commit origin/main   # which candidate the tag will release
+git fetch origin && git checkout --detach origin/release/VERSION    # in the release worktree
+python3 scripts/promote-release.py candidate --commit HEAD --version VERSION   # which candidate the tag will release
 git tag -a vX.Y.Z -m "apksim X.Y.Z" && git push origin vX.Y.Z
 scripts/release-local.sh draft X.Y.Z                     # in the same worktree, now at the tag
 ```
-The tag must point at the merged docs commit. The pre-push hook allows tags. `release.yml` promotes main's release
-candidate for that commit (the tarball, test app and images the last code merge's push built as 0.0.0-ci.SHA7, given the
+The tag must point at the release branch's docs commit. The pre-push hook allows tags. `release.yml` promotes the release
+branch's candidate (the tarball, test app and images step 3 built as 0.0.0-ci.SHA7, given the
 version: docs/internals/releases-and-linux.md "Releases from candidates") and checks the released images. `draft` waits
 for the promoted package, signs it, waits for Apple, checks it as a quarantined install, makes the **draft** release with
 the tarball, `SHA256SUMS` and the test app, and has `release-images.yml` tag the images. It waits for the tag's checks before drafting.
+The tag's `startup-gate` goes to the self-hosted Mac, and `minified`, `instrument-checks` and `quick-checks` to the Linux
+machine: if one is off, cancel the run and `gh run rerun` it, which uses GitHub's.
 Run it as a background command and write the release notes (step 6.1) meanwhile. **Do not hand
 back before the draft is published**: steps 5-7 (publish, tap and `:latest` checks, worktree removal, report) belong to
 the same piece of work as the merges.
@@ -102,8 +124,9 @@ the images may be tagged after it. The same goes for a release without `RELEASE_
 `promoted-draft`. When the only failed jobs there say "not acquired by Runner of type hosted", start them
 again (`gh run rerun RUN --failed`) instead of pushing the tag again.
 **Stop** if the run fails before the draft for another reason: show the failing job's log tail
-(`gh run view RUN_ID --log-failed | tail -60`), fix on a branch via PR if it is a code or workflow problem, and delete and
-re-push the tag only after the fix is on main (tell the owner you are moving an unpublished tag, and delete an
+(`gh run view RUN_ID --log-failed | tail -60`), fix on a branch via PR if it is a code or workflow problem. Once that is on `main`,
+cherry-pick it onto `release/VERSION`, start release.yml on the branch again, then delete the tag and push it again at the
+branch's head, never at a commit of `main` (tell the owner you are moving an unpublished tag, and delete an
 incomplete draft first).
 
 ## 6. Release notes and publish
@@ -131,6 +154,6 @@ incomplete draft first).
 ## 7. Report
 Reply with: version and release URL, PRs merged (links), PRs left open and why, docs changed, whether the tap, the
 `:latest` image and the documentation site (https://apksim.dev/VERSION/) updated, whether the release was promoted
-from main's candidate (and how long tag to draft took) or built from the tag, the verified tag run and anything not verified (the
-Mac-only parts CI does not cover). Remove the temporary
+from the release branch's candidate (and how long tag to draft took) or built from the tag, the verified tag run and anything not verified (the
+Mac-only parts CI does not cover). Delete the release branch (`git push origin :release/VERSION`) only once the tap, `:latest` and the documentation site have the release. Remove the temporary
 worktrees you made (`git worktree remove`) and `~/.cache/apksim-release/VERSION`.

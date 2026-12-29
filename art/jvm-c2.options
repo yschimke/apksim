@@ -1,0 +1,8 @@
+-XX:TieredStopAtLevel=4
+-XX:CompileThresholdScaling=3
+-XX:CICompilerCount=3
+-XX:PerMethodTrapLimit=0
+-XX:CompileCommand=quiet
+-XX:CompileCommand=dontinline,dev.apksim.art.ArmMemory::slow*
+-XX:MaxInlineSize=70
+-XX:C1MaxInlineSize=70

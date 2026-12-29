@@ -32,6 +32,7 @@ public class RemoteJob extends JobService {
     }
     new Thread(() -> {
       if ("slow".equals(text)) android.os.SystemClock.sleep(1000);
+      if ("holds".equals(text)) android.os.SystemClock.sleep(8000);
       jobFinished(p, false);
       if ("ends after".equals(text) || "ends before it is back".equals(text)) Process.killProcess(Process.myPid());
     }).start();

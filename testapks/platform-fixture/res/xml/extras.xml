@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<things xmlns:android="http://schemas.android.com/apk/res/android">
+  <extra android:name="a" android:value="@string/find" />
+  <extra android:name="b" android:value="3" />
+  <extra android:name="c" android:value="true" />
+  <extra android:name="d" android:value="1.5" />
+</things>

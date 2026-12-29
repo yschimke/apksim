@@ -1,0 +1,118 @@
+package dev.apksim.art;
+
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.util.concurrent.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Loopback transport. The guest main thread serializes commands from all connected drivers. */
+final class Control implements AutoCloseable {
+  /** A command, and whether it is what the user did in the window. */
+  record Request(String line, CompletableFuture<String> answer, CountDownLatch sent, boolean window) {
+    Request(String line) { this(line, false); }
+    Request(String line, boolean window) { this(line, new CompletableFuture<>(), new CountDownLatch(1), window); }
+  }
+  final BlockingQueue<Request> requests = new ArrayBlockingQueue<>(64);
+  private final Semaphore slots = new Semaphore(16);
+  private final ServerSocket server;
+  private final byte[] token;
+
+  Control(int port, Path tokenFile) throws IOException {
+    String secret = tokenFile == null ? null : Files.readString(tokenFile).strip();
+    if (secret != null && (secret.length() < 16 || secret.matches("(?s).*\\s.*")))
+      throw new IllegalArgumentException("control token must have at least 16 characters and no spaces");
+    token = secret == null ? null : secret.getBytes(UTF_8);
+    server = port < 0 ? null : new ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"));
+  }
+
+  void listen(Path apk, String device) throws IOException {
+    if (server == null) return;
+    String state = System.getProperty("apksim.state");
+    int port = server.getLocalPort();
+    if (state != null) {
+      Path tmp = Files.createDirectories(Path.of(state, "tmp"));
+      if (!Files.isDirectory(tmp, LinkOption.NOFOLLOW_LINKS)) throw new IOException("invalid control directory " + tmp);
+      Path dir = tmp.resolve(Long.toString(ProcessHandle.current().pid()));
+      try {
+        Files.createDirectory(dir);
+      } catch (FileAlreadyExistsException stale) {
+        // A killed launch can leave discovery files behind when this PID is reused.
+        // Leave unrelated scratch data alone and never follow a stale link.
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw stale;
+        Files.deleteIfExists(dir.resolve("control.port"));
+        Files.deleteIfExists(dir.resolve("launch.info"));
+      }
+      dir.toFile().deleteOnExit();
+      String owner = System.getenv().getOrDefault("APKSIM_OWNER", "Local");
+      String info = "apk=" + apk.toAbsolutePath().toString().replaceAll("\\p{Cntrl}", " ")
+          + "\ndevice=" + device + "\nowner=" + owner.replaceAll("\\p{Cntrl}", " ") + "\nengine=art\n";
+      Files.writeString(dir.resolve("launch.info"), info, StandardOpenOption.CREATE_NEW).toFile().deleteOnExit();
+      Files.writeString(dir.resolve("control.port"), Integer.toString(port), StandardOpenOption.CREATE_NEW).toFile().deleteOnExit();
+    }
+    daemon(() -> {
+      try {
+        while (!server.isClosed()) {
+          Socket s = server.accept();
+          if (slots.tryAcquire()) daemon(() -> serve(s));
+          else s.close();
+        }
+      } catch (IOException e) {
+        if (!server.isClosed()) System.err.println("[apksim] control: " + e);
+      }
+    });
+    System.err.println("[apksim] control port " + port);
+  }
+
+  private static void daemon(Runnable task) {
+    Thread t = new Thread(task, "apksim-art-control");
+    t.setDaemon(true);
+    t.start();
+  }
+
+  private static String read(Reader in) throws IOException {
+    StringBuilder b = new StringBuilder();
+    for (int c; (c = in.read()) != -1;) {
+      if (c == '\n') return b.toString();
+      if (c != '\r') b.append((char) c);
+      if (b.length() > 65536) break;
+    }
+    return null;
+  }
+
+  private void serve(Socket s) {
+    try (s; var in = new BufferedReader(new InputStreamReader(s.getInputStream(), UTF_8));
+         var out = new PrintWriter(s.getOutputStream(), true, UTF_8)) {
+      boolean first = true;
+      for (String line; (line = read(in)) != null;) {
+        if (first) {
+          first = false;
+          if (line.matches("\\s*\\S+\\s+\\S+\\s+HTTP/\\d.*")) return;
+          boolean auth = line.startsWith("auth ");
+          if (token != null && (!auth || !MessageDigest.isEqual(token, line.substring(5).getBytes(UTF_8)))) {
+            out.println("error: this control channel wants auth TOKEN first");
+            return;
+          }
+          if (auth) { out.println("ok"); continue; }
+        }
+        Request r = new Request(line);
+        requests.put(r);
+        try {
+          out.println(r.answer.get().replace('\n', ' ').replace('\r', ' '));
+          if (out.checkError()) return;
+        } finally {
+          r.sent.countDown();
+        }
+      }
+    } catch (IOException | InterruptedException | ExecutionException ignored) {
+      // Client disconnected.
+    } finally {
+      slots.release();
+    }
+  }
+
+  @Override public void close() throws IOException {
+    if (server != null) server.close();
+  }
+}

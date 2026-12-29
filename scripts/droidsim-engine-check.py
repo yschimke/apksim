@@ -177,7 +177,7 @@ def on_terminal(home, answer):
 
 def check_option(home):
     code, out = launch("--engine", "vmware", APK, env=home.env)
-    check("--engine takes two names", code == 2 and "--engine takes apksim or droidsim" in out, out)
+    check("--engine takes three names", code == 2 and "--engine takes apksim, art or droidsim" in out, out)
     code, out = launch("--engine", "apksim", "--nonesuch", APK, env=home.env)
     check("--engine apksim is the launch there always was", code == 2 and "unknown option --nonesuch" in out, out)
     # --profile-hot alone is refused just after the launcher's hand-over to the engine: no JVM starts here.
@@ -195,7 +195,9 @@ def check_option(home):
     for word in ("serve", "beam", "mcp", "os"):
         for line in ([word, "--engine", "droidsim", APK], ["--engine", "droidsim", word, APK], ["--engine", "droidsim", word]):
             code, out = launch(*line, env=home.env)
-            check("apksim " + " ".join(os.path.basename(w) for w in line), code == 2 and NOT in out, out)
+            # MCP now parses --engine itself, and lists apksim and art as its supported choices.
+            refusal = "invalid choice: 'droidsim'" if line[0] == "mcp" else NOT
+            check("apksim " + " ".join(os.path.basename(w) for w in line), code == 2 and refusal in out, out)
     code, out = launch("--engine", "droidsim", "https://example.invalid/a.apk", env=home.env)
     check("a URL", code == 2 and NOT in out, out)
     code, out = launch("--engine", "droidsim", os.path.join(home.dir, "none.apk"), env=home.env)

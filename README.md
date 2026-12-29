@@ -43,6 +43,13 @@ apksim --instrument app-debug-androidTest.apk app-debug.apk
 
 On Windows, run the Linux image through Docker Desktop with `apksim.ps1` (headless runs, tests, and `serve` in a browser): see [docs/windows.md](docs/windows.md).
 
+An [optional DEX interpreter](docs/art.md) runs a subset of View and Compose apps locally on Windows, Linux and macOS
+with `--engine art`. The Apple Silicon macOS package includes this experimental engine. It uses its own interpreter
+and Android API subset on a JDK.
+It needs no Robolectric, Docker or Android CLI. The Compose sample home screen needs JDK 22+ and system SQLite.
+[JNI](docs/art-jni.md) is a separate opt-in for trusted APKs. On Apple Silicon macOS, Linux amd64 and Windows x64 the
+interpreter can also execute a subset of ARM64 Android native libraries.
+
 The first launch builds a startup cache in the background. See the [quick start](https://apksim.dev/latest/quickstart/), [installation options](https://apksim.dev/latest/installation/) and [Linux image](https://apksim.dev/latest/linux-and-docker/) for CI.
 
 ## Speed up Android tests in CI

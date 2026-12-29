@@ -1,0 +1,142 @@
+header Main settings|All of them|dev.apksim.platformfixture.Prefs$Main|header|null|false
+header Elsewhere|null|null|null|dev.apksim.NOWHEREnote:1|true
+- headers false true false
+- list
+2 rows, true
+row Main settings|All of them|truetrue
+row Elsewhere||truetrue
+isValidFragment dev.apksim.platformfixture.Prefs$Main
+created false
+- rows
+title Main settings header
+10 rows, false
+row General||falsetrue
+row Sync|Is on|truetrue|true
+row Only on Wi-Fi||truetrue|false
+row Name|Yours|truetrue
+row Look||falsetrue
+row About||truetrue
+row Size|It is Small|truetrue
+row Days||truetrue
+row More||truetrue
+row Go||truetrue
+stored {days=[2], name=nobody, size=s, sync=true, wifi=false}
+about plain 0 0 dev.apksim.platformfixture.Prefs$Inner 7
+types CheckBoxPreference true 4 root
+defaults dev.apksim.platformfixture_preferences {_has_set_default_values=true}
+- toggle
+changed sync
+tree root sync
+- toggled
+10 rows, false
+row General||falsetrue
+row Sync|Is off|truetrue|false
+row Only on Wi-Fi||truefalse|false
+row Name|Yours|truetrue
+row Look||falsetrue
+row About||truetrue
+row Size|It is Small|truetrue
+row Days||truetrue
+row More||truetrue
+row Go||truetrue
+stored {days=[2], name=nobody, size=s, sync=false, wifi=false}
+changed sync
+tree root sync
+changed wifi
+tree root wifi
+- both on
+10 rows, false
+row General||falsetrue
+row Sync|Is on|truetrue|true
+row Only on Wi-Fi||truetrue|true
+row Name|Yours|truetrue
+row Look||falsetrue
+row About||truetrue
+row Size|It is Small|truetrue
+row Days||truetrue
+row More||truetrue
+row Go||truetrue
+stored {days=[2], name=nobody, size=s, sync=true, wifi=true}
+- refused
+asked sync false
+tree root sync
+still true
+clicked About
+- edit
+tree root name
+- typed
+dialog true Name nobody true 1
+text somebody
+changed name
+- cancel
+name somebody null
+tree root name
+- cancelled
+- size
+stored {days=[2], name=somebody, size=s, sync=true, wifi=true}
+tree root size
+- pick
+choices 2 at 0
+changed size
+- days
+size l Large It is Large 0 null
+tree root days
+- check
+checked falsetruefalse
+changed days
+- nested
+days [1]
+stored {days=[1], name=somebody, size=l, sync=true, wifi=true}
+tree root more
+- inside
+2 rows, false
+row Deep||truetrue|false
+row Under||truetrue
+changed deep
+tree more deep
+under false
+- back
+2 rows, false
+row Deep||truetrue|true
+row Under||truefalse
+- change
+closed null
+order 4 true null
+- recreate
+10 rows, false
+row General||falsetrue
+row Sync|Is on|truetrue|true
+row Only on Wi-Fi|Seldom|truetrue|true
+row Name|Yours|truetrue
+row Look||falsetrue
+row About||truetrue
+row Size|It is Large|truefalse
+row Days||truetrue
+row More||truetrue
+row Extra|Added|truetrue
+tree root name
+created true
+- headers true false false
+- restored
+open true
+10 rows, false
+row General||falsetrue
+row Sync|Is on|truetrue|true
+row Only on Wi-Fi||truetrue|true
+row Name|Yours|truetrue
+row Look||falsetrue
+row About||truetrue
+row Size|It is Large|truetrue
+row Days||truetrue
+row More||truetrue
+row Go||truetrue
+tree root web
+- inner
+Inner 7 1
+1 rows, false
+row Inside||truetrue|false
+- popped
+main true 0 false Main settings
+- headers
+headers true Platform fixture false
+finishing true

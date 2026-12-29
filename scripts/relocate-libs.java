@@ -521,23 +521,81 @@ public class RelocateLibs {
   }
 
   /**
-   * A read at the end of a Parcel returns the reader's default without advancing, even just after a write
-   * (OpenUDID reads an int there on service connection). Disable only Robolectric's missing-rewind assertion.
-   * Leave its checks on the type and extent of an item in the buffer alone.
+   * Parcel reports the greater of the write extent and the cursor as dataSize, but seeking alone
+   * does not allocate or initialize any bytes. A short primitive read leaves the cursor in place.
+   * Keep Robolectric's type and item checks for every read for which enough bytes remain.
    */
   static ClassVisitor patchParcelBuffer(ClassVisitor next) {
+    String buffer = "org/robolectric/shadows/ShadowParcel$ByteBuffer";
     return new ClassVisitor(Opcodes.ASM9, next) {
-      private int patched;
+      private final Set<String> patched = new HashSet<>();
 
       @Override
       public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] ex) {
         MethodVisitor out = super.visitMethod(access, name, desc, sig, ex);
+        if (name.equals("setDataPosition") && desc.equals("(I)V")) {
+          patched.add(name);
+          out.visitCode();
+          out.visitVarInsn(Opcodes.ALOAD, 0);
+          out.visitVarInsn(Opcodes.ILOAD, 1);
+          out.visitInsn(Opcodes.ICONST_0);
+          out.visitLdcInsn(Integer.MAX_VALUE);
+          out.visitMethodInsn(Opcodes.INVOKESTATIC, "java/util/Objects", "checkFromIndexSize", "(III)I", false);
+          out.visitFieldInsn(Opcodes.PUTFIELD, buffer, "dataPosition", "I");
+          out.visitVarInsn(Opcodes.ALOAD, 0);
+          out.visitInsn(Opcodes.ICONST_0);
+          out.visitFieldInsn(Opcodes.PUTFIELD, buffer, "failNextReadIfPastEnd", "Z");
+          out.visitInsn(Opcodes.RETURN);
+          out.visitMaxs(4, 2);
+          out.visitEnd();
+          return null;
+        }
+        if (name.equals("appendFrom") && desc.equals("(L" + buffer + ";II)V")) {
+          patched.add(name);
+          emitParcelAppend(out, buffer);
+          return null;
+        }
+        if (name.equals("dataSize") && desc.equals("()I")) {
+          patched.add(name);
+          return new MethodVisitor(Opcodes.ASM9, out) {
+            @Override public void visitInsn(int op) {
+              if (op == Opcodes.IRETURN) {
+                super.visitVarInsn(Opcodes.ALOAD, 0);
+                super.visitFieldInsn(Opcodes.GETFIELD, buffer, "dataPosition", "I");
+                super.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "max", "(II)I", false);
+              }
+              super.visitInsn(op);
+            }
+            @Override public void visitMaxs(int stack, int locals) { super.visitMaxs(Math.max(stack, 2), locals); }
+          };
+        }
+        boolean primitive = name.equals("readPrimitive") && desc.equals("(ILjava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;");
+        if (primitive || name.equals("readZeroes") && desc.equals("(I)Z")) {
+          patched.add(name);
+          return new MethodVisitor(Opcodes.ASM9, out) {
+            @Override public void visitCode() {
+              super.visitCode();
+              // Compare the remaining length, never position + width (which can overflow after a seek).
+              org.objectweb.asm.Label enough = new org.objectweb.asm.Label();
+              super.visitVarInsn(Opcodes.ALOAD, 0);
+              super.visitMethodInsn(Opcodes.INVOKEVIRTUAL, buffer, "dataAvailable", "()I", false);
+              super.visitVarInsn(Opcodes.ILOAD, 1);
+              super.visitJumpInsn(Opcodes.IF_ICMPGE, enough);
+              if (primitive) super.visitVarInsn(Opcodes.ALOAD, 2); // boxed default
+              else super.visitInsn(Opcodes.ICONST_0);
+              super.visitInsn(primitive ? Opcodes.ARETURN : Opcodes.IRETURN);
+              super.visitLabel(enough);
+              super.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+            }
+          };
+        }
         if (!"readValue".equals(name)) return out;
         return new MethodVisitor(Opcodes.ASM9, out) {
           @Override public void visitFieldInsn(int op, String owner, String field, String type) {
             if (op == Opcodes.GETFIELD && "failNextReadIfPastEnd".equals(field) && "Z".equals(type)) {
-              patched++;
-              super.visitInsn(Opcodes.POP); // receiver
+              // OpenUDID reads after a write without rewinding. Android returns the default there too.
+              if (!patched.add(name)) throw new IllegalStateException("Duplicate end-of-Parcel check");
+              super.visitInsn(Opcodes.POP);
               super.visitInsn(Opcodes.ICONST_0);
               return;
             }
@@ -547,10 +605,61 @@ public class RelocateLibs {
       }
 
       @Override public void visitEnd() {
-        if (patched != 1) throw new IllegalStateException("Expected one end-of-Parcel check in ShadowParcel.ByteBuffer.readValue");
+        if (patched.size() != 6) throw new IllegalStateException("Unexpected ShadowParcel.ByteBuffer methods: " + patched);
         super.visitEnd();
       }
     };
+  }
+
+  /** appendFrom copies at the current position, overwriting just that interval. Check the source
+   * against the actual extent before touching the destination, including when both are this parcel. */
+  private static void emitParcelAppend(MethodVisitor out, String buffer) {
+    String items = "[L" + buffer + "$FakeEncodedItem;";
+    out.visitCode();
+    out.visitVarInsn(Opcodes.ILOAD, 2); // offset
+    out.visitVarInsn(Opcodes.ILOAD, 3); // length
+    out.visitVarInsn(Opcodes.ALOAD, 1);
+    out.visitFieldInsn(Opcodes.GETFIELD, buffer, "dataSize", "I");
+    out.visitMethodInsn(Opcodes.INVOKESTATIC, "java/util/Objects", "checkFromIndexSize", "(III)I", false);
+    out.visitInsn(Opcodes.POP);
+
+    // Even a seek to Integer.MAX_VALUE followed by a zero-byte copy leaves the allocation alone.
+    org.objectweb.asm.Label copy = new org.objectweb.asm.Label();
+    out.visitVarInsn(Opcodes.ILOAD, 3);
+    out.visitJumpInsn(Opcodes.IFNE, copy);
+    out.visitInsn(Opcodes.RETURN);
+    out.visitLabel(copy);
+    out.visitFrame(Opcodes.F_SAME, 0, null, 0, null);
+
+    // end = addExact(position, length); setDataSize(max(dataSize, end))
+    out.visitVarInsn(Opcodes.ALOAD, 0);
+    out.visitFieldInsn(Opcodes.GETFIELD, buffer, "dataPosition", "I");
+    out.visitVarInsn(Opcodes.ILOAD, 3);
+    out.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "addExact", "(II)I", false);
+    out.visitVarInsn(Opcodes.ISTORE, 4);
+    out.visitVarInsn(Opcodes.ALOAD, 0);
+    out.visitInsn(Opcodes.DUP);
+    out.visitFieldInsn(Opcodes.GETFIELD, buffer, "dataSize", "I");
+    out.visitVarInsn(Opcodes.ILOAD, 4);
+    out.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "max", "(II)I", false);
+    out.visitMethodInsn(Opcodes.INVOKEVIRTUAL, buffer, "setDataSize", "(I)V", false);
+
+    // Keep the FakeEncodedItem references, so a partially overwritten item still fails its consistency check.
+    out.visitVarInsn(Opcodes.ALOAD, 1);
+    out.visitFieldInsn(Opcodes.GETFIELD, buffer, "data", items);
+    out.visitVarInsn(Opcodes.ILOAD, 2);
+    out.visitVarInsn(Opcodes.ALOAD, 0);
+    out.visitFieldInsn(Opcodes.GETFIELD, buffer, "data", items);
+    out.visitVarInsn(Opcodes.ALOAD, 0);
+    out.visitFieldInsn(Opcodes.GETFIELD, buffer, "dataPosition", "I");
+    out.visitVarInsn(Opcodes.ILOAD, 3);
+    out.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/System", "arraycopy", "(Ljava/lang/Object;ILjava/lang/Object;II)V", false);
+    out.visitVarInsn(Opcodes.ALOAD, 0);
+    out.visitVarInsn(Opcodes.ILOAD, 4);
+    out.visitFieldInsn(Opcodes.PUTFIELD, buffer, "dataPosition", "I");
+    out.visitInsn(Opcodes.RETURN);
+    out.visitMaxs(5, 5);
+    out.visitEnd();
   }
 
   /**

@@ -39,7 +39,7 @@ inside() {
 
 INST="$T/Caskroom/apksim/9.9.9/apksim-9.9.9-macos-arm64"
 standin "$INST"; echo 9.9.9 > "$INST/work/release"
-STATE="$HOME/Library/Application Support/apksim"; mkdir -p "$STATE"; : > "$STATE/app.aot"; : > "$STATE/testapp-9.9.9.apk"
+STATE="$HOME/Library/Application Support/apksim"; mkdir -p "$STATE/cache/cds"; : > "$STATE/app.aot"; : > "$STATE/testapp-9.9.9.apk"
 mkdir -p "$HOME/.apksim-versions/gles"; echo x > "$HOME/.apksim-versions/gles/libEGL.dylib"
 # The temp folder outside the stand-in prefix (the prefix is $T, refused as a whole).
 TMPROBE="$(cd "${TMPDIR:-/tmp}" && pwd -P)/apksim-sandbox-probe.$$"
@@ -52,6 +52,7 @@ out="$(inside "$INST" \
   scripts ": > \"$INST/scripts/probe\"" \
   prefix ": > \"$T/Caskroom/probe\"" \
   cache ": > \"$STATE/app.aot\"" \
+  installedCDS ": > \"$STATE/cache/cds/art.jsa\"" \
   testapp ": > \"$STATE/testapp-9.9.9.apk\"" \
   download ": > \"$STATE/testapp.download.1\"" \
   liblink "rm \"$LINK\" && ln -s \"$T\" \"$LINK\"" \
@@ -67,6 +68,7 @@ check "an install: its launcher is not" "$out" "launcher: refused"
 check "an install: its scripts are not" "$out" "scripts: refused"
 check "an install: Homebrew's prefix is not" "$out" "prefix: refused"
 check "an install: the startup cache is not" "$out" "cache: refused"
+check "an install: the ART class archive is not written" "$out" "installedCDS: refused"
 check "an install: the test app is not" "$out" "testapp: refused"
 check "an install: a test app download is not" "$out" "download: refused"
 check "an install: the link to its libraries is not replaced" "$out" "liblink: refused"
@@ -157,6 +159,10 @@ standin "$CO"
 out="$(inside "$CO" \
   cache ": > \"$CO/work/cache-probe\"" \
   jar ": > \"$CO/work/apksim.jar\"" \
+  artengine ": > \"$CO/work/art.jar\"" \
+  artadapter ": > \"$CO/work/art-plugin.jar\"" \
+  artopts ": > \"$CO/work/art.options\"" \
+  artarchive ": > \"$CO/work/art.jsa\"" \
   lib ": > \"$CO/work/lib/x.jar\"" \
   runtime ": > \"$CO/work/runtime/x.dylib\"" \
   jdkpath ": > \"$CO/work/jdk.path\"" \
@@ -164,11 +170,21 @@ out="$(inside "$CO" \
   source ": > \"$CO/apksim\"")"
 check "a checkout: work/ is written" "$out" "cache: wrote"
 check "a checkout: work/apksim.jar is not" "$out" "jar: refused"
+check "a checkout: work/art.jar is not" "$out" "artengine: refused"
+check "a checkout: work/art-plugin.jar is not" "$out" "artadapter: refused"
+check "a checkout: work/art.options is not" "$out" "artopts: refused"
+check "a checkout: work/art.jsa is not" "$out" "artarchive: refused"
 check "a checkout: work/lib is not" "$out" "lib: refused"
 check "a checkout: work/runtime is not" "$out" "runtime: refused"
 check "a checkout: work/jdk.path is not" "$out" "jdkpath: refused"
 check "a checkout: work/release is not" "$out" "release: refused"
 check "a checkout: its launcher is not" "$out" "source: refused"
+# A broad output grant must not expose the JVM options read on a later ART launch.
+mkdir "$CO/art"
+out="$(APKSIM_STANDBY=0 APKSIM_SANDBOX_TEST="if ( : > \"$CO/art/jvm.options\" ) 2>/dev/null; then echo wrote; else echo refused; fi" \
+  "$CO/apksim" --bundles "$CO" "$T/app.apk" 2>&1 || true)"
+check "a checkout: ART options inside a bundle directory are protected" "$out" "refused"
+
 # An option's own folder or file, named through a link to a folder of the home folder (the sandbox matches real paths).
 mkdir "$HOME/real"; ln -s real "$HOME/link"; echo '{}' > "$HOME/real/replay.har"
 for O in "--bundles D" "--coverage D" "--record-dir D" "--replay-out D" "--test-outputs D" "--network record F" \

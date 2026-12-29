@@ -39,7 +39,7 @@ public final class DataSeeds {
    * NAME.xml.bak left by an interrupted write back over NAME.xml, and SQLite would replay an old journal or
    * write-ahead log into a seeded database.
    */
-  static List<String> stale(String path) {
+  public static List<String> stale(String path) {
     if (path.startsWith("shared_prefs/") && path.endsWith(".xml")) return List.of(path + ".bak");
     if (path.startsWith("databases/") && !path.matches(".*-(journal|wal|shm)")) {
       return List.of(path + "-journal", path + "-wal", path + "-shm");

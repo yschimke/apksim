@@ -1,0 +1,12 @@
+before null false
+created true true
+changed 200x100 Rect(0, 0 - 200, 100)
+canvas 200x100 false
+dirty Rect(10, 10 - 20, 20)
+hard true
+copied 0 ff5000c8 ff00ff00 ff5000c8
+window 0 ff010203
+texture 60x40 true
+updated ffffff00
+image 4x2 9 5 7 -1
+destroyed

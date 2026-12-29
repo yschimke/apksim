@@ -1,0 +1,5 @@
+<TableLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:stretchColumns="*">
+  <TableRow><TextView android:id="@+id/t00" android:text="A" android:layout_gravity="end"/><TextView android:id="@+id/t01" android:text="BBBB" android:layout_gravity="center"/><TextView android:id="@+id/t02" android:text="C" android:layout_gravity="start"/></TableRow>
+  <TableRow><TextView android:id="@+id/t10" android:text="AAAA" android:layout_column="2" android:layout_marginStart="5px"/></TableRow>
+  <TableRow><TextView android:id="@+id/t20" android:layout_span="2" android:text="two" android:layout_gravity="center_horizontal|bottom"/><TextView android:id="@+id/t21" android:text="tall\ncell"/></TableRow>
+</TableLayout>

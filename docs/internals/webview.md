@@ -11,6 +11,32 @@ what it was given and loaded nothing. On a Linux without WebKitGTK a Chromium th
 **WebKit's pages have no dialogs yet, and `shouldInterceptRequest` is not called there for this Mac's own addresses and sites WebKit takes only the real certificate for.** Each of these says so when an app meets it.
 Message ports are missing without a word ("Not done" below).
 
+## Standalone ART, offline pages on macOS
+
+A source build can opt into WebKit with `--engine art --webview offline`. This requires Apple Silicon,
+macOS 14 or newer, a logged-in session and the trusted `runtime/libwebview.dylib` beside the ART jar.
+The separate ART implementation of `dev.apksim.webview.Mac` uses that JNI interface and the shared
+`PageScripts`. It loads nothing native until explicitly requested. `Mac.require` checks the jar location
+and fails on unsupported hosts or missing libraries. Without the option ART keeps its portable text view.
+
+The guest's `Web` sends HTML bytes from loadData, loadDataWithBaseURL, data URLs and the guest's own
+readable HTML files to a fresh WKWebView. The document base for WebKit is always `about:blank`.
+The app's callbacks keep its requested address. The opt-in uses the native backend's closed network
+configuration throughout. There is no call to nativeOpen, no cookie import and no JavaScript interface.
+Navigation requests are refused. Requests reaching the file or content task handler are failed without
+opening a file. `--no-network` remains a separate switch for the rest of the APK.
+
+The event thread copies a BGRA snapshot before freeing the native buffer, then posts to the guest main
+looper. Only one picture per page can await that looper. Loading, the first visible picture and outstanding
+evaluateJavascript results count towards settle. A new document closes its predecessor. Destroy releases
+the page immediately and a Cleaner covers views the guest abandoned. The page supports initial script
+settings, evaluateJavascript, taps and resizing. No subresource requests to the app or internet,
+JavaScript interfaces, WebView text entry, page accessibility, scrolling, dialogs or browser navigation yet.
+For a headless check use `--headless --no-network --webview offline --activity dev.apksim.composeapp.WebViewActivity`
+with the Compose fixture. The title, progress, JavaScript dimensions and four corner colors were checked
+on macOS, with the unsupported bridge returning null. `WebViewTest` checks a scripted and a script-disabled
+page, JavaScript evaluation, a tap that changes the pixels, resizing and load completion.
+
 ## The parts
 - `SimRunner.addLazyShadows` replaces these shadows, named as strings: `WebViewShadows$ShadowSimJsResult` (empty, so that the framework's own code runs: Robolectric's told nobody of an answer), `WebViewShadows$ShadowSimWebSettings` (the user agent), `$ShadowSimWebView` (no methods of its
   own but the package query, so the framework's own `WebView` class runs) and `$ShadowSimWebViewFactory`, whose
@@ -133,9 +159,12 @@ commands after the page has left the key alone.
 **An input method** gets an InputConnection for the focused field, with Chromium's `inputType` and action for it. A sentence's first letter
 is capital unless `autocapitalize` says otherwise, on the field or on the form of an `input` or `textarea` (not of a `contenteditable`), and never in an
 address or a password (`capitals` in `PageScripts`; compared with WebView 159 on a phone, `WebViewInputTest`).
-Not done, of the kinds of field compared: `type=date`, `time` and `month` are no text fields there, `inputmode=text` leaves an e-mail, password, number or telephone field
-what it is, as `search` does the first two and `numeric` an e-mail field, and a field that
-was a password before its first focus is one still. Its text is
+An `inputmode` counts for text, `search`, a password, a `textarea` and a `contenteditable`, not for an address or a number (`mode`, Chromium's
+`SupportsInputModeAttribute`). A field that was a password once is one still, also where the page showed it before its first focus (`types` in `PageScripts` watches
+that), but a script that makes and changes an element before it is in the page, or does so in a shadow root, is not seen. A recording leaves such a field out whatever
+its `inputmode` (`password`). The keyboard comes with the focus, also where the same field had it a moment ago (`again`), not with a change of the field. Of 101 kinds and changes compared with that phone the `inputType`
+is another for the six date, time and colour fields alone: no text fields there, and here they take text for want of a picker ("Date, time and colour" below). Not done: Next
+is offered within a form only, where a device also goes on between fields outside of any, to a `<select>`, and not past a submit button. Its text is
 a copy, changed at once by its own edits and by the page's when no input is on its way. A commit has `keydown` and `keyup` 229 around
 it, and "\n" is Enter. The keyboard is asked for when a field gets the focus and the page has had a touch or key, and again
 by a tap on it; it is hidden when no field has the focus, unless another view has it by then. An edit is always followed by the

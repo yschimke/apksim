@@ -3,6 +3,41 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## Standalone ART instrumentation
+
+The ART branches of `instrument.py` and `maestro.py` set `APKSIM_NO_DEFAULTS=1` for their children.
+This keeps options such as `--anim-scale` in the user's defaults from breaking a headless ART run.
+
+`--engine art --headless --instrument TEST.apk [-e KEY VALUE]... APP.apk` uses `InstrumentationRun` in
+`art/src/dev/apksim/art`. It checks the test manifest's target package and searches the app's DEX before the
+test APK's. `-e log true` lists without starting the app or executing test bodies. Custom runners and parameter
+providers can still execute code to produce descriptions. Class and method selectors accept escaped commas in
+parameter names. Shards use the signed hash of `method(class)`, with the remainder taken before the absolute
+value. A missing selection is an error. A valid empty shard succeeds.
+
+`GuestJUnit` asks Suite, Parameterized and custom JUnit runners in the APK for their own descriptions. It filters
+a runner to the requested leaf and reports its real completion, failure or assumption through a RunNotifier.
+For ordinary methods the APK's BlockJUnit4ClassRunner builds the Statement, including its rules. Small fixture
+APKs that omit JUnit use the engine's assertion and fixture support and run on the main thread. With JUnit in
+the APK, the instrumentation thread and the application's main looper run on separate host threads.
+`InstrumentationApi.main` hands synchronous work to that looper, including launches and idle waits when there
+is no activity yet. The registry supplies the target, arguments and a separate test context with the test APK's
+resources. A runner subclass's newApplication and onCreate run in the guest. AndroidX lifecycle monitors hear
+the application and activity events, and ActivityScenario can launch helpers declared in the test manifest.
+
+Each ordinary test gets a fresh VM, including its statics. Ordinary class fixtures share a guest within the
+class. Filtered custom runner leaves can repeat class setup. Runner listeners, Test Storage, arbitrary custom
+runners, full Espresso and UiAutomator coverage, and per-method hard timeouts for fixture APKs without JUnit
+remain incomplete. Use a process timeout. The raw result stream uses am instrument status codes. A test failure
+exits 1 and an invalid target or selector exits 2.
+
+`InstrumentationTest` runs the manifest and replaced-class fixture pairs, the deliberately mismatched process
+variant and selection, listing and shard checks. With both Compose APKs built it also checks Suite, a runner
+that repeats methods, parameter names with commas, the runner's application, an assumption and ActivityScenario.
+The sample listing matched all 1,884 distinct default-runtime names in the verification build. A separate run of
+20 selected tests passed 19 and skipped one on its declared assumption. Discovery alone does not establish
+execution parity across the suite.
+
 ## Instrumentation tests (androidTest APKs)
 `./apksim --instrument app-debug-androidTest.apk [-e KEY VALUE]... app-debug.apk` runs a test APK against the app as
 `am instrument -w -r` would and prints its raw output (INSTRUMENTATION_STATUS blocks, exit 1 on any failure). As on a
@@ -46,6 +81,12 @@ without a name when the setup is over. `instrument.py` takes that test as the on
 process that dies or hangs there fails it, and the rest run in a new process. One that dies later, in the fixtures, has no
 test to blame, as ever (`instrument-check.py`, the *ahead* scenarios).
 `ClassFixtureArgumentsTest` (ci-tests.sh and `exit-check.py`), `scripts/manifest-fixture-check.sh`.
+
+ART's `InstrumentationRun` uses the test APK's own JUnit when present. Without it, one static
+`ExternalResource` field can wrap the class fixtures. Start it after the run's arguments are
+registered and before `@BeforeClass`, close it after `@AfterClass` even when setup fails, and
+skip both hooks during listing. `InstrumentationTest` runs the manifest suite with `-e fixture given`
+and checks that a wrong argument fails in both the body and teardown.
 Robolectric resets its providers before JUnit reports a test's end, so the Test Storage provider
 (`SimTestStorage`: test_outputfiles, test_runfiles, internal_use and testargs, files under `--test-outputs DIR`,
 default `cache/test-outputs` in the state folder) is registered again before each listener call. The test app's
@@ -74,12 +115,20 @@ class no runner can be made for, by its tests, as androidx's `AbstractFilter` do
 `notAnnotation` or a shard that exclude it take its `initializationError` with it. A `class` that names one of
 its methods (`Class#method`) keeps that error, as androidx's method filter does, so the class still
 fails (`--isolate` and balanced shards leave it out of their listing, as for `-e class` of the whole class). A
-`class`/`notClass` that itself leaves nothing fails with JUnit's "No tests found", with or without an annotation filter.
+`notClass` that leaves nothing of what `class` names fails with JUnit's "No tests found", with or without an annotation filter.
 `instrument.py` then exits 1 and says `no test matches` with the arguments: under `--isolate` its listing drops that
 entry and does not take it for a left-out class error, and under `--workers` the listing is empty (with `--shards` as
 well, an empty listing passes, as an empty shard does). `size`, `filter`, `tests_regex`, `testFile`, `notTestFile` and `runnerBuilder`
 are not supported and are named on stderr as filtering nothing; the built-in `@Suppress`, `@SdkSuppress` and
 `@RequiresDevice` filters are not done; `--device tablet` is 2560x1600 at density 2, the emulator's Nexus 10.
+A name of `-e class` that matches no test is
+one failed test saying so, first in the run or the listing (`Instrument.Unmatched`), and `instrument.py` fails it once in
+every mode (`listed_tests`, `unmatched_once`); a test that `notClass`, a shard, `package` or `notPackage` leaves out is
+not missing, nor is one that `annotation` or `notAnnotation` drops, the class of a runner that cannot filter (its tests
+may be named after another class), or a method of a class that has only its `initializationError`. Under `--suites` each suite leaves the
+names it did not match to the run of them all (`left_to_suites`, `suites.nowhere`), which fails those no suite matched and counts each
+once in the merged XML; a suite that matched none of its names fails too. A name `instrument.py` made for a unit or a rerun is never left to them. An `@Ignore`d class is one
+test without a method, so `Class#method` of it, whatever the method, reports that skip.
 Each test gets a fresh Application and data folder (the app's persistent data is not used; the classes of a
 `SimForeignRunner`, below, get one per class), but app statics carry over within a process. `scripts/instrument.py APP TEST [--isolate] [-j N|auto] [--shards N|auto [--timings XML] [--shard I]]
 [--xml FILE] [--record-deps FILE | --affected-by FILE --changed PATH...|--diff REV] [--test-timeout SEC]
@@ -730,7 +779,7 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   over. They do get the run's arguments (`getArguments()`, issue 1311), except a `@RunWith(Suite.class)`'s own and
   `@BeforeParam` before the first test's environment. `getInstrumentation()` still throws there before the first
   environment. The first class of a process whose runner has an onCreate of its own is the exception: its fixtures run in the
-  first test's environment ("Instrumentation tests" above), so that test, and only that one, finds what they stored. `-e class` with a suite's name selects none of its classes' tests, and JUnit 3 classes are found only
+  first test's environment ("Instrumentation tests" above), so that test, and only that one, finds what they stored. `-e class` with a suite's name selects none of its classes' tests (the name matches no test), and JUnit 3 classes are found only
   through a suite.
 - JUnit's `@RunWith(Parameterized)` runs inside the test environment, each parameter set as a SimRunner child
   (`SimParameterized`), so a constructor can read the instrumentation's arguments. `@Parameters` is called once;
@@ -925,3 +974,33 @@ The device-difference probe catches framework getters that answer null, a defaul
   draws them and sends touches down; every window list (UiAutomation, dump, `nodes`, bundles) uses it. Sorting by
   window type put a popup opened before a dialog above the dialog. One activity's own window is under its dialogs whichever
   was added first (ActivityRecord's rule): a dialog shown in onCreate or onResume was hidden behind it, without the focus. Test app: `apksim://dialogs?open=popupfull|fullpopup`.
+
+## ART test input
+
+TestInput hands input from the instrumentation thread to the UI queue. A synchronous injection
+from the main thread throws to avoid a self-wait. The focused window gets key events, the virtual
+keyboard maps strings, and screen coordinates pass through the same per-window touch dispatcher
+as control gestures. UiAutomation shares this dispatcher, the permission manager and the guest
+ADB command parser. Shell output uses a guest descriptor. Only the simulated settings tables are
+writable. No host process is spawned to interpret a test command.
+
+GuestLoaders reads service provider declarations from the target and test APKs in DEX order,
+deduplicating provider names. This matters for coroutine tests. A TestLooperManager holds
+the main message queue for Espresso. It can take, execute and recycle real messages while
+normal dispatch waits. A view traversal is still due between messages. Secondary loopers
+cannot be acquired. UiAutomation builds its accessibility tree from the shown windows
+and their virtual providers, dispatches input and can rotate the single display. A hidden
+dialog keeps its decor attached and gives window focus back to the activity.
+InstrumentationTest exercises these paths when both Compose APKs are available. The simple
+event listener does not reproduce the system accessibility service's entire event stream.
+
+## Standalone ART permission tests
+
+UiAutomation verifies the target package and applies normal or dangerous permission changes
+inside its test VM. A declared runtime permission follows the ordinary grant set. Other
+test overrides are private to Permissions.check and never go to a data slot. The external
+`permission` command still requires declared runtime permissions. Telephony checks each call
+against current grants, including accesses on concurrent threads. The kit supplies separate
+no-SIM snapshots for ServiceState and SignalStrength and the matching sticky SIM broadcast.
+Notification policy reads return snapshots without granting policy access. NotificationPolicyTest
+checks protected mutations and atomic rejection when deleting a group with an active foreground service.

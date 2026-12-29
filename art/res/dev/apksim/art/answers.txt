@@ -1,0 +1,1058 @@
+# Answers that never change on this device. Answers.java explains the format.
+
+# System services by name (Context.getSystemService). A service that is not listed is null, as on a phone without it.
+@accessibility android/view/accessibility/AccessibilityManager
+@account android/accounts/AccountManager
+@app_search android/app/appsearch/AppSearchManager
+@companiondevice android/companion/CompanionDeviceManager
+@crossprofileapps android/content/pm/CrossProfileApps
+@domain_verification android/content/pm/verify/domain/DomainVerificationManager
+@fingerprint android/hardware/fingerprint/FingerprintManager
+@game android/app/GameManager
+@grammatical_inflection android/app/GrammaticalInflectionManager
+@launcherapps android/content/pm/LauncherApps
+@midi android/media/midi/MidiManager
+@netstats android/app/usage/NetworkStatsManager
+@systemhealth android/os/health/SystemHealthManager
+@wifip2p android/net/wifi/p2p/WifiP2pManager
+@activity android/app/ActivityManager
+@alarm android/app/AlarmManager
+@appops android/app/AppOpsManager
+@appwidget android/appwidget/AppWidgetManager
+@audio android/media/AudioManager
+@autofill android/view/autofill/AutofillManager
+@batterymanager android/os/BatteryManager
+@biometric android/hardware/biometrics/BiometricManager
+@bluetooth android/bluetooth/BluetoothManager
+@camera android/hardware/camera2/CameraManager
+@captioning android/view/accessibility/CaptioningManager
+@carrier_config android/telephony/CarrierConfigManager
+@clipboard android/content/ClipboardManager
+@connectivity android/net/ConnectivityManager
+@credential android/credentials/CredentialManager
+@device_policy android/app/admin/DevicePolicyManager
+@display android/hardware/display/DisplayManager
+@download android/app/DownloadManager
+@input android/hardware/input/InputManager
+@input_method android/view/inputmethod/InputMethodManager
+@locale android/app/LocaleManager
+@jobscheduler android/app/job/JobScheduler
+@keyguard android/app/KeyguardManager
+@location android/location/LocationManager
+@media_metrics android/media/metrics/MediaMetricsManager
+@media_projection android/media/projection/MediaProjectionManager
+@media_router android/media/MediaRouter
+@media_session android/media/session/MediaSessionManager
+@nfc android/nfc/NfcManager
+@notification android/app/NotificationManager
+@performance_hint android/os/PerformanceHintManager
+@power android/os/PowerManager
+@print android/print/PrintManager
+@restrictions android/content/RestrictionsManager
+@role android/app/role/RoleManager
+@search android/app/SearchManager
+@sensor android/hardware/SensorManager
+@servicediscovery android/net/nsd/NsdManager
+@shortcut android/content/pm/ShortcutManager
+@storage android/os/storage/StorageManager
+@storagestats android/app/usage/StorageStatsManager
+@telecom android/telecom/TelecomManager
+@phone android/telephony/TelephonyManager
+@telephony_subscription_service android/telephony/SubscriptionManager
+@textclassification android/view/textclassifier/TextClassificationManager
+@textservices android/view/textservice/TextServicesManager
+@uimode android/app/UiModeManager
+@usagestats android/app/usage/UsageStatsManager
+@usb android/hardware/usb/UsbManager
+@user android/os/UserManager
+@vibrator android/os/Vibrator
+@vibrator_manager android/os/VibratorManager
+@wallpaper android/app/WallpaperManager
+@wifi android/net/wifi/WifiManager
+@window android/view/WindowManager
+@advanced_protection android/security/advancedprotection/AdvancedProtectionManager
+@connectivity_diagnostics android/net/ConnectivityDiagnosticsManager
+@display_hash android/view/displayhash/DisplayHashManager
+@dropbox android/os/DropBoxManager
+@file_integrity android/security/FileIntegrityManager
+@hardware_properties android/os/HardwarePropertiesManager
+-lights android/hardware/lights/LightsManager
+@media_communication android/media/MediaCommunicationManager
+@overlay android/content/om/OverlayManager
+@people android/app/people/PeopleManager
+@profiling android/os/ProfilingManager
+@security_state android/os/SecurityStateManager
+@sensor_privacy android/hardware/SensorPrivacyManager
+@slice android/app/slice/SliceManager
+@sms android/telephony/SmsManager
+@statusbar android/app/StatusBarManager
+@translation android/view/translation/TranslationManager
+# These have a name on every phone, and here nothing behind it.
+-ad_selection_service android/adservices/adselection/AdSelectionManager
+-adid_service android/adservices/adid/AdIdManager
+-app_function android/app/appfunctions/AppFunctionManager
+-appsetid_service android/adservices/appsetid/AppSetIdManager
+-blob_store android/app/blob/BlobStoreManager
+-bugreport android/os/BugreportManager
+-chooser android/service/chooser/ChooserManager
+-consumer_ir android/hardware/ConsumerIrManager
+-contact_keys android/provider/E2eeContactKeysManager
+-content_capture android/view/contentcapture/ContentCaptureManager
+-custom_audience_service android/adservices/customaudience/CustomAudienceManager
+-device_lock android/devicelock/DeviceLockManager
+-euicc android/telephony/euicc/EuiccManager
+-file android/os/storage/FileManager
+-healthconnect android/health/connect/HealthConnectManager
+-ipsec android/net/IpSecManager
+-keystore android/security/keystore/KeyStoreManager
+-clipboard android/text/ClipboardManager
+-layout_inflater android/view/LayoutInflater
+-measurement_service android/adservices/measurement/MeasurementManager
+-media_quality android/media/quality/MediaQualityManager
+-on_device_personalization_service android/adservices/ondevicepersonalization/OnDevicePersonalizationManager
+-pcc_sandbox android/app/privatecompute/PccSandboxManager
+-persistent_data_block android/service/persistentdata/PersistentDataBlockManager
+-protected_signals_service android/adservices/signals/ProtectedSignalsManager
+-ranging android/ranging/RangingManager
+-satellite android/telephony/satellite/SatelliteManager
+-sdk_sandbox android/app/sdksandbox/SdkSandboxManager
+-serial android/hardware/serial/SerialManager
+-telephony_ims android/telephony/ims/ImsManager
+-telephony_phone_number android/telephony/PhoneNumberManager
+-tethering android/net/TetheringManager
+-topics_service android/adservices/topics/TopicsManager
+-tv_ad android/media/tv/ad/TvAdManager
+-tv_input android/media/tv/TvInputManager
+-tv_interactive_app android/media/tv/interactive/TvInteractiveAppManager
+-ui_translation android/view/translation/UiTranslationManager
+-vcn_management android/net/vcn/VcnManager
+-virtualdevice android/companion/virtual/VirtualDeviceManager
+-voiceinteraction android/app/voiceinteraction/VoiceInteractionManager
+-vpn_management android/net/VpnManager
+-web_app android/content/pm/webapp/WebAppManager
+-wifiaware android/net/wifi/aware/WifiAwareManager
+-wifirtt android/net/wifi/rtt/WifiRttManager
+
+# Telephony: a device with no radio and no SIM (PHONE_TYPE_NONE, SIM_STATE_ABSENT). Its listeners never hear a change.
+[android/telephony/TelephonyManager]
+getPhoneType()I 0
+getPhoneCount()I 0
+getActiveModemCount()I 0
+getSupportedModemCount()I 0
+getNetworkOperator()Ljava/lang/String; ""
+getNetworkOperatorName()Ljava/lang/String; ""
+getNetworkCountryIso()Ljava/lang/String; ""
+getNetworkCountryIso(I)Ljava/lang/String; ""
+getSimState()I 1
+getSimState(I)I 1
+getSimOperator()Ljava/lang/String; ""
+getSimOperatorName()Ljava/lang/String; ""
+getSimCountryIso()Ljava/lang/String; ""
+getSimCarrierId()I -1
+getSimCarrierIdName()Ljava/lang/CharSequence; null
+getSimSpecificCarrierId()I -1
+getSimSpecificCarrierIdName()Ljava/lang/CharSequence; null
+getCarrierIdFromSimMccMnc()I -1
+getDataState()I 0
+getDataActivity()I 0
+getSubscriptionId()I -1
+getUiccCardsInfo()Ljava/util/List; []
+hasIccCard()Z 0
+hasCarrierPrivileges()Z 0
+isDataCapable()Z 0
+isDataEnabled()Z 0
+isDataConnectionAllowed()Z 0
+isDataRoamingEnabled()Z 0
+isDeviceSmsCapable()Z 0
+isDeviceVoiceCapable()Z 0
+isSmsCapable()Z 0
+isVoiceCapable()Z 0
+isNetworkRoaming()Z 0
+isEmergencyNumber(Ljava/lang/String;)Z 0
+isMultiSimSupported()I 1
+isRttSupported()Z 0
+isTtyModeSupported()Z 0
+isWorldPhone()Z 0
+getDeviceId()Ljava/lang/String; !java/lang/SecurityException getDeviceId: The user does not meet the requirements to access device identifiers.
+getImei()Ljava/lang/String; !java/lang/SecurityException getImei: The user does not meet the requirements to access device identifiers.
+getSubscriberId()Ljava/lang/String; !java/lang/SecurityException getSubscriberId: The user does not meet the requirements to access device identifiers.
+getSimSerialNumber()Ljava/lang/String; !java/lang/SecurityException getSimSerialNumber: The user does not meet the requirements to access device identifiers.
+createForSubscriptionId(I)Landroid/telephony/TelephonyManager; self
+listen(Landroid/telephony/PhoneStateListener;I)V ok
+registerTelephonyCallback(Ljava/util/concurrent/Executor;Landroid/telephony/TelephonyCallback;)V ok
+registerTelephonyCallback(ILjava/util/concurrent/Executor;Landroid/telephony/TelephonyCallback;)V ok
+unregisterTelephonyCallback(Landroid/telephony/TelephonyCallback;)V ok
+canChangeDtmfToneLength()Z 0
+getCardIdForDefaultEuicc()I -1
+getCarrierConfig()Landroid/os/PersistableBundle; new
+getCellLocation()Landroid/telephony/CellLocation; null
+getDeviceSoftwareVersion()Ljava/lang/String; null
+getEmergencyNumberList()Ljava/util/Map; []
+getEquivalentHomePlmns()Ljava/util/List; []
+getForbiddenPlmns()[Ljava/lang/String; null
+getGroupIdLevel1()Ljava/lang/String; null
+getManufacturerCode()Ljava/lang/String; null
+getMmsUAProfUrl()Ljava/lang/String; null
+getMmsUserAgent()Ljava/lang/String; null
+getNetworkSpecifier()Ljava/lang/String; "-1"
+getPreferredOpportunisticDataSubscription()I -1
+getTypeAllocationCode()Ljava/lang/String; null
+getVisualVoicemailPackageName()Ljava/lang/String; null
+getVoiceMailAlphaTag()Ljava/lang/String; null
+getVoiceMailNumber()Ljava/lang/String; null
+isConcurrentVoiceAndDataSupported()Z 0
+isHearingAidCompatibilitySupported()Z 0
+getCallComposerStatus()I !java/lang/SecurityException getCallComposerStatus: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+getCurrentTtyMode()I !java/lang/SecurityException getCurrentTtyMode: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+getManualNetworkSelectionPlmn()Ljava/lang/String; !java/lang/SecurityException getManualNetworkSelectionPlmn: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+getNai()Ljava/lang/String; !java/lang/SecurityException getNai: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+getNetworkSelectionMode()I !java/lang/SecurityException getNetworkSelectionMode: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+getPhoneAccountHandle()Landroid/telecom/PhoneAccountHandle; !java/lang/SecurityException getPhoneAccountHandle: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+getPrimaryImei()Ljava/lang/String; !java/lang/SecurityException getPrimaryImei: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+getSupportedRadioAccessFamily()J !java/lang/SecurityException getSupportedRadioAccessFamily: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+isManualNetworkSelectionAllowed()Z !java/lang/SecurityException isManualNetworkSelectionAllowed: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+[android/telephony/SubscriptionManager]
+from(Landroid/content/Context;)Landroid/telephony/SubscriptionManager; one
+addOnSubscriptionsChangedListener(Landroid/telephony/SubscriptionManager$OnSubscriptionsChangedListener;)V ok
+addOnSubscriptionsChangedListener(Ljava/util/concurrent/Executor;Landroid/telephony/SubscriptionManager$OnSubscriptionsChangedListener;)V ok
+removeOnSubscriptionsChangedListener(Landroid/telephony/SubscriptionManager$OnSubscriptionsChangedListener;)V ok
+getActiveDataSubscriptionId()I -1
+getDefaultDataSubscriptionId()I -1
+getDefaultSmsSubscriptionId()I -1
+getDefaultSubscriptionId()I -1
+getDefaultVoiceSubscriptionId()I -1
+getSlotIndex(I)I -1
+getActiveSubscriptionInfo(I)Landroid/telephony/SubscriptionInfo; null
+getActiveSubscriptionInfoForSimSlotIndex(I)Landroid/telephony/SubscriptionInfo; null
+getActiveSubscriptionInfoCount()I 0
+getActiveSubscriptionInfoCountMax()I 0
+getActiveSubscriptionInfoList()Ljava/util/List; []
+getAccessibleSubscriptionInfoList()Ljava/util/List; []
+getOpportunisticSubscriptions()Ljava/util/List; []
+getSubscriptionIds(I)[I null
+isActiveSubscriptionId(I)Z 0
+isNetworkRoaming(I)Z 0
+getAllSubscriptionInfoList()Ljava/util/List; []
+getCompleteActiveSubscriptionInfoList()Ljava/util/List; []
+[android/telephony/CarrierConfigManager]
+getConfig()Landroid/os/PersistableBundle; null
+getConfigForSubId(I)Landroid/os/PersistableBundle; null
+[android/telecom/TelecomManager]
+isInCall()Z 0
+isInManagedCall()Z 0
+isTtySupported()Z 0
+getDefaultDialerPackage()Ljava/lang/String; null
+getSystemDialerPackage()Ljava/lang/String; null
+getCallCapablePhoneAccounts()Ljava/util/List; []
+getSelfManagedPhoneAccounts()Ljava/util/List; []
+getOwnSelfManagedPhoneAccounts()Ljava/util/List; []
+getSimCallManager()Landroid/telecom/PhoneAccountHandle; null
+getDefaultOutgoingPhoneAccount(Ljava/lang/String;)Landroid/telecom/PhoneAccountHandle; null
+getRegisteredPhoneAccounts()Ljava/util/List; []
+getUserSelectedOutgoingPhoneAccount()Landroid/telecom/PhoneAccountHandle; !java/lang/SecurityException getUserSelectedOutgoingPhoneAccount: Neither user nor current process has android.permission.READ_PRIVILEGED_PHONE_STATE.
+hasManageOngoingCallsPermission()Z 0
+isInExternalCall()Z 0
+
+# Bluetooth is managed per VM. The guest has no GATT server.
+[android/bluetooth/BluetoothManager]
+openGattServer(Landroid/content/Context;Landroid/bluetooth/BluetoothGattServerCallback;)Landroid/bluetooth/BluetoothGattServer; null
+[android/nfc/NfcManager]
+getDefaultAdapter()Landroid/nfc/NfcAdapter; null
+[android/nfc/NfcAdapter]
+getDefaultAdapter(Landroid/content/Context;)Landroid/nfc/NfcAdapter; null
+
+# No cameras.
+[android/hardware/camera2/CameraManager]
+getCameraIdList()[Ljava/lang/String; []
+getConcurrentCameraIds()Ljava/util/Set; []
+registerAvailabilityCallback(Landroid/hardware/camera2/CameraManager$AvailabilityCallback;Landroid/os/Handler;)V ok
+registerAvailabilityCallback(Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraManager$AvailabilityCallback;)V ok
+unregisterAvailabilityCallback(Landroid/hardware/camera2/CameraManager$AvailabilityCallback;)V ok
+registerTorchCallback(Landroid/hardware/camera2/CameraManager$TorchCallback;Landroid/os/Handler;)V ok
+registerTorchCallback(Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraManager$TorchCallback;)V ok
+unregisterTorchCallback(Landroid/hardware/camera2/CameraManager$TorchCallback;)V ok
+getCameraCharacteristics(Ljava/lang/String;)Landroid/hardware/camera2/CameraCharacteristics; !java/lang/IllegalArgumentException No such camera
+openCamera(Ljava/lang/String;Landroid/hardware/camera2/CameraDevice$StateCallback;Landroid/os/Handler;)V !java/lang/IllegalArgumentException No such camera
+openCamera(Ljava/lang/String;Ljava/util/concurrent/Executor;Landroid/hardware/camera2/CameraDevice$StateCallback;)V !java/lang/IllegalArgumentException No such camera
+setTorchMode(Ljava/lang/String;Z)V !java/lang/IllegalArgumentException No such camera
+[android/hardware/Camera]
+getNumberOfCameras()I 0
+open()Landroid/hardware/Camera; null
+
+# No vibration motor. A phone without one ignores vibrate() too.
+[android/os/Vibrator]
+hasVibrator()Z 0
+hasAmplitudeControl()Z 0
+areAllEffectsSupported([I)I 2
+areAllPrimitivesSupported([I)Z 0
+getId()I -1
+cancel()V ok
+vibrate(J)V ok
+vibrate([JI)V ok
+vibrate(JLandroid/media/AudioAttributes;)V ok
+vibrate([JILandroid/media/AudioAttributes;)V ok
+vibrate(Landroid/os/VibrationEffect;)V ok
+vibrate(Landroid/os/VibrationEffect;Landroid/media/AudioAttributes;)V ok
+vibrate(Landroid/os/VibrationEffect;Landroid/os/VibrationAttributes;)V ok
+areEnvelopeEffectsSupported()Z 0
+getEnvelopeEffectInfo()Landroid/os/vibrator/VibratorEnvelopeEffectInfo; one
+getFrequencyProfile()Landroid/os/vibrator/VibratorFrequencyProfile; null
+getQFactor()F NaN
+getResonantFrequency()F NaN
+[android/os/VibratorManager]
+getDefaultVibrator()Landroid/os/Vibrator; one
+getVibrator(I)Landroid/os/Vibrator; one
+getVibratorIds()[I []
+cancel()V ok
+vibrate(Landroid/os/CombinedVibration;)V ok
+vibrate(Landroid/os/CombinedVibration;Landroid/os/VibrationAttributes;)V ok
+
+# No USB, no companion devices, no fingerprint or face hardware (BIOMETRIC_ERROR_NO_HARDWARE).
+[android/hardware/usb/UsbManager]
+getDeviceList()Ljava/util/HashMap; []
+getAccessoryList()[Landroid/hardware/usb/UsbAccessory; null
+[android/hardware/biometrics/BiometricManager]
+canAuthenticate()I 12
+canAuthenticate(I)I 12
+getBiometricSensorStrengths()Ljava/util/Map; !java/lang/SecurityException Must have USE_BIOMETRIC_INTERNAL permission
+
+# Locations handles provider state. No position is assumed before a fix.
+[android/location/LocationManager]
+registerGnssMeasurementsCallback(Landroid/location/GnssMeasurementsEvent$Callback;)Z 0
+registerGnssMeasurementsCallback(Landroid/location/GnssMeasurementsEvent$Callback;Landroid/os/Handler;)Z 0
+registerGnssMeasurementsCallback(Ljava/util/concurrent/Executor;Landroid/location/GnssMeasurementsEvent$Callback;)Z 0
+registerGnssMeasurementsCallback(Landroid/location/GnssMeasurementRequest;Ljava/util/concurrent/Executor;Landroid/location/GnssMeasurementsEvent$Callback;)Z 0
+unregisterGnssMeasurementsCallback(Landroid/location/GnssMeasurementsEvent$Callback;)V ok
+registerGnssNavigationMessageCallback(Ljava/util/concurrent/Executor;Landroid/location/GnssNavigationMessage$Callback;)Z 0
+unregisterGnssNavigationMessageCallback(Landroid/location/GnssNavigationMessage$Callback;)V ok
+addNmeaListener(Landroid/location/OnNmeaMessageListener;Landroid/os/Handler;)Z 0
+addNmeaListener(Ljava/util/concurrent/Executor;Landroid/location/OnNmeaMessageListener;)Z 0
+removeNmeaListener(Landroid/location/OnNmeaMessageListener;)V ok
+addGpsStatusListener(Landroid/location/GpsStatus$Listener;)Z !java/lang/UnsupportedOperationException GpsStatus APIs not supported, please use GnssStatus APIs instead
+removeGpsStatusListener(Landroid/location/GpsStatus$Listener;)V !java/lang/UnsupportedOperationException GpsStatus APIs not supported, please use GnssStatus APIs instead
+getGpsStatus(Landroid/location/GpsStatus;)Landroid/location/GpsStatus; !java/lang/UnsupportedOperationException GpsStatus APIs not supported, please use GnssStatus APIs instead
+getProvider(Ljava/lang/String;)Landroid/location/LocationProvider; null
+getAllProviders()Ljava/util/List; []
+getProviders(Z)Ljava/util/List; []
+getProviders(Landroid/location/Criteria;Z)Ljava/util/List; []
+getBestProvider(Landroid/location/Criteria;Z)Ljava/lang/String; null
+hasProvider(Ljava/lang/String;)Z 0
+isLocationEnabled()Z 0
+isProviderEnabled(Ljava/lang/String;)Z 0
+getLastKnownLocation(Ljava/lang/String;)Landroid/location/Location; null
+getProviderProperties(Ljava/lang/String;)Landroid/location/provider/ProviderProperties; null
+getGnssHardwareModelName()Ljava/lang/String; null
+getGnssYearOfHardware()I 0
+getGnssCapabilities()Landroid/location/GnssCapabilities; null
+getGnssAntennaInfos()Ljava/util/List; null
+registerGnssStatusCallback(Landroid/location/GnssStatus$Callback;)Z 0
+registerGnssStatusCallback(Landroid/location/GnssStatus$Callback;Landroid/os/Handler;)Z 0
+registerGnssStatusCallback(Ljava/util/concurrent/Executor;Landroid/location/GnssStatus$Callback;)Z 0
+unregisterGnssStatusCallback(Landroid/location/GnssStatus$Callback;)V ok
+removeUpdates(Landroid/location/LocationListener;)V ok
+removeUpdates(Landroid/app/PendingIntent;)V ok
+
+# A single-user phone with no managed profile, unlocked, with no screen lock set.
+[android/os/UserManager]
+isUserUnlocked()Z 1
+isUserUnlocked(Landroid/os/UserHandle;)Z 1
+isSystemUser()Z 1
+isAdminUser()Z 1
+isUserForeground()Z 1
+isUserRunning(Landroid/os/UserHandle;)Z 1
+isUserRunningOrStopping(Landroid/os/UserHandle;)Z 1
+isManagedProfile()Z 0
+isProfile()Z 0
+isDemoUser()Z 0
+isQuietModeEnabled(Landroid/os/UserHandle;)Z 0
+isUserAGoat()Z 0
+isHeadlessSystemUserMode()Z 0
+supportsMultipleUsers()Z 0
+getUserCount()I !java/lang/SecurityException You either need MANAGE_USERS or CREATE_USERS permission to: count users
+getSerialNumberForUser(Landroid/os/UserHandle;)J 0
+hasUserRestriction(Ljava/lang/String;)Z 0
+getApplicationRestrictions(Ljava/lang/String;)Landroid/os/Bundle; new
+getUserRestrictions()Landroid/os/Bundle; new
+getUserRestrictions(Landroid/os/UserHandle;)Landroid/os/Bundle; new
+getUserName()Ljava/lang/String; !java/lang/SecurityException You need MANAGE_USERS or CREATE_USERS or QUERY_USERS or GET_ACCOUNTS_PRIVILEGED permissions to: get user name
+[android/app/KeyguardManager]
+isKeyguardLocked()Z 0
+isKeyguardSecure()Z 0
+isDeviceLocked()Z 0
+isDeviceSecure()Z 0
+inKeyguardRestrictedInputMode()Z 0
+createConfirmDeviceCredentialIntent(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/Intent; null
+addKeyguardLockedStateListener(Ljava/util/concurrent/Executor;Landroid/app/KeyguardManager$KeyguardLockedStateListener;)V ok
+removeKeyguardLockedStateListener(Landroid/app/KeyguardManager$KeyguardLockedStateListener;)V ok
+addDeviceLockedStateListener(Ljava/util/concurrent/Executor;Landroid/app/KeyguardManager$DeviceLockedStateListener;)V ok
+removeDeviceLockedStateListener(Landroid/app/KeyguardManager$DeviceLockedStateListener;)V ok
+[android/app/admin/DevicePolicyManager]
+isDeviceOwnerApp(Ljava/lang/String;)Z 0
+isProfileOwnerApp(Ljava/lang/String;)Z 0
+isAdminActive(Landroid/content/ComponentName;)Z 0
+getActiveAdmins()Ljava/util/List; null
+getCameraDisabled(Landroid/content/ComponentName;)Z 0
+getScreenCaptureDisabled(Landroid/content/ComponentName;)Z 0
+getStorageEncryptionStatus()I 5
+isLockTaskPermitted(Ljava/lang/String;)Z 0
+getPasswordComplexity()I 0
+isManagedProfile(Landroid/content/ComponentName;)Z 0
+isOrganizationOwnedDeviceWithManagedProfile()Z 0
+canAdminGrantSensorsPermissions()Z 0
+canUsbDataSignalingBeDisabled()Z 1
+getAccountTypesWithManagementDisabled()[Ljava/lang/String; []
+getAutoTimeRequired()Z 0
+getDevicePolicyManagementRoleHolderPackage()Ljava/lang/String; null
+getManagedSubscriptionsPolicy()Landroid/app/admin/ManagedSubscriptionsPolicy; one
+getMinimumRequiredWifiSecurityLevel()I 0
+getResources()Landroid/app/admin/DevicePolicyResourcesManager; one
+getSystemUpdatePolicy()Landroid/app/admin/SystemUpdatePolicy; null
+getUserRestrictionsGlobally()Landroid/os/Bundle; new
+isAffiliatedUser()Z 0
+isCallerApplicationRestrictionsManagingPackage()Z 0
+isDeviceIdAttestationSupported()Z 0
+isLogoutEnabled()Z 0
+isUniqueDeviceAttestationSupported()Z 0
+isUsbDataSignalingEnabled()Z 1
+# What only the owner of the device or its policy role may ask.
+getAppFunctionsPolicy()I !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getAutoTimePolicy()I !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getAutoTimeZonePolicy()I !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getCredentialManagerPolicy()Landroid/app/admin/PackagePolicy; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getCurrentFailedPasswordAttempts()I !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getDeviceOwnerLockScreenInfo()Ljava/lang/CharSequence; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getEnrollmentSpecificId()Ljava/lang/String; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getManagedProfileCallerIdAccessPolicy()Landroid/app/admin/PackagePolicy; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getManagedProfileContactsAccessPolicy()Landroid/app/admin/PackagePolicy; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getMtePolicy()I !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getNearbyAppStreamingPolicy()I !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getNearbyNotificationStreamingPolicy()I !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getPreferentialNetworkServiceConfigs()Ljava/util/List; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getRequiredPasswordComplexity()I !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getSubscriptionIds()Ljava/util/Set; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getTransferOwnershipBundle()Landroid/os/PersistableBundle; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+getWifiSsidPolicy()Landroid/app/admin/WifiSsidPolicy; !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+isActivePasswordSufficient()Z !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+isActivePasswordSufficientForDeviceRequirement()Z !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+isComplianceAcknowledgementRequired()Z !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+isDeviceFinanced()Z !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+isPreferentialNetworkServiceEnabled()Z !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+isStatusBarDisabled()Z !java/lang/SecurityException Caller is not a device or profile owner, or lacks the permission.
+
+# Power: always charged, awake and cool, so these listeners never fire.
+[android/os/PowerManager]
+isInteractive()Z 1
+isScreenOn()Z 1
+isPowerSaveMode()Z 0
+isDeviceIdleMode()Z 0
+isDeviceLightIdleMode()Z 0
+isLowPowerStandbyEnabled()Z 0
+isExemptFromLowPowerStandby()Z 1
+isIgnoringBatteryOptimizations(Ljava/lang/String;)Z 0
+isSustainedPerformanceModeSupported()Z 0
+isWakeLockLevelSupported(I)Z 1
+getLocationPowerSaveMode()I 0
+getCurrentThermalStatus()I 0
+getThermalHeadroom(I)F NaN
+getBatteryDischargePrediction()Ljava/time/Duration; null
+addThermalStatusListener(Landroid/os/PowerManager$OnThermalStatusChangedListener;)V ok
+addThermalStatusListener(Ljava/util/concurrent/Executor;Landroid/os/PowerManager$OnThermalStatusChangedListener;)V ok
+removeThermalStatusListener(Landroid/os/PowerManager$OnThermalStatusChangedListener;)V ok
+newWakeLock(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock; new
+getThermalHeadroomThresholds()Ljava/util/Map; []
+isBatteryDischargePredictionPersonalized()Z 0
+isRebootingUserspaceSupported()Z 0
+[android/os/BatteryManager]
+isCharging()Z 1
+computeChargeTimeRemaining()J -1
+[android/os/PerformanceHintManager]
+getPreferredUpdateRateNanos()J -1
+createHintSession([IJ)Landroid/os/PerformanceHintManager$Session; null
+
+# No text classifier, printer service, screen casting or wallpaper on this device.
+[android/print/PrintManager]
+getPrintJobs()Ljava/util/List; []
+isPrintServiceEnabled(Landroid/content/ComponentName;)Z 0
+[android/app/GameManager]
+getGameMode()I 0
+[android/app/SearchManager]
+getGlobalSearchActivity()Landroid/content/ComponentName; null
+getSearchableInfo(Landroid/content/ComponentName;)Landroid/app/SearchableInfo; null
+getSearchablesInGlobalSearch()Ljava/util/List; []
+stopSearch()V ok
+[android/app/WallpaperManager]
+getInstance(Landroid/content/Context;)Landroid/app/WallpaperManager; one
+isWallpaperSupported()Z 0
+isSetWallpaperAllowed()Z 0
+getWallpaperInfo()Landroid/app/WallpaperInfo; null
+getWallpaperInfo(I)Landroid/app/WallpaperInfo; null
+getWallpaperColors(I)Landroid/app/WallpaperColors; null
+getWallpaperId(I)I -1
+addOnColorsChangedListener(Landroid/app/WallpaperManager$OnColorsChangedListener;Landroid/os/Handler;)V ok
+removeOnColorsChangedListener(Landroid/app/WallpaperManager$OnColorsChangedListener;)V ok
+getBuiltInDrawable()Landroid/graphics/drawable/Drawable; null
+getDrawable()Landroid/graphics/drawable/Drawable; null
+getFastDrawable()Landroid/graphics/drawable/Drawable; null
+getDesiredMinimumHeight()I 0
+getDesiredMinimumWidth()I 0
+[android/accounts/AccountManager]
+get(Landroid/content/Context;)Landroid/accounts/AccountManager; one
+getAccounts()[Landroid/accounts/Account; []
+getAccountsByType(Ljava/lang/String;)[Landroid/accounts/Account; []
+getAccountsByTypeForPackage(Ljava/lang/String;Ljava/lang/String;)[Landroid/accounts/Account; []
+getAuthenticatorTypes()[Landroid/accounts/AuthenticatorDescription; []
+invalidateAuthToken(Ljava/lang/String;Ljava/lang/String;)V ok
+addOnAccountsUpdatedListener(Landroid/accounts/OnAccountsUpdateListener;Landroid/os/Handler;Z)V ok
+removeOnAccountsUpdatedListener(Landroid/accounts/OnAccountsUpdateListener;)V ok
+
+# Accessibility: no service is connected and the settings are at their defaults, so the listeners never fire.
+[android/view/accessibility/AccessibilityManager]
+isTouchExplorationEnabled()Z 0
+isAudioDescriptionRequested()Z 0
+isHighContrastTextEnabled()Z 0
+isAccessibilityButtonSupported()Z 1
+isRequestFromAccessibilityTool()Z 0
+getAccessibilityServiceList()Ljava/util/List; []
+getEnabledAccessibilityServiceList(I)Ljava/util/List; []
+getInstalledAccessibilityServiceList()Ljava/util/List; []
+getAccessibilityFocusStrokeWidth()I 8
+getAccessibilityFocusColor()I 0xbf39b500
+addAudioDescriptionRequestedChangeListener(Ljava/util/concurrent/Executor;Landroid/view/accessibility/AccessibilityManager$AudioDescriptionRequestedChangeListener;)V ok
+removeAudioDescriptionRequestedChangeListener(Landroid/view/accessibility/AccessibilityManager$AudioDescriptionRequestedChangeListener;)Z 1
+addHighContrastTextStateChangeListener(Ljava/util/concurrent/Executor;Landroid/view/accessibility/AccessibilityManager$HighContrastTextStateChangeListener;)V ok
+removeHighContrastTextStateChangeListener(Landroid/view/accessibility/AccessibilityManager$HighContrastTextStateChangeListener;)V ok
+addAccessibilityServicesStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityServicesStateChangeListener;)V ok
+addAccessibilityServicesStateChangeListener(Ljava/util/concurrent/Executor;Landroid/view/accessibility/AccessibilityManager$AccessibilityServicesStateChangeListener;)V ok
+removeAccessibilityServicesStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityServicesStateChangeListener;)Z 1
+[android/view/accessibility/CaptioningManager]
+isEnabled()Z 0
+isCallCaptioningEnabled()Z 0
+isSystemAudioCaptioningEnabled()Z 0
+isSystemAudioCaptioningUiEnabled()Z 0
+getFontScale()F 1
+getLocale()Ljava/util/Locale; null
+addCaptioningChangeListener(Landroid/view/accessibility/CaptioningManager$CaptioningChangeListener;)V ok
+removeCaptioningChangeListener(Landroid/view/accessibility/CaptioningManager$CaptioningChangeListener;)V ok
+[android/view/textservice/TextServicesManager]
+isSpellCheckerEnabled()Z 0
+getEnabledSpellCheckerInfos()Ljava/util/List; []
+getCurrentSpellCheckerInfo()Landroid/view/textservice/SpellCheckerInfo; null
+newSpellCheckerSession(Landroid/os/Bundle;Ljava/util/Locale;Landroid/view/textservice/SpellCheckerSession$SpellCheckerSessionListener;Z)Landroid/view/textservice/SpellCheckerSession; null
+
+# Traffic counters are not kept (UNSUPPORTED). Tags only label the system's accounting, which no app can read back.
+[android/net/TrafficStats]
+clearThreadStatsTag()V ok
+setThreadStatsTag(I)V ok
+clearThreadStatsUid()V ok
+setThreadStatsUid(I)V ok
+tagSocket(Ljava/net/Socket;)V ok
+untagSocket(Ljava/net/Socket;)V ok
+tagDatagramSocket(Ljava/net/DatagramSocket;)V ok
+untagDatagramSocket(Ljava/net/DatagramSocket;)V ok
+incrementOperationCount(I)V ok
+incrementOperationCount(II)V ok
+getMobileRxBytes()J 0
+getMobileTxBytes()J 0
+getTotalRxBytes()J -1
+getTotalTxBytes()J -1
+getUidRxBytes(I)J -1
+getUidTxBytes(I)J -1
+getThreadStatsUid()I -1
+
+# Nothing traces this process, and a phone's app cannot see its own trace either.
+[android/os/Trace]
+isEnabled()Z 0
+isTagEnabled(J)Z 0
+beginSection(Ljava/lang/String;)V ok
+endSection()V ok
+beginAsyncSection(Ljava/lang/String;I)V ok
+endAsyncSection(Ljava/lang/String;I)V ok
+setCounter(Ljava/lang/String;J)V ok
+
+# The home screen shows no widget of this app.
+[android/appwidget/AppWidgetManager]
+getAppWidgetOptions(I)Landroid/os/Bundle; new
+getInstance(Landroid/content/Context;)Landroid/appwidget/AppWidgetManager; one
+getAppWidgetIds(Landroid/content/ComponentName;)[I []
+getInstalledProviders()Ljava/util/List; []
+getAppWidgetInfo(I)Landroid/appwidget/AppWidgetProviderInfo; null
+isRequestPinAppWidgetSupported()Z 0
+requestPinAppWidget(Landroid/content/ComponentName;Landroid/os/Bundle;Landroid/app/PendingIntent;)Z 0
+updateAppWidget(Landroid/content/ComponentName;Landroid/widget/RemoteViews;)V ok
+updateAppWidget(ILandroid/widget/RemoteViews;)V ok
+updateAppWidget([ILandroid/widget/RemoteViews;)V ok
+partiallyUpdateAppWidget(ILandroid/widget/RemoteViews;)V ok
+partiallyUpdateAppWidget([ILandroid/widget/RemoteViews;)V ok
+notifyAppWidgetViewDataChanged(II)V ok
+notifyAppWidgetViewDataChanged([II)V ok
+[android/app/usage/UsageEvents]
+hasNextEvent()Z 0
+getNextEvent(Landroid/app/usage/UsageEvents$Event;)Z 0
+
+# A CloseGuard only warns in the log about a resource that was not closed, and only under StrictMode.
+[android/util/CloseGuard]
+<init>()V ok
+open(Ljava/lang/String;)V ok
+openWithCallSite(Ljava/lang/String;Ljava/lang/String;)V ok
+close()V ok
+warnIfOpen()V ok
+
+# Shared empty values
+[android/os/Bundle]
+EMPTY:Landroid/os/Bundle; one
+[android/os/PersistableBundle]
+EMPTY:Landroid/os/PersistableBundle; one
+
+# No service collects playback metrics on this device, so nothing has an identifier.
+[android/media/metrics/LogSessionId]
+LOG_SESSION_ID_NONE:Landroid/media/metrics/LogSessionId; one
+<init>()V ok
+getStringId()Ljava/lang/String; ""
+[android/media/metrics/MediaMetricsManager]
+createPlaybackSession()Landroid/media/metrics/PlaybackSession; new
+[android/media/metrics/PlaybackSession]
+getSessionId()Landroid/media/metrics/LogSessionId; one
+close()V ok
+reportPlaybackErrorEvent(Landroid/media/metrics/PlaybackErrorEvent;)V ok
+reportPlaybackMetrics(Landroid/media/metrics/PlaybackMetrics;)V ok
+reportNetworkEvent(Landroid/media/metrics/NetworkEvent;)V ok
+reportPlaybackStateEvent(Landroid/media/metrics/PlaybackStateEvent;)V ok
+reportTrackChangeEvent(Landroid/media/metrics/TrackChangeEvent;)V ok
+
+# Loudness metadata adjusts a hardware decoder's output level, and there is no such decoder.
+[android/media/LoudnessCodecController]
+create(I)Landroid/media/LoudnessCodecController; new
+create(ILjava/util/concurrent/Executor;Landroid/media/LoudnessCodecController$OnLoudnessCodecUpdateListener;)Landroid/media/LoudnessCodecController; new
+addMediaCodec(Landroid/media/MediaCodec;)Z false
+removeMediaCodec(Landroid/media/MediaCodec;)V ok
+release()V ok
+close()V ok
+
+# The effects of audiofx in the kit are the ones in software. Those for a microphone, and the view of what plays, are absent.
+[android/media/audiofx/AcousticEchoCanceler]
+isAvailable()Z false
+create(I)Landroid/media/audiofx/AcousticEchoCanceler; null
+[android/media/audiofx/NoiseSuppressor]
+isAvailable()Z false
+create(I)Landroid/media/audiofx/NoiseSuppressor; null
+[android/media/audiofx/AutomaticGainControl]
+isAvailable()Z false
+create(I)Landroid/media/audiofx/AutomaticGainControl; null
+[android/media/audiofx/HapticGenerator]
+isAvailable()Z false
+[android/media/audiofx/Visualizer]
+<init>(I)V !java/lang/UnsupportedOperationException Effect library not loaded
+getMaxCaptureRate()I 20000
+getCaptureSizeRange()[I [128,1024]
+# Touches reach a view as they happen. There is no batch that a view could ask to have split.
+[android/view/View]
+requestUnbufferedDispatch(Landroid/view/MotionEvent;)V ok
+requestUnbufferedDispatch(I)V ok
+
+# Classes that only receive calls.
++callback android/accessibilityservice/AccessibilityButtonController$AccessibilityButtonCallback
++callback android/accessibilityservice/AccessibilityService$GestureResultCallback
++callback android/accessibilityservice/FingerprintGestureController$FingerprintGestureCallback
++callback android/app/AppOpsManager$OnOpNotedCallback
++callback android/app/KeyguardManager$KeyguardDismissCallback
++callback android/app/admin/DevicePolicyManager$InstallSystemUpdateCallback
++callback android/app/backup/RestoreObserver
++callback android/app/usage/NetworkStatsManager$UsageCallback
++callback android/bluetooth/BluetoothGattCallback
++callback android/bluetooth/BluetoothGattServerCallback
++callback android/bluetooth/BluetoothHealthCallback
++callback android/bluetooth/BluetoothHidDevice$Callback
++callback android/bluetooth/le/AdvertiseCallback
++callback android/bluetooth/le/AdvertisingSetCallback
++callback android/bluetooth/le/ScanCallback
++callback android/companion/CompanionDeviceManager$Callback
++callback android/content/pm/LauncherApps$Callback
++callback android/content/pm/PackageInstaller$SessionCallback
++callback android/database/DataSetObserver
++callback android/graphics/drawable/Animatable2$AnimationCallback
++callback android/hardware/SensorManager$DynamicSensorCallback
++callback android/hardware/TriggerEventListener
++callback android/hardware/biometrics/BiometricPrompt$AuthenticationCallback
++callback android/hardware/camera2/CameraCaptureSession$CaptureCallback
++callback android/hardware/camera2/CameraCaptureSession$StateCallback
++callback android/hardware/camera2/CameraDevice$StateCallback
++callback android/hardware/camera2/CameraExtensionSession$ExtensionCaptureCallback
++callback android/hardware/camera2/CameraExtensionSession$StateCallback
++callback android/hardware/camera2/CameraManager$AvailabilityCallback
++callback android/hardware/camera2/CameraManager$TorchCallback
++callback android/hardware/camera2/CameraOfflineSession$CameraOfflineSessionCallback
++callback android/hardware/display/VirtualDisplay$Callback
++callback android/location/GnssMeasurementsEvent$Callback
++callback android/location/GnssNavigationMessage$Callback
++callback android/location/GnssStatus$Callback
++callback android/media/AudioDeviceCallback
++callback android/media/AudioManager$AudioPlaybackCallback
++callback android/media/AudioManager$AudioRecordingCallback
++callback android/media/AudioTrack$StreamEventCallback
++callback android/media/MediaCodec$Callback
++callback android/media/MediaRouter$Callback
++callback android/media/MediaRouter$VolumeCallback
++callback android/media/MediaSync$Callback
++callback android/media/browse/MediaBrowser$ConnectionCallback
++callback android/media/browse/MediaBrowser$ItemCallback
++callback android/media/browse/MediaBrowser$SubscriptionCallback
++callback android/media/midi/MidiManager$DeviceCallback
++callback android/media/projection/MediaProjection$Callback
++callback android/media/quality/MediaQualityManager$PictureProfileCallback
++callback android/media/quality/MediaQualityManager$SoundProfileCallback
++callback android/media/session/MediaController$Callback
++callback android/media/tv/TvInputManager$TvInputCallback
++callback android/media/tv/TvRecordingClient$RecordingCallback
++callback android/media/tv/TvView$TimeShiftPositionCallback
++callback android/media/tv/TvView$TvInputCallback
++callback android/media/tv/ad/TvAdManager$TvAdServiceCallback
++callback android/media/tv/ad/TvAdView$TvAdCallback
++callback android/media/tv/interactive/TvInteractiveAppManager$TvInteractiveAppCallback
++callback android/media/tv/interactive/TvInteractiveAppView$TvInteractiveAppCallback
++callback android/net/ConnectivityDiagnosticsManager$ConnectivityDiagnosticsCallback
++callback android/net/SocketKeepalive$Callback
++callback android/net/sip/SipAudioCall$Listener
++callback android/net/sip/SipSession$Listener
++callback android/net/wifi/WifiManager$LocalOnlyHotspotCallback
++callback android/net/wifi/WifiManager$ScanResultsCallback
++callback android/net/wifi/WifiManager$SubsystemRestartTrackingCallback
++callback android/net/wifi/WifiManager$WpsCallback
++callback android/net/wifi/aware/AttachCallback
++callback android/net/wifi/aware/DiscoverySessionCallback
++callback android/net/wifi/aware/IdentityChangedListener
++callback android/net/wifi/rtt/RangingResultCallback
++callback android/os/BugreportManager$BugreportCallback
++callback android/os/storage/OnObbStateChangeListener
++callback android/os/storage/StorageManager$StorageVolumeCallback
++callback android/provider/FontsContract$FontRequestCallback
++callback android/security/ConfirmationCallback
++callback android/speech/tts/UtteranceProgressListener
++callback android/telecom/Call$Callback
++callback android/telecom/InCallService$VideoCall$Callback
++callback android/telecom/RemoteConference$Callback
++callback android/telecom/RemoteConnection$Callback
++callback android/telecom/RemoteConnection$VideoProvider$Callback
++callback android/telephony/SmsManager$FinancialSmsCallback
++callback android/telephony/SubscriptionManager$OnOpportunisticSubscriptionsChangedListener
++callback android/telephony/SubscriptionManager$OnSubscriptionsChangedListener
++callback android/telephony/TelephonyManager$CellInfoCallback
++callback android/telephony/TelephonyManager$UssdResponseCallback
++callback android/telephony/TelephonyScanManager$NetworkScanCallback
++callback android/telephony/ims/ImsMmTelManager$CapabilityCallback
++callback android/telephony/ims/ImsStateCallback
++callback android/telephony/ims/ProvisioningManager$FeatureProvisioningCallback
++callback android/telephony/ims/RegistrationManager$RegistrationCallback
++callback android/telephony/mbms/DownloadProgressListener
++callback android/telephony/mbms/DownloadStatusListener
++callback android/telephony/mbms/MbmsDownloadSessionCallback
++callback android/telephony/mbms/MbmsStreamingSessionCallback
++callback android/telephony/mbms/StreamingServiceCallback
++callback android/transition/Transition$EpicenterCallback
++callback android/view/WindowId$FocusObserver
++callback android/view/accessibility/CaptioningManager$CaptioningChangeListener
++callback android/view/autofill/AutofillManager$AutofillCallback
++callback android/webkit/WebMessagePort$WebMessageCallback
++callback android/widget/Toast$Callback
+
+# The addresses of the phone's content providers.
+[android/provider/ContactsContract]
+AUTHORITY_URI:Landroid/net/Uri; "content://com.android.contacts"
+[android/provider/ContactsContract$Contacts]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/contacts"
+CONTENT_LOOKUP_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/lookup"
+CONTENT_VCARD_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/as_vcard"
+CONTENT_MULTI_VCARD_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/as_multi_vcard"
+CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/filter"
+CONTENT_FREQUENT_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/frequent"
+CONTENT_GROUP_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/group"
+CONTENT_STREQUENT_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/strequent"
+CONTENT_STREQUENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/strequent/filter"
+ENTERPRISE_CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/contacts/filter_enterprise"
+[android/provider/ContactsContract$Data]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/data"
+[android/provider/ContactsContract$RawContacts]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/raw_contacts"
+[android/provider/ContactsContract$RawContactsEntity]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/raw_contact_entities"
+PROFILE_CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/profile/raw_contact_entities"
+[android/provider/ContactsContract$Groups]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/groups"
+CONTENT_SUMMARY_URI:Landroid/net/Uri; "content://com.android.contacts/groups_summary"
+[android/provider/ContactsContract$Settings]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/settings"
+[android/provider/ContactsContract$Directory]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/directories"
+ENTERPRISE_CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/directories_enterprise"
+[android/provider/ContactsContract$PhoneLookup]
+CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/phone_lookup"
+ENTERPRISE_CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/phone_lookup_enterprise"
+[android/provider/ContactsContract$Profile]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/profile"
+CONTENT_VCARD_URI:Landroid/net/Uri; "content://com.android.contacts/profile/as_vcard"
+CONTENT_RAW_CONTACTS_URI:Landroid/net/Uri; "content://com.android.contacts/profile/raw_contacts"
+[android/provider/ContactsContract$ProviderStatus]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/provider_status"
+[android/provider/ContactsContract$SyncState]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/syncstate"
+[android/provider/ContactsContract$DisplayPhoto]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/display_photo"
+CONTENT_MAX_DIMENSIONS_URI:Landroid/net/Uri; "content://com.android.contacts/photo_dimensions"
+[android/provider/ContactsContract$DeletedContacts]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/deleted_contacts"
+[android/provider/ContactsContract$AggregationExceptions]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/aggregation_exceptions"
+[android/provider/ContactsContract$CommonDataKinds$Phone]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/data/phones"
+CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/data/phones/filter"
+ENTERPRISE_CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/data_enterprise/phones"
+ENTERPRISE_CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/data/phones/filter_enterprise"
+[android/provider/ContactsContract$CommonDataKinds$Email]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/data/emails"
+CONTENT_LOOKUP_URI:Landroid/net/Uri; "content://com.android.contacts/data/emails/lookup"
+CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/data/emails/filter"
+ENTERPRISE_CONTENT_LOOKUP_URI:Landroid/net/Uri; "content://com.android.contacts/data/emails/lookup_enterprise"
+ENTERPRISE_CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/data/emails/filter_enterprise"
+[android/provider/ContactsContract$CommonDataKinds$StructuredPostal]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/data/postals"
+[android/provider/ContactsContract$CommonDataKinds$Callable]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/data/callables"
+CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/data/callables/filter"
+ENTERPRISE_CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/data/callables/filter_enterprise"
+[android/provider/ContactsContract$CommonDataKinds$Contactables]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.contacts/data/contactables"
+CONTENT_FILTER_URI:Landroid/net/Uri; "content://com.android.contacts/data/contactables/filter"
+[android/provider/CalendarContract]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar"
+[android/provider/CalendarContract$Calendars]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/calendars"
+ENTERPRISE_CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/enterprise/calendars"
+[android/provider/CalendarContract$Events]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/events"
+CONTENT_EXCEPTION_URI:Landroid/net/Uri; "content://com.android.calendar/exception"
+ENTERPRISE_CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/enterprise/events"
+[android/provider/CalendarContract$Attendees]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/attendees"
+[android/provider/CalendarContract$Reminders]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/reminders"
+[android/provider/CalendarContract$Instances]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/instances/when"
+CONTENT_BY_DAY_URI:Landroid/net/Uri; "content://com.android.calendar/instances/whenbyday"
+CONTENT_SEARCH_URI:Landroid/net/Uri; "content://com.android.calendar/instances/search"
+CONTENT_SEARCH_BY_DAY_URI:Landroid/net/Uri; "content://com.android.calendar/instances/searchbyday"
+ENTERPRISE_CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/enterprise/instances/when"
+ENTERPRISE_CONTENT_BY_DAY_URI:Landroid/net/Uri; "content://com.android.calendar/enterprise/instances/whenbyday"
+ENTERPRISE_CONTENT_SEARCH_URI:Landroid/net/Uri; "content://com.android.calendar/enterprise/instances/search"
+ENTERPRISE_CONTENT_SEARCH_BY_DAY_URI:Landroid/net/Uri; "content://com.android.calendar/enterprise/instances/searchbyday"
+[android/provider/CalendarContract$CalendarAlerts]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/calendar_alerts"
+CONTENT_URI_BY_INSTANCE:Landroid/net/Uri; "content://com.android.calendar/calendar_alerts/by_instance"
+[android/provider/CalendarContract$EventDays]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/instances/groupbyday"
+[android/provider/CalendarContract$ExtendedProperties]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/extendedproperties"
+[android/provider/CalendarContract$Colors]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/colors"
+[android/provider/CalendarContract$SyncState]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.calendar/syncstate"
+[android/provider/CallLog]
+CONTENT_URI:Landroid/net/Uri; "content://call_log"
+[android/provider/CallLog$Calls]
+CONTENT_URI:Landroid/net/Uri; "content://call_log/calls"
+CONTENT_FILTER_URI:Landroid/net/Uri; "content://call_log/calls/filter"
+CONTENT_URI_WITH_VOICEMAIL:Landroid/net/Uri; "content://call_log/calls?allow_voicemails=true"
+[android/provider/BlockedNumberContract]
+AUTHORITY_URI:Landroid/net/Uri; "content://com.android.blockednumber"
+[android/provider/BlockedNumberContract$BlockedNumbers]
+CONTENT_URI:Landroid/net/Uri; "content://com.android.blockednumber/blocked"
+[android/provider/UserDictionary]
+CONTENT_URI:Landroid/net/Uri; "content://user_dictionary"
+[android/provider/UserDictionary$Words]
+CONTENT_URI:Landroid/net/Uri; "content://user_dictionary/words"
+[android/provider/Telephony$Sms]
+CONTENT_URI:Landroid/net/Uri; "content://sms"
+getDefaultSmsPackage(Landroid/content/Context;)Ljava/lang/String; null
+[android/provider/Telephony$Sms$Inbox]
+CONTENT_URI:Landroid/net/Uri; "content://sms/inbox"
+[android/provider/Telephony$Sms$Sent]
+CONTENT_URI:Landroid/net/Uri; "content://sms/sent"
+[android/provider/Telephony$Sms$Draft]
+CONTENT_URI:Landroid/net/Uri; "content://sms/draft"
+[android/provider/Telephony$Sms$Outbox]
+CONTENT_URI:Landroid/net/Uri; "content://sms/outbox"
+[android/provider/Telephony$Sms$Conversations]
+CONTENT_URI:Landroid/net/Uri; "content://sms/conversations"
+[android/provider/Telephony$Mms]
+CONTENT_URI:Landroid/net/Uri; "content://mms"
+REPORT_REQUEST_URI:Landroid/net/Uri; "content://mms/report-request"
+REPORT_STATUS_URI:Landroid/net/Uri; "content://mms/report-status"
+[android/provider/Telephony$Mms$Inbox]
+CONTENT_URI:Landroid/net/Uri; "content://mms/inbox"
+[android/provider/Telephony$Mms$Sent]
+CONTENT_URI:Landroid/net/Uri; "content://mms/sent"
+[android/provider/Telephony$MmsSms]
+CONTENT_URI:Landroid/net/Uri; "content://mms-sms/"
+CONTENT_CONVERSATIONS_URI:Landroid/net/Uri; "content://mms-sms/conversations"
+CONTENT_FILTER_BYPHONE_URI:Landroid/net/Uri; "content://mms-sms/messages/byphone"
+SEARCH_URI:Landroid/net/Uri; "content://mms-sms/search"
+[android/provider/Telephony$Threads]
+CONTENT_URI:Landroid/net/Uri; "content://mms-sms/conversations"
+OBSOLETE_THREADS_URI:Landroid/net/Uri; "content://mms-sms/conversations/obsolete"
+[android/provider/Telephony$Carriers]
+CONTENT_URI:Landroid/net/Uri; "content://telephony/carriers"
+[android/provider/MediaStore]
+AUTHORITY_URI:Landroid/net/Uri; "content://media"
+[android/content/pm/CrossProfileApps]
+canInteractAcrossProfiles()Z 0
+canRequestInteractAcrossProfiles()Z 0
+getTargetUserProfiles()Ljava/util/List; []
+isManagedProfile(Landroid/os/UserHandle;)Z 0
+isProfile(Landroid/os/UserHandle;)Z 0
++callback android/media/MediaDataSource
++callback android/print/PrintDocumentAdapter
++callback android/print/PrintDocumentAdapter$LayoutResultCallback
++callback android/print/PrintDocumentAdapter$WriteResultCallback
+
+[android/media/Image]
+<init>()V ok
+[android/media/Image$Plane]
+<init>()V ok
+
+# No package session of this app is open: nothing installs packages here.
+[android/content/pm/PackageManager]
+getPackageInstaller()Landroid/content/pm/PackageInstaller; one
+getInstantAppCookie()[B []
+getInstantAppCookieMaxBytes()I 16384
+getSuspendedPackageAppExtras()Landroid/os/Bundle; null
+[android/content/pm/PackageInstaller]
+getAllSessions()Ljava/util/List; []
+getMySessions()Ljava/util/List; []
+getStagedSessions()Ljava/util/List; []
+getSessionInfo(I)Landroid/content/pm/PackageInstaller$SessionInfo; null
+registerSessionCallback(Landroid/content/pm/PackageInstaller$SessionCallback;)V ok
+registerSessionCallback(Landroid/content/pm/PackageInstaller$SessionCallback;Landroid/os/Handler;)V ok
+unregisterSessionCallback(Landroid/content/pm/PackageInstaller$SessionCallback;)V ok
+getActiveStagedSession()Landroid/content/pm/PackageInstaller$SessionInfo; null
+getActiveStagedSessions()Ljava/util/List; []
+getDeveloperVerificationServiceProvider()Landroid/content/ComponentName; null
+
+# Further questions whose answer follows from what this device is: no owner or policy, no second display, one user.
+[android/app/admin/ManagedSubscriptionsPolicy]
+getPolicyType()I 0
+[android/companion/CompanionDeviceManager]
+getAssociations()Ljava/util/List; []
+getMyAssociations()Ljava/util/List; []
+[android/content/pm/ApplicationInfo]
+areAttributionsUserVisible()Z 0
+getKnownActivityEmbeddingCerts()Ljava/util/Set; []
+getRequestRawExternalStorageAccess()I 0
+isProfileable()Z 1
+[android/content/pm/ActivityInfo]
+getKnownActivityEmbeddingCerts()Ljava/util/Set; []
+[android/content/pm/LauncherApps]
+getAllPackageInstallerSessions()Ljava/util/List; []
+getPrivateSpaceSettingsIntent()Landroid/content/IntentSender; null
+hasShortcutHostPermission()Z 0
+[android/content/pm/PackageInfo]
+getApexPackageName()Ljava/lang/String; null
+getArchiveTimeMillis()J 0
+isAppMetadataVerified()Z 0
+[android/hardware/display/DisplayManager]
+getDisplayTopology()Landroid/hardware/display/DisplayTopology; null
+getHdrConversionMode()Landroid/hardware/display/HdrConversionMode; one
+[android/hardware/display/HdrConversionMode]
+getConversionMode()I 0
+getPreferredHdrOutputType()I -1
+[android/media/AudioManager]
+getEncodedSurroundMode()I 0
+[android/media/midi/MidiManager]
+getDevices()[Landroid/media/midi/MidiDeviceInfo; []
+[android/media/session/MediaSessionManager]
+getMediaKeyEventSession()Landroid/media/session/MediaSession$Token; !java/lang/SecurityException getMediaKeyEventSession needs android.permission.MEDIA_CONTENT_CONTROL
+getMediaKeyEventSessionPackageName()Ljava/lang/String; !java/lang/SecurityException getMediaKeyEventSessionPackageName needs android.permission.MEDIA_CONTENT_CONTROL
+getSession2Tokens()Ljava/util/List; []
+[android/net/wifi/p2p/WifiP2pManager]
+isChannelConstrainedDiscoverySupported()Z 0
+isGroupClientRemovalSupported()Z 0
+isGroupOwnerIPv6LinkLocalAddressProvided()Z 0
+isPccModeSupported()Z 0
+isSetVendorElementsSupported()Z 0
+isWiFiDirectR2Supported()Z 0
+[android/os/Build]
+getRadioVersion()Ljava/lang/String; null
+getFingerprintedPartitions()Ljava/util/List; []
+[android/os/Process]
+getExclusiveCores()[I []
+[android/os/vibrator/VibratorEnvelopeEffectInfo]
+getMaxControlPointDurationMillis()J 0
+getMaxDurationMillis()J 0
+getMaxSize()I 0
+getMinControlPointDurationMillis()J 0
+[android/os/health/SystemHealthManager]
+getCpuHeadroomCalculationWindowRange()Landroid/util/Pair; !java/lang/UnsupportedOperationException
+getCpuHeadroomMinIntervalMillis()J !java/lang/UnsupportedOperationException
+getGpuHeadroomCalculationWindowRange()Landroid/util/Pair; !java/lang/UnsupportedOperationException
+getGpuHeadroomMinIntervalMillis()J !java/lang/UnsupportedOperationException
+getMaxCpuHeadroomTidsSize()I !java/lang/UnsupportedOperationException
+[android/view/Display]
+getFrameRateVelocityMapping()Ljava/util/List; []
+[android/view/autofill/AutofillManager]
+getAvailableFieldClassificationAlgorithms()Ljava/util/List; []
+getDefaultFieldClassificationAlgorithm()Ljava/lang/String; null
+getUserData()Landroid/service/autofill/UserData; null
+getUserDataId()Ljava/lang/String; null
+isFieldClassificationEnabled()Z 0
+[android/view/inputmethod/InputMethodInfo]
+getConfigChanges()I 0
+shouldShowInInputMethodPicker()Z 1
+supportsConnectionlessStylusHandwriting()Z 0
+supportsStylusHandwriting()Z 0
+[android/app/GrammaticalInflectionManager]
+# No language here is set to address the person in a grammatical gender, and an app may not tell which one is.
+getApplicationGrammaticalGender()I 0
+getSystemGrammaticalGender()I !java/lang/SecurityException Caller does not have the READ_SYSTEM_GRAMMATICAL_GENDER permission.
+[android/app/Activity]
+getVoiceInteractor()Landroid/app/VoiceInteractor; null
+isHandoffEnabled()Z 0
+# No other app shares who it is, and only other apps start this one.
+[android/app/ComponentCaller]
+getPackage()Ljava/lang/String; null
+getUid()I -1
+[android/os/DropBoxManager]
+isTagEnabled(Ljava/lang/String;)Z 1
+# The box is the system's: an app without READ_LOGS can put something in and never see it again.
+addText(Ljava/lang/String;Ljava/lang/String;)V ok
+addData(Ljava/lang/String;[BI)V ok
+addFile(Ljava/lang/String;Ljava/io/File;I)V ok
+getNextEntry(Ljava/lang/String;J)Landroid/os/DropBoxManager$Entry; !java/lang/SecurityException DropBoxManager needs android.permission.READ_LOGS and PACKAGE_USAGE_STATS
+[android/os/HardwarePropertiesManager]
+getCpuUsages()[Landroid/os/CpuUsageInfo; !java/lang/SecurityException The caller is neither a device owner, nor holding the DEVICE_POWER permission, nor the current VrListener.
+getDeviceTemperatures(II)[F !java/lang/SecurityException The caller is neither a device owner, nor holding the DEVICE_POWER permission, nor the current VrListener.
+getFanSpeeds()[F !java/lang/SecurityException The caller is neither a device owner, nor holding the DEVICE_POWER permission, nor the current VrListener.
+[android/security/FileIntegrityManager]
+isApkVeritySupported()Z 0
+isAppSourceCertificateTrusted(Ljava/security/cert/X509Certificate;)Z 0
+[android/security/advancedprotection/AdvancedProtectionManager]
+isAdvancedProtectionEnabled()Z 0
+[android/os/SecurityStateManager]
+getGlobalSecurityState()Landroid/os/Bundle; new
+# The one network never fails a check, so nothing is reported.
+[android/net/ConnectivityDiagnosticsManager]
+registerConnectivityDiagnosticsCallback(Landroid/net/NetworkRequest;Ljava/util/concurrent/Executor;Landroid/net/ConnectivityDiagnosticsManager$ConnectivityDiagnosticsCallback;)V ok
+unregisterConnectivityDiagnosticsCallback(Landroid/net/ConnectivityDiagnosticsManager$ConnectivityDiagnosticsCallback;)V ok
+[android/view/displayhash/DisplayHashManager]
+getSupportedHashAlgorithms()Ljava/util/Set; []
+[android/content/om/OverlayManager]
+getOverlayInfosForTarget(Ljava/lang/String;)Ljava/util/List; []
+[android/app/slice/SliceManager]
+getPinnedSlices()Ljava/util/List; []
+[android/hardware/SensorPrivacyManager]
+supportsSensorToggle(I)Z 0
+supportsSensorToggle(II)Z 0
+[android/media/MediaCommunicationManager]
+getSession2Tokens()Ljava/util/List; []
+getVersion()I 1
+[android/app/people/PeopleManager]
+getStatuses(Ljava/lang/String;)Ljava/util/List; []
+[android/view/translation/TranslationManager]
+getOnDeviceTranslationCapabilities(II)Ljava/util/Set; []
+getOnDeviceTranslationSettingsActivityIntent()Landroid/app/PendingIntent; null

@@ -1,0 +1,18 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+  <ScrollView android:id="@+id/n_view" android:layout_width="100dp" android:layout_height="40dp" android:outlineSpotShadowColor="#00000000"
+      android:outlineAmbientShadowColor="#80112233" android:fadeScrollbars="false" android:scrollbarFadeDuration="77" android:scrollbarDefaultDelayBeforeFade="88"
+      android:scrollbarThumbVertical="@drawable/box" android:scrollbarTrackVertical="@drawable/states" android:verticalScrollbarPosition="left" android:hapticFeedbackEnabled="false"
+      android:soundEffectsEnabled="false" android:focusedByDefault="true" android:filterTouchesWhenObscured="true" android:forceDarkAllowed="false" android:scrollbars="vertical"
+      android:importantForAutofill="no" android:importantForContentCapture="yes" android:defaultFocusHighlightEnabled="false" android:accessibilityTraversalBefore="@id/n_text"
+      android:accessibilityTraversalAfter="@id/n_seek" android:nextClusterForward="@id/n_text" android:preferKeepClear="true" android:allowClickWhenDisabled="true">
+    <View android:layout_width="10dp" android:layout_height="300dp"/>
+  </ScrollView>
+  <TextView android:id="@+id/n_text" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="named" style="@style/Named"
+      android:firstBaselineToTopHeight="40dp" android:lastBaselineToBottomHeight="20dp" android:marqueeRepeatLimit="marquee_forever" android:textScaleX="1.5" android:textLocale="de,fr"/>
+  <SeekBar android:id="@+id/n_seek" android:layout_width="100dp" android:layout_height="wrap_content" android:progressTintMode="multiply" android:thumbTintMode="screen"
+      android:progressBackgroundTintMode="src_atop" android:secondaryProgressTintMode="add" android:indeterminateTintMode="src_over" android:tickMarkTintMode="src_in"/>
+  <Switch android:id="@+id/n_switch" android:layout_width="wrap_content" android:layout_height="wrap_content" android:thumbTintMode="multiply" android:trackTintMode="add"
+      android:showText="true" android:textOn="ON" android:textOff="OFF" android:switchTextAppearance="@style/Big"/>
+  <Toolbar android:id="@+id/n_bar" android:layout_width="match_parent" android:layout_height="wrap_content" android:collapseContentDescription="shut" android:logo="@android:drawable/btn_star" android:logoDescription="mark"/>
+  <QuickContactBadge android:id="@+id/n_badge" android:layout_width="40dp" android:layout_height="40dp"/>
+</LinearLayout>

@@ -1,0 +1,4 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+  <item android:id="@+id/first" android:title="First" android:alphabeticShortcut="a"/>
+  <item android:id="@+id/second" android:title="Second" android:icon="@android:drawable/ic_menu_add" android:iconTint="#f00" android:iconTintMode="multiply" android:alphabeticShortcut="b" android:alphabeticModifiers="CTRL|SHIFT" android:numericShortcut="5" android:numericModifiers="CTRL"/>
+</menu>

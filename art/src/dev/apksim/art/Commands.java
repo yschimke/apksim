@@ -1,0 +1,367 @@
+package dev.apksim.art;
+
+import dev.apksim.ArtManifest;
+import dev.apksim.art.Vm.Obj;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+
+/** Input and inspection commands of the control channel. Touches and keys go through the windows as a device's do. */
+final class Commands {
+  private static final int FRAME = 16;
+  private final Framework fw;
+  private long fpsStart = System.nanoTime();
+  private int fpsFrames;
+  private final Vm vm;
+  /** The fingers of the touch command that are down. */
+  private long down = -1;
+  private final TreeMap<Integer, float[]> fingers = new TreeMap<>();
+
+  private final BackGesture gesture;
+  Commands(Framework fw) {
+    this.fw = fw;
+    vm = fw.vm;
+    gesture = new BackGesture(fw);
+  }
+
+  /** The Back button or gesture: the keyboard first, then the window in front. */
+  void back() {
+    if (fw.ime) {
+      fw.keyboard(false);
+      return;
+    }
+    Screen s = fw.stack.element();
+    Win top = fw.windows.top();
+    if (top != null && top.focus instanceof Widget) {
+      boolean used = top.root.dispatchKeyEventPreIme(Keys.make(vm, 0, 4, 0));
+      if (top.root.dispatchKeyEventPreIme(Keys.make(vm, 1, 4, 0)) || used) return;
+    }
+    if (top != null && top.mode != null) { top.mode.finish(); return; }
+    if (top != null && top.phone != null && top.phone.dialog != null) { top.phone.dialog.back(); return; }
+    if (top != null && top != s.window.win) { // a popup takes the key
+      Keys press = Keys.make(vm, 0, 4, 0);
+      boolean used = top.root.vKey(press);
+      used |= top.root.vKey(Keys.make(vm, 1, 4, 0));
+      if (used) return;
+      if (top.outside != null) { top.outside.run(); return; }
+    }
+    s.back();
+  }
+
+  private static final Map<String, Integer> CODES = new HashMap<>();
+  static {
+    for (int code = 0; code <= Keys.getMaxKeyCode(); code++) {
+      String name = Keys.keyCodeToString(code);
+      if (name.startsWith("KEYCODE_")) CODES.put(name.substring(8), code);
+    }
+  }
+
+  String key(String arg) {
+    String[] parts = arg.toUpperCase(Locale.ROOT).split("\\s+");
+    Integer known = CODES.get(parts[0].startsWith("KEYCODE_") ? parts[0].substring(8) : parts[0]);
+    if (known == null) return "error: unsupported key";
+    int code = known, count = 1, held = 0;
+    for (int i = 1; i < parts.length; i++) switch (parts[i]) { // the key itself and its left side
+      case "SHIFT" -> held |= 0x41;
+      case "ALT" -> held |= 0x12;
+      case "CTRL" -> held |= 0x3000;
+      case "META" -> held |= 0x30000;
+      case "CAPSLOCK" -> held |= 0x100000;
+      case "NUMLOCK" -> held |= 0x200000;
+      default -> { if (!parts[i].matches("[1-9][0-9]{0,2}")) return "error: usage: key NAME [COUNT] [ctrl|shift|alt|meta|numlock|capslock]"; count = Integer.parseInt(parts[i]); }
+    }
+    for (int i = 0; i < count && !fw.finished(); i++) press(code, held);
+    return "ok";
+  }
+  private void press(int code, int held) {
+    if (code == 4) {
+      back();
+      return;
+    }
+    if (held == 0 && (code == 67 && fw.input.backspace() || code == 66 && fw.input.enter())) return;
+    fw.windows.key(code, held);
+  }
+
+  // ---- touches ----
+
+  /** When the fingers were where they are now. A screen that falls behind still learns the pace they really had. */
+  private long at = Long.MAX_VALUE;
+
+  private boolean send(int action, int index) {
+    int n = fingers.size(), i = 0;
+    int[] ids = new int[n];
+    float[] xs = new float[n], ys = new float[n];
+    for (var e : fingers.entrySet()) {
+      ids[i] = e.getKey();
+      xs[i] = e.getValue()[0];
+      ys[i++] = e.getValue()[1];
+    }
+    return fw.windows.touch(action | index << 8, down, Math.min(at, fw.now()), ids, xs, ys);
+  }
+  private void turn(long until) {
+    fw.tick();
+    long left = until - System.nanoTime();
+    if (left > 0) try { Thread.sleep(left / 1_000_000, (int) (left % 1_000_000)); }
+    catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+  }
+
+  private void tap(float x, float y) {
+    down = fw.now();
+    fingers.clear();
+    fingers.put(0, new float[]{x, y});
+    send(0, 0);
+    if (!fw.finished()) { fw.tick(); send(1, 0); }
+    fingers.clear();
+    down = -1;
+    if (!fw.finished()) fw.tick(); // a click is posted, and its effect belongs to the answer
+  }
+
+  /** Fingers move in steps of a frame, at the pace of the clock, so that velocities are those of the gesture. */
+  private void move(float[][] from, float[][] to, int ms) {
+    down = at = fw.now();
+    fingers.clear();
+    int n = from.length, steps = Math.max(1, ms / FRAME);
+    long start = System.nanoTime();
+    for (int i = 0; i < n; i++) {
+      fingers.put(i, from[i].clone());
+      send(i == 0 ? 0 : 5, i);
+    }
+    for (int step = 1; step <= steps && !fw.finished(); step++) {
+      turn(start + step * (ms * 1_000_000L / steps));
+      for (int i = 0; i < n; i++) for (int axis = 0; axis < 2; axis++)
+        fingers.get(i)[axis] = from[i][axis] + (to[i][axis] - from[i][axis]) * step / steps;
+      at = down + (long) ms * step / steps;
+      send(2, 0);
+    }
+    for (int i = n - 1; i >= 0 && !fw.finished(); i--) {
+      send(i == 0 ? 1 : 6, i);
+      fingers.remove(i);
+    }
+    fingers.clear();
+    at = Long.MAX_VALUE;
+    down = -1;
+  }
+
+  /** A press held and moved step by step by the caller. */
+  private String touch(String[] a) {
+    try {
+      if (a.length < 3) return "error: usage: touch down|move|up|cancel X Y";
+      float x = Float.parseFloat(a[1]), y = Float.parseFloat(a[2]);
+      int id = a.length > 3 ? Integer.parseInt(a[3]) : 1;
+      if (!a[0].equals("down") && down < 0) return "error: no touch is down";
+      switch (a[0]) {
+        case "down" -> {
+          if (down >= 0) return "error: a touch is already down";
+          down = fw.now();
+          fingers.clear();
+          fingers.put(0, new float[]{x, y});
+          send(0, 0);
+        }
+        case "second-down" -> {
+          if (id < 1 || id > 31 || fingers.containsKey(id)) return "error: pointer " + id + " is not free";
+          fingers.put(id, new float[]{x, y});
+          send(5, fingers.headMap(id).size());
+        }
+        case "second-up" -> {
+          if (id < 1 || !fingers.containsKey(id)) return "error: pointer " + id + " is not down";
+          fingers.put(id, new float[]{x, y});
+          send(6, fingers.headMap(id).size());
+          fingers.remove(id);
+        }
+        case "move" -> {
+          fingers.put(0, new float[]{x, y});
+          for (int i = 3; i + 2 < a.length; i += 3) {
+            int other = Integer.parseInt(a[i]);
+            if (!fingers.containsKey(other)) return "error: pointer " + other + " is not down";
+            fingers.put(other, new float[]{Float.parseFloat(a[i + 1]), Float.parseFloat(a[i + 2])});
+          }
+          send(2, 0);
+        }
+        case "up" -> {
+          while (fingers.size() > 1) { int last = fingers.lastKey(); send(6, fingers.size() - 1); fingers.remove(last); }
+          fingers.put(0, new float[]{x, y});
+          send(1, 0);
+          fingers.clear();
+          down = -1;
+        }
+        case "cancel" -> { send(3, 0); fingers.clear(); down = -1; }
+        default -> { return "error: usage: touch down|move|up|cancel X Y"; }
+      }
+      return "ok";
+    } catch (NumberFormatException e) { return "error: invalid touch arguments"; }
+  }
+
+  private static int[] numbers(String arg, int min, int max) {
+    String[] parts = arg.trim().split("\\s+");
+    if (parts.length < min || parts.length > max) return null;
+    int[] out = new int[parts.length];
+    try { for (int i = 0; i < out.length; i++) out[i] = Math.round(Float.parseFloat(parts[i])); }
+    catch (NumberFormatException e) { return null; }
+    return out;
+  }
+
+  private void write(Path path) throws IOException {
+    BufferedImage image = fw.render();
+    try {
+      Files.createDirectories(path.toAbsolutePath().getParent());
+      try (var file = Files.newOutputStream(path); var out = new javax.imageio.stream.MemoryCacheImageOutputStream(file)) {
+        if (!javax.imageio.ImageIO.write(image, "png", out)) throw new IOException("No PNG writer");
+      }
+    } finally { Scratch.done(image); }
+  }
+
+  /**
+   * Rasterizes the current screen as a window would, without the PNG that shot makes. The checksum tells a client
+   * whether the pixels changed, so it can time a tap to the first frame that shows its effect.
+   */
+  private String redraw() {
+    BufferedImage image = fw.render();
+    try { return "ok drawn=" + Integer.toHexString(Arrays.hashCode(((DataBufferInt) image.getRaster().getDataBuffer()).getData())); }
+    finally { Scratch.done(image); }
+  }
+
+  String command(String line) throws IOException {
+    fw.tick();
+    if (fw.finished()) return "error: no activity";
+    Screen s = fw.stack.element();
+    int space = line.indexOf(' ');
+    String verb = space < 0 ? line : line.substring(0, space);
+    String arg = space < 0 ? "" : line.substring(space + 1);
+    if (fw.behind.refuses(verb)) return "error: the app is behind the home screen (resume brings it back)";
+    switch (verb) {
+      case "home" -> fw.behind.leave(true);
+      case "resume" -> fw.behind.back();
+      case "process-death" -> { // every activity is made again from its saved state, and nothing it retained is kept
+        boolean away = fw.behind.away;
+        fw.behind.leave(true);
+        for (Screen each : fw.stack) each.recreate = each.forgotten = true;
+        if (!away) fw.behind.back();
+      }
+      case "sensor" -> { return SensorControls.command(vm, arg); }
+      case "location" -> { return Locations.command(vm, arg); }
+      case "network" -> { return Connectivity.command(vm, arg); }
+      case "bluetooth" -> { return Bluetooth.command(vm, arg); }
+      case "ble" -> { return Bluetooth.ble(vm, arg); }
+      case "device", "rotate", "locale", "fontscale", "appearance" -> { return DisplayControls.command(fw, verb, arg); }
+      case "config" -> {
+        return "mBounds=Rect(0, 0 - " + fw.width + ", " + fw.height + ") " + fw.dpi + "dpi "
+            + vm.resources.locale().toLanguageTag() + " " + Configs.of(vm).description()
+            + " fontScale=" + fw.fontScale + " night=" + (fw.context.nightMode == 2) + " rotation=" + fw.rotation;
+      }
+      case "display" -> {
+        return "width=" + fw.width + " height=" + fw.height + " densityDpi=" + fw.dpi + " refreshHz="
+            + Math.round(1e9 / FrameCallbacks.FRAME_NS);
+      }
+      case "frames" -> { return "frames=" + fw.frames() + " (guest UI frames)"; }
+      case "fps" -> {
+        long end = System.nanoTime();
+        int count = fw.frames() - fpsFrames;
+        String result = String.format(Locale.ROOT, "fps=%.1f frames=%d (guest UI frames)",
+            count * 1e9 / Math.max(1, end - fpsStart), count);
+        fpsStart = end;
+        fpsFrames = fw.frames();
+        return result;
+      }
+      case "activity" -> { return s.name(); }
+      case "permission" -> { return fw.prompts.command(arg); }
+      case "open" -> {
+        if (arg.isBlank() || arg.matches(".*\\s.*") || new GuestUri(arg).scheme() == null) return "error: invalid URI";
+        Obj link = Intents.link(new GuestUri(arg));
+        Intents.of(link).packageName = fw.context.pkg;
+        Intents.of(link).categories = new LinkedHashSet<>(Set.of("android.intent.category.BROWSABLE"));
+        Intents.of(link).flags = 0x10000000;
+        if (Packages.resolve(vm, link, ArtManifest.Kind.ACTIVITY, 0x10000).isEmpty()) return "error: no activity takes this link";
+        Launches.start(vm, null, link, -1);
+      }
+      case "stack" -> {
+        StringJoiner result = new StringJoiner("; ");
+        for (Screen entry : fw.stack) result.add(entry.name() + (s == entry ? "=resumed" : entry.started ? "=paused" : "=stopped"));
+        return result.toString();
+      }
+      case "ui" -> { return vm.state(Inspection.class, unused -> new Inspection()).command(fw, arg); }
+      case "nodes" -> {
+        if (!arg.isEmpty() && !arg.equals("all")) return "error: usage: nodes [all]";
+        return fw.nodes();
+      }
+      case "insets" -> { return Insets.dump(fw); }
+      case "viewtree" -> { return ViewTree.dump(fw); }
+      case "shot" -> {
+        if (arg.isBlank() || arg.startsWith("--")) return "error: usage: shot FILE.png";
+        write(Path.of(arg));
+      }
+      case "redraw" -> { return redraw(); }
+      case "type", "type64" -> {
+        if (verb.equals("type64")) {
+          try {
+            arg = java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(
+                java.nio.ByteBuffer.wrap(Base64.getDecoder().decode(arg))).toString();
+          } catch (IllegalArgumentException | java.nio.charset.CharacterCodingException e) {
+            return "error: expected base64 UTF-8 text";
+          }
+        }
+        if (fw.input.type(arg)) break;
+        return "error: no focused text field";
+      }
+      case "pinch" -> {
+        int[] n = numbers(arg, 4, 5);
+        if (n == null) return "error: usage: pinch CX CY FROM TO [MS]";
+        if (n[2] <= 0 || n[3] <= 0 || n.length == 5 && n[4] < 0) return "error: invalid pinch";
+        float a = n[2] / 2f, b = n[3] / 2f;
+        move(new float[][]{{n[0] - a, n[1]}, {n[0] + a, n[1]}}, new float[][]{{n[0] - b, n[1]}, {n[0] + b, n[1]}}, n.length == 5 ? n[4] : 300);
+      }
+      case "drag", "swipe" -> {
+        int[] n = numbers(arg, 4, 5);
+        if (n == null) return "error: usage: " + verb + " X Y X2 Y2 [MS]";
+        if (n.length == 5 && n[4] < 0) return "error: negative duration";
+        move(new float[][]{{n[0], n[1]}}, new float[][]{{n[2], n[3]}}, n.length == 5 ? n[4] : 300);
+      }
+      case "wheel" -> {
+        int[] n = numbers(arg, 3, 4);
+        if (n == null) return "error: usage: wheel X Y DY [DX]";
+        fw.windows.wheel(n[0], n[1], n.length == 4 ? n[3] : 0, n[2]);
+      }
+      case "hover" -> { // the mouse, with no button down
+        int[] n = numbers(arg, 2, 2);
+        if (n == null) return "error: usage: hover X Y";
+        fw.windows.hover(n[0], n[1]);
+      }
+      case "touch" -> { return touch(arg.trim().split("\\s+")); }
+      case "tap" -> {
+        int[] n = numbers(arg, 2, 2);
+        if (n == null) return "error: usage: tap X Y";
+        tap(n[0], n[1]);
+      }
+      case "tap-text" -> {
+        if (arg.isBlank()) return "error: usage: tap-text TEXT";
+        int[] at = fw.windows.match(arg);
+        if (at == null) return "error: not found: " + arg;
+        tap(at[0], at[1]);
+        return "tapped " + at[0] + "," + at[1];
+      }
+      case "back" -> { back(); if (!fw.finished()) fw.tick(); }
+      case "backgesture" -> { return gesture.command(arg); }
+      case "recreate" -> fw.recreateStack();
+      case "key" -> { return key(arg); }
+      case "logcat" -> {
+        if (!arg.equals("on") && !arg.equals("off")) return "error: usage: logcat on|off";
+        fw.logs = arg.equals("on");
+      }
+      case "keyboard" -> {
+        switch (arg) {
+          case "soft on" -> fw.soft = true;
+          case "soft off" -> { fw.keyboard(false); fw.soft = false; }
+          case "show" -> fw.keyboard(true);
+          case "hide" -> fw.keyboard(false);
+          case "status" -> {}
+          default -> { return "error: usage: keyboard soft on|soft off|show|hide|status"; }
+        }
+        return "software keyboard " + (fw.soft ? "on" : "off") + ", " + (fw.ime ? "showing (" + fw.height / 3 + " px)" : "hidden");
+      }
+      default -> { return "error: not supported by the art engine: " + verb; }
+    }
+    return "ok";
+  }
+}

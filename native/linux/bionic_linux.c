@@ -65,8 +65,8 @@ __attribute__((constructor)) static void find_thread_number(void) {
   thread_number = (long (*)(void))dlsym(RTLD_DEFAULT, "apksim_thread_id");
   tid_swapper = (long (*)(long))dlsym(RTLD_DEFAULT, "apksim_tid_swap");
 }
-long bionic_gettid(void) { return thread_number ? thread_number() : syscall(SYS_gettid); }
-pid_t bionic_tid_swap(pid_t tid) { return tid_swapper ? (pid_t)tid_swapper((long)tid) : tid; }
+long bionic_gettid(void) { return thread_number ? thread_number() : art_guest_tid(syscall(SYS_gettid)); }
+pid_t bionic_tid_swap(pid_t tid) { return tid_swapper ? (pid_t)tid_swapper((long)tid) : art_guest_tid(tid); }
 
 // A container's process may not raise a thread's priority, as Android lets an app: that is accepted and changes nothing,
 // as on a Mac. Flutter's engine logs an error for each thread otherwise. Lowering one works.

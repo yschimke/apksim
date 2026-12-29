@@ -52,9 +52,9 @@ final class WaitUntil {
     return l;
   }
 
-  /** Whether its time is up. */
-  boolean over() {
-    return (System.nanoTime() - started) / 1_000_000 >= maxMs;
+  /** When its time is up, as System.nanoTime. */
+  long deadline() {
+    return started + maxMs * 1_000_000L;
   }
 
   /** REPLY, of another process that was given what was left of the time: with the whole of it. */

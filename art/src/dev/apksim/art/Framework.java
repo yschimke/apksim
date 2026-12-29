@@ -1,0 +1,656 @@
+package dev.apksim.art;
+
+import dev.apksim.ArtManifest;
+import dev.apksim.art.Vm.Obj;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
+
+/**
+ * Android entry points for the interpreter. One instance per app. UI callbacks and input run
+ * on the main thread. Each HandlerThread dispatches its own queue through Loopers.
+ */
+final class Framework {
+  static final String BASE_STATE = "Landroid/view/View$BaseSavedState;";
+  static final String ABS_STATE = "Landroid/view/AbsSavedState;";
+  static final String ACTIVITY = "Landroid/app/Activity;";
+  static final String APPLICATION = "Landroid/app/Application;";
+  static final String VIEW = "Landroid/view/View;";
+  static final String EVENT = "Landroid/view/KeyEvent;";
+  static final String INSETS = "Landroid/view/WindowInsets;";
+  static final String CONTROLLER = "Landroid/view/WindowInsetsController;";
+  static final String DIALOG = "Landroid/app/AlertDialog;";
+  static final String BUILDER = "Landroid/app/AlertDialog$Builder;";
+  static final String COMPONENT = "Landroid/content/ComponentName;";
+  static final String FRAME = "Landroid/widget/FrameLayout;";
+
+  /** What to start: null info for a system screen, or without a manifest. */
+  record Start(Obj intent, ArtManifest.Info info, int request, Screen from) {}
+  final ArrayDeque<Start> pending = new ArrayDeque<>();
+  final ArrayDeque<Screen> closing = new ArrayDeque<>();
+  final Loopers loopers;
+  final Ime input;
+  private final FrameCallbacks frameCallbacks = new FrameCallbacks();
+  final GuestGraphics graphics;
+  void invalidate() { dirty = true; }
+  private final java.util.concurrent.atomic.AtomicBoolean posted = new java.util.concurrent.atomic.AtomicBoolean();
+  /** A pre-draw listener has cancelled the last frame, as Flutter's does until its engine has drawn. It is tried again at the next one. */
+  boolean held;
+  private long lastFrame;
+
+  void surfacePosted() {
+    if (!posted.getAndSet(true)) vm.wakeup.run();
+  }
+  final Database database = new Database();
+  final Windows windows;
+  final Animators animators;
+  /** The error bubble of a text field, and the toast on the screen. */
+  Popups errorPopup;
+  Popups.Toast toast;
+  final Commands commands;
+  final AccessPrompts prompts;
+  final ArrayDeque<Screen> stack = new ArrayDeque<>();
+  final Vm vm;
+  final AndroidContext context;
+  ArtManifest manifest;
+  ServicePlugins plugins;
+  Object app;
+  final List<Object> componentCallbacks = new java.util.concurrent.CopyOnWriteArrayList<>();
+  final List<Object> applicationCallbacks = new ArrayList<>();
+  dev.apksim.DeviceProfile profile = dev.apksim.DeviceProfile.find("phone");
+  int rotation, dpi = Configs.DPI;
+  float fontScale = 1;
+  int modeType() { return tv ? 4 : profile.watch() ? 6 : profile.auto() ? 3 : 1; }
+  boolean tv;
+  int width = 822, height = 1782;
+  boolean dirty, ime, soft, logs = true;
+  volatile boolean drawingEnabled = true;
+  int frames;
+  final AtomicInteger nextViewId = new AtomicInteger(1);
+  volatile boolean modalAttached;
+  final Behind behind = new Behind(this);
+
+  Framework(Vm vm, String packageName) {
+    this.vm = vm;
+    Views.hosts();
+    windows = new Windows(this);
+    commands = new Commands(this);
+    prompts = new AccessPrompts(this);
+    loopers = new Loopers(vm);
+    input = new Ime(this, vm);
+    graphics = new GuestGraphics(vm);
+    animators = new Animators(vm);
+    context = new AndroidContext(vm, packageName);
+  }
+
+  void device(String name) {
+    DisplayControls.device(this, name);
+  }
+
+  int targetSdk() { return manifest != null && manifest.targetSdk() > 0 ? manifest.targetSdk() : 37; }
+  /** Without android:supportsRtl an app stays left to right, and start and end only stand in for a left or right that is not given. */
+  boolean relative() { return manifest == null || manifest.targetSdk() >= 17 && (manifest.appFlags() & 0x400000) != 0; }
+  boolean rtl() { return Table.rtl(vm.resources.locale()); }
+  int nextViewId() { return nextViewId.getAndUpdate(id -> id == 0xffffff ? 1 : id + 1); }
+
+  /** The on-screen keyboard is asked for or dismissed. It needs a field to type into. */
+  void keyboard(boolean show) {
+    boolean next = show && soft && input.wanted();
+    if (next == ime) return;
+    ime = next;
+    invalidate();
+  }
+
+  /** Input focus moved in a window. */
+  void focusChanged(Win win) { if (ime && !input.wanted()) keyboard(false); }
+
+  void application(String descriptor) {
+    app = descriptor == null ? vm.construct(APPLICATION)
+        : Factory.make(vm, ArtManifest.Kind.APPLICATION, descriptor.substring(1, descriptor.length() - 1).replace('/', '.'), null);
+    Obj base = vm.allocate("Landroid/content/Context;");
+    if (manifest != null && manifest.appInfo() != null) {
+      Themes.set(base, manifest.appInfo().theme());
+      Themes.set((Obj) app, manifest.appInfo().theme());
+    }
+    vm.call(app, "attachBaseContext", "(Landroid/content/Context;)V", base);
+    if (plugins != null) plugins.install();
+    Providers.start(vm);
+    if (vm.instrumentation != null) vm.instrumentation.application(vm, app, "PRE_ON_CREATE");
+    vm.call(app, "onCreate", "()V");
+    if (vm.instrumentation != null) vm.instrumentation.application(vm, app, "CREATED");
+  }
+
+  void launch(String descriptor) {
+    launch(descriptor, java.util.Map.of());
+  }
+
+  /** The first activity, by the descriptor of its manifest name, which may be an alias. */
+  void launch(String descriptor, java.util.Map<String, Boolean> flags) {
+    if (app == null) application(null);
+    String name = descriptor.substring(1, descriptor.length() - 1).replace('/', '.');
+    ArtManifest.Info info = manifest == null ? null : manifest.component(false, name);
+    Obj intent = info != null && name.equals(manifest.launcherName()) ? Intents.launcher(name, context.pkg) : Intents.explicit(context.pkg, name);
+    flags.forEach((key, value) -> vm.call(intent, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", key, bit(value)));
+    start(new Start(intent, info, -1, null), null, null, null);
+    tick();
+  }
+
+  void pause(Screen s) {
+    if (s.resumed) {
+      if (s.leaving) {
+        s.leaving = false;
+        vm.call(s.activity, "onUserInteraction", "()V");
+        vm.call(s.activity, "onUserLeaveHint", "()V");
+      }
+      s.windowFocus(false);
+      s.lifecycle.run("Pause", null);
+      s.resumed = false;
+    }
+  }
+
+  void stop(Screen s) {
+    if (s.started) {
+      // An activity that may come back is asked for its state: before onStop until Android 9, after it since.
+      boolean early = targetSdk() < 28;
+      if (early) save(s);
+      s.lifecycle.run("Stop", null);
+      if (!early) save(s);
+      s.shown(false);
+      s.started = false;
+    }
+  }
+
+  private void save(Screen s) {
+    if (s.finishing) return;
+    s.saved = vm.construct(Extras.BUNDLE);
+    s.lifecycle.run("SaveInstanceState", s.saved);
+  }
+
+  /** An activity that was stopped is shown again. */
+  void restart(Screen s) {
+    if (s.started || s.finishing) return;
+    vm.call(s.activity, "onRestart", "()V");
+    s.lifecycle.run("Start", null);
+    s.started = true;
+    s.shown(true);
+  }
+
+  /** Everyone whom the system tells that memory is wanted. */
+  List<Object> trimmed() {
+    List<Object> all = new ArrayList<>(List.of(app));
+    for (Screen s : stack) all.add(s.activity);
+    all.addAll(componentCallbacks);
+    return all;
+  }
+
+  void resume(Screen s) {
+    if (!s.finishing) {
+      s.saved = null;
+      deliver(s);
+      s.lifecycle.run("Resume", null);
+      vm.call(s.activity, "onPostResume", "()V");
+      s.resumed = true;
+      s.shown(true);
+      s.windowFocus(true);
+    }
+  }
+
+  // Never start an activity reentrantly inside onCreate or a click listener.
+  void start(Start launch, Obj saved, Object retained, Object kept) {
+    start(launch, saved, retained, kept, null);
+  }
+
+  private Screen start(Start launch, Obj saved, Object retained, Object kept, Screen replaced) {
+    String name = Intents.of(launch.intent).component.name();
+    ArtManifest.Info info = launch.info;
+    if (info != null && info.target() != null) name = info.target();
+    String target = "L" + name.replace('.', '/') + ";";
+    Screen old = replaced == null ? stack.peek() : null;
+    if (old != null) pause(old);
+    Obj activity = Factory.make(vm, ArtManifest.Kind.ACTIVITY, name, launch.intent);
+    if (!vm.isInstance(activity, ACTIVITY)) throw new IllegalArgumentException("Not an Activity: " + target);
+    Screen screen = new Screen(this, activity, launch.intent);
+    screen.info = info;
+    screen.request = launch.request;
+    screen.caller = launch.from;
+    screen.retained = retained;
+    screen.lifecycle.kept = kept;
+    if (replaced == null) stack.push(screen);
+    else replace(replaced, screen);
+    vm.call(activity, "attachBaseContext", "(Landroid/content/Context;)V", vm.allocate("Landroid/content/Context;"));
+    screen.lifecycle.run("Create", saved);
+    if (!screen.finishing) {
+      screen.lifecycle.run("Start", null);
+      screen.started = true;
+      if (saved != null) vm.call(activity, "onRestoreInstanceState", "(Landroid/os/Bundle;)V", saved);
+      vm.call(activity, "onPostCreate", "(Landroid/os/Bundle;)V", saved);
+      resume(screen);
+    }
+    if (old != null && !screen.finishing && (manifest == null || !manifest.dialog(target))) stop(old);
+    dirty = true;
+    if (tv) windows.touchMode = false;
+    return screen;
+  }
+
+  /** Keep a covered activity's slot and direct results to its replacement, even for a launch still on the queue. */
+  private void replace(Screen old, Screen next) {
+    for (int i = stack.size(); i > 0; i--) {
+      Screen entry = stack.removeFirst();
+      if (entry.caller == old) entry.caller = next;
+      stack.addLast(entry == old ? next : entry);
+    }
+    for (int i = pending.size(); i > 0; i--) {
+      Start entry = pending.removeFirst();
+      pending.addLast(entry.from == old ? new Start(entry.intent, entry.info, entry.request, next) : entry);
+    }
+    next.noHistory = old.noHistory;
+    prompts.replace(old, next);
+  }
+
+  /** The control command is a configuration change for the whole stack. Activity.recreate targets just its caller. */
+  void recreateStack() {
+    for (Screen screen : List.copyOf(stack)) {
+      if (screen.finishing) continue;
+      screen.recreate = true;
+      recreate(screen);
+    }
+  }
+
+  private void recreate(Screen screen) {
+    boolean covered = stack.element() != screen, visible = screen.started;
+    pause(screen);
+    stop(screen);
+    Obj saved = screen.saved;
+    Object retained = screen.forgotten ? null : vm.call(screen.activity, "onRetainNonConfigurationInstance", "()Ljava/lang/Object;");
+    Object kept = screen.forgotten ? null : screen.lifecycle.keep();
+    screen.lifecycle.run("Destroy", null);
+    screen.closeWindows();
+    Screen next = start(new Start(screen.launched, screen.info, screen.request, screen.caller), saved, retained, kept, screen);
+    next.results.addAll(screen.results);
+    if (covered) {
+      pause(next);
+      if (!visible) stop(next);
+    }
+  }
+
+  /** Results reach their activity before it resumes. */
+  private void deliver(Screen screen) {
+    while (!screen.results.isEmpty()) {
+      Result r = screen.results.remove();
+      if (!screen.lifecycle.result(r.request, r.code, r.data)) vm.call(screen.activity, "onActivityResult", "(IILandroid/content/Intent;)V", r.request, r.code, r.data);
+    }
+  }
+  /** A result that comes while its activity may be the one in front, which is paused to hear it. */
+  void answer(Screen screen, Result result) {
+    if (screen.finishing || !stack.contains(screen)) return;
+    screen.results.add(result);
+    if (!screen.resumed) return;
+    pause(screen);
+    resume(screen);
+  }
+  record Result(int request, int code, Obj data) {}
+
+  void destroy(Screen screen) {
+    boolean foreground = stack.peek() == screen;
+    pause(screen);
+    stack.remove(screen);
+    if (screen.request >= 0) {
+      Screen caller = screen.caller != null ? screen.caller : stack.peek();
+      if (caller != null && !caller.finishing) caller.results.add(new Result(screen.request, screen.result, screen.resultData));
+    }
+    if (foreground) {
+      ime = false;
+      Screen next = stack.peek();
+      if (next != null && !next.finishing && !behind.away) {
+        if (next.recreate) recreate(next); // its configuration changed while it was covered
+        else {
+          restart(next);
+          resume(next);
+        }
+      }
+      dirty = true;
+    }
+    stop(screen);
+    screen.lifecycle.run("Destroy", null);
+    screen.closeWindows();
+    prompts.finished(screen);
+  }
+
+  boolean finished() { return stack.isEmpty(); }
+  int frames() { return frames; }
+
+  BufferedImage render() {
+    return windows.render();
+  }
+
+  int imeInset() { return ime ? height / 3 : 0; }
+
+
+  /** The refresh of a 60 Hz display that a time falls in, on the grid that Choreographer keeps. */
+  private static long line(long ms) { return ms * 1_000_000 / FrameCallbacks.FRAME_NS; }
+  /** The display shows one frame per refresh, so a change made while drawing waits for the next. After a pause a frame is due at once. */
+  private boolean frameDue() { return frames == 0 || line(now()) != line(lastFrame); }
+
+  long nextDelay() {
+    boolean due = dirty && frameDue();
+    if (due || modalAttached || !pending.isEmpty() || !closing.isEmpty() || !finished() && !behind.away && stack.element().recreate) return 0;
+      long delay = Math.min(animators.delay(now()), loopers.delay(now()));
+      if (dirty) {
+        long next = (line(lastFrame) + 1) * FrameCallbacks.FRAME_NS; // whole milliseconds, so the first one past the line
+        delay = Math.min(delay, Math.max(0, (next + 999_999) / 1_000_000 - now()));
+      }
+      return held ? Math.min(delay, Math.max(0, lastFrame + 16 - now())) : delay;
+  }
+
+  /** A turn of the main loop: what is due now, and a frame when the display is ready for one. */
+  void turn() { turn(false); }
+  /** A turn that ends with everything drawn, for a command whose answer has to include its effect. */
+  void tick() { turn(true); }
+
+  private void turn(boolean drawNow) {
+    if (held && now() >= lastFrame + 16) dirty = true;
+    if (posted.getAndSet(false)) dirty = true;
+    // Bound a turn so a runnable that reposts itself cannot starve control.
+    // Layout and drawing belong to the frame whose callbacks have just run.
+    frameCallbacks.ran = false;
+    for (int i = 0; i < 64 && !finished() && !(frameCallbacks.ran && dirty); i++) {
+      if (modalAttached) {
+        modalAttached = false;
+        windows.refocus();
+      } else if (!pending.isEmpty()) Launches.run(this, pending.remove());
+      else if (!closing.isEmpty()) destroy(closing.remove());
+      else if (stack.element().recreate && !behind.away) recreate(stack.element());
+      else if (!loopers.dispatch(now(), frames == 0 && dirty)) break;
+    }
+    if (!finished()) dirty |= animators.animate(now());
+    if (dirty && !finished() && (drawNow || frameCallbacks.ran || frameDue())) {
+      frames++;
+      dirty = false;
+      held = false;
+      lastFrame = now();
+      windows.frame();
+    }
+  }
+
+  LongSupplier clock = () -> System.nanoTime() / 1_000_000;
+  long now() { return clock.getAsLong(); }
+  static View view(Object peer) { return (View) ((Obj) peer).data; }
+  static int bit(boolean value) { return value ? 1 : 0; }
+  static String text(Object value) { return Objects.toString(Vm.ref(value), ""); }
+
+  Obj event(int code, int action) {
+    return Keys.make(vm, action, code, 0).peer;
+  }
+
+  String stackTrace(Object value) {
+    if (value == null) return "";
+    Object thrown = value;
+    if (value instanceof Obj obj && obj.data instanceof Throwable) value = obj.data;
+    if (!(value instanceof Throwable error)) return value.toString();
+    // Log suppresses the entire trace for a failed DNS lookup, even through a wrapper.
+    var seen = new java.util.IdentityHashMap<Throwable, Boolean>();
+    for (Throwable t = error; t != null && seen.put(t, true) == null; t = t.getCause())
+      if (t instanceof java.net.UnknownHostException) return "";
+    var out = new StringWriter();
+    vm.stack.print(vm, thrown, new PrintWriter(out));
+    return out.toString();
+  }
+
+  Object invoke(String owner, MethodKey called, Object receiver, Object[] a) {
+    Resources.Scope scope = vm.resources.scoped && receiver instanceof Obj self ? Contexts.scope(vm, self) : null;
+    if (scope == null) return answer(owner, called, receiver, a);
+    Resources.Entered before = vm.resources.enter(scope);
+    try {
+      Object result = answer(owner, called, receiver, a);
+      if (result instanceof Obj made && (made.type.equals(Themes.THEME) || made.type.equals(Themes.ARRAY))) Contexts.keep(made, scope);
+      return result;
+    } finally {
+      vm.resources.leave(before);
+    }
+  }
+
+  /** The configuration changed with the app running: told to whoever handles it, and the rest is made again. */
+  void configurationChanged(int mask) {
+    if (mask == 0) return;
+    loopers.postMain(() -> {
+      Obj config = Configs.of(vm).shared();
+      List<Object> told = new ArrayList<>(List.of(app));
+      told.addAll(componentCallbacks);
+      told.addAll(Services.of(vm).all());
+      for (Object to : told) vm.call(to, "onConfigurationChanged", "(" + Configs.CONFIG + ")V", config);
+      for (Screen screen : new ArrayList<>(stack)) {
+        if (screen.finishing) continue;
+        int handled = screen.info == null ? 0 : screen.info.configChanges();
+        if ((mask & ~handled) == 0) vm.call(screen.activity, "onConfigurationChanged", "(" + Configs.CONFIG + ")V", config);
+        else screen.recreate = true;
+        // Every window's views hear of it, a dialog's as well as the activity's.
+        if (!screen.recreate) for (Win win : windows.of(screen)) win.root.vConfigured(config);
+      }
+      dirty = true;
+      vm.wakeMain();
+    });
+  }
+
+  private Object answer(String owner, MethodKey called, Object receiver, Object[] a) {
+    // The key's own strings have their hash codes, which every switch below asks for.
+    String name = called.name, descriptor = called.descriptor, method = called.key;
+    Obj self = (Obj) receiver;
+    if (owner.equals(NativeActivity.TYPE)) {
+      if (name.equals("<init>")) return null;
+      if (self != null && self.data instanceof Screen screen && name.startsWith("on"))
+        NativeActivity.dispatch(screen, method, a);
+      owner = ACTIVITY;
+    }
+    Object hosted = Hosts.invoke(vm, owner, self, called, a);
+    if (hosted != Hosts.NONE) return hosted;
+    Object known = Platform.invoke(vm, owner, method, self, a);
+    if (known != Platform.MISSING) return known;
+    if (owner.equals("Landroid/opengl/GLException;") && method.equals("<init>(ILjava/lang/String;)V")) {
+      self.data = new RuntimeException((String) a[1]);
+      return null;
+    }
+    if (owner.equals(BASE_STATE) || owner.equals(ABS_STATE)) {
+      switch (method) {
+        case "<init>(Landroid/os/Parcelable;)V" -> {
+          self.data = a[0] == context.instance(ABS_STATE) ? null : a[0];
+          return null;
+        }
+        case "getSuperState()Landroid/os/Parcelable;" -> { return self.data; }
+      }
+    }
+    if (owner.equals("Landroid/database/DataSetObserver;") && (method.equals("onChanged()V") || method.equals("onInvalidated()V")))
+      return null;
+    if (owner.equals("Landroid/view/PointerIcon;")) {
+      if (method.equals("getSystemIcon(Landroid/content/Context;I)Landroid/view/PointerIcon;")) {
+        Obj icon = vm.allocate(owner);
+        icon.data = a[1];
+        return icon;
+      }
+      if (method.equals("getType()I")) return self.data;
+    }
+    if (self != null && owner.equals(CONTROLLER)) {
+      return self.data instanceof Win win ? Win.control(vm, win, method, a) : ((PhoneWindow) self.data).early(method, a);
+    }
+    if (owner.equals(Gestures.Detector.SIMPLE)) return Gestures.Detector.simple(method);
+    if (owner.equals(Gestures.Scale.SIMPLE)) return Gestures.Scale.simple(method);
+    if (owner.equals("Landroid/view/Gravity;")) return Measurements.gravity(vm, method, a);
+    if (owner.equals(Measurements.SPEC)) return Measurements.spec(method, a);
+    if (self == null) {
+      switch (method) {
+        case "getChildMeasureSpec(III)I" -> { return Measurements.child((int) a[0], (int) a[1], (int) a[2]); }
+        case "getDefaultSize(II)I" -> { return ((int) a[1] & Measurements.MASK) == 0 ? a[0] : Measurements.size((int) a[1]); }
+        case "combineMeasuredStates(II)I" -> { return (int) a[0] | (int) a[1]; }
+        case "resolveSize(II)I", "resolveSizeAndState(III)I" -> {
+          int size = Measurements.resolve((int) a[0], (int) a[1]);
+          if (a.length == 2) return size;
+          int state = (int) a[2] & 0xff000000;
+          if (((int) a[1] & Measurements.MASK) == Measurements.LIMIT && size < (int) a[0]) state |= 0x01000000;
+          return size | state;
+        }
+      }
+    }
+    if (self != null && self.data instanceof Layouts.Attributes attrs) return attrs.invoke(method, a);
+    if (self != null && self.data instanceof Layouts.Pull p) return p.call(method, a);
+    if (TextLayouts.handles(owner, self)) return TextLayouts.invoke(vm, owner, self, method, a);
+    if (SpanTypes.handles(owner)) return SpanTypes.invoke(vm, owner, self, method, a);
+    if (Fonts.handles(owner)) {
+      Object result = Fonts.call(vm, owner, method, self, a);
+      if (result != Platform.MISSING) return result;
+    }
+    if (Typefaces.handles(owner)) return Typefaces.invoke(vm, owner, self, method, a);
+    if (owner.equals("Landroid/content/res/Resources;") && method.equals("getSystem()Landroid/content/res/Resources;"))
+      return context.instance(owner);
+    if (owner.equals(FrameCallbacks.CHOREOGRAPHER) || owner.equals(FrameCallbacks.DATA) || owner.equals(FrameCallbacks.TIMELINE))
+      return frameCallbacks.invoke(vm, self, method, a);
+    if (GuestText.handles(owner))
+      return GuestText.invoke(vm, owner, self, method, a);
+    if (owner.equals(WindowEdges.EDGES) || owner.equals(WindowEdges.BUILDER) || owner.equals(WindowEdges.TYPE)
+        || owner.equals(INSETS)) {
+      Object bounds = self == null ? Platform.MISSING : InsetBounds.call(vm, owner, method, self, a);
+      return bounds != Platform.MISSING ? bounds : WindowEdges.invoke(owner, self, method, a, ime);
+    }
+    if (method.equals("getSystemService(Ljava/lang/String;)Ljava/lang/Object;") && "layout_inflater".equals(a[0])) return Layouts.own(vm, self);
+    if (method.equals("getLayoutInflater()Landroid/view/LayoutInflater;")
+        || method.equals("getSystemService(Ljava/lang/Class;)Ljava/lang/Object;") && a[0] instanceof Vm.Type t
+            && t.descriptor().equals(Layouts.INFLATER))
+      return Layouts.from(vm, self);
+    if (method.equals("getDrawable(I)" + Drawables.BASE)
+        && (owner.equals("Landroid/content/res/Resources;") || vm.isInstance(self, "Landroid/content/Context;"))
+        || method.equals("getDrawable(ILandroid/content/res/Resources$Theme;)" + Drawables.BASE))
+      return Drawables.load(vm, (int) a[0], a.length > 1 ? (Obj) a[1] : owner.equals("Landroid/content/res/Resources;") ? null
+          : (Obj) vm.call(self, "getTheme", "()" + Themes.THEME));
+    if (owner.equals("Landroid/util/StateSet;") && method.equals("trimStateSet([II)[I")) {
+      int[] states = (int[]) a[0];
+      int size = (int) a[1];
+      return states.length == size ? states : java.util.Arrays.copyOf(states, size);
+    }
+    if (owner.equals(Colors.LIST)) return Colors.invoke(self, method, a);
+    if (method.equals("getColorStateList(I)" + Colors.LIST) && !owner.equals(Themes.ARRAY)
+        || method.equals("getColorStateList(ILandroid/content/res/Resources$Theme;)" + Colors.LIST)) {
+      Obj theme = a.length > 1 ? (Obj) a[1] : vm.isInstance(self, "Landroid/content/Context;")
+          ? (Obj) vm.call(self, "getTheme", "()" + Themes.THEME) : null;
+      return Colors.load(vm, (int) a[0], theme);
+    }
+    if (owner.equals("Landroid/graphics/HardwareRenderer;")) {
+      if (method.equals("isDrawingEnabled()Z")) return bit(drawingEnabled);
+      if (method.equals("setDrawingEnabled(Z)V")) {
+        drawingEnabled = (int) a[0] != 0;
+        if (drawingEnabled) surfacePosted();
+        return null;
+      }
+    }
+    if (self != null && self.data instanceof GuestSurface surface) return surface.invoke(self, method, a);
+    if (Themes.handles(owner, method)) return Themes.invoke(vm, owner, method, self, a);
+    if (vm.resources.handles(owner, method, self, a)) {
+      Resources source = self != null && self.data instanceof Resources other ? other : vm.resources;
+      return source.lookup(self, method, a);
+    }
+    if (owner.equals(Outlines.TYPE)) return Outlines.call(vm, self, method, a);
+    if (owner.startsWith("Landroid/graphics/") && !method.startsWith("rgb(") && !method.startsWith("argb("))
+      throw new UnsupportedOperationException(owner + "." + method);
+    if (method.equals("registerComponentCallbacks(Landroid/content/ComponentCallbacks;)V")
+        || method.equals("unregisterComponentCallbacks(Landroid/content/ComponentCallbacks;)V")) {
+      if (method.startsWith("register")) componentCallbacks.add(a[0]);
+      else componentCallbacks.remove(a[0]);
+      return null;
+    }
+    if (method.equals("registerActivityLifecycleCallbacks(Landroid/app/Application$ActivityLifecycleCallbacks;)V")
+        || method.equals("unregisterActivityLifecycleCallbacks(Landroid/app/Application$ActivityLifecycleCallbacks;)V")) {
+      List<Object> list = self == app ? applicationCallbacks : ((Screen) self.data).lifecycle.callbacks;
+      if (name.startsWith("register")) list.add(a[0]);
+      else list.removeIf(callback -> callback == a[0]);
+      return null;
+    }
+    if (name.equals("<init>")) {
+      switch (owner) {
+        case "Landroid/view/WindowInsetsAnimation$Callback;" -> { self.data = a[0]; return null; }
+        case "Landroid/view/inputmethod/CursorAnchorInfo$Builder;",
+             "Landroid/view/accessibility/AccessibilityNodeProvider;", "Landroid/view/autofill/AutofillManager$AutofillCallback;",
+             "Landroid/view/View$AccessibilityDelegate;", "Landroid/database/DataSetObserver;",
+             ACTIVITY, APPLICATION, "Landroid/view/animation/Animation;", "Landroid/widget/ArrayAdapter;" -> { return null; }
+      }
+    }
+    if (owner.equals("Landroid/util/Log;") && method.equals("isLoggable(Ljava/lang/String;I)Z"))
+      return bit(logs && (int) a[1] >= 4);
+    if (owner.equals("Landroid/util/Log;") && method.equals("getStackTraceString(Ljava/lang/Throwable;)Ljava/lang/String;"))
+      return stackTrace(a[0]);
+    if (owner.equals("Landroid/util/Log;") && name.matches("[vdiwe]") && a.length >= 2) {
+      if (logs) {
+        boolean message = descriptor.startsWith("(Ljava/lang/String;Ljava/lang/String;");
+        System.err.println(name.toUpperCase(Locale.ROOT) + "/" + a[0] + ": " + (message ? a[1] : ""));
+        if (descriptor.endsWith("Ljava/lang/Throwable;)I")) System.err.print(stackTrace(a[a.length - 1]));
+      }
+      return 0;
+    }
+    if (self != null && self.data instanceof View) {
+      switch (method) {
+        case "postOnAnimation(Ljava/lang/Runnable;)V" -> { return loopers.post(self, a[0], 16); }
+        case "post(Ljava/lang/Runnable;)Z", "postDelayed(Ljava/lang/Runnable;J)Z" -> {
+          long delay = a.length == 1 ? 0 : Math.max(0, (long) a[1]);
+          return loopers.post(self, Vm.ref(a[0]), delay);
+        }
+        case "removeCallbacks(Ljava/lang/Runnable;)V", "removeCallbacks(Ljava/lang/Runnable;)Z" -> {
+          loopers.remove(self, a[0]);
+          return 1;
+        }
+      }
+    }
+    if (self != null && self.data instanceof Screen screen) return screen.invoke(owner, name, descriptor, self, a);
+    switch (owner) {
+      case APPLICATION -> {
+        switch (method) {
+          // The engine itself tells the callbacks registered with a context, after the application.
+          case "onCreate()V", "onTerminate()V", "onLowMemory()V", "onTrimMemory(I)V", "onConfigurationChanged(" + Configs.CONFIG + ")V" -> { return null; }
+          default -> {}
+        }
+      }
+      case "Landroid/graphics/Color;" -> {
+        if (method.equals("rgb(III)I")) return 0xff000000 | (int) a[0] << 16 | (int) a[1] << 8 | (int) a[2];
+        if (method.equals("argb(IIII)I")) return (int) a[0] << 24 | (int) a[1] << 16 | (int) a[2] << 8 | (int) a[3];
+      }
+      case Loopers.MESSAGE, Loopers.LOOPER, Loopers.QUEUE, Loopers.THREAD, Loopers.HANDLER -> { return loopers.invoke(owner, self, method, a); }
+      case "Landroid/view/animation/AnimationUtils;" -> {
+        if (method.equals("currentAnimationTimeMillis()J")) return now();
+      }
+      case "Landroid/os/SystemClock;" -> {
+        if (method.equals("sleep(J)V")) {
+          try {
+            Thread.sleep(Math.max(0, (long) a[0]));
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+          return null;
+        }
+        if (method.equals("uptimeMillis()J") || method.equals("elapsedRealtime()J")) return now();
+        if (method.equals("elapsedRealtimeNanos()J") || method.equals("uptimeNanos()J")) return now() * 1_000_000L;
+        if (method.equals("currentThreadTimeMillis()J"))
+          return java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() / 1_000_000L;
+      }
+    }
+    return context(owner, method, self, a);
+  }
+
+  static UnsupportedOperationException unsupported(String owner, String method) {
+    return new UnsupportedOperationException(owner + "." + method);
+  }
+
+  Object context(String owner, String method, Obj self, Object[] a) {
+    switch (method) {
+      case "getApplicationContext()Landroid/content/Context;", "getApplication()Landroid/app/Application;" -> { return app; }
+    }
+    return context.invoke(owner, method, self, a);
+  }
+
+  String command(String line) throws IOException { return commands.command(line); }
+
+  String nodes() { return finished() ? "" : windows.nodes(); }
+
+}

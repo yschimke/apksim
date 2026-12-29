@@ -9,6 +9,7 @@ import android.content.pm.ConfigurationInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
+import android.os.Handler;
 import android.os.Process;
 import android.util.Size;
 import java.util.ArrayList;
@@ -95,10 +96,19 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
     return info;
   }
 
+  @Implementation
+  @Override
+  protected void __constructor__(Context context, Handler handler) {
+    super.__constructor__(context, handler);
+    if (context == null || "android".equals(context.getPackageName())) return;
+    String name = ShadowSimProcess.startingProcessName();
+    if (name != null && !name.isEmpty()) nameProcess(name);
+  }
+
   /**
-   * Robolectric's entry says FOREGROUND for good. In a running instance it follows the app (Host.processState): a push
-   * library asks whether the app is in front, and shows the notification itself when it is not. A new entry each
-   * time, as on a device.
+   * Robolectric's entry says FOREGROUND for good. In a running instance this process's entry follows the app
+   * (Host.processState), while sibling processes keep their reported
+   * importance and process state. A new entry each time, as on a device.
    */
   @Implementation
   @Override
@@ -109,9 +119,7 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
     if (all == null || TestActivities.testRun()) return all;
     List<ActivityManager.RunningAppProcessInfo> now = new ArrayList<>();
     for (ActivityManager.RunningAppProcessInfo p : all) {
-      ActivityManager.RunningAppProcessInfo copy = new ActivityManager.RunningAppProcessInfo(p.processName, p.pid, p.pkgList);
-      copy.uid = p.uid;
-      copy.importance = p.importance;
+      ActivityManager.RunningAppProcessInfo copy = copyOf(p);
       if (p.pid == Process.myPid()) follow(copy);
       now.add(copy);
     }
@@ -126,6 +134,25 @@ public class ShadowSimActivityManager extends ShadowActivityManager {
     only.uid = Process.myUid();
     only.importance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
     return List.of(only);
+  }
+
+  private static ActivityManager.RunningAppProcessInfo copyOf(ActivityManager.RunningAppProcessInfo p) {
+    ActivityManager.RunningAppProcessInfo copy = new ActivityManager.RunningAppProcessInfo(
+        p.processName, p.pid, p.pkgList == null ? null : p.pkgList.clone());
+    copy.uid = p.uid;
+    copy.pkgDeps = p.pkgDeps == null ? null : p.pkgDeps.clone();
+    copy.flags = p.flags;
+    copy.lastTrimLevel = p.lastTrimLevel;
+    copy.importance = p.importance;
+    copy.lru = p.lru;
+    copy.importanceReasonCode = p.importanceReasonCode;
+    copy.importanceReasonPid = p.importanceReasonPid;
+    copy.importanceReasonComponent = p.importanceReasonComponent;
+    copy.importanceReasonImportance = p.importanceReasonImportance;
+    copy.processState = p.processState;
+    copy.isFocused = p.isFocused;
+    copy.lastActivityTime = p.lastActivityTime;
+    return copy;
   }
 
   @Implementation

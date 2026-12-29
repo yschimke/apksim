@@ -432,6 +432,13 @@ final class BackgroundWork {
     return Answers.failed(here);
   }
 
+  /** The jobs of this process's app that have started, in their service's process or here. */
+  Set<JobKey> runningKeys() {
+    Set<JobKey> keys = new HashSet<>(runningJobs.keySet());
+    keys.addAll(runningAway);
+    return keys;
+  }
+
   private static final String NO_JOB = "no pending job ";
 
   String runHere(String[] a) {

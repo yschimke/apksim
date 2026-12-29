@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="utf-8"?>
+<level-list xmlns:android="http://schemas.android.com/apk/res/android"><item android:maxLevel="2" android:drawable="@drawable/shape_ring"/><item android:minLevel="3" android:maxLevel="8" android:drawable="@drawable/shape_dash"/></level-list>

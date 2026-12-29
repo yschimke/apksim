@@ -229,11 +229,11 @@ start_training() {
     "$CLIENT" detach "$STATE/train.log" "$ROOT/scripts/train.sh" --headless --background
   fi
 }
-# The droidsim engine (--engine, docs/droidsim-engine.md) runs one app in a plain launch, nothing else.
+# Subcommands with their own backend reject engine selection unless they implement it.
 refuse_engine() {
   local what="$1" a; shift
   for a in "$@"; do
-    [[ "$a" == --engine ]] && { echo "apksim $what: not supported by the droidsim engine (--engine goes with a plain launch: apksim --engine droidsim APP.apk)" >&2; exit 2; }
+    [[ "$a" == --engine ]] && { echo "apksim $what: not supported by the droidsim engine or the art engine" >&2; exit 2; }
   done
   return 0
 }
@@ -281,8 +281,12 @@ Common options (each is listed with its values in the README, "Devices and launc
   --appearance dark|light, --locale xx-YY, --timezone ZONE, --clock ISO[,frozen]|epoch-ms[,frozen], --font-scale N
   --cutout hole|tall|double|corner|waterfall
                                 a display with a cutout, as Developer options simulate one
-  --engine apksim|droidsim      droidsim: run the app with your own Android CLI's preview simulator instead, for an app
+  --engine apksim|art|droidsim  art: experimental standalone DEX interpreter (docs/art.md)
+                                droidsim: run the app with your own Android CLI's preview simulator instead, for an app
                                 apksim cannot run; Google's tool, not part of apksim (docs/droidsim-engine.md)
+  --allow-native                art only: allow trusted APK JNI code unrestricted host access
+  --ez KEY true|false           art only: boolean extra for the launch intent (repeatable)
+  --translate-arm64             with --allow-native, force ARM64 interpretation for a multi-ABI APK
   --control PORT|auto           command channel (scripts/drive.py, scripts/ctl.py)
   --control-token-file FILE     the channel answers only connections that first send `auth` and FILE's token
   --no-relaunch-on-exit         an app that restarts its own process ends the instance (default: it is launched again)
@@ -308,6 +312,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --header "NAME: VALUE", --netrc   HTTP headers or ~/.netrc credentials for URL launches (Artifactory, private releases)
   --skip-library NAME           the app's System.loadLibrary(NAME) throws UnsatisfiedLinkError (repeatable)
   --move-shared-data            macOS: load 4 KB-aligned libraries with data on a code page (experimental)
+  --webview offline             ART on macOS: render local HTML with the installed WebKit adapter
   --plugin FILE.jar             load a trusted local plugin (experimental, repeatable, cold launch)
   --experimental-gms-location   opt-in source-checkout GMS Fused Location pilot (getLastLocation(), getCurrentLocation(),
                                 requestLocationUpdates() with a listener or callback; #1011)
@@ -459,12 +464,13 @@ EOF
     exec "$ROOT/work/runtime/apksim-shell" --root "$ROOT" --cache "$STATE/cache/shell" "$@"
     fi ;;
   # Its device has a state folder of its own, deleted at the end: the script links this install's startup cache into it.
-  maestro) refuse_engine "$@"; shift; read_aot_root
+  maestro) shift; read_aot_root
     set -- --state-folder "$STATE" "$@"  # the kept translated classes need no AOT cache
     if [[ "$AOT_ROOT" == "$ROOT" ]]; then set -- --startup-cache "$STATE" "$@"; fi
     exec python3 "$ROOT/scripts/maestro.py" "$@" ;;
+  instrument) shift; exec python3 "$ROOT/scripts/instrument.py" "$@" ;;
   # An MCP server over stdio so AI agents can drive instances (docs/mcp.md): a stdlib Python script.
-  mcp) refuse_engine "$@"; shift; exec python3 "$ROOT/scripts/mcp.py" --apksim "$ROOT/apksim" "$@" ;;
+  mcp) shift; exec python3 "$ROOT/scripts/mcp.py" --apksim "$ROOT/apksim" "$@" ;;
   # Device skins (docs/skins.md): the local store and its commands, on a plain JVM like serve.
   skin) SERVE=1; SKIN=1; shift ;;
   # The app map (docs/app-map.md): a crawl's screens as one page in the browser, or a folder to host. A stdlib Python
@@ -720,11 +726,23 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -ge 1 ]]; then
       CL="${CL#"${CL%%[![:space:]]*}"}"; CL="${CL%"${CL##*[![:space:]]}"}"
       [[ -z "$CL" || "$CL" == \#* ]] && continue
       # A default reaches every launch (a script's, a check's): another engine is asked for by name.
-      [[ "$CL" == --engine* && "$CF" == "$CONF_DIR/defaults.conf" ]] && {
+      [[ ( "$CL" == --engine* || "$CL" == --ez* ) && "$CF" == "$CONF_DIR/defaults.conf" ]] && {
         echo "$CF: $CL: not allowed in the defaults (save it under a name: apksim config set NAME $CL)" >&2; exit 2; }
       case "$CL" in
-        --config*|--no-defaults*|--plugin|--plugin[[:space:]]*|--plugin=*) echo "$CF: $CL: not allowed in a saved file" >&2; exit 2 ;;
-        --*[[:space:]]*) CONF_ARGS+=("${CL%%[[:space:]]*}"); CV="${CL#*[[:space:]]}"; CONF_ARGS+=("${CV#"${CV%%[![:space:]]*}"}") ;;
+        --config*|--no-defaults*|--plugin|--plugin[[:space:]]*|--plugin=*|--webview*|--allow-native*|--translate-arm64*) echo "$CF: $CL: not allowed in a saved file" >&2; exit 2 ;;
+        # --ez KEY VALUE: three words (a key has no spaces).
+        --ez|--ez[[:space:]]*)
+          read -r CK CV CX <<< "${CL#--ez}"
+          [[ -n "$CK" && "$CK" != -* && -z "$CX" ]] || { echo "$CF: $CL: expected --ez KEY true|false" >&2; exit 2; }
+          case "$CV" in
+            [Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]) CONF_ARGS+=(--ez "$CK" "$CV") ;;
+            *) echo "$CF: $CL: expected --ez KEY true|false" >&2; exit 2 ;;
+          esac ;;
+        --*[[:space:]]*)
+          CV="${CL#*[[:space:]]}"; CV="${CV#"${CV%%[![:space:]]*}"}"
+          # A second word after a flag must not introduce another launcher option.
+          case "$CV" in --engine|--ez|--config|--no-defaults|--plugin|--webview|--allow-native|--translate-arm64) echo "$CF: $CV: not allowed in a saved file" >&2; exit 2 ;; esac
+          CONF_ARGS+=("${CL%%[[:space:]]*}" "$CV") ;;
         --*) CONF_ARGS+=("$CL") ;;
         *) echo "$CF: expected --option [value], got: $CL" >&2; exit 2 ;;
       esac
@@ -746,6 +764,10 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -gt 1 ]]; then
     set -- --device-profile "$DEFAULT_PROFILE" "$@"
   fi
 fi
+ART_WEBVIEW=""
+ART_NATIVE=""
+ART_TRANSLATE=""
+ART_EXTRAS=""
 ENGINE=""  # not one from the environment: only --engine chooses another
 while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
   case "$1" in
@@ -772,11 +794,20 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     # Not for people: how the app's default process starts another (AppProcesses).
     --process) EXTRA+=("-Dapksim.process=$2"); shift 2 ;;
     --shot) EXTRA+=("-Dapksim.screenshot=$2"); shift 2 ;;
-    # What runs the app: apksim (default), or droidsim, the user's own Android CLI (docs/droidsim-engine.md; below).
+    # What runs the app: apksim (default), the optional interpreter, or the user's own Android CLI.
+    --ez)
+      # Any case, as the engine reads it (art/src/dev/apksim/art/Main.java).
+      case "${3:-}" in [Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]) EZ_OK=1 ;; *) EZ_OK="" ;; esac
+      [[ $# -ge 4 && -n "$2" && "$2" != -* && -n "$EZ_OK" ]] || {
+        echo "--ez takes KEY true|false before the APK" >&2; exit 2; }
+      ART_EXTRAS=1; shift 3 ;;
+    --webview) ART_WEBVIEW=1; shift 2 ;;
+    --allow-native) ART_NATIVE=1; shift ;;
+    --translate-arm64) ART_TRANSLATE=1; shift ;;
     --engine)
-      case "$2" in apksim) ENGINE="" ;; droidsim) ENGINE=droidsim ;; *) echo "--engine takes apksim or droidsim" >&2; exit 2 ;; esac
+      case "$2" in apksim) ENGINE="" ;; art|droidsim) ENGINE="$2" ;; *) echo "--engine takes apksim, art or droidsim" >&2; exit 2 ;; esac
       shift 2
-      case "$ENGINE:${1:-}" in droidsim:serve|droidsim:beam|droidsim:mcp|droidsim:os) refuse_engine "$1" --engine ;; esac ;;
+      case "$ENGINE:${1:-}" in ?*:serve|?*:beam|?*:mcp|?*:os) refuse_engine "$1" --engine ;; esac ;;
     --exit-after-first-frame) EXTRA+=("-Dapksim.exitAfterFirstFrame=true"); shift ;;
     --control) EXTRA+=("-Dapksim.control=$2"); shift 2 ;;
     --control-bind) EXTRA+=("-Dapksim.controlBind=$2"); shift 2 ;;
@@ -1176,10 +1207,62 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
-# The droidsim engine: from here on the launch is scripts/droidsim-engine.py's, which reads the options again as they were
-# typed (after the saved ones) and refuses those it has no equivalent for. Nothing below (standby, sandbox, JVM) applies.
+if [[ -n "$ART_WEBVIEW" && "$ENGINE" != art ]]; then
+  echo "--webview offline requires --engine art" >&2; exit 2
+fi
+if [[ -n "$ART_EXTRAS" && "$ENGINE" != art ]]; then
+  echo "--ez requires --engine art" >&2; exit 2
+fi
+if [[ -n "$ART_TRANSLATE" && "$ENGINE" != art ]]; then
+  echo "--translate-arm64 requires --engine art and --allow-native with a trusted APK" >&2; exit 2
+fi
+if [[ -n "$ART_TRANSLATE" && -z "$ART_NATIVE" ]]; then
+  echo "--translate-arm64 requires --allow-native" >&2; exit 2
+fi
+if [[ -n "$ART_NATIVE" && "$ENGINE" != art ]]; then
+  echo "--allow-native requires --engine art and a trusted APK" >&2; exit 2
+fi
+# Optional engines read the merged options again, refusing any they do not implement. They never start a standby.
 if [[ -n "${ENGINE:-}" ]]; then
-  [[ -n "${APKSIM_BEAM_SANDBOX:-}" ]] && { echo "--engine droidsim: a beamed instance always runs in apksim" >&2; exit 2; }
+  [[ -n "${APKSIM_BEAM_SANDBOX:-}" ]] && { echo "--engine $ENGINE: a beamed instance always runs in apksim" >&2; exit 2; }
+  if [[ "$ENGINE" == art ]]; then
+    [[ -r "$ROOT/work/art.jar" && -r "$ROOT/art/jvm.options" ]] || {
+      echo "--engine art: optional engine missing. Run scripts/build-art.sh in a source checkout (JDK 17+)." >&2; exit 2; }
+    [[ -n "${DEFAULT_PROFILE:-}" && -r "$DEFAULT_PROFILE" ]] && echo "[apksim] art: ignoring default device profile $DEFAULT_PROFILE" >&2
+    JAVA="${APKSIM_JAVA:-}"
+    if [[ -z "$JAVA" ]]; then
+      has_script art art-jdk.sh
+      source "$ROOT/scripts/art-jdk.sh"
+      find_art_jdk "$ROOT"
+      JAVA="${ART_JDK:+$ART_JDK/bin/}java"
+    fi
+    # The JVM's compiler takes tens of megabytes for one large method. macOS's malloc keeps such pages resident after
+    # they are freed, unless it is told to use less space: 13 to 50 MB less footprint, and the same launch time.
+    export MallocSpaceEfficient="${MallocSpaceEfficient-1}"
+    # Translated ARM64 code needs room for a second runtime's heap. The JVM's optimizing compiler doubles an app's CPU
+    # time and adds 13 to 70 MB, which only pays where native code draws every frame (Flutter), or compiles a bundle of
+    # plain JavaScript (React Native without Hermes bytecode). An APK's list of files is at its end, in plain text.
+    ART_C2=""
+    if [[ -n "$ART_NATIVE" && ${#REST[@]} -gt 0 && -r "${REST[${#REST[@]}-1]}" ]] &&
+        ART_FILES="$(tail -c 4000000 "${REST[${#REST[@]}-1]}" | LC_ALL=C grep -aoE 'lib/arm64-v8a/libflutter\.so|assets/index\.android\.bundle' || true)"; then
+      case "$ART_FILES" in
+        *libflutter.so*) ART_C2=1 ;;
+        *bundle*)
+          ART_MAGIC="$({ unzip -p "${REST[${#REST[@]}-1]}" assets/index.android.bundle 2>/dev/null || true; } | head -c 4 | od -An -tx1 | tr -d ' \n')"
+          [[ -n "$ART_MAGIC" && "$ART_MAGIC" != c61fbc03 ]] && ART_C2=1 ;;
+      esac
+    fi
+    ART_ARCHIVE=()
+    if [[ ! -f "$ROOT/work/release" && -r "$ROOT/work/art.options" ]]; then
+      ART_ARCHIVE=("@$ROOT/work/art.options")
+    elif [[ "$OS" == Darwin && -z "${APKSIM_JAVA:-}" && "$JAVA" == "$ROOT/work/jre/bin/java" &&
+            -f "$ROOT/work/release" && -r "$ROOT/work/art.classlist" ]] && art_package_archive "$ROOT" "$STATE"; then
+      ART_ARCHIVE=(-XX:ArchiveRelocationMode=0 "-XX:SharedArchiveFile=$STATE/cache/cds/art.jsa")
+    fi
+    exec "$JAVA" "@$ROOT/art/jvm.options" ${ART_ARCHIVE[@]+"${ART_ARCHIVE[@]}"} ${ART_NATIVE:+"@$ROOT/art/jvm-native.options"} \
+      ${ART_C2:+"@$ROOT/art/jvm-c2.options"} "-Dapksim.state=$STATE" -jar "$ROOT/work/art.jar" \
+      ${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"}
+  fi
   [[ -n "${DEFAULT_PROFILE:-}" && -r "$DEFAULT_PROFILE" ]] && echo "[apksim] the default device profile ($DEFAULT_PROFILE) is not supported by the droidsim engine: left out (--device names one of droidsim's)" >&2
   exec python3 -I "$ROOT/scripts/droidsim-engine.py" "$STATE" ${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"}
 fi
@@ -1430,7 +1513,8 @@ if [[ -n "${REPLAY:-}" ]]; then
   mkdir -p "$STATE/tmp"
   # The plan goes through a variable, not a file: its first line is the passwords to type, if any, and a file in STATE
   # could be read by any running app. printf is a builtin, so they are in no process's arguments either.
-  PLAN="$("$JAVA" -XX:+UseSerialGC -Xmx512m -XX:TieredStopAtLevel=1 -Djava.awt.headless=true -Dapksim.state="$STATE" \
+  # (A warning of Java's own goes to standard output, unless told otherwise: it would be taken for the plan's first line.)
+  PLAN="$("$JAVA" -Xlog:disable -Xlog:all=warning:stderr -XX:+UseSerialGC -Xmx512m -XX:TieredStopAtLevel=1 -Djava.awt.headless=true -Dapksim.state="$STATE" \
     -cp "$ROOT/work/apksim.jar" dev.apksim.ReplayPlan "$@")" || exit $?
   # (Taken apart with expansions: a here-string is a file in the temp folder.)
   TYPED="${PLAN%%$'\n'*}"; PLAN="${PLAN#*$'\n'}"
@@ -1630,8 +1714,8 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
 (allow file-write* (literal \"$NET_FETCH_FILE\") (literal \"$NET_FETCH_FILE.apksim-tmp\") (literal \"$NET_FETCH_FILE.secrets\") (literal \"$NET_FETCH_FILE.secrets.apksim-tmp\"))}${TEST_OUTPUTS:+
 (allow file-write* (subpath \"$TEST_OUTPUTS\"))}
 (deny file-write* (regex #\"^$RTQ/apksim-(rt-)?$X12\$\") (regex #\"^$RSQ/(app\\.aot|testapp[-.]|train[-.]|cache/cds(/|\$)|cache/maestro-classes(/|\$))\")
-  (regex #\"^$RRQ/work/(apksim\\.jar|lib|runtime|jre|jdk|site-venv|release|testapp|experimental)\")
-  (subpath \"$RR/apksim\") (subpath \"$RR/scripts\"))${MAESTRO_REAL:+
+  (regex #\"^$RRQ/work/(apksim\\.jar|art\\.|art-|lib|runtime|jre|jdk|site-venv|release|testapp|experimental)\")
+  (subpath \"$RR/apksim\") (subpath \"$RR/scripts\") (subpath \"$RR/art\"))${MAESTRO_REAL:+
 (allow file-write* (subpath \"$MAESTRO_REAL\"))}
 (deny file-read*$NO_READ)"
   # The control token may be kept in one of those folders (~/.config): that one file is readable. A warm launch's

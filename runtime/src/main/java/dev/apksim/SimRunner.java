@@ -585,6 +585,7 @@ public class SimRunner extends RobolectricTestRunner {
       // Only reset apksim subsystems whose classes were actually loaded (avoids pulling Thermal, Sensors,
       // FoldExtensions, FakeCamera, Health, etc. into a waiting standby during StandbyWarmup teardown).
       if (isLoaded(loader, "dev.apksim.MediaStoreProvider")) MediaStoreProvider.reset();
+      if (isLoaded(loader, "dev.apksim.ShadowSimProcess")) ShadowSimProcess.resetSim();
       if (isLoaded(loader, "dev.apksim.SlotDevice")) SlotDevice.close();
       if (isLoaded(loader, "dev.apksim.RealTimeClock")) RealTimeClock.endTest();
       if (isLoaded(loader, "dev.apksim.Thermal")) Thermal.reset();
@@ -599,6 +600,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.webview.Mac")) dev.apksim.webview.Mac.reset();
       if (isLoaded(loader, "dev.apksim.webview.WebViewShadows")) dev.apksim.webview.WebViewShadows.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimParcel")) ShadowSimParcel.resetSim();
+      if (isLoaded(loader, "dev.apksim.OsEnv")) OsEnv.reset();
       if (isLoaded(loader, "dev.apksim.Sensors")) Sensors.reset();
       if (isLoaded(loader, "dev.apksim.LocationSim")) LocationSim.reset();
       if (isLoaded(loader, "dev.apksim.Fold")) Fold.set(null);
@@ -822,6 +824,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.widget.PopupWindow$PopupDecorView", "dev.apksim.TestActivities$ShadowSimPopupDecorView", "0"},
       {"android.app.Instrumentation", "dev.apksim.TestActivities$ShadowSimInstrumentation", "0"},
       {"android.app.Instrumentation$ActivityMonitor", "dev.apksim.TestActivities$ShadowSimActivityMonitor", "0"},
+      {"android.app.ActivityThread", "dev.apksim.ShadowSimActivityThread", "0"},
       {"android.app.Application", "dev.apksim.AppCallbacks$ShadowSimApplication", "0"},
       {"android.view.TextureView", "dev.apksim.video.ShadowSimTextureView", "0"},
       {"android.view.SurfaceView", "dev.apksim.video.ShadowSimSurfaceView", "0"},

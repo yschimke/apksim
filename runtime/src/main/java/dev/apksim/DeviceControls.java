@@ -260,6 +260,7 @@ final class DeviceControls {
     home.leave();
     home = null;
     hiddenBy = null;
+    AppProcesses.processStateChanged();
     keyboard.covered(false);
     AgentEvents.note("screen", "resume");
     return true;
@@ -1449,6 +1450,7 @@ final class DeviceControls {
       if (why.equals("home")) for (ComponentCallbacks2 c : components(app)) c.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
     });
     hiddenBy = why;
+    AppProcesses.processStateChanged();
     keyboard.covered(true);
     AgentEvents.note("screen", why);
     if (own) {
@@ -1504,6 +1506,7 @@ final class DeviceControls {
     if (home != null) home.leave();
     home = null;
     hiddenBy = null;
+    AppProcesses.processStateChanged();
     keyboard.covered(false);
     FrameStream.hidden(false);
     SharedFrames.hidden(false);

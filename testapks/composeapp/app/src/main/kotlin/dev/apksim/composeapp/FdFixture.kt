@@ -1,7 +1,5 @@
 package dev.apksim.composeapp
 
-import java.io.FileDescriptor
-
 /**
  * The native library testapks/fd-fixture builds (libfdfixture.so): raw file descriptors in native code, which is what
  * ParcelFileDescriptor.detachFd and adoptFd hand over. DescriptorOwnershipTest runs it. A negative result is -errno.
@@ -26,7 +24,4 @@ object FdFixture {
   external fun write(fd: Int, bytes: ByteArray): Int
 
   external fun close(fd: Int): Int
-
-  /** The number in [descriptor], from its field `descriptor` as libraries older than AFileDescriptor_getFd read it. */
-  external fun descriptor(descriptor: FileDescriptor): Int
 }

@@ -1,0 +1,17 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+  <Button android:id="@+id/w_button" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Button"/>
+  <CheckBox android:id="@+id/w_check" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Check" android:checked="true"/>
+  <RadioGroup android:id="@+id/w_group" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checkedButton="@+id/w_r2"><RadioButton android:id="@+id/w_r1" android:text="One"/><RadioButton android:id="@id/w_r2" android:text="Two"/></RadioGroup>
+  <Switch android:id="@+id/w_switch" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Switch"/>
+  <ToggleButton android:id="@+id/w_toggle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textOn="yes" android:textOff="no"/>
+  <EditText android:id="@+id/w_edit" android:layout_width="200dp" android:layout_height="wrap_content" android:hint="Hint" android:inputType="textCapSentences" android:maxLength="8"/>
+  <EditText android:id="@+id/w_secret" android:layout_width="200dp" android:layout_height="wrap_content" android:inputType="textPassword" android:text="abc"/>
+  <SeekBar android:id="@+id/w_seek" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="20" android:progress="5"/>
+  <ProgressBar android:id="@+id/w_spin" android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+  <ProgressBar android:id="@+id/w_bar" style="?android:attr/progressBarStyleHorizontal" android:layout_width="100dp" android:layout_height="wrap_content" android:max="50" android:progress="10" android:secondaryProgress="30"/>
+  <RatingBar android:id="@+id/w_rating" android:layout_width="wrap_content" android:layout_height="wrap_content" android:numStars="4" android:rating="2.5"/>
+  <Spinner android:id="@+id/w_spinner" android:layout_width="wrap_content" android:layout_height="wrap_content" android:entries="@array/planets"/>
+  <ImageButton android:id="@+id/w_image" android:layout_width="wrap_content" android:layout_height="wrap_content" android:src="@drawable/low" android:contentDescription="Low"/>
+  <ImageView android:id="@+id/w_fit" android:layout_width="100dp" android:layout_height="wrap_content" android:adjustViewBounds="true" android:src="@drawable/low" android:scaleType="fitStart"/>
+  <TextView android:id="@+id/w_icons" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Icons" android:drawableStart="@drawable/low" android:drawableEnd="@drawable/box" android:drawablePadding="4dp"/>
+</LinearLayout>

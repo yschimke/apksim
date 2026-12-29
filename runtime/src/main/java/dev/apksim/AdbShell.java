@@ -1844,12 +1844,7 @@ final class AdbShell {
         return 0;
       }
       case "jobscheduler" -> {
-        java.util.Set<Integer> running = new java.util.HashSet<>();
-        for (String j : onMain(() -> BackgroundWork.of(app()).runHere(new String[] {"jobs"})).split(" ; ")) {  // this process's alone
-          java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+): .* running").matcher(j);
-          if (m.find()) running.add(Integer.parseInt(m.group(1)));
-        }
-        print(onMain(() -> Dumpsys.jobs(app(), pkg(), running)));
+        print(onMain(() -> Dumpsys.jobs(app(), BackgroundWork.of(app()).runningKeys())));  // this process's alone
         return 0;
       }
       case "notification" -> {
@@ -2499,8 +2494,17 @@ final class AdbShell {
     }
     boolean c = compressed;
     boolean w = windows;
-    String xml = Host.awayInFront ? control(AwayCommands.UI_DUMP, String.valueOf(c), String.valueOf(w)) : null;
-    if (xml == null || !xml.startsWith("<")) xml = onMain(() -> UiDump.xml(c, w));
+    String xml;
+    if (Host.awayInFront) {  // the process that has the screen by then answers, be it this one
+      xml = control(AwayCommands.UI_DUMP, String.valueOf(c), String.valueOf(w));
+      if (xml != null && !xml.startsWith("<")) {
+        if (!xml.contains("no windows")) {
+          print("ERROR: could not get the UI hierarchy: " + xml + "\n");
+          return 1;
+        }
+        xml = null;
+      }
+    } else xml = onMain(() -> UiDump.xml(c, w));
     if (xml == null) {
       print("ERROR: null root node returned by UiTestAutomationBridge.\n");
       return 1;

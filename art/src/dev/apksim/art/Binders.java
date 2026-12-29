@@ -1,0 +1,221 @@
+package dev.apksim.art;
+
+import dev.apksim.art.Vm.Obj;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/** Binder, Messenger, ResultReceiver, RemoteCallbackList and ParcelUuid. Everything an app can reach is in its own
+ * process, where Android calls onTransact directly on the caller's thread. */
+final class Binders {
+  static final String BINDER = "Landroid/os/Binder;", IBINDER = "Landroid/os/IBinder;", MESSENGER = "Landroid/os/Messenger;",
+      RECEIVER = "Landroid/os/ResultReceiver;", CALLBACKS = "Landroid/os/RemoteCallbackList;", UUID = "Landroid/os/ParcelUuid;";
+  private static final String FACE = "Landroid/os/IInterface;", PARCEL = Parcels.TYPE, S = "Ljava/lang/String;", OBJ = "Ljava/lang/Object;",
+      DEATH = "Landroid/os/IBinder$DeathRecipient;", HANDLER = Loopers.HANDLER;
+  private static final int INTERFACE = '_' << 24 | 'N' << 16 | 'T' << 8 | 'F';
+
+  /** handler: the binder of a Messenger made from it. */
+  private static final class Local {
+    Object face;
+    String descriptor;
+    Obj handler;
+    ServicePlugins.Endpoint external;
+  }
+  private record Receiver(Obj handler, Obj target) {}
+  private static final class Callbacks {
+    final Map<Object, Object[]> known = new LinkedHashMap<>(); // binder -> callback, cookie
+    List<Object[]> broadcast;
+    boolean killed;
+  }
+
+  private Binders() {}
+
+  /** Types whose copy in a Parcel still reaches the original. */
+  static boolean shared(String type) { return type.equals(MESSENGER) || type.equals(Descriptors.PFD) || type.equals(PendingIntents.TYPE); }
+
+  static Object call(Vm vm, String owner, String method, Obj self, Object[] a) {
+    return switch (owner) {
+      case MESSENGER -> messenger(vm, method, self, a);
+      case RECEIVER -> receiver(vm, method, self, a);
+      case CALLBACKS -> callbacks(vm, method, self, a);
+      case UUID -> uuid(vm, method, self, a);
+      default -> binder(vm, method, self, a);
+    };
+  }
+
+  static Obj external(Vm vm, ServicePlugins.Endpoint endpoint) {
+    Local local = new Local();
+    local.external = endpoint;
+    local.descriptor = endpoint.descriptor();
+    Obj binder = vm.allocate(BINDER);
+    binder.data = local;
+    return binder;
+  }
+
+  private static Local local(Obj self) { return self.data instanceof Local l ? l : new Local(); }
+
+  private static Object binder(Vm vm, String method, Obj self, Object[] a) {
+    switch (method) {
+      case "<init>()V", "<init>(" + S + ")V" -> {
+        Local made = new Local();
+        if (a.length == 1) made.descriptor = (String) a[0];
+        self.data = made;
+      }
+      case "attachInterface(" + FACE + S + ")V" -> { local(self).face = a[0]; local(self).descriptor = (String) a[1]; }
+      case "queryLocalInterface(" + S + ")" + FACE -> { return Objects.equals(local(self).descriptor, a[0]) ? local(self).face : null; }
+      case "getInterfaceDescriptor()" + S -> { return local(self).descriptor; }
+      case "transact(I" + PARCEL + PARCEL + "I)Z" -> {
+        if (a[1] != null) vm.call(a[1], "setDataPosition", "(I)V", 0);
+        Object done = vm.call(self, "onTransact", "(I" + PARCEL + PARCEL + "I)Z", a);
+        if (a[2] != null) vm.call(a[2], "setDataPosition", "(I)V", 0);
+        return done;
+      }
+      case "onTransact(I" + PARCEL + PARCEL + "I)Z" -> {
+        ServicePlugins.Endpoint endpoint = local(self).external;
+        if (endpoint != null) {
+          ServicePlugins plugins = vm.framework.plugins;
+          if (plugins == null) throw Platform.error(vm, "Landroid/os/DeadObjectException;", "plugin closed");
+          try {
+            return endpoint.transact((int) a[0], plugins.parcel((Obj) a[1]), plugins.parcel((Obj) a[2]), (int) a[3]) ? 1 : 0;
+          } catch (Vm.Thrown e) {
+            throw e;
+          } catch (RuntimeException e) {
+            throw new Vm.Thrown(e);
+          } catch (Exception e) {
+            throw Platform.error(vm, "Landroid/os/RemoteException;", e.getMessage());
+          }
+        }
+        if ((int) a[0] != INTERFACE) return 0;
+        vm.call(a[2], "writeString", "(" + S + ")V", vm.call(self, "getInterfaceDescriptor", "()" + S));
+        return 1;
+      }
+      case "isBinderAlive()Z", "pingBinder()Z" -> { return 1; }
+      case "linkToDeath(" + DEATH + "I)V" -> {} // a binder in the app's own process dies with it
+      case "unlinkToDeath(" + DEATH + "I)Z" -> { return 1; }
+      case "getCallingUid()I" -> { return Processes.UID; }
+      case "getCallingPid()I" -> { return Processes.pid(); }
+      case "getCallingUserHandle()Landroid/os/UserHandle;" -> { return vm.callStatic("Landroid/os/Process;", "myUserHandle", "()Landroid/os/UserHandle;"); }
+      case "clearCallingIdentity()J" -> { return (long) Processes.UID << 32 | Processes.pid(); }
+      // Calls stay in the process, so the caller's identity is always the app's own.
+      case "restoreCallingIdentity(J)V", "restoreCallingWorkSource(J)V", "flushPendingCommands()V" -> {}
+      case "clearCallingWorkSource()J", "setCallingWorkSourceUid(I)J" -> { return -1L; }
+      case "getCallingWorkSourceUid()I" -> { return -1; }
+      case "getSuggestedMaxIpcSizeBytes()I" -> { return 64 * 1024; }
+      default -> { return Platform.MISSING; }
+    }
+    return null;
+  }
+
+  /** The binder of messages to a handler: one per handler, as Handler.getIMessenger gives. */
+  private static Obj binderOf(Vm vm, Obj handler) {
+    synchronized (handler) {
+      if (handler.fields != null && handler.fields.get("binder") instanceof Obj known) return known;
+      Obj made = vm.allocate(BINDER);
+      Local local = new Local();
+      local.descriptor = "android.os.IMessenger";
+      local.handler = handler;
+      made.data = local;
+      Beans.set(handler, "binder", made);
+      return made;
+    }
+  }
+
+  private static Object messenger(Vm vm, String method, Obj self, Object[] a) {
+    if (method.startsWith("readMessengerOrNullFromParcel")) {
+      Obj binder = (Obj) vm.call(a[0], "readStrongBinder", "()" + IBINDER);
+      if (binder == null) return null;
+      Obj made = vm.allocate(MESSENGER);
+      made.data = binder;
+      return made;
+    }
+    if (method.startsWith("writeMessengerOrNullToParcel"))
+      return vm.call(a[1], "writeStrongBinder", "(" + IBINDER + ")V", a[0] == null ? null : ((Obj) a[0]).data);
+    if (self == null) return Platform.MISSING;
+    switch (method) {
+      case "<init>(" + HANDLER + ")V" -> self.data = binderOf(vm, (Obj) Objects.requireNonNull(a[0]));
+      case "<init>(" + IBINDER + ")V" -> self.data = a[0];
+      case "getBinder()" + IBINDER -> { return self.data; }
+      case "equals(" + OBJ + ")Z" -> { return a[0] instanceof Obj o && o.type.equals(MESSENGER) && o.data == self.data ? 1 : 0; }
+      case "hashCode()I" -> { return System.identityHashCode(self.data); }
+      case "describeContents()I" -> { return 0; }
+      case "send(Landroid/os/Message;)V" -> {
+        Obj handler = self.data instanceof Obj binder ? local(binder).handler : null;
+        if (handler == null) throw new UnsupportedOperationException("Messenger to a binder of another kind");
+        vm.call(handler, "sendMessage", "(Landroid/os/Message;)Z", a[0]);
+      }
+      default -> { return Platform.MISSING; }
+    }
+    return null;
+  }
+
+  private static Object receiver(Vm vm, String method, Obj self, Object[] a) {
+    switch (method) {
+      case "<init>(" + HANDLER + ")V" -> self.data = new Receiver((Obj) a[0], self);
+      case "send(I" + Extras.BUNDLE + ")V" -> {
+        Receiver to = (Receiver) self.data;
+        if (to.handler == null) vm.call(to.target, "onReceiveResult", "(I" + Extras.BUNDLE + ")V", a);
+        else vm.call(to.handler, "post", "(Ljava/lang/Runnable;)Z", Tasks.of(() -> vm.call(to.target, "onReceiveResult", "(I" + Extras.BUNDLE + ")V", a)));
+      }
+      case "onReceiveResult(I" + Extras.BUNDLE + ")V" -> {}
+      case "describeContents()I" -> { return 0; }
+      default -> { return Platform.MISSING; }
+    }
+    return null;
+  }
+
+  private static Object binderOfFace(Vm vm, Object callback) { return vm.call(callback, "asBinder", "()" + IBINDER); }
+
+  private static Object callbacks(Vm vm, String method, Obj self, Object[] a) {
+    if (method.equals("<init>()V")) { self.data = new Callbacks(); return null; }
+    if (!(self.data instanceof Callbacks all)) return Platform.MISSING;
+    synchronized (all) {
+      switch (method) {
+        case "register(" + FACE + ")Z" -> { return vm.call(self, "register", "(" + FACE + OBJ + ")Z", a[0], null); }
+        case "register(" + FACE + OBJ + ")Z" -> {
+          if (all.killed) return 0;
+          all.known.put(binderOfFace(vm, a[0]), a.clone());
+          return 1;
+        }
+        case "unregister(" + FACE + ")Z" -> { return all.known.remove(binderOfFace(vm, a[0])) != null ? 1 : 0; }
+        case "kill()V" -> { all.known.clear(); all.killed = true; }
+        case "beginBroadcast()I" -> {
+          if (all.broadcast != null) throw new Vm.Thrown(new IllegalStateException("beginBroadcast() called while already in a broadcast"));
+          all.broadcast = new ArrayList<>(all.known.values());
+          return all.broadcast.size();
+        }
+        case "finishBroadcast()V" -> {
+          if (all.broadcast == null) throw new Vm.Thrown(new IllegalStateException("finishBroadcast() called outside of a broadcast"));
+          all.broadcast = null;
+        }
+        case "getBroadcastItem(I)" + FACE -> { return all.broadcast.get((int) a[0])[0]; }
+        case "getBroadcastCookie(I)" + OBJ -> { return all.broadcast.get((int) a[0])[1]; }
+        case "getRegisteredCallbackCount()I" -> { return all.killed ? 0 : all.known.size(); }
+        case "getRegisteredCallbackItem(I)" + FACE -> { return new ArrayList<>(all.known.values()).get((int) a[0])[0]; }
+        case "getRegisteredCallbackCookie(I)" + OBJ -> { return new ArrayList<>(all.known.values()).get((int) a[0])[1]; }
+        case "onCallbackDied(" + FACE + ")V", "onCallbackDied(" + FACE + OBJ + ")V" -> {}
+        default -> { return Platform.MISSING; }
+      }
+    }
+    return null;
+  }
+
+  private static Object uuid(Vm vm, String method, Obj self, Object[] a) {
+    switch (method) {
+      case "fromString(" + S + ")" + UUID -> {
+        Obj made = vm.allocate(UUID);
+        made.data = java.util.UUID.fromString((String) a[0]);
+        return made;
+      }
+      case "<init>(Ljava/util/UUID;)V" -> self.data = Interpreter.identity(a[0]);
+      case "getUuid()Ljava/util/UUID;" -> { return self.data; }
+      case "equals(" + OBJ + ")Z" -> { return a[0] instanceof Obj o && o.type.equals(UUID) && o.data.equals(self.data) ? 1 : 0; }
+      case "hashCode()I" -> { return self.data.hashCode(); }
+      case "toString()" + S -> { return self.data.toString(); }
+      case "describeContents()I" -> { return 0; }
+      default -> { return Platform.MISSING; }
+    }
+    return null;
+  }
+}

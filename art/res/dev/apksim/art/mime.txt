@@ -1,0 +1,208 @@
+# File name extensions of media types, as a phone's MimeTypeMap has them: a type, then the extension it is given, then the
+# other extensions of files of that type. "~" is before an extension whose own type is another one.
+application/atom+xml atom
+application/epub+zip epub
+application/font-woff ~woff
+application/gzip gz
+application/java-archive jar
+application/java-vm class
+application/javascript js mjs
+application/json json
+application/ld+json jsonld
+application/mbox mbox
+application/msaccess mdb
+application/msword doc dot
+application/octet-stream bin
+application/ogg ogx
+application/pdf pdf
+application/pgp-keys key
+application/pgp-signature pgp sig
+application/pkix-cert cer
+application/postscript ps ai eps
+application/rar rar
+application/rdf+xml rdf
+application/rss+xml rss
+application/rtf ~rtf
+application/vnd.android.ota ota
+application/vnd.android.package-archive apk
+application/vnd.google-earth.kml+xml kml
+application/vnd.google-earth.kmz kmz
+application/vnd.mozilla.xul+xml xul
+application/vnd.ms-excel xls xlt
+application/vnd.ms-excel.sheet.macroenabled.12 xlsm
+application/vnd.ms-fontobject eot
+application/vnd.ms-powerpoint ppt pps
+application/vnd.ms-powerpoint.presentation.macroenabled.12 pptm
+application/vnd.ms-word.document.macroenabled.12 docm
+application/vnd.ms-wpl wpl
+application/vnd.oasis.opendocument.chart odc
+application/vnd.oasis.opendocument.database odb
+application/vnd.oasis.opendocument.formula odf
+application/vnd.oasis.opendocument.graphics odg
+application/vnd.oasis.opendocument.graphics-template otg
+application/vnd.oasis.opendocument.image odi
+application/vnd.oasis.opendocument.presentation odp
+application/vnd.oasis.opendocument.presentation-template otp
+application/vnd.oasis.opendocument.spreadsheet ods
+application/vnd.oasis.opendocument.spreadsheet-template ots
+application/vnd.oasis.opendocument.text odt
+application/vnd.oasis.opendocument.text-master odm
+application/vnd.oasis.opendocument.text-template ott
+application/vnd.openxmlformats-officedocument.presentationml.presentation pptx
+application/vnd.openxmlformats-officedocument.presentationml.slideshow ppsx
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet xlsx
+application/vnd.openxmlformats-officedocument.spreadsheetml.template xltx
+application/vnd.openxmlformats-officedocument.wordprocessingml.document docx
+application/vnd.openxmlformats-officedocument.wordprocessingml.template dotx
+application/wasm wasm
+application/x-7z-compressed 7z
+application/x-abiword abw
+application/x-apple-diskimage dmg
+application/x-bittorrent torrent
+application/x-cab cab
+application/x-cbr cbr
+application/x-cbz cbz
+application/x-debian-package deb
+application/x-dvi dvi
+application/x-gtar-compressed tgz
+application/x-iso9660-image iso
+application/x-java-jnlp-file jnlp
+application/x-latex latex
+application/x-maker frm book
+application/x-mobipocket-ebook prc mobi
+application/x-msdos-program com bat exe
+application/x-msi msi
+application/x-object o
+application/x-pem-file pem
+application/x-pkcs12 p12 pfx
+application/x-pkcs7-crl crl
+application/x-redhat-package-manager rpm
+application/x-ruby rb
+application/x-shockwave-flash swf
+application/x-sql sql
+application/x-subrip srt
+application/x-tar tar
+application/x-texinfo texinfo texi
+application/x-troff t roff tr
+application/x-webarchive webarchive
+application/x-x509-ca-cert crt
+application/x-xcf xcf
+application/x-xpinstall xpi
+application/xhtml+xml xhtml
+application/xml ~xml xsd
+application/xslt+xml xsl xslt
+application/xspf+xml xspf
+application/zip zip
+audio/aac aac
+audio/amr amr
+audio/amr-wb awb
+audio/basic snd
+audio/flac flac
+audio/imelody imy
+audio/midi rtx mid midi rtttl xmf
+audio/mobile-xmf mxmf
+audio/mp3 ~mp3
+audio/mp4 ~m4a m4b m4p
+audio/mpeg mp3 m4a m4r mp1 mp2 mpga
+audio/ogg oga ogg opus spx
+audio/sp-midi smf
+audio/x-aiff aif aifc aiff
+audio/x-matroska mka
+audio/x-mpeg ~mp3
+audio/x-mpegurl m3u m3u8
+audio/x-ms-wax wax
+audio/x-ms-wma wma
+audio/x-pn-realaudio ra ram rm
+audio/x-wav wav
+font/collection ttc
+font/ttf ttf otf
+font/woff woff
+font/woff2 woff2
+image/avif avif
+image/bmp ~bmp
+image/gif gif
+image/heic heic
+image/heic-sequence heics
+image/heif heif
+image/heif-sequence heifs
+image/ico cur
+image/jpeg jpg jpe jpeg
+image/pcx pcx
+image/png png
+image/svg+xml svg svgz
+image/tiff tiff tif
+image/vnd.djvu djvu
+image/vnd.microsoft.icon ~ico
+image/vnd.wap.wbmp wbmp
+image/webp webp
+image/x-adobe-dng dng
+image/x-canon-cr2 cr2
+image/x-fuji-raf raf
+image/x-icon ico
+image/x-ms-bmp bmp
+image/x-nikon-nef nef
+image/x-nikon-nrw nrw
+image/x-olympus-orf orf
+image/x-panasonic-rw2 rw2
+image/x-pentax-pef pef
+image/x-photoshop psd
+image/x-portable-anymap pnm
+image/x-portable-bitmap pbm
+image/x-portable-graymap pgm
+image/x-portable-pixmap ppm
+image/x-samsung-srw srw
+image/x-sony-arw arw
+image/x-xbitmap xbm
+image/x-xpixmap xpm
+image/x-xwindowdump xwd
+message/rfc822 eml
+multipart/related mht
+text/cache-manifest appcache
+text/calendar ics
+text/comma-separated-values csv
+text/css css
+text/html html htm
+text/markdown md
+text/plain txt asc diff po text
+text/rtf rtf
+text/tab-separated-values tsv
+text/vnd.sun.j2me.app-descriptor jad
+text/vnd.wap.wml wml
+text/x-bibtex bib
+text/x-c++hdr hpp
+text/x-c++src cpp cc
+text/x-chdr h
+text/x-csrc c
+text/x-diff ~diff patch
+text/x-java java
+text/x-pascal p pas
+text/x-perl pl
+text/x-python py
+text/x-sh sh
+text/x-tcl tcl
+text/x-tex tex
+text/x-vcalendar vcs
+text/x-vcard vcf
+text/xml xml
+video/3gpp 3gpp 3gp
+video/3gpp2 3gpp2 3g2
+video/avi avi
+video/mp2t ~ts m2ts mts
+video/mp2ts ts
+video/mp4 mp4 f4v m4v mp4v mpeg4
+video/mpeg mpeg m1v m2v mpg
+video/ogg ogv
+video/quicktime mov qt
+video/vnd.youtube.yt yt
+video/webm webm
+video/x-flv flv
+video/x-matroska mkv
+video/x-mng mng
+video/x-ms-asf asf asx
+video/x-ms-wm wm
+video/x-ms-wmv wmv
+video/x-ms-wmx wmx
+video/x-ms-wvx wvx
+video/x-msvideo ~avi
+video/x-sgi-movie movie
+video/x-webex wrf

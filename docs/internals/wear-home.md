@@ -29,7 +29,7 @@ Dismiss. An action with a RemoteInput leads to a screen with its label, a field 
 - They are drawn from the notification's extras, as a watch does. RemoteViews an app made for a phone's shade are not used.
 - The actions are the WearableExtender's where it has any. A group's summary is left out when others of the group are there, and goes with the last of them.
 - What a tap does is `Notifications`' own, so the screen and the `notifications` command do the same.
-- The screens follow what the app posts and takes back (`WearHome.tick`, with `Notifications.tick`), not under a finger, and stay where they were scrolled to. An open one is drawn again only for itself. One a reply is being typed on stays as it is,
+- The screens follow what the app posts and takes back (`WearHome.tick`, with `Notifications.tick`), not under a finger, and stay where they were scrolled to; Back from an open one leads to that place too. An open one is drawn again only for itself. One a reply is being typed on stays as it is,
   until its notification is gone. The manager is not loaded for an app that posts none.
 
 ## Ongoing activities
@@ -64,6 +64,7 @@ one in the Watch Face Format the watch's own, though the list, which has the app
 - A finger that stays or moves is the watch's: the face is told that its touch is cancelled.
 - The dot for notifications and the ongoing activity are drawn over the face, and only they are drawn again when the app posts something.
 - One that cannot be shown leaves the clock there. The log and `watchface` say why.
+- Behind the lock screen `watchface show` shows a face in an activity. `watchface remove` then ends that one only: the picked face stays, with its style and sources.
 - Without the tile host nothing can draw a face; the list has them all the same.
 
 ## The debug broadcasts

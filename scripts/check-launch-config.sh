@@ -18,13 +18,32 @@ run() { bash "$T/load.sh" "$@"; }
 [[ "$(run --activity A "path with space.apk")" == "--anim-scale|0.5|--window|hidden x|--activity|A|path with space.apk|" ]] || fail "defaults first"
 [[ "$(run --config fast --window back a.apk)" == "--anim-scale|0.5|--window|hidden x|--appearance|dark|--window|front|--window|back|a.apk|" ]] || fail "config then command line"
 [[ "$(run --no-defaults a.apk)" == "a.apk|" ]] || fail "--no-defaults"
+$C "$T/c" set art --engine art --ez first TRUE >/dev/null
+$C "$T/c" add art --ez second fAlSe >/dev/null
+[[ "$(run --no-defaults --config art a.apk)" == "--engine|art|--ez|first|TRUE|--ez|second|fAlSe|a.apk|" ]] || fail "art extras"
+echo "--ez broken" >> "$T/c/configs/art.conf"
+run --config art a.apk 2>/dev/null && fail "incomplete saved extra"
+for opt in --allow-native --translate-arm64 --webview; do
+  for line in "$opt" "--headless  $opt" "--ez $opt true" "--ez key $opt"; do
+    echo "$line" > "$T/c/configs/art.conf"
+    run --config art a.apk 2>/dev/null && fail "accepted saved $line"
+  done
+done
+for opt in --engine --plugin --ez; do
+  echo "--headless $opt" > "$T/c/configs/art.conf"
+  run --config art a.apk 2>/dev/null && fail "accepted option in second word: $opt"
+done
 run --config nope a.apk 2>/dev/null && fail "missing config accepted"
 [[ "$(run a.apk)" == "--anim-scale|0.5|--window|hidden x|a.apk|" ]] || fail "one argument"
 printf -- "--headless \r\n" >> "$T/c/defaults.conf"
 [[ "$(run a.apk)" == *"--headless|a.apk|" ]] || fail "trailing whitespace"
 APKSIM_NO_DEFAULTS=1 bash "$T/load.sh" a.apk | grep -qx "a.apk|" || fail "APKSIM_NO_DEFAULTS"
 $C "$T/c" set fast --plugin service.jar 2>/dev/null && fail "--plugin saved"
-echo "--plugin service.jar" >> "$T/c/defaults.conf"
+$C "$T/c" set --ez flag true 2>/dev/null && fail "--ez saved in defaults"
+$C "$T/c" add defaults --ez flag true 2>/dev/null && fail "--ez added to defaults"
+echo "--ez flag true" > "$T/c/defaults.conf"
+run a.apk 2>/dev/null && fail "ART extra from defaults"
+echo "--plugin service.jar" > "$T/c/defaults.conf"
 run a.apk 2>/dev/null && fail "plugin from defaults"
 # Only set and add take launch options. In particular, rm --help used to remove the defaults.
 $C "$T/c" set defaults --headless >/dev/null
@@ -55,6 +74,13 @@ for cmd in set add; do
   reject "$cmd" defaults --headless --help
   reject "$cmd" fast --window back --help
   reject "$cmd" "" --window back
+  reject "$cmd" fast --ez key
+  reject "$cmd" fast --ez key 1
+  reject "$cmd" fast --ez "two words" true
+  reject "$cmd" fast --allow-native
+  reject "$cmd" fast --translate-arm64
+  reject "$cmd" fast --webview offline
+  reject "$cmd" --webview offline
 done
 [[ "$($C "$T/c" path)" == "$T/c/defaults.conf" ]] || fail path
 $C "$T/c" show fast | cmp -s "$T/fast" - || fail show

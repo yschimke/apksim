@@ -1,0 +1,144 @@
+package dev.apksim.art;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.*;
+
+/** The checked-in test APKs exercise real guest calls, including framework callbacks from a test-launched activity. */
+public final class InstrumentationTest {
+  private static final String CLASS = "dev.apksim.manifestfixture.InstallFactsTest";
+  private static final String METHOD = "theApplicationNamesItsProcess";
+  private static final Path APP = apk("manifest", ""), TEST = apk("manifest", "-test");
+
+  private static Path apk(String fixture, String variant) {
+    String stem = fixture + "-fixture";
+    return Path.of("testapks", stem, stem + variant + ".apk");
+  }
+
+  private static String run(int expected, Path app, Path tests, Map<String, String> args) throws Exception {
+    PrintStream original = System.out;
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    int code;
+    try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+      System.setOut(out);
+      code = InstrumentationRun.run(app, tests, args, "en-US", "phone", "ask", Connectivity.Profile.BLOCKED, false, false, List.of(),
+          new Main.Environment(false, 1, 1, null, List.of(), List.of(), List.of()));
+    } finally {
+      System.setOut(original);
+    }
+    String output = bytes.toString(StandardCharsets.UTF_8);
+    if (code != expected || !output.contains("INSTRUMENTATION_CODE: -1")) throw new AssertionError(code + "\n" + output);
+    return output;
+  }
+
+  private static void invalid(Path app, Path tests, Map<String, String> args, String error) throws Exception {
+    try { run(0, app, tests, args); }
+    catch (IllegalArgumentException e) {
+      if (!e.getMessage().contains(error)) throw e;
+      return;
+    }
+    throw new AssertionError("expected " + error);
+  }
+
+  private static List<String> results(String output, int code, int expected) {
+    List<String> tests = new ArrayList<>();
+    String method = null;
+    for (String line : output.lines().toList()) {
+      if (line.startsWith("INSTRUMENTATION_STATUS: test=")) method = line.substring(line.indexOf('=') + 1);
+      else if (line.equals("INSTRUMENTATION_STATUS_CODE: " + code)) tests.add(Objects.requireNonNull(method));
+    }
+    if (tests.size() != expected) throw new AssertionError(output);
+    return tests;
+  }
+
+  private static void compose(Path app, Path tests) throws Exception {
+    // The app and the test APK each contribute one handler. Missing the second prevents
+    // kotlinx.coroutines.test from entering a TestScope, before the test gets to its body.
+    Apk target = Apk.read(app), test = Apk.read(tests);
+    var files = new ArrayList<>(target.files());
+    files.addAll(test.files());
+    Vm vm = new Vm(files, target.manifest().packageName());
+    try (Database databases = vm.framework.database; GuestThreads threads = vm.threads) {
+      vm.networkAllowed = vm.network = false;
+      vm.framework.manifest = target.manifest();
+      vm.resources.configure(app, "en-US");
+      vm.instrumentation = new InstrumentationApi(vm, tests, "en-US", test.manifest(), Map.of());
+      Object service = vm.findClass("kotlinx.coroutines.CoroutineExceptionHandler", false);
+      Object loader = vm.callStatic("Ljava/util/ServiceLoader;", "load",
+          "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;", service, vm.loaders.app());
+      var it = (Iterator<?>) vm.call(loader, "iterator", "()Ljava/util/Iterator;");
+      var types = new ArrayList<String>();
+      it.forEachRemaining(item -> types.add(vm.type(item)));
+      if (!types.equals(List.of("Lkotlinx/coroutines/android/AndroidExceptionPreHandler;",
+          "Lkotlinx/coroutines/test/internal/ExceptionCollectorAsService;"))) throw new AssertionError(types);
+    }
+    String pkg = "dev.apksim.composeapp.";
+    // The test APK supplies the parameter names and the custom runner's repeated test methods.
+    String listing = run(0, app, tests, Map.of("log", "true", "class",
+        pkg + "SuiteRunnerTest," + pkg + "OwnRunnerTest," + pkg + "FailureBundleParameterizedTest#sameNumbers[0: 1\\, 1]"));
+    List<String> names = results(listing, 0, 7);
+    if (!names.contains("sameNumbers[0: 1, 1]") || !names.contains("b_itWasFinishedAfterItsTest[second]")
+        || !listing.contains("class=" + pkg + "SuiteRunnerTest$Named") || !listing.contains("class=" + pkg + "SuiteRunnerTest$Unnamed"))
+      throw new AssertionError(listing);
+    // A real ActivityScenario needs a physical instrumentation thread, the main looper and lifecycle callbacks.
+    String executed = run(0, app, tests, Map.of("class", pkg + "RunnerApplicationTest," + pkg +
+        "ParameterizedSkipTest," + pkg + "ParameterizedTest#eachParameterSetRunsInTheTestEnvironment[phone]"));
+    // Run through Espresso's managed queue and UiAutomator's accessible virtual nodes,
+    // with the actual app and AndroidX runner shipped in the two APKs.
+    String ui = run(0, app, tests, Map.of("class", pkg + "HomeScreenTest#searchNarrowsTheList," + pkg +
+        "InstrumentationInputTest#backKeyPassesOverAHiddenDialog," + pkg +
+        "UiAutomatorTest#findsByTextAndClicksByDescription," + pkg + "UiAutomatorTest#rotationTurnsTheDisplayAndTheApp"));
+    results(ui, 0, 4);
+    results(executed, 1, 4);
+    results(executed, 0, 3);
+    if (!results(executed, -4, 1).equals(List.of("runsOnlyForTheSetsBeforeParamAccepted[assumed away]")))
+      throw new AssertionError(executed);
+  }
+
+  public static void main(String[] args) throws Exception {
+    String ruleClass = "dev.apksim.manifestfixture.ClassRuleArgumentsTest";
+    String ruleTest = "theClassesFixturesHadTheRunsArguments";
+    String all = run(0, APP, TEST, Map.of("fixture", "given"));
+    List<String> methods = results(all, 0, 5);
+    if (!methods.equals(results(all, 1, 5)) || !methods.contains(METHOD) || !methods.contains(ruleTest) || !all.contains("OK (5 tests)"))
+      throw new AssertionError(all);
+
+    String wrong = run(1, APP, TEST, Map.of("class", ruleClass, "fixture", "wrong"));
+    if (!results(wrong, -2, 1).equals(List.of(ruleTest)) || !wrong.contains("the @ClassRule expected")
+        || !wrong.contains("@AfterClass expected") || !wrong.contains("the @ClassRule's end expected")) throw new AssertionError(wrong);
+
+    Map<String, String> only = Map.of("class", CLASS + "#" + METHOD);
+    String failed = run(1, apk("manifest", "-process"), TEST, only);
+    if (!results(failed, -2, 1).equals(List.of(METHOD)) || !failed.contains("stack=java.lang.AssertionError")
+        || !failed.contains(CLASS + "." + METHOD)) throw new AssertionError(failed);
+    // The process variant fails if a listing ever executes the test.
+    String listed = run(0, apk("manifest", "-process"), TEST, Map.of("log", "true", "class", CLASS + "#" + METHOD));
+    if (!results(listed, 0, 1).equals(List.of(METHOD))) throw new AssertionError(listed);
+
+    Set<String> together = new HashSet<>();
+    for (int i = 0; i < 3; i++) {
+      int shard = i;
+      List<String> expected = methods.stream().filter(m -> Math.abs((m + "(" + (m.equals(ruleTest) ? ruleClass : CLASS) + ")").hashCode() % 3) == shard).toList();
+      String output = run(0, APP, TEST, Map.of("log", "true", "numShards", "3", "shardIndex", String.valueOf(i)));
+      List<String> names = results(output, 0, expected.size());
+      if (!names.equals(expected) || !Collections.disjoint(together, names)) throw new AssertionError(output);
+      together.addAll(names);
+    }
+    if (!together.equals(new HashSet<>(methods))) throw new AssertionError(together);
+    String filtered = run(0, APP, TEST, Map.of("package", "dev.apksim.manifestfixture", "notClass", CLASS + "#" + METHOD,
+        "annotation", "org.junit.Test", "log", "true"));
+    if (results(filtered, 0, 4).contains(METHOD)) throw new AssertionError(filtered);
+    invalid(APP, TEST, Map.of("class", CLASS + "#missing"), "no matching test");
+    invalid(APP, TEST, Map.of("numShards", "0"), "numShards");
+    invalid(APP, APP, Map.of(), "no <instrumentation>");
+    invalid(apk("replaced-class", ""), TEST, Map.of(), "targets");
+
+    String ui = run(0, apk("replaced-class", ""), apk("replaced-class", "-test"), Map.of());
+    if (!results(ui, 0, 5).equals(results(ui, 1, 5))) throw new AssertionError(ui);
+    Path sample = args.length == 0 ? Path.of("testapks/composeapp/app/build/outputs/apk") : Path.of(args[0]);
+    Path app = sample.resolve("debug/app-debug.apk"), tests = sample.resolve("androidTest/debug/app-debug-androidTest.apk");
+    if (args.length > 0 || java.nio.file.Files.isRegularFile(app) && java.nio.file.Files.isRegularFile(tests)) compose(app, tests);
+    System.out.println("ART instrumentation: both fixture suites, selectors, listing, sharding and failure reporting passed");
+  }
+}

@@ -1,0 +1,19 @@
+# apksim maestro --engine art testapks/keyboard-fixture/keyboard-fixture.apk scripts/maestro-art.yaml
+appId: dev.apksim.keyboardfixture
+---
+- launchApp:
+    clearState: true
+- assertVisible: "ime: not checked"
+- tapOn: "Note"
+- inputText: "Hello 42"
+- assertVisible: "Hello 42"
+- eraseText: 2
+- inputText: "ART"
+- assertVisible: "Hello ART"
+- hideKeyboard
+- tapOn: "Check keyboard"
+- assertVisible: "ime: visible=false"
+- stopApp
+- launchApp
+- assertNotVisible: "Hello ART"
+- assertVisible: "ime: not checked"

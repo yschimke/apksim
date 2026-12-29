@@ -1,0 +1,177 @@
+package dev.apksim.art;
+
+import java.io.*;
+import java.nio.file.*;
+import java.util.Arrays;
+import java.util.Objects;
+import java.util.zip.*;
+
+/** Loaded by scripts/art-jni-check.py. APK startup and the library request run as guest DEX. */
+public final class NativeTest {
+  private static final String GAPS = "Ldev/apksim/gapsfixture/Main$Native;";
+
+  private static Vm fixture(Path original, Path lib, String entry, boolean enabled) throws Exception {
+    Path apk = Files.createTempFile(lib.getParent(), "native test ", ".apk");
+    try (ZipFile source = new ZipFile(original.toFile());
+         ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(apk))) {
+      for (var item : source.stream().filter(it -> it.getName().matches("AndroidManifest.xml|classes[0-9]*\\.dex")).toList()) {
+        zip.putNextEntry(new ZipEntry(item.getName()));
+        try (var in = source.getInputStream(item)) { in.transferTo(zip); }
+      }
+      zip.putNextEntry(new ZipEntry(entry));
+      Files.copy(lib, zip);
+    }
+    Apk data = Apk.read(apk);
+    Vm vm = new Vm(data.files(), data.manifest().packageName());
+    if (enabled) vm.natives.enable(apk);
+    return vm;
+  }
+
+  private static void expect(Object expected, Object actual) {
+    if (!Objects.equals(expected, actual)) throw new AssertionError("expected " + expected + ", got " + actual);
+  }
+
+  private static void fails(Class<?> type, Runnable test) {
+    try {
+      test.run();
+      throw new AssertionError("expected " + type);
+    } catch (Vm.Thrown e) {
+      if (!type.isInstance(e.value)) throw e;
+    }
+  }
+
+  private static void calls(Vm vm) {
+    // DEX <clinit> calls System.loadLibrary. JNI_OnLoad registers one method by name and signature.
+    expect(42, vm.callStatic(GAPS, "missing", "()I"));
+    expect(1, vm.callStatic(GAPS, "syscall", "()I"));
+    vm.natives.load("gapsfixture");
+    expect(2, vm.callStatic(GAPS, "syscall", "()I"));
+    fails(IllegalArgumentException.class, () -> vm.callStatic(GAPS, "lookup", "()V"));
+    fails(UnsatisfiedLinkError.class, () -> vm.callStatic(GAPS, "abort", "()V"));
+    fails(UnsatisfiedLinkError.class, () -> vm.natives.load("../gapsfixture"));
+    fails(UnsatisfiedLinkError.class, () -> vm.natives.load("java")); // never java.library.path
+  }
+
+  private static void original(Path apk, Path scratch) throws Exception {
+    // Explicitly requested local ComposeApp build only. Check each shared object against the
+    // repository fixture before loading the unmodified APK's Android libraries.
+    String abi = GuestNatives.hostEntry("x").contains("-arm64/") ? "arm64-v8a" : "x86_64";
+    boolean results = true;
+    try (ZipFile zip = new ZipFile(apk.toFile())) {
+      for (String name : new String[]{"fdfixture", "depjavareg", "depjavareguser",
+          "onloaddepnear", "onloaddepdeep", "onloaddepmid", "onloaddeproot", "onloaddepown",
+          "onloadresulterr", "onloadresultversion", "onloadparent", "onloadchild", "onloadgrand"}) {
+        String lib = "lib" + name + ".so";
+        Path checkedIn = Path.of("testapks/composeapp/app/src/main/jniLibs", abi, lib);
+        ZipEntry entry = zip.getEntry("lib/" + abi + "/" + lib);
+        if (entry == null && name.startsWith("onloadresult")) { results = false; continue; }
+        if (entry == null || zip.getEntry(GuestNatives.hostEntry(name)) != null) throw new AssertionError(lib);
+        try (InputStream in = zip.getInputStream(entry)) {
+          if (!Arrays.equals(in.readAllBytes(), Files.readAllBytes(checkedIn))) throw new AssertionError(lib);
+        }
+      }
+    }
+    Apk data = Apk.read(apk);
+    Vm vm = new Vm(data.files(), data.manifest().packageName());
+    vm.natives.enable(apk);
+    Object file = vm.construct("Ldev/apksim/composeapp/FdFixture;");
+    Path path = Files.writeString(scratch.resolve("test file"), "reading");
+    int fd = (int) vm.call(file, "open", "(Ljava/lang/String;)I", path.toAbsolutePath().toString());
+    if (fd < 0) throw new AssertionError("open: " + fd);
+    try {
+      expect(Files.getAttribute(path, "unix:ino"), vm.call(file, "inode", "(I)J", fd));
+      expect("reading", new String((byte[]) vm.call(file, "read", "(II)[B", fd, 7)));
+      expect(1, vm.call(file, "write", "(I[B)I", fd, new byte[]{33}));
+    } finally {
+      expect(0, vm.call(file, "close", "(I)I", fd));
+    }
+    expect("reading!", Files.readString(path));
+    String type = "Ldev/apksim/composeapp/DepJavaFixture;";
+    Object dep = vm.construct(type);
+    vm.call(dep, "loadReg", "()V");
+    expect(200, vm.callStatic(type, "registeredOverride", "()I"));
+    vm.call(dep, "loadRegUser", "()V");
+    expect(201, vm.callStatic(type, "regUserValue", "()I"));
+    expect(200, vm.callStatic(type, "registeredOverride", "()I"));
+    callbacks(vm, results);
+    System.out.println("Unmodified ComposeApp APK Android ELF checks passed (" + abi + ")");
+  }
+
+  static void callbacks(Vm vm, boolean results) {
+    // Every load enters unmodified Kotlin from JNI_OnLoad. A root with no function of its
+    // own resolves the first one breadth first in its dependency group.
+    Object deps = vm.construct("Ldev/apksim/composeapp/OnLoadDepsFixture;");
+    for (String pair : new String[]{"root:near", "mid:deep", "own:own", "near:near", "deep:deep"}) {
+      String[] names = pair.split(":");
+      Object recorded = vm.call(deps, "load", "(Ljava/lang/String;)Ljava/util/List;", names[0]);
+      expect(1, vm.call(recorded, "size", "()I"));
+      expect(names[1], vm.call(recorded, "get", "(I)Ljava/lang/Object;", 0));
+      Object again = vm.call(deps, "load", "(Ljava/lang/String;)Ljava/util/List;", names[0]);
+      expect(0, vm.call(again, "size", "()I"));
+    }
+    // Older builds predate these optional failure cases.
+    if (results) {
+      String resultType = "Ldev/apksim/composeapp/OnLoadResultFixture;";
+      var count = vm.slot(resultType, "runs", "I", null);
+      for (int i = 0; i < 10; i++) {
+        fails(UnsatisfiedLinkError.class, () -> vm.natives.load("onloadresulterr"));
+        fails(UnsatisfiedLinkError.class, () -> vm.natives.load("onloadresultversion"));
+        expect(2, count.get());
+      }
+    }
+    String type = "Ldev/apksim/composeapp/OnLoadFixture;";
+    vm.call(vm.construct(type), "loadParentThenChild", "()V");
+    var probe = vm.slot(type, "probeInitialized", "Z", null);
+    expect(0, probe.get());
+    expect(42, vm.callStatic(type, "childValue", "()I"));
+    expect(43, vm.callStatic(type, "parentValue", "()I"));
+    // The native method finds LateMiddle, calls the app's ordinary betweenLookups method
+    // and registers LateLeaf.value while its superclass initializer is still running.
+    var hook = vm.slot(type, "onBetweenLookups", "Ljava/lang/Runnable;", null);
+    int[] counter = {0};
+    Vm.Obj task = vm.allocate("Ljava/lang/Runnable;");
+    task.data = new Dynamic.Target() {
+      public boolean matches(String key) { return key.equals("run()V"); }
+      public Object call(Vm guest, String key, Object[] words) { counter[0]++; return null; }
+    };
+    hook.set(task);
+    Object leaf = vm.construct("Ldev/apksim/composeapp/LateLeaf;");
+    expect(1, counter[0]);
+    for (int i = 2; i <= 128; i++) {
+      vm.callStatic(type, "registerLate", "()V");
+      expect(i, counter[0]);
+      expect(77, vm.call(leaf, "value", "()I"));
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    Path lib = Path.of(args[0]), gaps = Path.of("testapks/gaps-fixture/gaps-fixture.apk");
+    String host = GuestNatives.hostEntry("gapsfixture");
+    Vm disabled = fixture(gaps, lib, host, false);
+    fails(UnsatisfiedLinkError.class, () -> disabled.callStatic(GAPS, "missing", "()I"));
+    // The native counter starts from zero in each VM even while both are alive.
+    Vm first = fixture(gaps, lib, host, true);
+    calls(first);
+    calls(fixture(gaps, lib, host, true));
+    for (int i = 3; i <= 1024; i++) expect(i, first.callStatic(GAPS, "syscall", "()I"));
+    if (System.getProperty("os.name").equals("Linux")) {
+      String abi = host.contains("-arm64/") ? "arm64-v8a" : "x86_64";
+      calls(fixture(gaps, lib, "lib/" + abi + "/libgapsfixture.so", true));
+    }
+    Path app = Path.of("testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk");
+    if (args.length > 1) original(app, lib.getParent());
+    if (Files.exists(app)) {
+      Vm vm = fixture(app, lib, GuestNatives.hostEntry("fdfixture"), true);
+      Object fd = vm.construct("Ldev/apksim/composeapp/FdFixture;");
+      expect(6, vm.call(fd, "open", "(Ljava/lang/String;)I", "native"));
+      Object other = vm.construct("Ldev/apksim/composeapp/FdFixture;");
+      expect(-1L, vm.call(other, "inode", "(I)J", 3));
+      expect(3L << 32 | 7, vm.call(fd, "inode", "(I)J", 3));
+      byte[] result = (byte[]) vm.call(fd, "read", "(II)[B", 9, 4);
+      expect(4, result.length);
+      expect(9, (int) result[0]);
+      expect(0, vm.call(fd, "close", "(I)I", 3));
+    }
+    System.out.println("ART JNI checks passed");
+  }
+}

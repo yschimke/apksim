@@ -8,6 +8,23 @@ The Mac package and both Linux images ship `scripts/throughput.py` beside `instr
 measure its own suites without a checkout. The release checks run `--machine` from the package and the
 images. The manual throughput workflow uses the image's own copy.
 
+The Mac package includes the standalone interpreter behind `--engine art`. The default launch still uses
+Robolectric. After jlink, `scripts/build-art.sh --package` builds `art.jar` (including SQLite), `art-plugin.jar`
+and `art-plugin-api.jar` directly into the staged `work/`. The three JVM option files live in `art/`. Offline
+WebView uses `work/runtime/libwebview.dylib`. Maestro can run the shipped `scripts/ArtMaestro.java` with
+the linked JDK's compiler and a user's local Maestro jars. Explicit `APKSIM_JAVA` or `APKSIM_JDK` overrides
+still work for the engine. The installed JDK takes precedence over `JAVA_HOME`.
+
+HotSpot's CDS archive records the engine jar's path and modification time. Packaging runs ClassArchive's
+three headless, offline fixtures with the linked Java and ships only `work/art.classlist`. On first use of
+the bundled engine, `scripts/art-jdk.sh` runs `-Xshare:dump` synchronously against the installed jar, offline
+and without running the user's APK. The archive goes into `STATE/cache/cds/art.jsa`, protected by the same
+write restrictions as the default engine's per-APK cache. A move, upgrade or replaced jar invalidates the
+stamp. Each replacement uses a private temporary folder and a rename, so existing launches keep their
+mappings. A failed dump costs memory and launch time but leaves the engine usable. A source build still
+produces its own `work/art.jsa` and `work/art.options`. `scripts/art-release-check.py` checks the read-only
+install with a relative APK path and verifies that the packaged interpreter loads from shared classes.
+
 `scripts/package-release.sh VERSION` turns a built checkout (`scripts/setup.sh --no-train`) into
 `dist/apksim-VERSION-macos-arm64.tar.gz`: the launcher, `apksim.jar`, `work/runtime/lib` (the runtime's class path,
 with its own libraries relocated: translator-and-caches.md "The runtime's libraries"; `work/lib` does not ship; without `nativeruntime-dist`, whose
@@ -26,13 +43,13 @@ job and the release's Mac job): the install folder (a Homebrew install is outsid
 denied before 0.71.0, so an app could rewrite its launcher), Homebrew's prefix, `/usr/local` and `/Applications`,
 every `$TMPDIR/apksim-rt-<12 hex>` link to a `work/runtime/lib` (and the older `apksim-<12 hex>` ones) (training's launches load the jars it names; the launcher also
 replaces one that points anywhere else), in `STATE` the startup cache (`app.aot*`), `testapp-*` and training's logs
-and pid file, and in a checkout `work/`'s build outputs (`apksim.jar`, `lib`, `runtime`, the JDK and `jdk.path`,
+and pid file, and in a checkout `work/`'s build outputs (`apksim.jar`, `art.*`, `art-*`, `lib`, `runtime`, the JDK and `jdk.path`,
 `release`). The folder or file an option names (`--bundles`, `--network record`, `--record-profile`...) is opened by its
 real path (`pwd -P`): the sandbox does not match one that goes through a link. Training's stages run outside the sandbox, so on macOS they work in a folder of their own in the home
 folder (`~/.apksim-train.XXXXXX`, removed after), on a copy of the test app checked against the release's hash, with
 a class cache, extracted libraries and resource table made there rather than read from `STATE/cache`, which apps may
 write; the files of the class cache and table that `STATE` lacks are then put there, each by rename (a running
-instance maps the table). Still app-writable, and only read by sandboxed launches: `STATE/cache` (one app could plant translated classes
+instance maps the table). Still app-writable, and only read by sandboxed launches: most of `STATE/cache` (except `cds` and `maestro-classes`; one app could plant translated classes
 for another), and the standby sockets in `$TMPDIR`. A standby keeps the profile it booted with (`--stop-standbys`). Standbys are keyed by install folder plus `STATE`. A release has no AOT cache (it is tied to its folder and
 JDK): the first launch without one, and the beam agent when it starts (`start_training` in the launcher; never a beamed launch, whose sandbox refuses the record stage's writes: issue 559; beside a test run too, which pays in all but short ones: docs/parallel.md "On CI"), starts `train.sh --headless` detached (`STATE/train.pid`, log `STATE/train.log`)
 and goes on without it; a headless-trained cache is as fast as a windowed one (1.73 against 1.72 s). The launcher
@@ -111,8 +128,8 @@ through a symlink with a canonical APK path (a path containing `/../` failed add
 
 How releases are made since 0.103.0, whose signing job GitHub dropped three times for want of a Mac ("not acquired by
 Runner of type hosted"). The repository variable `RELEASE_SIGNING=local` makes release.yml skip `notarize`,
-`promoted-draft` and `tap`; the tag's run still promotes main's candidate and runs the legs on the images, all on
-Linux. The separate tag CI and startup workflows still need Macs. From a checkout of the tag:
+`promoted-draft` and `tap`; the tag's run still promotes the candidate and runs the legs on the images, all on
+Linux. The separate tag CI and startup workflows still need Macs ("Release branches" says which). From a checkout of the tag:
 - `scripts/release-local.sh draft VERSION [NOTES.md]` waits for the `promote` job, downloads its `promoted-dist`
   artifact, signs and notarizes it (`notarize-release.sh --local`: the login keychain's one Developer ID Application
   identity and the notary profile `apksim-notary`), runs the same `--verify` as the workflow (tickets, quarantine, a
@@ -136,7 +153,7 @@ Publish only once `draft` has said that the draft is ready: `:latest` needs the 
 The credentials stay in the login keychain, never in the repository's secrets. What keeps workflows from them is that a
 self-hosted job runs in a virtual machine of its own, or as a separate user that holds no keys (docs/startup-gate.md "A
 self-hosted Mac"); that `--local` refuses
-to run in a workflow only stops an accident. Candidates and tags are still packaged on GitHub's machines. One thing is
+to run in a workflow only stops an accident. Main's candidates and tags are still packaged on GitHub's machines, a release branch's candidate on the owner's. One thing is
 weaker than on GitHub: `--verify` launches the packaged app, in apksim's sandbox, and the packaged java (`--check-java`), outside it, on the Mac that has the identity, where
 the workflow removes its keychain first. Signing 0.103.0 this way took about 7 minutes from the promoted package to the checked one.
 
@@ -205,15 +222,34 @@ started at the merge, let alone its legs, can be much faster; a build started *b
   on each architecture the smoke test in six and the androidTest suite in four (a pull request runs one of the
   x86_64 ones; scripts-docs-ci.md "How long a pull request waits").
   The tag also runs full CI and startup-gate independently of main's queues and path selection. The startup job
-  uses a hosted Mac. `verified-release` checks every image leg and waits up to two hours for both workflows.
+  uses the self-hosted Mac when `STARTUP_GATE_RUNNER` is set. `verified-release` checks every image leg and waits up to two hours for both workflows.
   `scripts/release-gate.py` checks job names and conclusions (including Flutter and Mac native), the current tag,
-  and ancestry on main. A skipped, missing or cancelled test blocks both drafting paths and versioned image tags.
+  and ancestry on main or the version's release branch. A skipped, missing or cancelled test blocks both drafting paths and versioned image tags.
   Hosted runner acquisition failures on all three workflows get the same two retries as main. For other
   failures, re-run the failed tag checks first, then the failed release jobs. For a skipped job re-run the
   entire tag CI workflow. Expired candidate or promotion artifacts require a rebuild before drafting. A renamed or added matrix leg needs the list in
   release-gate.py updated. Local signing keys its cache by promoted artifact id too, since a rerun can replace it.
   Run the gate again before publishing. It also guards release-images, the tap and latest. GitHub's manual Publish
   button itself is outside Actions. The older tag-to-draft timings below predate these checks.
+- **Release branches.** A release from a branch `release/X.Y.Z`, so that `main` keeps taking merges while it is made (a
+  code merge cancels main's candidate: 27 of the 30 newest runs on 28 December 2026 ended that way, and 0.109.0 had to
+  hold every merge while its Mac job waited for GitHub). A manual run of release.yml on such a branch builds a
+  candidate. `find_candidate` takes the tag's version's branch first, then `main`. Pushes to the branch start nothing, so a
+  code fix there needs a new manual run, which cancels the older one, and a docs commit needs none (`INERT`). Its image
+  tags are `apksim-candidate:ARCH-release`, as main's could move between the push and the reading of the digest.
+  `release-gate.py` takes a tag on `main` or on its version's branch, so the branch stays until the release is
+  published and in the tap. The branch has no required checks: what guards the release is the tag's own full run.
+  - `package` goes to the self-hosted Mac (`PACKAGE_RUNNER`) and `apks` to the Linux machine (`LINUX_RUNNER`), and the
+    tag's `startup-gate` to the Mac (`STARTUP_GATE_RUNNER`) and its `minified`, `instrument-checks` and `quick-checks` to
+    the Linux machine. Another attempt of each uses GitHub's.
+  - Still on GitHub: the images (they need a token that writes packages, and one an arm64 Linux machine), the legs, the
+    tag's other CI, and `mac-native`, which needs a hosted Mac: the self-hosted Mac's virtual machine refuses
+    VideoToolbox's Constrained Baseline profile.
+  - The Mac that packages may run a newer macOS than users have (27.3 when this was written): clang then builds for that
+    version alone, and the check of the installed release, on the same machine, passes. So `build-native.sh` sets
+    `MACOSX_DEPLOYMENT_TARGET` to 15.0, what `macos-15` gave every release before, `package-release.sh` refuses a native
+    file that needs more, and the job records SDK 15.5 as before, since AppKit goes by it.
+  - Checked offline only (`promote-release-check.py`, `release-gate-check.py`, `runner-hook-check.py`), not yet in a release.
 - **Fallback.** No candidate (none built, its run failed or was cancelled, its artifacts expired, or the commits since
   change more than `INERT`), or promotion fails. In those cases the tag rebuilds, checks and signs the package, its tags
   moving only once every leg and Mac notarization and verification passed. The fallback starts when `promote` gives up, not before: a candidate still
@@ -226,7 +262,7 @@ started at the merge, let alone its legs, can be much faster; a build started *b
   against a `registry:2` service, then the promoted amd64 image's `--version` and the unpacked tarball. A manual run
   with `promote` set promotes main's candidate for its commit as `0.0.0-dryrun.SHA7` by digest only (no tag, no
   release) and runs the legs on that: the tag's path on ghcr.io without releasing. `promote-release.py candidate
-  [--commit SHA]` says which run a tag would promote.
+  [--commit SHA] [--version VERSION]` says which run a tag would promote.
 - **Mac runners** are now on the release's critical path when the tag comes soon after the merge: the candidate is
   ready when its slowest job is, and its Mac job can wait for a `macos-15` runner. Most wait seconds (median 4 s over
   12 release.yml runs before #747); 0.82.0's waited 5 min and #746's candidate 5.1 (its tarball then came 10.1 min

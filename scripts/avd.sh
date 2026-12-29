@@ -27,7 +27,7 @@ SUB=environments
 # that finds it gone writes a new id, and every start passes the id (--avd-wipe), so the runtime erases the app's data
 # once per id, however many starts fail before it gets that far (Host.usePersistentDataDir).
 KEPT=apksim-app-data
-# The devices --device takes by name (Device.java's PRESETS and Fold.java's SPECS; scripts/check-avd.sh compares).
+# The devices --device takes by name (DeviceProfile.java's PRESETS and Fold.java's SPECS; scripts/check-avd.sh compares).
 DEVICES=" phone foldable tablet desktop tv watch wear watch-small watch-large auto xr glasses galaxy-s25 galaxy-s25-plus galaxy-s25-ultra galaxy-a56 pixel-10-pro-fold galaxy-z-fold7 galaxy-z-flip7 galaxy-z-trifold "
 
 # Reads NAME.ini's path= into AVD_PATH and its path.rel= into AVD_REL ("" when there is no NAME.ini or no such line).
@@ -184,7 +184,7 @@ stable_launcher() {
   [[ "$LAUNCHER" == /* ]] || LAUNCHER="$PWD/${LAUNCHER#./}"
 }
 
-# Display size for config.ini (optional lines; Studio shows them): the presets' pixels and dpi (Device.java), or an
+# Display size for config.ini (optional lines; Studio shows them): the presets' pixels and dpi (DeviceProfile.java), or an
 # explicit size. LCD="" when unknown.
 lcd_for() {
   LCD=""

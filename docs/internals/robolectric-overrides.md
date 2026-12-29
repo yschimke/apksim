@@ -4,13 +4,17 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Code notes
-- At the end of a Parcel, Android's `readInt()` returns 0 and leaves the position alone. OpenUDID writes an int,
-  sends a different Parcel to its service and reads the first one at its end in `onServiceConnected`. Robolectric's
-  `ShadowParcel.ByteBuffer.readValue` threw `UnreliableBehaviorError` there, ending the app during startup.
-  `patchParcelBuffer` in `scripts/relocate-libs.java` makes that one read of `failNextReadIfPastEnd` false. A write
-  or `appendFrom` now leaves the same end-of-data behaviour as reading the last item. Checks on items in the buffer
-  stay in place. `ParcelReadTest` checks both paths, the defaults, position and reread. Recheck the field at each
-  Robolectric upgrade.
+- A primitive Parcel read without enough bytes returns the default and leaves the cursor alone. OpenUDID
+  writes an int, sends a different Parcel to its service and reads the first one at its end in
+  `onServiceConnected`. Robolectric's `ShadowParcel.ByteBuffer.readValue` threw `UnreliableBehaviorError`
+  there. `patchParcelBuffer` in `scripts/relocate-libs.java` suppresses its missing-rewind assertion and
+  checks available bytes before `readPrimitive` and `readZeroes` (#1565, #1566). A seek past the end
+  moves just the cursor. The reported size includes that position until the next seek, without changing
+  the stored extent. `appendFrom` checks its source range against that extent, copies at the cursor and
+  keeps the suffix. A partial overwrite still fails the item consistency check if a full read fits.
+  `ShadowSimParcel` retains complete descriptor copies before releasing overwritten descriptors, including
+  overlapping copies within one Parcel. Recheck the private buffer fields on Robolectric upgrades.
+  Checks: `ParcelReadTest` and `scripts/art-issues.py --engine apksim --case Cursor`.
 - `RemoteBinders` (binder calls across apps, docs/multi-app.md phase 4) reads and fills Robolectric's Parcel by
   reflection on private names of `ShadowParcel`: `NATIVE_BYTE_BUFFER_REGISTRY`, `ByteBuffer.data`, `dataSize` and
   `writeItem`, and `FakeEncodedItem(int, Object)` with its `sizeBytes` and `value`. Re-check them at every Robolectric
@@ -152,6 +156,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     it would be over the JVM's memory. `munmap` is passed on whatever the address, as native code's is (the memory may be native code's); a wrong one takes the JVM's away as a
     device's takes ART's. A `mincore` array too short is EFAULT (AOSP writes past its end). Pages are the host's. `OsMemoryTest`. Not done: `madvise` (hidden;
     nothing happens), executable mappings, and `SharedMemory` and `FileChannel.map`, which have their own.
+  - `libcore.io.Linux.getenv`, `setenv`, `unsetenv` and `environ` (`OsEnv`): an app-scoped environment initialized lazily from `System.getenv()` (HotSpot's startup snapshot, never walking the host's live `char **environ` that native host threads such as GTK in `webview_linux.c` may reallocate) with Android's `ANDROID_ROOT` (`/system`), `ANDROID_DATA` (`/data`) and `ANDROID_STORAGE` (`/storage`) defaults applied. All four had no shadow and answered null or did nothing. Mutations stay isolated from the host process environment (but for `TZ`, native.md) and reset between tests (`SimRunner.SimTestEnvironment.resetState`). Once `ElfLoader` loads `libelfloader`, `OsEnv.attachNative()` hands the snapshot to `native/bionic_common.c`'s mutex-protected table so Java (`Os.*`) and loaded ELF code (`getenv`, `setenv`, `unsetenv`, `putenv`, `clearenv`, `environ`) share one store. `OsEnvTest`, `envfixture.c`. Not done: `System.getenv` keeps HotSpot's startup snapshot rather than calling `Libcore.os`.
   - `libcore.io.Linux.setxattr`, with `getxattr`, `listxattr` and `removexattr`: `user.` attributes, kept on the host's file through the JDK
     (macOS's and Linux's own, named alike), with the kernel's answers for flags, names and other namespaces (native.md, the same rules for native code). Before, nothing was kept, and
     `getxattr` and `listxattr` were null. Names under `user.apksim.` are apksim's (`markPushed`): not listed, ENODATA, and EPERM to set. EOPNOTSUPP where the host's file system has no attributes. Not done: external storage takes

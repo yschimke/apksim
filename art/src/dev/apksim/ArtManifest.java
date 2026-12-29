@@ -1,0 +1,327 @@
+package dev.apksim;
+
+import java.util.*;
+
+/** What the binary manifest declares, for the standalone engine. No Android PackageManager on this class path. */
+public final class ArtManifest implements Axml.Visitor {
+  public enum Kind { APPLICATION, ACTIVITY, SERVICE, RECEIVER, PROVIDER }
+
+  /** A resource that a <meta-data> or <property> value names, read when the app asks. */
+  public record Reference(int id) {}
+  /** What android:resource of a <property> names: the id itself is the value. */
+  public record ResourceId(int id) {}
+
+  private String pkg, application, launcher, versionName;
+  private String instrumentation, instrumentationTarget;
+  public String instrumentation() { return instrumentation; }
+  public String instrumentationTarget() { return instrumentationTarget; }
+  private int versionCode, versionCodeMajor;
+  private int minSdk = 1, targetSdk = 1, compileSdk;
+  private int best = Integer.MIN_VALUE;
+  // The platform's Theme.Dialog, Holo, DeviceDefault and Material dialog styles (including Light).
+  private static final Set<String> DIALOG_THEMES = Set.of("@0x103000b", "@0x103006f", "@0x1030073",
+      "@0x103012e", "@0x1030132", "@0x1030225", "@0x1030239");
+  /** The Android version ART is. */
+  public static final int DEVICE_SDK = 37;
+  private final Set<String> permissions = new LinkedHashSet<>();
+  private final Map<String, Integer> permissionFlags = new LinkedHashMap<>();
+  private final Map<String, Integer> definedPermissions = new LinkedHashMap<>();
+  private final List<ArtFilter> queries = new ArrayList<>();
+  private Info appInfo, current;
+  private ArtFilter filter;
+  private boolean inQueries;
+  private final Map<Kind, Map<String, Info>> components = new EnumMap<>(Kind.class);
+  private int networkConfig;
+  private Boolean cleartext;
+  /** The resource of android:networkSecurityConfig, or 0. */
+  public int networkConfig() { return networkConfig; }
+  /** android:usesCleartextTraffic, or its default for the target SDK. */
+  public boolean cleartext() { return cleartext != null ? cleartext : targetSdk < 28; }
+  private int appFlags;
+
+  /** One component, or the application itself. The attributes stay as the manifest wrote them. */
+  public final class Info {
+    private final Kind kind;
+    private final String name;
+    private final Map<String, String> attrs;
+    private final Map<String, Object> metadata = new LinkedHashMap<>(), properties = new LinkedHashMap<>();
+    private final List<ArtFilter> filters = new ArrayList<>();
+
+    Info(Kind kind, String name, Map<String, String> attrs) {
+      this.kind = kind;
+      this.name = name;
+      this.attrs = attrs;
+    }
+
+    public Kind kind() { return kind; }
+    public String name() { return name; }
+    public String attribute(String key) { return attrs.get("android:" + key); }
+    public boolean flag(String key, boolean otherwise) {
+      String value = attribute(key);
+      return value == null ? otherwise : value.equals("true") || !value.equals("false") && integer(value) != 0;
+    }
+    public int number(String key, int otherwise) {
+      String value = attribute(key);
+      return value == null ? otherwise : integer(value);
+    }
+    public int reference(String key) { return resource(attribute(key)); }
+    /** The attribute's text, unless it is a reference. */
+    public String literal(String key) {
+      String value = attribute(key);
+      return value == null || value.startsWith("@0x") ? null : value;
+    }
+    public boolean enabled() { return flag("enabled", true); }
+    public boolean exported() { return flag("exported", kind != Kind.PROVIDER && !filters.isEmpty()); }
+    public int theme() { return reference("theme"); }
+    public int label() { return reference("label"); }
+    public int configChanges() { return number("configChanges", 0); }
+    public String parentActivityName() {
+      String parent = attribute("parentActivityName");
+      return parent == null ? null : qualify(parent);
+    }
+    public String target() {
+      String target = attribute("targetActivity");
+      return target == null ? null : qualify(target);
+    }
+    public String process() {
+      String own = attribute("process");
+      if (own == null) return kind == Kind.APPLICATION || appInfo == null ? pkg : appInfo.process();
+      return own.startsWith(":") ? pkg + own : own;
+    }
+    public int launchMode() { return number("launchMode", 0); }
+    public String[] authorities() {
+      String value = attribute("authorities");
+      return value == null ? new String[0] : value.split(";");
+    }
+    public Map<String, Object> metadata() { return metadata; }
+    public Map<String, Object> properties() { return properties; }
+    public List<ArtFilter> filters() { return filters; }
+  }
+
+  public ArtManifest(byte[] bytes) {
+    for (Kind kind : Kind.values()) components.put(kind, new LinkedHashMap<>());
+    Axml.parse(bytes, Integer.MAX_VALUE, false, this);
+    if (pkg == null || pkg.isBlank()) throw new IllegalArgumentException("missing manifest package");
+  }
+
+  /** Reads a boolean or integer resource. A manifest may name one for most attributes. */
+  public java.util.function.IntUnaryOperator resources = id -> 0;
+
+  private int integer(String value) {
+    if (value == null) return 0;
+    if (value.equals("true")) return 1;
+    if (value.startsWith("@0x")) return resources.applyAsInt(resource(value));
+    try { return Long.decode(value).intValue(); }
+    catch (NumberFormatException ignored) { return 0; }
+  }
+
+  private static int resource(String value) {
+    if (value == null || !value.startsWith("@0x")) return 0;
+    try { return Integer.parseUnsignedInt(value.substring(3), 16); }
+    catch (NumberFormatException ignored) { return 0; }
+  }
+
+  private static Object literal(String value) {
+    if ("true".equals(value) || "false".equals(value)) return Boolean.valueOf(value);
+    if (value.startsWith("@0x")) return new Reference(resource(value));
+    try { return value.startsWith("0x") ? Long.decode(value).intValue() : Integer.valueOf(value); }
+    catch (NumberFormatException ignored) {
+      // The binary manifest says float, and Axml writes one with a point. aapt keeps the text of a string.
+      return value.matches("-?\\d+\\.\\d+(E-?\\d+)?") ? Float.valueOf(value) : value;
+    }
+  }
+
+  private String qualify(String name) {
+    if (name == null || name.isBlank()) throw new IllegalArgumentException("missing component name");
+    if (name.startsWith(".")) return pkg + name;
+    return name.contains(".") ? name : pkg + "." + name;
+  }
+
+  private void component(Kind kind, String name, Map<String, String> attrs) {
+    if (kind != Kind.APPLICATION) name = qualify(name);
+    current = new Info(kind, name, attrs);
+    components.get(kind).putIfAbsent(name, current);
+  }
+
+  @Override public void startTag(String tag, Map<String, String> attrs) {
+    String name = attrs.get("android:name");
+    switch (tag) {
+      case "manifest" -> {
+        pkg = attrs.get("package");
+        versionName = attrs.get("android:versionName");
+        versionCode = integer(attrs.get("android:versionCode"));
+        versionCodeMajor = integer(attrs.get("android:versionCodeMajor"));
+        compileSdkName = attrs.get("android:compileSdkVersionCodename");
+        compileSdk = integer(attrs.get("android:compileSdkVersion"));
+      }
+      case "instrumentation" -> {
+        if (instrumentation == null) {
+          instrumentation = qualify(name);
+          instrumentationTarget = attrs.get("android:targetPackage");
+        }
+      }
+      case "queries" -> inQueries = true;
+      case "uses-sdk" -> {
+        minSdk = Math.max(1, integer(attrs.get("android:minSdkVersion")));
+        targetSdk = attrs.containsKey("android:targetSdkVersion") ? integer(attrs.get("android:targetSdkVersion")) : minSdk;
+      }
+      case "uses-permission", "uses-permission-sdk-23" -> {
+        // Without the attribute, for every version. A phone leaves out a permission that is only for older ones.
+        int last = integer(attrs.get("android:maxSdkVersion"));
+        if (name != null && (last == 0 || last >= DEVICE_SDK) && permissions.add(name)) {
+          int flags = integer(attrs.get("android:usesPermissionFlags"));
+          if (flags != 0) permissionFlags.put(name, flags);
+        }
+      }
+      case "permission" -> { if (name != null) definedPermissions.put(name, integer(attrs.get("android:protectionLevel"))); }
+      case "application" -> {
+        if ("false".equals(attrs.get("android:enabled"))) throw new IllegalArgumentException("application disabled");
+        component(Kind.APPLICATION, pkg, attrs);
+        appInfo = current;
+        if (current.flag("hasCode", true)) appFlags |= 4;
+        if (current.flag("debuggable", false)) appFlags |= 2;
+        if (current.flag("allowBackup", true)) appFlags |= 0x8000;
+        if (current.flag("supportsRtl", false)) appFlags |= 0x400000;
+        if (current.flag("largeHeap", false)) appFlags |= 0x100000;
+        appFlags |= 0x800000; // FLAG_INSTALLED
+        networkConfig = resource(attrs.get("android:networkSecurityConfig"));
+        if (attrs.containsKey("android:usesCleartextTraffic")) cleartext = "true".equals(attrs.get("android:usesCleartextTraffic"));
+        if (name != null) application = qualify(name);
+      }
+      case "activity", "activity-alias" -> component(Kind.ACTIVITY, name, attrs);
+      case "receiver" -> component(Kind.RECEIVER, name, attrs);
+      case "service" -> component(Kind.SERVICE, name, attrs);
+      case "provider" -> { if (!inQueries && name != null) component(Kind.PROVIDER, name, attrs); }
+      case "meta-data", "property" -> {
+        if (current != null && name != null) {
+          Map<String, Object> into = tag.equals("property") ? current.properties : current.metadata;
+          int id = resource(attrs.get("android:resource"));
+          String value = attrs.get("android:value");
+          if (id != 0) into.put(name, tag.equals("property") ? new ResourceId(id) : id);
+          else if (value != null) into.put(name, literal(value));
+        }
+      }
+      case "intent-filter", "intent" -> {
+        filter = new ArtFilter();
+        filter.priority = Math.min(0, integer(attrs.get("android:priority"))); // an app may not raise itself
+        filter.autoVerify = "true".equals(attrs.get("android:autoVerify"));
+      }
+      case "action" -> { if (filter != null && name != null) ArtFilter.add(filter.actions, name); }
+      case "category" -> { if (filter != null && name != null) ArtFilter.add(filter.categories, name); }
+      case "data" -> { if (filter != null) data(filter, attrs); }
+    }
+  }
+
+  private void data(ArtFilter filter, Map<String, String> attrs) {
+    String value = attrs.get("android:scheme");
+    if (value != null) ArtFilter.add(filter.schemes, value);
+    if ((value = attrs.get("android:mimeType")) != null) ArtFilter.add(filter.types, value);
+    if ((value = attrs.get("android:host")) != null) {
+      String port = attrs.get("android:port");
+      filter.authorities.add(new ArtFilter.Authority(value, port == null ? -1 : integer(port)));
+    }
+    String[] kinds = {"path", "pathPrefix", "pathPattern", "pathAdvancedPattern", "pathSuffix"};
+    String[] parts = {"ssp", "sspPrefix", "sspPattern", "sspAdvancedPattern", "sspSuffix"};
+    for (int i = 0; i < kinds.length; i++) {
+      if ((value = attrs.get("android:" + kinds[i])) != null) filter.paths.add(new ArtFilter.Path(value, i));
+      if ((value = attrs.get("android:" + parts[i])) != null) filter.parts.add(new ArtFilter.Path(value, i));
+    }
+  }
+
+  @Override public void endTag(String tag) {
+    switch (tag) {
+      case "queries" -> inQueries = false;
+      case "intent" -> { if (filter != null) queries.add(filter); filter = null; }
+      case "intent-filter" -> {
+        if (current != null && filter != null) {
+          current.filters.add(filter);
+          boolean home = filter.actions.contains("android.intent.action.MAIN")
+              && (filter.categories.contains("android.intent.category.LAUNCHER") || filter.categories.contains("android.intent.category.LEANBACK_LAUNCHER"));
+          if (home && current.kind == Kind.ACTIVITY && current.enabled() && (launcher == null || filter.priority > best)) {
+            launcher = current.name;
+            best = filter.priority;
+          }
+        }
+        filter = null;
+      }
+      case "activity", "activity-alias", "service", "receiver", "provider" -> { if (!inQueries) current = appInfo; }
+      case "application" -> {
+        current = null;
+      }
+    }
+  }
+
+  public int minSdk() { return minSdk; }
+  public int targetSdk() { return targetSdk; }
+  public int compileSdk() { return compileSdk; }
+  public String versionName() { return versionName; }
+  public int versionCode() { return versionCode; }
+  public long longVersionCode() { return (long) versionCodeMajor << 32 | Integer.toUnsignedLong(versionCode); }
+  public int appFlags() { return appFlags; }
+  public Info appInfo() { return appInfo; }
+  public Collection<Info> components(Kind kind) { return components.get(kind).values(); }
+  public Info component(Kind kind, String name) { return components.get(kind).get(name); }
+  public Info component(boolean service, String name) { return component(service ? Kind.SERVICE : Kind.ACTIVITY, name); }
+  public Info receiver(String name) { return component(Kind.RECEIVER, name); }
+  public boolean hasProvider(String name) {
+    Info info = component(Kind.PROVIDER, name);
+    return info != null && info.enabled();
+  }
+  public String aliasTarget(String name) {
+    Info info = component(Kind.ACTIVITY, name);
+    return info == null ? null : info.target();
+  }
+  public String activityTarget(String name) {
+    String target = aliasTarget(name);
+    return descriptor(target == null ? name : target);
+  }
+
+  public Set<String> activities() {
+    Set<String> names = new LinkedHashSet<>();
+    for (Info info : components(Kind.ACTIVITY)) if (info.enabled()) names.add(info.name);
+    return names;
+  }
+
+  public String packageName() { return pkg; }
+  private static String descriptor(String name) { return "L" + name.replace('.', '/') + ";"; }
+  public int permissionFlags(String name) { return permissionFlags.getOrDefault(name, 0); }
+  public boolean requests(String permission) { return permissions.contains(permission); }
+  public Set<String> permissions() { return Collections.unmodifiableSet(permissions); }
+  public String compileSdkName() { return compileSdkName; }
+  private String compileSdkName;
+  /** The permissions the app defines, with their protection levels. */
+  public Map<String, Integer> definedPermissions() { return Collections.unmodifiableMap(definedPermissions); }
+  public boolean dialog(String type) {
+    Info info = component(Kind.ACTIVITY, type.substring(1, type.length() - 1).replace('/', '.'));
+    return info != null && DIALOG_THEMES.contains(Objects.toString(info.attribute("theme"), ""));
+  }
+  /** The platform handles back itself and onBackPressed is not called: the default for targetSdk 36 and up. */
+  public boolean platformBack() { return appInfo != null && appInfo.flag("enableOnBackInvokedCallback", targetSdk >= 36); }
+  public boolean platformBack(String type) {
+    for (Info info : components.get(Kind.ACTIVITY).values())
+      if (info.target() == null && descriptor(info.name).equals(type)) return info.flag("enableOnBackInvokedCallback", platformBack());
+    return platformBack();
+  }
+  public String launcherName() { return launcher; }
+  public String application() { return application == null ? null : descriptor(application); }
+
+  /** The enabled component a launch option names, by full name, .Name or a suffix that only one of them has. */
+  public String activityName(String requested) {
+    if (requested == null) {
+      if (launcher == null) throw new IllegalArgumentException("no launcher activity, use --activity NAME");
+      return launcher;
+    }
+    String name = requested.startsWith(pkg + "/") ? requested.substring(pkg.length() + 1) : requested;
+    if (name.startsWith(".")) name = qualify(name);
+    String match = null;
+    for (String known : activities()) {
+      if (!known.equals(name) && (name.contains(".") || !known.endsWith("." + name))) continue;
+      if (match != null) throw new IllegalArgumentException("ambiguous activity " + requested);
+      match = known;
+    }
+    if (match == null) throw new IllegalArgumentException("no enabled activity " + requested);
+    return match;
+  }
+
+  public String activity(String requested) { return activityTarget(activityName(requested)); }
+}

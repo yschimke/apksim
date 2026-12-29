@@ -3,7 +3,7 @@
 # NativeBitmapTest as they are, with DexLoadingTest (libraries of a class loader the app made), ProcFilesTest (/proc,
 # which on a Mac is all native/devicepaths.c's), CaFolderTest (the system's certificates as files), TimeZoneFileTest (its time zones), InotifyTest and
 # NativeLogTest (liblog's lines in logcat), the loader tests again with --move-shared-data, --skip-library and
-# -Dapksim.nativeFallthrough=true, which they need for the rest, two of them in French, three in beam's sandbox, NativeEglTest and one of GlesTest (which
+# -Dapksim.nativeFallthrough=true, which they need for the rest, two of them in French, three in beam's sandbox, NativeEglTest and some of GlesTest (which
 # need a GLES library on this Mac), the cache of ANGLE's shaders (gl-cache-check.sh), and native code that overflows its stack
 # (native-overflow-check.sh); first the stubs (native-stubs-check.py). Between the runs every test must have run: one
 # that is skipped in all of them fails the check, but for NativeEglTest's with no GLES library. The Linux image runs
@@ -37,6 +37,9 @@ echo "== path errors"
 clang -O2 "$ROOT/testapks/loader-fixture/patherrno.c" -o "$OUT/patherrno"
 mkdir "$OUT/patherrno-dir"
 "$OUT/patherrno" "$ROOT/work/runtime/libelfloader.dylib" "$OUT/patherrno-dir" || fail=1
+echo "== cached errno across host-same libc"
+clang -O2 -Wall -Werror "$ROOT/testapks/loader-fixture/cachederrno.c" -o "$OUT/cachederrno"
+"$OUT/cachederrno" "$ROOT/work/runtime/libelfloader.dylib" "$OUT/patherrno-dir" || fail=1
 echo "== stubs and the census"
 python3 "$ROOT/scripts/native-stubs-check.py" > "$OUT/stubs.txt" || { grep -v '^ok: ' "$OUT/stubs.txt" || true; fail=1; }
 run default "$LOADER,dev.apksim.composeapp.NativeBitmapTest,dev.apksim.composeapp.DexLoadingTest,dev.apksim.composeapp.ProcFilesTest,dev.apksim.composeapp.CaFolderTest,dev.apksim.composeapp.TimeZoneFileTest,dev.apksim.composeapp.InotifyTest,dev.apksim.composeapp.NativeLogTest,dev.apksim.composeapp.FposTest"
@@ -57,21 +60,21 @@ run skipped "$LOADER#aSkippedLibraryIsALinkErrorNamingItsEntry" -e skipLibrary t
 run fallthrough "$LOADER#theFallthroughSwitchBindsTheHostsFunctions" -- --jvm -Dapksim.nativeFallthrough=true
 clang -O2 "$ROOT/testapks/loader-fixture/tiocoutq.c" -o "$OUT/tiocoutq"
 "$OUT/tiocoutq" "$ROOT/work/runtime/libelfloader.dylib" || fail=1
-# Descriptors that go between Java and native code: who closes them.
-run descriptors "dev.apksim.composeapp.DescriptorOwnershipTest"
+# Descriptors that go between Java and native code: who closes them, and ART's FileDescriptor.descriptor field.
+run descriptors "dev.apksim.composeapp.DescriptorOwnershipTest,dev.apksim.composeapp.FileDescriptorFieldTest"
 # Os.chown, fchmod and the extended attributes, which on a Mac are the JDK's over macOS's own (FileAttributes).
 FRAMEWORK=dev.apksim.composeapp.FrameworkNativesTest
 run attributes "$FRAMEWORK#chownTakesOnlyTheAppsOwnIds,$FRAMEWORK#fchmodAppliesTheMode,$FRAMEWORK#extendedAttributesAreKeptWithTheFile,$FRAMEWORK#apksimsMarkOnAPushedFileIsNotTheApps"
 clang -O2 "$ROOT/testapks/loader-fixture/ioerrno.c" -o "$OUT/ioerrno"
 "$OUT/ioerrno" "$ROOT/work/runtime/libelfloader.dylib" || fail=1
-# android.system.Os on files, memory and descriptors: a Mac's error numbers, flags and structs in Linux's (Libc, OsFiles, OsMemory).
+# android.system.Os on files, memory, descriptors and environment: a Mac's error numbers, flags and structs in Linux's (Libc, OsFiles, OsMemory, OsEnv).
 OS=dev.apksim.composeapp
-run os "$OS.OsFilesTest,$OS.OsMemoryTest,$OS.OsDescriptorsTest"
+run os "$OS.OsFilesTest,$OS.OsMemoryTest,$OS.OsDescriptorsTest,$OS.OsEnvTest"
 APKSIM_DEVICE_PATHS=0 run fstat "$OS.OsFilesTest#fstatTellsOfTheOpenFile"  # without devicepaths.c's /proc
 run statvfs "$OS.OsFilesTest#statvfsTellsOfTheFileSystem" -- --jvm -Dapksim.beamSandbox=true  # as StatFs hides the disk
 # Native EGL and windows, on ANGLE (dev.apksim.gl.Gl.libraryDir's folders).
-# With the GlesTest cases that say nothing on Linux, whose run of that class has another library (msaaresolve.c's in
-# Java's calls, configs without alpha).
+# With some GlesTest cases, two of which say nothing on Linux, whose run of that class has another library: what
+# msaaresolve.c works around in Java's calls, and configs without alpha.
 GLES="$("$ROOT/scripts/gles.sh" "$ROOT" dir || true)"
 GLES_TESTS="dev.apksim.composeapp.GlesTest#aMultisampledFramebufferKeepsWhatIsDrawn,dev.apksim.composeapp.GlesTest#javaEglDrawsIntoAnImageReader,dev.apksim.composeapp.GlesTest#javaEglDrawsIntoAStandaloneSurfaceTexture,dev.apksim.composeapp.GlesTest#egl10RendersIntoAWindowSurfaceOfASurfaceTexture,dev.apksim.composeapp.GlesTest#configsWithAndWithoutAlphaAreOffered"
 run egl "dev.apksim.composeapp.NativeEglTest${GLES:+,$GLES_TESTS}"

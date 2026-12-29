@@ -1,0 +1,278 @@
+package dev.apksim.art;
+
+import dev.apksim.ArtManifest;
+import dev.apksim.art.Vm.Obj;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+
+/** The test APK and the app share one registry, installed before either can initialize a class. */
+final class InstrumentationApi {
+  private static final String INSTRUMENTATION = "Landroid/app/Instrumentation;";
+  private static final String RUNNER = "Landroidx/test/runner/AndroidJUnitRunner;";
+  private static final String NEW_APP = "(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Context;)Landroid/app/Application;";
+  private static final String LIFECYCLE = "Landroidx/test/runner/lifecycle/";
+  private Obj instrumentation = new Obj(INSTRUMENTATION);
+  private Obj activityMonitor, applicationMonitor;
+  private final Obj testContext = new Obj("Landroid/content/Context;");
+  private Obj arguments;
+  private final BlockingQueue<FutureTask<Object>> requests = new LinkedBlockingQueue<>();
+  private ExecutorService tests;
+  final ArtManifest manifest;
+  final Resources test;
+  UiAutomation automation;
+
+  InstrumentationApi(Vm guest, java.nio.file.Path apk, String locale, ArtManifest manifest, Map<String, String> args) {
+    this.manifest = manifest;
+    String testPackage = manifest.packageName();
+    // The test application's assets and resource IDs are independent of the target's, even
+    // when both packages use 0x7f. The archive is the launcher's test APK, never a guest path.
+    test = new Resources(guest);
+    test.configure(apk, locale);
+    manifest.resources = id -> {
+      var value = test.resolve(id, 0);
+      return value == null ? 0 : value.data();
+    };
+    Obj resources = new Obj("Landroid/content/res/Resources;");
+    resources.data = test;
+    Extras extras = new Extras();
+    extras.values.putAll(args);
+    arguments = Extras.peer(extras);
+    testContext.data = new Dynamic.Target() {
+      public boolean matches(String key) {
+        return key.equals("getPackageName()Ljava/lang/String;") || key.equals("getResources()Landroid/content/res/Resources;")
+            || test.handles("Landroid/content/Context;", key, testContext, null);
+      }
+      public Object call(Vm vm, String key, Object[] words) {
+        return switch (key) {
+          case "getPackageName()Ljava/lang/String;" -> testPackage;
+          case "getResources()Landroid/content/res/Resources;" -> resources;
+          default -> test.lookup(resources, key, java.util.Arrays.copyOfRange(words, 1, words.length));
+        };
+      }
+    };
+  }
+
+  // Supply only the runner base. A subclass in the test APK keeps its DEX, including newApplication
+  // and onCreate. Its super call must not start a second suite inside this one.
+  static boolean registry(String owner) {
+    return owner.equals(RUNNER) || owner.equals("Landroidx/test/platform/app/InstrumentationRegistry;")
+        || owner.equals("Landroidx/test/InstrumentationRegistry;") || owner.equals("Landroid/support/test/InstrumentationRegistry;");
+  }
+
+  void start(Vm vm, String runner, String application) {
+    activityMonitor = register(vm, "Activity");
+    applicationMonitor = register(vm, "Application");
+    String type = "L" + runner.replace('.', '/') + ";";
+    if (type.equals(RUNNER) || type.equals("Landroid/support/test/runner/AndroidJUnitRunner;")) {
+      vm.framework.application(application);
+      return;
+    }
+    if (!vm.assignable(type, RUNNER) && !vm.assignable(type, INSTRUMENTATION))
+      throw new UnsupportedOperationException("unsupported instrumentation " + runner);
+    instrumentation = vm.construct(type);
+    String name = application == null ? "android.app.Application" : vm.binaryName(application);
+    Object app = vm.call(instrumentation, "newApplication", NEW_APP, vm.loaders.app(), name, vm.allocate("Landroid/content/Context;"));
+    if (app == null || app != vm.framework.app) throw new UnsupportedOperationException("runner must delegate newApplication to Instrumentation");
+    vm.call(instrumentation, "onCreate", "(Landroid/os/Bundle;)V", arguments);
+  }
+
+  private Obj register(Vm vm, String subject) {
+    String name = subject + "LifecycleMonitor";
+    String implementation = "Landroidx/test/internal/runner/lifecycle/" + name + "Impl;";
+    if (vm.definition(implementation) == null) return null;
+    Obj monitor = vm.construct(implementation);
+    vm.callStatic(LIFECYCLE + name + "Registry;", "registerInstance", "(" + LIFECYCLE + name + ";)V", monitor);
+    return monitor;
+  }
+
+  void activity(Vm vm, Obj activity, String event) {
+    if (activityMonitor == null) return;
+    String stage = LIFECYCLE + "Stage;";
+    Object value = vm.callField(stage, event.toUpperCase(Locale.ROOT), stage);
+    vm.call(activityMonitor, "signalLifecycleChange", "(" + stage + "Landroid/app/Activity;)V", value, activity);
+  }
+
+  void application(Vm vm, Object app, String event) {
+    if (applicationMonitor == null) return;
+    String stage = LIFECYCLE + "ApplicationStage;";
+    Object value = vm.callField(stage, event, stage);
+    vm.call(applicationMonitor, "signalLifecycleChange", "(Landroid/app/Application;" + stage + ")V", app, value);
+  }
+
+  static final String RESOURCE = "Lorg/junit/rules/ExternalResource;";
+
+  static boolean handles(String owner) {
+    return registry(owner) || owner.equals(RESOURCE) || owner.equals(INSTRUMENTATION) || owner.equals("Landroidx/test/core/app/ApplicationProvider;")
+        || owner.equals("Lorg/junit/Assert;") || owner.equals("Lorg/junit/Assume;");
+  }
+
+  Object invoke(Vm vm, String owner, MethodKey k, Object receiver, Object[] args) {
+    Framework app = vm.framework;
+    // ExternalResource has an empty constructor and empty default hooks. Guest overrides run in the VM.
+    if (owner.equals(RESOURCE) && (k.key.equals("before()V") || k.key.equals("after()V"))) return null;
+    if (owner.equals("Lorg/junit/Assert;") || owner.equals("Lorg/junit/Assume;")) return assertion(vm, k, args);
+    switch (k.key) {
+      case "<init>()V" -> { return null; }
+      case "newApplication" + NEW_APP -> {
+        String name = (String) args[1];
+        app.application(name.equals("android.app.Application") ? null : "L" + name.replace('.', '/') + ";");
+        return app.app;
+      }
+      case "onCreate(Landroid/os/Bundle;)V" -> { arguments = (Obj) args[0]; return null; }
+      case "getInstrumentation()Landroid/app/Instrumentation;" -> { return instrumentation; }
+      case "getArguments()Landroid/os/Bundle;" -> { return Extras.peer(Extras.of(arguments).copy()); }
+      case "getTargetContext()Landroid/content/Context;", "getApplicationContext()Landroid/content/Context;" -> { return app.app; }
+      case "getUiAutomation()Landroid/app/UiAutomation;", "getUiAutomation(I)Landroid/app/UiAutomation;" -> { return UiAutomation.of(vm); }
+      case "getContext()Landroid/content/Context;" -> { return testContext; }
+      case "acquireLooperManager(Landroid/os/Looper;)Landroid/os/TestLooperManager;" -> {
+        return main(vm, () -> app.loopers.acquire((Obj) args[0]));
+      }
+      case "setInTouchMode(Z)V" -> {
+        return main(vm, () -> { app.windows.touchMode((int) args[0] != 0); return null; });
+      }
+      case "sendKeySync(Landroid/view/KeyEvent;)V", "sendKeyDownUpSync(I)V", "sendCharacterSync(I)V",
+           "sendStringSync(Ljava/lang/String;)V", "sendPointerSync(Landroid/view/MotionEvent;)V",
+           "sendTrackballEventSync(Landroid/view/MotionEvent;)V" -> { return TestInput.send(vm, k.name, args[0]); }
+      case "runOnMainSync(Ljava/lang/Runnable;)V" -> {
+        return main(vm, () -> vm.call(args[0], "run", "()V"));
+      }
+      case "waitForIdleSync()V" -> {
+        return main(vm, () -> { idle(vm); return null; });
+      }
+      case "startActivitySync(Landroid/content/Intent;)Landroid/app/Activity;",
+           "startActivitySync(Landroid/content/Intent;Landroid/os/Bundle;)Landroid/app/Activity;" -> {
+        return main(vm, () -> {
+          Launches.start(vm, null, (Obj) args[0], -1);
+          idle(vm);
+          if (app.finished()) throw new Vm.Thrown(new IllegalStateException("activity finished before startActivitySync returned"));
+          return app.stack.element().activity;
+        });
+      }
+      case "sendStatus(ILandroid/os/Bundle;)V" -> {
+        if (!Boolean.getBoolean("apksim.runnerStatusOnly")) synchronized (System.out) {
+          Extras.values((Obj) args[1]).forEach((key, value) -> System.out.println("INSTRUMENTATION_STATUS: " + key + "=" + value));
+          System.out.println("INSTRUMENTATION_STATUS_CODE: " + args[0]);
+        }
+        return null;
+      }
+      default -> throw new UnsupportedOperationException(owner + "." + k.key);
+    }
+  }
+
+  /** The app, its lifecycle and its UI queue stay on the VM's primary thread. Unlike the app, the
+   * instrumentation thread has no Looper. It may block waiting for an activity, binder or view callback. */
+  static void test(Vm vm, Runnable body) {
+    // Standalone fixtures linked against the simulator's small assertion API share the UI thread,
+    // as on the default runtime. AndroidX and a packaged JUnit have a separate instrumentation thread.
+    if (vm.definition(GuestJUnit.BLOCK) == null) { body.run(); return; }
+    InstrumentationApi api = vm.instrumentation;
+    if (api.tests == null) {
+      api.tests = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "apksim-art-instrumentation");
+        t.setDaemon(true);
+        return t;
+      });
+      vm.threads.track(api.tests);
+    }
+    Future<?> completion = api.tests.submit(body);
+    try {
+      Framework app = vm.framework;
+      while (!completion.isDone()) {
+        vm.threads.checkFailure();
+        if (!app.finished()) app.turn();
+        else if (!app.pending.isEmpty()) Launches.run(app, app.pending.remove());
+        else app.loopers.dispatch(app.now());
+        FutureTask<Object> task = api.requests.poll(app.finished() ? 1 : Math.min(2, app.nextDelay()), TimeUnit.MILLISECONDS);
+        if (task != null) task.run();
+      }
+      await(completion);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted during instrumentation", e);
+    } finally {
+      if (!completion.isDone()) completion.cancel(true);
+    }
+  }
+
+  static Object main(Vm vm, Supplier<Object> action) {
+    if (vm.threads.isMain()) return action.get();
+    FutureTask<Object> task = new FutureTask<>(action::get);
+    vm.instrumentation.requests.add(task);
+    return await(task);
+  }
+
+  static Object await(Future<?> task) {
+    try { return task.get(); }
+    catch (ExecutionException e) {
+      if (e.getCause() instanceof Error error) throw error;
+      if (e.getCause() instanceof RuntimeException error) throw error;
+      throw new IllegalStateException(e.getCause());
+    } catch (InterruptedException e) {
+      task.cancel(false);
+      Thread.currentThread().interrupt();
+      throw new Vm.Thrown(e);
+    }
+  }
+
+  static void idle(Vm vm) {
+    Framework app = vm.framework;
+    // The ordinary launcher's loop ends with the last activity. A test can start its first one from an empty stack.
+    for (int turn = 0; turn < 64 && app.finished(); turn++) {
+      if (!app.pending.isEmpty()) Launches.run(app, app.pending.remove());
+      else if (!app.loopers.dispatch(app.now())) break;
+    }
+    if (!app.finished()) app.tick();
+    vm.threads.checkFailure();
+  }
+
+  static final class Assumption extends RuntimeException {
+    Assumption(String message) { super(message); }
+  }
+
+  /** Small fixture APKs link against the runtime's JUnit. A test APK carrying its own JUnit runs its actual DEX. */
+  private static Object assertion(Vm vm, MethodKey k, Object[] a) {
+    boolean message = a.length > 0 && k.params[0].equals("Ljava/lang/String;");
+    int at = message ? 1 : 0;
+    String why = message && a[0] != null ? a[0] + " " : "";
+    Object first = at < a.length ? a[at] : null;
+    Object second = at + 1 < a.length ? a[at + 1] : null;
+    boolean ok;
+    switch (k.name) {
+      case "fail" -> ok = false;
+      case "assertTrue", "assumeTrue" -> ok = (int) first != 0;
+      case "assertFalse", "assumeFalse" -> ok = (int) first == 0;
+      case "assertNull" -> ok = first == null;
+      case "assertNotNull" -> ok = first != null;
+      case "assumeNotNull" -> ok = Arrays.stream((Object[]) first).noneMatch(Objects::isNull);
+      case "assertSame", "assertNotSame" -> ok = (Interpreter.identity(first) == Interpreter.identity(second)) == k.name.equals("assertSame");
+      case "assertEquals", "assertNotEquals" -> {
+        boolean equal;
+        if (k.params[at].equals("D") || k.params[at].equals("F")) {
+          if (a.length != at + 3) throw new Vm.Thrown(new AssertionError("Use a delta for floating-point comparisons"));
+          double left = number(first), right = number(second);
+          equal = Double.compare(left, right) == 0 || Math.abs(left - right) <= number(a[at + 2]);
+          first = left;
+          second = right;
+        } else if (first instanceof Obj) equal = (int) vm.call(first, "equals", "(Ljava/lang/Object;)Z", second) != 0;
+        else equal = Objects.equals(first, second);
+        ok = equal == k.name.equals("assertEquals");
+      }
+      case "assertArrayEquals" -> {
+        if (a.length != at + 2) throw new UnsupportedOperationException(k.key);
+        ok = Objects.deepEquals(first, second);
+      }
+      default -> throw new UnsupportedOperationException(k.key);
+    }
+    if (!ok) {
+      if (k.name.startsWith("assume")) throw new Assumption(why + "assumption failed");
+      String detail = a.length - at >= 2 ? "expected:<" + first + "> but was:<" + second + ">" : k.name + " failed";
+      throw new Vm.Thrown(new AssertionError(why + detail));
+    }
+    return null;
+  }
+
+  private static double number(Object bits) {
+    return bits instanceof Long l ? Double.longBitsToDouble(l) : Float.intBitsToFloat((int) bits);
+  }
+}

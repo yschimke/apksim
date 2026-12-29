@@ -1,17 +1,91 @@
-# apksim on Windows (Docker Desktop / WSL2)
+# apksim on Windows
 
-There is no native Windows build. `apksim.ps1` runs the Linux image (docs/linux-docker.md) in Docker Desktop and
+By default `apksim.ps1` runs the Linux image (docs/linux-docker.md) in Docker Desktop and
 translates Windows paths. It runs an APK headless, takes screenshots, opens the control channel, runs instrumented
-tests, and `apksim serve` gives an interactive session in your browser. There is no native window.
+tests, and `apksim serve` gives an interactive session in your browser. To try a local window, use the optional
+interpreter below.
 
-## Requirements
+## Optional local interpreter
+
+The experimental [`--engine art` interpreter](art.md) runs DEX directly in a Windows Java process.
+It has a limited Android API and runs without Docker, WSL, the Android CLI or Robolectric.
+Use trusted APKs only. The process has your Windows account's access to files and the network.
+
+From the source checkout, with a HotSpot JDK 17 or newer on `PATH` or pointed to by `JAVA_HOME`, run
+
+```powershell
+.\scripts\build-art.ps1
+.\apksim.ps1 --engine art .\testapks\keyboard-fixture\keyboard-fixture.apk
+.\apksim.ps1 --engine art --headless --exit-after-first-frame --shot screen.png .\testapks\keyboard-fixture\keyboard-fixture.apk
+.\apksim.ps1 --engine art --headless --control 7400 .\testapks\focus-fixture\focus-fixture.apk
+```
+
+For the Compose sample's home screen, build and run with JDK 22+ so the
+[SQLite adapter](art.md) can use Windows' system SQLite library. The core interpreter needs JDK 17+.
+
+For the full set of tests, use Temurin 25 and set `JAVA_HOME` and `APKSIM_JDK` to the same JDK directory
+before building. This combination passed on Windows 10 x64 with Windows PowerShell 5.1. Oracle JDK 22.0.2
+ran the interpreter but rejected the test app's unsigned cipher provider.
+
+PowerShell passes local paths directly to the ART launcher. Test APKs, local service plugins
+and the loopback adb device work without starting a container. Use trusted code only.
+
+```powershell
+.\apksim.ps1 --engine art --no-network --headless --timeout 90 --instrument TEST.apk APP.apk
+.\apksim.ps1 --engine art --no-network --headless --plugin SERVICE.jar --adb auto APP.apk
+```
+
+These are separate launches. The offline WebKit bridge requires macOS. See the
+[interpreter limits](art.md) before relying on an Android test API or a plugin.
+
+Run `python scripts/art-check.py` for the headless checks. On Windows it uses Windows PowerShell by default.
+Pass `--windows pwsh` to check the PowerShell 7 launcher instead.
+
+Rebuild after changing the interpreter. Use Windows paths, quoting spaces as usual. The first launch opens
+a Swing window on a desktop. Click to tap, type in the focused field and press Esc for Back. For the last command,
+run `python scripts\drive.py 7400 nodes stats quit` in another terminal. The `footprintMb` value is the Java
+process's working set in MiB. An explicit `stats` query starts Windows PowerShell briefly to read that value
+and reports `-1` when it cannot be read. Windows PowerShell 5.1 and PowerShell 7 can both launch the engine.
+Use `--control PORT` directly. The wrapper's `control`, `instrument` and `serve` subcommands belong to Docker.
+A local engine error ends the launch without falling back to the image.
+
+With a trusted ARM64-only APK on Windows x64, run the local interpreter as follows.
+
+```powershell
+.\scripts\build-art.ps1
+.\apksim.ps1 --engine art --allow-native --headless --control 7400 app.apk
+```
+
+The [ARM64 interpreter](art-jni.md) reads Android ELF libraries directly from the APK. It supports a
+subset of ARM64, Android native APIs and JNI. A matching Windows DLL takes priority. Use
+`--translate-arm64` alongside `--allow-native` to force the Android ARM64 path.
+
+For a trusted app with a Windows JNI build, [`--allow-native`](art-jni.md) enables native methods from
+the DLL in the APK. The DLL runs with full host access. Windows keeps loaded DLLs locked, so the
+PowerShell launcher gives this run a private temporary folder and removes it after Java exits.
+
+For a batch of parallel runs, launching `powershell -File` once per APK leaves a separate shell waiting for
+each process. The shell's memory is outside the interpreter's `stats`. A runner can start Java directly in the
+checkout with the same JVM settings and arguments, using a different control port for each process.
+
+```powershell
+java "@art\jvm.options" -jar work\art.jar --engine art --headless --control 7400 app.apk
+```
+
+Measure cold starts and the working set five seconds after the first frame with the same direct Java launch.
+
+```powershell
+python scripts\bench.py 5 --engine art --cold --headless --mem .\testapks\focus-fixture\focus-fixture.apk
+```
+
+## Docker requirements
 
 - Windows 10/11 with Docker Desktop (WSL2 backend), running. The image has `linux/amd64` and `linux/arm64` builds;
   Docker pulls the one for your CPU.
 - Windows PowerShell 5.1 or PowerShell 7. If scripts are blocked:
   `powershell -ExecutionPolicy Bypass -File .\apksim.ps1 ...`
 
-## Use
+## Docker use
 
 ```powershell
 .\apksim.ps1 pull                                            # once: ghcr.io/aglose/apksim:latest (about 1.2 GB)
@@ -56,7 +130,7 @@ tests, and `apksim serve` gives an interactive session in your browser. There is
 - `APKSIM_IMAGE` pins an image, e.g. `ghcr.io/aglose/apksim:0.109.0`. Pin one in CI: a release can change how apps
   translate. `APKSIM_DOCKER` names another client than `docker`.
 
-## What was run
+## Docker checks
 
 On Windows x64, Docker Desktop 27.5.1 (WSL2), Windows PowerShell 5.1: a headless run with `--shot`, `serve` (including
 `--port` and a read-only `/work`) with a catalog folder and an uploaded APK, and `control` (a write to `apksim.ps1`
@@ -67,7 +141,7 @@ the script gives docker, against a stand-in for docker, from `-File` and from `-
 PowerShell 7 in CI (`.github/workflows/windows-wrapper.yml`). `instrument` and `pull` have not been run against a real
 Docker engine. Windows on ARM and Podman are not tried.
 
-## Limits
+## Docker limits
 
 - No native window, Metal or VideoToolbox: rendering is Mesa on the CPU, as in docs/linux-docker.md "What differs from
   the Mac".
@@ -82,5 +156,4 @@ Docker engine. Windows on ARM and Podman are not tried.
   folder in the current folder, or contains a backslash, and is then rewritten for the container. For such an option,
   do not run in a folder that has an entry named like the operand, and give a pattern without backslashes.
 
-A native Windows port (Win32 window, D3D/Vulkan graphics in place of Metal, Media Foundation in place of
-VideoToolbox, and a Windows version of the ELF loader and bionic shim) is a separate, much larger project.
+The local interpreter has a Swing window and a software renderer. It lacks native media playback. Its ARM64 support is independent of the container's ELF loader.

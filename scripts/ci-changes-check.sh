@@ -18,10 +18,32 @@ want "docs/linux-docker.md runtime/src/main/java/dev/apksim/serve/Serve.java" "c
 want "runtime/src/main/java/dev/apksim/dex/ClassTranslator.java" "code startup affected cpu"
 want "native/elfloader.c" "code startup arm64 loader flutter"
 want "scripts/native-tmpfile-check.c" "code loader"
+# Cross-engine checks and the installed Mac package.
+for f in art/src/dev/apksim/art/Main.java art/res/dev/apksim/art/kit.dex art/kit/build.sh art/jvm.options scripts/{art-jdk,build-art}.sh \
+         runtime/src/main/java/dev/apksim/{plugin/PortablePlugin,webview/PageScripts}.java; do
+  exists "$f"
+  want "$f" "code startup loader package"
+done
+want "art/res/dev/apksim/art/boot.txt" "code loader package"
+want "runtime/src/main/java/dev/apksim/video/Mp4.java" "code startup loader flutter package"
+want "testapks/keyboard-fixture/keyboard-fixture.apk" "code loader package"
+want "testapks/process-fixture/process-fixture.apk" "code loader"
+want "testapks/manifest-fixture/expected.txt" "code loader"
+for f in scripts/art{_plugin_check,-automation-check,-issues,-check}.py; do
+  exists "$f"
+  want "$f" "code loader"
+done
+for f in scripts/{art-release-check.py,maestro.py,ArtMaestro.java,mcp.py}; do
+  exists "$f"
+  want "$f" "code loader package"
+done
+want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/HomeScreenTest.kt" "code loader affected"
 want "native/linux/bionic_linux.c" "code arm64 flutter"
 want "runtime/src/main/java/dev/apksim/Libc.java" "code startup arm64 loader flutter"
 want "runtime/src/main/java/dev/apksim/LinuxVpn.java" "code startup arm64"
 want "runtime/src/main/java/dev/apksim/OsMemory.java" "code startup loader flutter"
+want "runtime/src/main/java/dev/apksim/OsEnv.java" "code startup loader"
+want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/OsEnvTest.kt" "code loader affected"
 want "testapks/composeapp/app/src/main/kotlin/dev/apksim/composeapp/Settings.kt" "code app"
 # `affected` runs every device test, and instrument.py with all it imports.
 want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/CameraLeftOpenTest.kt" "code affected"
@@ -36,7 +58,9 @@ for m in instrument subsystem-audit $(sed -n 's/^import \([a-z]*\)$/\1/p' script
   [[ "$got" == *affected=true* ]] || { echo "FAIL scripts/$m.py, which instrument.py or suitetimes.py loads, does not run affected" >&2; failed=1; }
 done
 # service-plugin-check.sh runs in the Mac's native job.
-want "runtime/src/main/java/dev/apksim/ServicePlugins.java runtime/src/main/java/dev/apksim/plugin/PluginContext.java" "code startup loader"
+want "runtime/src/main/java/dev/apksim/ServicePlugins.java" "code startup loader"
+want "runtime/src/main/java/dev/apksim/ExternalBinders.java" "code startup loader"
+want "runtime/src/main/java/dev/apksim/plugin/PluginContext.java" "code startup loader package"
 want "scripts/service-plugin/Screens.java" "code startup loader"
 want "testapks/result-fixture/Client.java testapks/result-fixture/test/OutsideTest.java" "code loader"
 want "scripts/share-check.py" "code"
@@ -51,7 +75,7 @@ want "scripts/ci-flutter-apk.sh scripts/flutter-check.py" "code arm64 flutter"
 want "runtime/src/main/java/dev/apksim/Host.java" "code startup flutter"
 want "runtime/src/main/java/dev/apksim/video/ShadowSimSurface.java" "code startup loader flutter"
 # VideoToolbox returns pictures in decode order. Only the Mac runs the batch path.
-for f in runtime/src/main/java/dev/apksim/video/{Frames,MediaFacts,MediaInput,Mp4,ShadowSimMediaMetadataRetriever,VideoToolbox}.java; do
+for f in runtime/src/main/java/dev/apksim/video/{Frames,MediaFacts,MediaInput,ShadowSimMediaMetadataRetriever,VideoToolbox}.java; do
   exists "$f"
   want "$f" "code startup loader flutter"
 done

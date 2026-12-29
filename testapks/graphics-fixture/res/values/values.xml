@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <color name="plain">#ff335577</color>
+  <style name="Page" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:colorAccent">#ff008877</item>
+  </style>
+</resources>

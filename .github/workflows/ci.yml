@@ -18,7 +18,7 @@
 # takes from Actions' cache or builds; not required.
 # `build-arm64` + `linux-arm64` + `linux-smoke-arm64` build the arm64 image on an arm64 runner and run its smoke parts
 # and androidTest suite in parallel legs.
-# `mac-native` runs the native loader and canvas tests on a Mac runner when they can be affected (not required). The rest of the
+# `mac-native` checks the native loader, canvas and both engines on a Mac runner when affected (not required). The rest of the
 # Mac-only parts (visible window, Metal, VideoToolbox) is not covered here. Launch times are startup-gate.yml's.
 name: ci
 on:
@@ -184,11 +184,12 @@ jobs:
   # half a minute). Only `linux-minified` waits for it. As `build`, it starts at once and reads for itself whether there is
   # code to build.
   minified:
-    # LINUX_RUNNER sends it to a self-hosted Linux machine, for this repository's own branches
+    # LINUX_RUNNER sends it to a self-hosted Linux machine, for this repository's own branches and a release's tag
     # (docs/internals/scripts-docs-ci.md "A self-hosted Linux runner"). A run started again uses GitHub's.
     runs-on: >-
-      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -251,8 +252,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.code != 'false' }}
     runs-on: >-
-      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -266,8 +268,9 @@ jobs:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.code != 'false' }}
     runs-on: >-
-      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+      ${{ fromJSON(vars.LINUX_RUNNER && github.run_attempt == '1' && (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) && vars.LINUX_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -287,11 +290,16 @@ jobs:
   linux:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    # LINUX_IMAGE_RUNNER sends the two longest legs to a self-hosted Linux machine with Docker, for this repository's own
+    # branches (docs/internals/scripts-docs-ci.md "Image jobs on a self-hosted machine"). `timing` compares times: never there.
+    runs-on: >-
+      ${{ fromJSON(vars.LINUX_IMAGE_RUNNER && github.run_attempt == '1' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["app", "suites"]'), matrix.leg) && vars.LINUX_IMAGE_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false  # every leg's failures from one run
-      max-parallel: ${{ github.event_name == 'push' && 3 || 20 }}  # nobody waits for main's: runners for those who do
+      max-parallel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 3 || 20 }}  # nobody waits for main's: runners for those who do (a release waits for its tag's)
       matrix:
         leg: ${{ fromJSON(needs.build.outputs.legs) }}
     steps:
@@ -387,10 +395,19 @@ jobs:
   linux-minified:
     needs: [build, minified]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.minified.result == 'success' && needs.build.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    # As `linux`'s two longest legs.
+    runs-on: >-
+      ${{ fromJSON(vars.LINUX_IMAGE_RUNNER && github.run_attempt == '1' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_IMAGE_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      # The wear part compiles a plugin against the runtime, whose classes are newer than JDK 17's. GitHub's machines have a JDK 25.
+      - uses: actions/setup-java@v4
+        if: runner.environment == 'self-hosted'
+        with:
+          distribution: temurin
+          java-version: 25
       - name: Load the image and the test app
         env:
           GH_TOKEN: ${{ github.token }}
@@ -933,9 +950,24 @@ jobs:
         run: python3 scripts/canvas-check.py testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk
       - name: Local service plugins and per-test teardown
         run: scripts/service-plugin-check.sh
+      - name: ART interpreter, framework and fixture tests
+        run: |
+          art/kit/build.sh --check
+          scripts/build-art.sh
+          python3 scripts/art-check.py
+      # Each of these runs after a failure too, so that one run shows all that fails: a Mac is long to wait for.
+      - name: Plugins, APK tests and automation on both runtimes
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/art_plugin_check.py
+          python3 scripts/art-automation-check.py --compose-apks testapks/composeapp/app/build/outputs/apk
+          python3 scripts/art-issues.py --engine apksim
+          python3 scripts/art-issues.py --engine art
       - name: Native loader check
+        if: ${{ !cancelled() }}
         run: scripts/native-loader-check.sh
       - name: NativeActivity fixture
+        if: ${{ !cancelled() }}
         env:
           APKSIM_STANDBY: '0'
         run: python3 scripts/nativeactivity-check.py

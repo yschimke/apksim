@@ -15,7 +15,13 @@
 #>
 $ErrorActionPreference = 'Stop'
 $Script = (Resolve-Path (Join-Path $PSScriptRoot '..\apksim.ps1')).ProviderPath
-$Work = Join-Path ([IO.Path]::GetTempPath()) ("apksim-windows-check-" + [guid]::NewGuid().ToString('N'))
+$Temp = [IO.Path]::GetTempPath()
+if ($IsMacOS) {
+  # A child process sees the physical working directory (/private/var when TMPDIR starts with /var).
+  Push-Location -LiteralPath $Temp
+  try { $Temp = & /bin/pwd -P } finally { Pop-Location }
+}
+$Work = Join-Path $Temp ("apksim-windows-check-" + [guid]::NewGuid().ToString('N'))
 $Outside = Join-Path $Work 'outside'
 $Cwd = Join-Path $Work 'cwd'
 New-Item -ItemType Directory -Force -Path $Outside, $Cwd | Out-Null
@@ -56,7 +62,7 @@ Set-Content -LiteralPath (Join-Path $Cwd 'app.apk') -Value 'x'
 Set-Content -LiteralPath (Join-Path $Cwd 'test.apk') -Value 'x'
 Set-Content -LiteralPath (Join-Path $Outside 'other.apk') -Value 'x'
 # Names that are also -e's key and a value the tests use: an operand that matches them must stay as typed.
-New-Item -ItemType Directory -Force -Path (Join-Path $Cwd 'class'), (Join-Path $Cwd 'tablet') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Cwd 'class'), (Join-Path $Cwd 'tablet'), (Join-Path $Cwd 'offline') | Out-Null
 $Copy = Join-Path $Cwd 'apksim.ps1'
 Copy-Item -LiteralPath $Script -Destination $Copy
 
@@ -129,6 +135,8 @@ Invoke-Case 'outside APK mounted :ro' @((Join-Path $Outside 'other.apk')) @('img
   { param($g) ($g -contains $mount) -and -not ($g -contains "${Outside}:/mnt/1") }
 Invoke-Refused 'output outside the current folder is refused' @('--shot', (Join-Path $Outside 'x.png'), 'app.apk') '*outside the current folder*'
 
+Invoke-Refused 'relative output outside the current folder is refused' @('--shot', '..\outside\x.png', 'app.apk') '*outside the current folder*'
+
 # the current folder is the only read-write mount
 Invoke-Case 'cwd is the only rw mount' @('app.apk') @('img:test', '/work/app.apk') {
   param($g) @(Get-Volumes $g | Where-Object { $_ -notmatch ':ro$' }).Count -eq 2 }
@@ -169,6 +177,9 @@ Invoke-Case '--bundles-redact id=\d+ stays literal' `
 Invoke-Case '--isolate-classes com\.example\.SlowTest stays literal' `
   @('instrument', 'app.apk', 'test.apk', '--isolate-classes', 'com\.example\.SlowTest') `
   @('img:test', '/work/app.apk', '/work/test.apk', '--isolate-classes', 'com\.example\.SlowTest') $notPath
+Invoke-Case '--network-profile offline stays literal even with an offline folder' `
+  @('instrument', 'app.apk', 'test.apk', '--', '--network-profile', 'offline') `
+  @('img:test', '/work/app.apk', '/work/test.apk', '--', '--network-profile', 'offline') $notPath
 Invoke-Case '--device tablet stays literal (a folder tablet is here)' @('instrument', 'app.apk', 'test.apk', '--', '--device', 'tablet') `
   @('img:test', '/work/app.apk', '/work/test.apk', '--', '--device', 'tablet') $notPath
 Invoke-CommandCase '-Command: patterns and device after the quoted separator, --xml still translated' `
@@ -206,6 +217,24 @@ Invoke-Case 'wrapper inside the current folder is mounted read-only' @('app.apk'
 Invoke-Case 'no wrapper mount when it is outside the current folder' @('app.apk') @('img:test', '/work/app.apk') `
   { param($g) -not (@(Get-Volumes $g) | Where-Object { $_ -like '*apksim.ps1*' }) }
 
+# 8. Keep Docker-only arguments literal. Only an explicit launch can leave Docker.
+Invoke-Case 'extra named --engine does not start a local process' `
+  @('instrument', 'app.apk', 'test.apk', '-e', '--engine', 'art') `
+  @('-e', '--engine', 'art') { param($g) Test-Entrypoint $g }
+Invoke-Refused 'control cannot launch translated native code' `
+  @('control', '--engine', 'art', '--allow-native', 'app.apk') '*plain launch*'
+Invoke-Refused 'control subcommand with local engine' @('control', '--engine', 'art', 'app.apk') '*plain launch*'
+Remove-Log
+Push-Location $Cwd
+$r = Invoke-Script @('--headless', '--engine', 'art', 'app.apk') $Copy
+Pop-Location
+if ($r.Code -ne 2 -or $r.Output -notlike '*build-art.ps1*' -or (Test-Path $Log)) {
+  Write-Host "FAIL unbuilt engine: exit $($r.Code), docker called: $(Test-Path $Log)`n  $($r.Output.Trim())"
+  $fails++
+} else { Write-Host 'ok   unbuilt local engine never falls back to Docker' }
+
 Remove-Item -Recurse -Force $Work
 if ($fails) { Write-Host "$fails failed"; exit 1 }
 Write-Host 'all passed'
+# The final negative test expects a nonzero process status. Do not propagate that status to Actions.
+exit 0

@@ -1,0 +1,12 @@
+<transitionSet xmlns:android="http://schemas.android.com/apk/res/android" android:transitionOrdering="sequential" android:duration="240">
+  <fade android:fadingMode="fade_out" android:startDelay="20" />
+  <changeBounds android:interpolator="@android:interpolator/linear" android:matchOrder="id, name">
+    <arcMotion android:maximumAngle="60" android:minimumHorizontalAngle="15" />
+  </changeBounds>
+  <slide android:slideEdge="end">
+    <targets>
+      <target android:targetClass="android.widget.TextView" />
+      <target android:excludeId="@android:id/text2" />
+    </targets>
+  </slide>
+</transitionSet>

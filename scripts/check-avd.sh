@@ -2,7 +2,7 @@
 # apksim avd without Android Studio, an SDK or a JVM (CI quick check; scripts/avd-check.py is the Mac check with
 # Studio's own classes): scripts/avd.sh in a scratch HOME and Android folder, with a stand-in launcher that prints the
 # arguments it was started with. install's files and refusals, retries across interrupted writes, the device names
-# against Device.java and Fold.java, `emulator` (what Studio's Start runs) turning Studio's flag sets into launcher
+# against DeviceProfile.java and Fold.java, `emulator` (what Studio's Start runs) turning Studio's flag sets into launcher
 # arguments, FATAL lines, Wipe Data as Studio does it (sdklib's isFoundationalAvdFile list), list, status, and
 # uninstall's refusals (another AVD, a folder not named like an AVD's, a running instance, a stale pid).
 set -euo pipefail
@@ -101,10 +101,10 @@ for d in tablet galaxy-z-fold7 400x800 0800x0900 0800x0900px@0160dpi 400x800@2.5
   AVD uninstall "dev_${d//[^a-z0-9]/_}" >/dev/null || fail "uninstall dev $d"
 done
 # The names avd.sh takes are the ones the runtime knows.
-java_names="$( { sed -n '/PRESETS = {/,/^  };/p' runtime/src/main/java/dev/apksim/Device.java | grep -o 'new Device("[^"]*"' ;
+java_names="$( { sed -n '/PRESETS = java.util.List.of(/,/^  );/p' runtime/src/main/java/dev/apksim/DeviceProfile.java | grep -o 'new DeviceProfile("[^"]*"' ;
   sed -n '/SPECS = {/,/^  };/p' runtime/src/main/java/dev/apksim/Fold.java | grep -o 'new Spec("[^"]*"'; } | sed 's/.*"\(.*\)"/\1/' | sort | tr '\n' ' ')"
 sh_names="$(sed -n 's/^DEVICES="\(.*\)"$/\1/p' scripts/avd.sh | tr ' ' '\n' | grep . | sort | tr '\n' ' ')"
-[[ -n "$java_names" && "$java_names" == "$sh_names" ]] || fail "avd.sh's DEVICES ($sh_names) is not Device.java's and Fold.java's ($java_names)"
+[[ -n "$java_names" && "$java_names" == "$sh_names" ]] || fail "avd.sh's DEVICES ($sh_names) is not DeviceProfile.java's and Fold.java's ($java_names)"
 
 # A write that fails before NAME.ini (a full disk, an interrupt) leaves no AVD that Studio lists; install again finishes.
 mkdir -p "$AVD_HOME/half.ini.tmp"  # NAME.ini's write fails

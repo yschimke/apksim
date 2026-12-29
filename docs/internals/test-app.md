@@ -4,6 +4,9 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## The test app
+- `testapks/arm64-fixture` uses two guest threads, two ARM64-only ELF libraries and a JNI callback.
+  `scripts/art-arm64-check.py` checks the displayed total and ABI. Its `build.sh` uses SDK 36, a JDK
+  and NDK clang targeting API 26. Linux can also use Zig 0.13 via `ZIG` and `JAVA_HOME`.
 - `testapks/credentials-fixture`: asks Credential Manager for everything an app can, through the framework's class and androidx's, and logs what came back and on which
   executor. Two APKs, without (`plain`) and with (`play`) `credentials-play-services-auth`, built by its `build.sh` (the test app's Gradle wrapper, R8) and
   committed. `scripts/credentials-check.py` (storage-and-device.md, `EmptyServices`).

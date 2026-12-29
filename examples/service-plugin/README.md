@@ -73,3 +73,29 @@ Only use trusted local JARs. They execute inside the simulator process with its 
 to the app and host resources. Separate class loaders do not sandbox code. Keep the
 files unchanged for the duration of a run. A plugin launch starts cold. Omit the flag
 to return to ordinary launches. No registry, downloads or saved plugin settings are involved.
+
+## One service JAR on both engines
+
+For a package and a service using primitive Binder values, implement `PortablePlugin`.
+The [portable example](PortableGreeting.java) uses the same component, transaction code
+and response as Greeting. Its registry is valid during installation. A client must reconnect
+after test teardown, including when the plugin opts into a lasting class loader.
+
+From the root of a source checkout with JDK 17 or newer, build without an Android SDK.
+
+```bash
+scripts/build-art.sh
+classes=$(mktemp -d)
+mkdir -p "$classes/META-INF"
+javac --release 17 -cp work/art-plugin-api.jar -d "$classes" examples/service-plugin/PortableGreeting.java
+printf '%s\n' 'api=1' 'id=greeting' 'class=example.PortableGreeting' > "$classes/META-INF/apksim-plugin.properties"
+jar cf work/greeting.jar -C "$classes" .
+./apksim --engine art --headless --no-network --plugin work/greeting.jar APP.apk
+```
+
+Omit `--engine art` to use that JAR with the default runtime after building it. Keep
+`work/art-plugin.jar` beside `work/art.jar` when deploying ART. It supplies the host adapter
+only on launches with plugins. Do not bundle either API or adapter classes in the plugin.
+Plugins are trusted host code. Android-specific plugins may need APIs outside the adapter's
+package, intent and Binder subset, and `addActivity` and `addCommand` are refused there. Run `python3 scripts/art_plugin_check.py` with both
+runtimes built to check binding, transactions, teardown, reconnection and failed installs.

@@ -1,6 +1,7 @@
 option	value	cli	serve	beam	mcp	note
 --activity	value	yes	yes	yes	yes	
 --adb	value	yes	no: the beam agent's own, while the Mac's owner allows adb	server-only	no: opens a port	
+--allow-native	flag	yes	no: unrestricted local JNI	no: unrestricted local JNI	no: unrestricted local JNI	art engine only, trusted APKs
 --anim-scale	value	yes	yes	yes	yes	
 --anr-timeout	value	yes	no: sessions run with the default 5	no: sessions run with the default 5	no: sessions run with the default 5	
 --appearance	value	yes	yes	yes	yes	as a session option on serve and beam
@@ -33,8 +34,9 @@ option	value	cli	serve	beam	mcp	note
 --device	value	yes	yes	yes	yes	
 --device-kind	value	yes	yes	yes	no: undecided	
 --device-profile	value	yes	no: reads a host file	no: reads a host file	no: reads a host file	
---engine	value	yes	no: a session's streaming and controls are apksim's own	no: a session's streaming, sandbox and controls are apksim's own	no: its tools use commands only apksim answers	the user's own Android CLI (docs/droidsim-engine.md)
+--engine	value	yes	no: a session's streaming and controls are apksim's own	no: a session's streaming, sandbox and controls are apksim's own	server-only	optional DEX interpreter (docs/art.md) or the user's Android CLI (docs/droidsim-engine.md)
 --exit-after-first-frame	flag	yes	no: a one-shot script mode	no: a one-shot script mode	no: a one-shot script mode	
+--ez	pair	yes	no: art only	no: art only	no: art only	boolean extra for the art launch intent
 --feature	value	yes	yes	yes	yes	
 --float-on-top	flag	yes	no: places the Mac window	no: places the Mac window	no: places the Mac window	
 --fold	value	yes	yes	yes	no: undecided	
@@ -77,7 +79,7 @@ option	value	cli	serve	beam	mcp	note
 --no-activity	flag	yes	no: a session is one app, with no system beside it	no: a session is one app, with no system beside it	no: a session is one app, with no system beside it	for a system that runs several apps (docs/multi-app.md)
 --no-autofill	flag	yes	server-only	server-only	server-only	
 --no-relaunch-on-exit	flag	yes	yes	yes	yes	the session ends when the app restarts its process
---no-network	flag	yes	server-only	server-only	no: undecided	
+--no-network	flag	yes	server-only	server-only	server-only	ART MCP sessions run offline
 --no-network-inspect	flag	yes	no: the beam agent's own	server-only	no: the serve and beam servers' own	
 --no-sandbox	flag	yes	no: loosens the sandbox	no: loosens the sandbox	no: loosens the sandbox	
 --peer	value	yes	no: names a host file	no: names a host file	no: names a host file	for a system that runs several apps (docs/multi-app.md)
@@ -117,6 +119,7 @@ option	value	cli	serve	beam	mcp	note
 --test-worker	flag	yes	no: test runs only	no: test runs only	no: test runs only	
 --tile	value	yes	no: headless Wear Tile host	no: headless Wear Tile host	no: headless Wear Tile host	Wear OS TileService or GlanceWearWidgetService component
 --timeout	value	yes	no: the session's own limit	no: the session's own limit	no: the session's own limit	
+--translate-arm64	flag	yes	no: local JNI	no: local JNI	no: local JNI	force ARM64 on the art engine with --allow-native
 --timezone	value	yes	yes	yes	yes	
 --trace	value	yes	no: writes a file	no: writes a file	no: writes a file	Perfetto .perfetto-trace output file (docs/internals/recording.md)
 --trace-samples	flag	yes	no: only with --trace	no: only with --trace	no: only with --trace	runnable-thread stack samples alongside --trace
@@ -126,6 +129,7 @@ option	value	cli	serve	beam	mcp	note
 --watchface	value	yes	no: a watch only	no: a watch only	no: a watch only	A watch face of the app's to show at the start (watchface show COMPONENT)
 --wifi	value	yes	yes	yes	yes	
 --wifi-signal	value	yes	yes	yes	yes	
+--webview	value	yes	no: local ART WebKit adapter	no: local ART WebKit adapter	no: native adapter	trusted offline pages on macOS
 --window	value	yes	no: serve runs its instances headless	server-only	no: the MCP server has its own window argument	with --instrument: a window that only watches the tests (issue 881)
 --window-x	value	yes	no: positions the Mac window	no: positions the Mac window	no: positions the Mac window	
 -e	pair	yes	no: test runs only	no: test runs only	no: test runs only	

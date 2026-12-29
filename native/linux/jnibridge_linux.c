@@ -11,6 +11,7 @@
 
 #include "../elfloader.h"
 #include "../jniclasses.h"
+#include "../jnifields.h"
 #include "../jninames.h"
 #include "../jniload.h"
 #include "criticalthunk.h"
@@ -407,6 +408,7 @@ static void install_class_lookup(JNIEnv *env, jclass cls) {
     table->CallNonvirtualVoidMethodV = guest_NonvirtualVoidV;
     table->CallNonvirtualVoidMethod = guest_NonvirtualVoid_args;
     jni_classes_install(env, cls, table);
+    jni_fields_install(env, table);
     call_object_method_a = table->CallObjectMethodA;
     table->CallObjectMethodA = s_call_object_method_a;
     call_object_method_v = table->CallObjectMethodV;
@@ -428,13 +430,19 @@ static void install_class_lookup(JNIEnv *env, jclass cls) {
 JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass c, jstring jpath, jstring jdir, jlong space) {
   if (!vm) {
     (*env)->GetJavaVM(env, &vm);
+#ifndef APKSIM_STANDALONE_ART
     install_class_lookup(env, c);
+#endif
   }
+#ifndef APKSIM_STANDALONE_ART
+  // The standalone DEX interpreter uses its own class loader. Keep HotSpot's JNI table intact
+  // there and leave these bindings to the default runtime's framework classes uninitialized.
   jnigraphics_init(env);
   assets_init(env);
   alooper_init(env);
   atrace_init(env);
   nativegl_init(env);
+#endif
   const char *dir = (*env)->GetStringUTFChars(env, jdir, NULL);
   strlcpy(search, dir, sizeof search);
   elf_set_search_dir(dir);

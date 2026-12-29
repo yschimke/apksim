@@ -122,8 +122,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `chdir` into external storage, a symlink's target read back (an absolute device target is written as the host
   path, which a moved slot leaves dangling), a descriptor's path (`fcntl F_GETPATH`; `/proc/self/fd` on Linux), the entries
   the host's `fts_read` walks, child processes (`ProcessBuilder.directory` in external storage fails), and test runs (they keep
-  Robolectric's temp folders). `getExternalFilesDir(null)` is Robolectric's `.../Android/data/PKG` (a device adds
-  `/files`), before and after. `apksim://slot`'s "paths:" and "fileops:" lines (mkdir, write, rename, list, copy,
+  Robolectric's temp folders). `getExternalFilesDir(type)` is a device's `.../Android/data/PKG/files[/type]` and
+  `getExternalCacheDir()` `.../Android/data/PKG/cache` (`ShadowSimContextImpl`, `ShadowSimEnvironment`; Robolectric's
+  were `.../Android/data/PKG` and `PKG-cache` at the root, which an app's `FileProvider` paths did not cover). Files an
+  app had written to the old folders stay there and are not moved. `apksim://slot`'s "paths:" and "fileops:" lines (mkdir, write, rename, list, copy,
   canonical and real paths, the parent and `..`, a SQLite database, delete in external storage), `scripts/slot-check.sh`
   (also with `APKSIM_DEVICE_PATHS=0`). `SlotStateActivity` runs the file checks once in `onCreate`, in a new
   temporary directory under the external root. It checks the canonical path against that root and the generated
@@ -313,18 +315,37 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Running instances only (seeded in `Host` after `SlotDevice.take`). The test app's `apksim://slot` shows
   `/sys/devices/apksim-test/state` ("sysfs: 1") with a Reread button.
 
-## System state an app reads
+## Data slots in the standalone DEX interpreter
 
-- **What a list of installed apps reads** (`health/ShadowSimPackageManager`): each `ApplicationInfo.storageUuid` is the
-  internal volume's, set in `addPackage`, which every installed package goes through; `PackageInfo.gids` is null unless
-  `GET_GIDS` asks for it. Both were wrong for Obtainium's list. `InstalledPackagesTest`. Not done: the other fields that
-  Robolectric fills in without their flag (`requestedPermissions`, `permissions`, `reqFeatures`), and
-  `getPackagesHoldingPermissions`, which answers with the stored objects.
+`--engine art --data-slots NAME` takes the first unlocked `NAME-N` starting at zero. `DataSlot`
+keeps a file lock through the run and writes an independent image under
+`STATE/cache/art-data/pkg-PACKAGE/NAME-N.bin`. Guest paths remain keys in `GuestFiles`.
+Only app data and shared storage go into the image, under the existing entry, path and byte
+limits. Slot directories, lock files and images reject links. On orderly exit guest workers
+stop, SQLite connections close (rolling back open transactions and checkpointing the WAL),
+and the engine streams the files to a temporary image with a checksum. It replaces the old
+one atomically before removing temporary SQLite files. A corrupt image fails startup.
+`--fresh` clears only the acquired slot. An abrupt stop loses changes since the last image.
+
+Without a slot the VM still starts empty. Both modes accept `--data-file` and `--sdcard-file`
+before application attach, with the shared seed validators and limits. Slots and preference
+seeds enable `PreferenceFiles`, which reads and writes Android XML in guest `shared_prefs`
+(up to 16 MiB per file). Instrumentation uses its own isolated guests. Install times, device
+settings and the default runtime's data directories remain separate. `DataSlotTest` covers
+real SQLite, seeded and edited preferences, a spilled file, mode bits, shared storage,
+concurrent slots, fresh, corrupt images and refusal of linked images and locks.
+
+## System state an app reads
 
 Values every device has and Robolectric leaves at zero, null or an exception, found by the device-difference probe (docs/conformance.md).
 Each is a lazy shadow (`SimRunner.BASE_SHADOWS`) that works the answer out in the call, so a launch pays nothing for one nobody asks; what a test sets
 through Robolectric's shadow, or the app through the framework, wins. In test runs and running instances alike. `DeviceStateTest` and `AppTaskTest` state
 it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped there).
+- `ShadowSimPackageManager`, for a list of the installed apps (not a lazy shadow: each package as it is added, each answer as it is given):
+  every `ApplicationInfo.storageUuid` is the internal volume's, where Robolectric left null for the packages it did not parse from an APK, and
+  `PackageInfo.gids` is null unless `GET_GIDS` asks for it. Obtainium's list failed on both. `InstalledPackagesTest`. Not done: the other fields that
+  Robolectric fills in without their flag (`requestedPermissions`, `permissions`, `reqFeatures`), and `gids` from `getPackagesHoldingPermissions`,
+  from the hidden `getPackageInfoAsUser` with `PackageInfoFlags` and with the hidden `MATCH_FACTORY_ONLY`.
 - `ShadowSimStatFs`: the host's disk, with the JDK's own calls, so a full Mac is a full device. A path of a device that the host lacks (`/data`,
   `/system`...) has the figures of the app's data folder; another that does not exist throws IllegalArgumentException, as `statvfs` failing does on a
   device (Robolectric: zeros). `getBlockCount()` and the other int getters stop at `Integer.MAX_VALUE` (8 TB). A beamed app sees a 128 GB device, half of

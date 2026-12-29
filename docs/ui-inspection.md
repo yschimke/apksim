@@ -524,3 +524,10 @@ What a client should also know:
 - A view's XML line number and its `<include>` chain (the framework keeps neither).
 - Why a composable recomposed (which argument changed): counts and skips only.
 - Not in test runs (`--instrument`), which have no control loop, and not in `apksim serve` tabs.
+
+## Optional ART engine
+
+For an ART instance, use `ui tree`, `ui node ID`, `ui at X Y` and `ui find text=Save`
+over the control connection. The selector syntax is shared. ART gets nodes from accessible
+views and virtual providers. Parentage for virtual nodes is approximate. A tree reports
+unsupported information in `unavailable`, including Compose names and recomposition counts.

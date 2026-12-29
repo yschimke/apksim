@@ -1,0 +1,204 @@
+package dev.apksim.art;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Signals that one guest thread sends another, as garbage collectors do to stop the rest and read their registers.
+ *
+ * A thread in guest code runs the handler itself, between two regions of code. A thread that waits in a system call,
+ * or runs Java, cannot: another host thread runs the handler for it, on its guest stack and with its registers, and
+ * the thread does not get back into guest code until the handler has returned. No host signal is involved: a bad
+ * access by guest code is an exception, which becomes a SIGSEGV if the guest has a handler for it. */
+final class ArmSignals {
+  /** Where a thread is: in guest code, elsewhere, or elsewhere while a handler runs in its place. */
+  private static final int GUEST = 0, OUT = 1, HANDLED = 2;
+
+  static final class Inbox {
+    private final AtomicInteger phase = new AtomicInteger(OUT);
+    /** One bit for each signal to deliver. Guest code reads it between regions. */
+    volatile long pending;
+    private int waiting; // in sigsuspend, where it takes signals itself
+  }
+
+  final ArmRuntime rt;
+  private final ConcurrentHashMap<Long, ArmRuntime.State> live = new ConcurrentHashMap<>();
+  // Until the first signal between threads the phases are plain stores, which cost a system call nothing.
+  private volatile boolean on;
+
+  ArmSignals(ArmRuntime rt) { this.rt = rt; }
+
+  void started(ArmRuntime.State state) { live.put(state.threadId, state); }
+  void finished(ArmRuntime.State state) { live.remove(state.threadId); }
+
+  void leave(ArmRuntime.State state) {
+    Inbox box = state.inbox;
+    if (!on) { box.phase.setPlain(OUT); return; }
+    box.phase.set(OUT);
+    if (box.pending != 0) kick(state);
+  }
+
+  void enter(ArmRuntime.State state) {
+    Inbox box = state.inbox;
+    if (!on) { box.phase.setPlain(GUEST); return; }
+    if (box.phase.compareAndSet(OUT, GUEST)) return;
+    synchronized (box) {
+      while (!box.phase.compareAndSet(OUT, GUEST)) pause(box);
+    }
+  }
+
+  private void pause(Inbox box) {
+    try { box.wait(100); }
+    catch (InterruptedException ignored) { if (rt.vm.threads.closed) throw new java.util.concurrent.CancellationException("guest VM has closed"); }
+    rt.vm.threads.checkFailure();
+  }
+
+  /** pthread_kill and tgkill of another thread. Returns an errno. */
+  int send(long thread, int tid, int signal) {
+    ArmRuntime.State target = null;
+    if (thread != 0) target = live.get(thread);
+    else for (ArmRuntime.State s : live.values()) if (s.tid == tid) target = s;
+    if (target == null) return 3; // ESRCH
+    if (signal < 0 || signal > 64) return 22;
+    if (signal == 0) return 0;
+    if (!on) {
+      on = true;
+      // A thread that is about to wait may just have stored its phase the plain way. Let that become visible.
+      try { TimeUnit.MILLISECONDS.sleep(5); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+    synchronized (target.inbox) {
+      target.inbox.pending |= 1L << signal - 1;
+      target.inbox.notifyAll();
+      if (target.inbox.waiting != 0) return 0;
+    }
+    kick(target);
+    return 0;
+  }
+
+  private static long ready(ArmRuntime.State s, long mask) { return s.inbox.pending & ~mask; }
+
+  private void kick(ArmRuntime.State target) {
+    Inbox box = target.inbox;
+    if (ready(target, target.signalMask) == 0 || !box.phase.compareAndSet(OUT, HANDLED)) return;
+    Thread helper = new Thread(() -> {
+      try {
+        ArmCpu at = target.current;
+        deliver(target, at, at == null ? 0 : at.x[30], target.signalMask);
+      } catch (Throwable e) { rt.vm.threads.fail(e); }
+      finally {
+        synchronized (box) { box.phase.set(OUT); box.notifyAll(); }
+        kick(target); // one that arrived after the last look
+      }
+    }, "apksim-arm-signal");
+    helper.setDaemon(true);
+    helper.start();
+  }
+
+  /** From the loop between regions of guest code: the thread takes its own signals. */
+  long here(ArmCpu cpu, long pc) {
+    ArmRuntime.State state = cpu.state;
+    for (long ready; (ready = ready(state, state.signalMask)) != 0; ) {
+      long bit = Long.lowestOneBit(ready);
+      synchronized (state.inbox) { state.inbox.pending &= ~bit; }
+      pc = run(state, cpu, pc, Long.numberOfTrailingZeros(bit) + 1, null);
+    }
+    return pc;
+  }
+
+  /** A bad access by the guest's own code. Its handler for SIGSEGV may go on somewhere else, as Go's does with a nil pointer. */
+  long fault(ArmCpu cpu, long pc, ArmMemory.Fault fault) {
+    ArmRuntime.State state = cpu.state;
+    if ((state.signalMask & 1L << SEGV - 1) != 0 || ByteBuffer.wrap(rt.libc.registered(SEGV)).order(ByteOrder.LITTLE_ENDIAN).getLong(8) >>> 1 == 0)
+      throw fault;
+    return run(state, cpu, pc, SEGV, fault);
+  }
+
+  private static final int SEGV = 11;
+
+  private boolean deliver(ArmRuntime.State target, ArmCpu at, long pc, long mask) {
+    boolean any = false;
+    for (long ready; (ready = ready(target, mask)) != 0; ) {
+      long bit = Long.lowestOneBit(ready);
+      synchronized (target.inbox) { target.inbox.pending &= ~bit; }
+      run(target, at, pc, Long.numberOfTrailingZeros(bit) + 1, null);
+      any = true;
+    }
+    return any;
+  }
+
+  /** Runs the handler and gives the address to go on from: what it left in the saved registers is in the thread's now. */
+  private long run(ArmRuntime.State target, ArmCpu at, long pc, int signal, ArmMemory.Fault fault) {
+    ByteBuffer action = ByteBuffer.wrap(rt.libc.registered(signal)).order(ByteOrder.LITTLE_ENDIAN);
+    int flags = action.getInt(0);
+    long handler = action.getLong(8);
+    if (handler == 1 || handler == 0 && (signal == 17 || signal == 18 || signal == 23 || signal == 28)) return pc;
+    if (handler == 0) throw new IllegalStateException("ARM64 signal " + signal + " to a thread without a handler for it");
+    ArmMemory mem = rt.mem;
+    boolean own = (flags & 0x08000000) != 0 && target.signalStack[0] != 0 && target.signalStack[1] != 2; // SA_ONSTACK
+    long sp = at == null ? target.tls + ArmRuntime.TLS + target.stack : at.x[31];
+    long context = (own ? target.signalStack[0] + target.signalStack[2] : sp) - 4560 & -16, info = context - 128;
+    mem.fill(info, 128 + 464 + 528 + 16, 0);
+    mem.write(info, 4, signal);
+    if (fault != null) {
+      mem.write(info + 8, 4, 1); // SEGV_MAPERR
+      mem.write(info + 16, 8, fault.address);
+      mem.write(context + 176, 8, fault.address);
+    } else {
+      mem.write(info + 8, 4, -6); // SI_TKILL
+      mem.write(info + 16, 4, ProcessHandle.current().pid());
+      mem.write(info + 20, 4, 10000);
+    }
+    mem.write(context + 40, 8, target.signalMask);
+    if (at != null) for (int i = 0; i < 31; i++) mem.write(context + 184 + 8L * i, 8, at.x[i]);
+    mem.write(context + 432, 8, sp);
+    mem.write(context + 440, 8, pc);
+    if (at != null) {
+      mem.write(context + 448, 8, (long) at.nzcv() << 28);
+      mem.write(context + 464, 4, 0x46508001); // FPSIMD_MAGIC
+      mem.write(context + 468, 4, 528);
+      for (int i = 0; i < 32; i++) {
+        mem.write(context + 480 + 16L * i, 8, at.v[i]);
+        mem.write(context + 488 + 16L * i, 8, at.hi[i]);
+      }
+    }
+    ArmCpu cpu = new ArmCpu(mem);
+    cpu.tls = target.tls;
+    cpu.state = target;
+    cpu.handler = true;
+    cpu.x[0] = signal;
+    cpu.x[1] = info;
+    cpu.x[2] = context;
+    cpu.x[31] = info;
+    long mask = target.signalMask, error = mem.read(target.tls + 96, 4);
+    target.signalMask = mask | action.getLong(16) | ((flags & 0x40000000) != 0 ? 0 : 1L << signal - 1); // SA_NODEFER
+    try { cpu.run(handler, rt.trap); }
+    finally {
+      target.signalMask = mask;
+      mem.write(target.tls + 96, 4, error);
+    }
+    // A thread that waits is somewhere in a C function, whose registers no handler could change to any effect.
+    if (at == null || target.inbox.phase.get() == HANDLED) return pc;
+    for (int i = 0; i < 31; i++) at.x[i] = mem.read(context + 184 + 8L * i, 8);
+    at.x[31] = mem.read(context + 432, 8);
+    at.kind = ArmOps.RAW;
+    at.fa = mem.read(context + 448, 8) >>> 28 & 15;
+    return mem.read(context + 440, 8);
+  }
+
+  /** sigsuspend: wait with another mask until a handler has run. */
+  long suspend(ArmCpu cpu, long mask) {
+    ArmRuntime.State state = cpu.state;
+    Inbox box = state.inbox;
+    synchronized (box) {
+      box.waiting++;
+      try { while (ready(state, mask) == 0) pause(box); }
+      finally { box.waiting--; }
+    }
+    long before = state.signalMask;
+    state.signalMask = mask;
+    try { deliver(state, cpu, cpu.x[30], mask); } finally { state.signalMask = before; }
+    return -1;
+  }
+}

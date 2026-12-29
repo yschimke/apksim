@@ -20,7 +20,11 @@ cp="work/plugin-api.jar:${ANDROID_JAR:-work/runtime/android-all-flat.jar:${sandb
 mkdir "$out/library"
 echo 'package org.json; class XML {}' > "$out/library/XML.java"
 echo 'package android.support; class Bundled {}' > "$out/library/Bundled.java"
-"$JDK/bin/javac" --release 22 -d "$out/client" "$out/library/"*.java
+"$JDK/bin/javac" --release 22 -d "$out/sharing" "$out/library/"*.java
+"$JDK/bin/javac" --release 22 -cp "$cp" -d "$out/sharing" scripts/service-plugin/Sharing.java
+mkdir "$out/sharing/META-INF"
+printf 'api=1\nid=sharing\nclass=check.Sharing\n' > "$out/sharing/META-INF/apksim-plugin.properties"
+"$JDK/bin/jar" cf "$out/sharing.jar" -C "$out/sharing" .
 mkdir "$out/client/META-INF"
 "$JDK/bin/javac" --release 22 -cp "$cp" -d "$out/lasting" scripts/service-plugin/Lasting*.java
 mkdir "$out/lasting/META-INF"
@@ -40,7 +44,7 @@ refuse() {
   if run --exit-after-first-frame "$@"; then echo "expected refusal: $why" >&2; exit 1; fi
   grep -Fq "$why" "$out/run.log"
 }
-both=(--plugin "$out/service.jar" --plugin "$out/probe.jar")
+both=(--plugin "$out/service.jar" --plugin "$out/probe.jar" --plugin "$out/sharing.jar")
 probe 2
 refuse 'expected api=1' "${both[@]}"
 refuse 'duplicate plugin id' --plugin "$out/service.jar" --plugin "$out/service.jar"
@@ -51,6 +55,7 @@ refuse 'cannot install service plugin probe' --plugin "$out/probe.jar"
 grep -q 'probe closed' "$out/run.log"
 run "${both[@]}" --exit-after-first-frame
 grep -q 'probe received greeting' "$out/run.log"
+grep -q 'sharing checked' "$out/run.log"
 grep -q 'probe closed' "$out/run.log"
 # ClassRuleArgumentsTest in the manifest fixture reads this argument before the first test.
 run "${both[@]}" --instrument "$testapk" -e fixture given

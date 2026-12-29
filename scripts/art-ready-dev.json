@@ -1,0 +1,244 @@
+{
+ "apps": [
+  {
+   "name": "wireguard",
+   "pinned": "wireguard",
+   "stack": "view",
+   "steps": [
+    {
+     "tapAt": [
+      734,
+      1646
+     ],
+     "shows": [
+      "Create from scratch"
+     ]
+    },
+    {
+     "back": true,
+     "gone": [
+      "Create from scratch"
+     ]
+    },
+    {
+     "tap": "Settings",
+     "shows": [
+      "Export tunnels to zip file"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ntfy",
+   "pinned": "ntfy",
+   "stack": "view",
+   "steps": [
+    {
+     "tap": "Ask later",
+     "gone": [
+      "Ask later"
+     ]
+    },
+    {
+     "tap": "Add subscription",
+     "shows": [
+      "Use another server"
+     ]
+    },
+    {
+     "type": "mytopic",
+     "shows": [
+      "mytopic"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "diary",
+   "pinned": "diary",
+   "stack": "view",
+   "steps": [
+    {
+     "tap": "More options",
+     "shows": [
+      "Go to date..."
+     ]
+    },
+    {
+     "back": true,
+     "gone": [
+      "Go to date..."
+     ]
+    }
+   ]
+  },
+  {
+   "name": "crossword",
+   "pinned": "crossword",
+   "stack": "view",
+   "steps": [
+    {
+     "tap": "About",
+     "shows": [
+      "Bill Farmer"
+     ]
+    },
+    {
+     "back": true,
+     "gone": [
+      "Bill Farmer"
+     ]
+    },
+    {
+     "tap": "More options",
+     "shows": [
+      "Dictionary"
+     ]
+    },
+    {
+     "back": true,
+     "gone": [
+      "Dictionary"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "opencalculator",
+   "pinned": "opencalculator",
+   "stack": "view",
+   "steps": [
+    {
+     "tap": "7"
+    },
+    {
+     "tap": "8",
+     "shows": [
+      "78"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "markor",
+   "pinned": "markor",
+   "stack": "view",
+   "steps": [
+    {
+     "tap": "Next",
+     "gone": [
+      "Main View"
+     ]
+    },
+    {
+     "tap": "Next",
+     "shows": [
+      "Share -> Markor"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "osmdroid",
+   "pinned": "osmdroid",
+   "stack": "view",
+   "steps": [
+    {
+     "tap": "Next",
+     "gone": [
+      "osmdroid demo app"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "kdeconnect",
+   "pinned": "kdeconnect",
+   "stack": "view",
+   "ignore": [
+    "^robolectric$"
+   ],
+   "steps": [
+    {
+     "tap": "Open",
+     "shows": [
+      "Pair new device"
+     ]
+    },
+    {
+     "tap": "Settings",
+     "shows": [
+      "Choose theme"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "antennapod",
+   "pinned": "antennapod",
+   "stack": "view",
+   "steps": [
+    {
+     "tap": "Queue",
+     "shows": [
+      "No queued episodes"
+     ]
+    },
+    {
+     "tap": "Subscriptions",
+     "shows": [
+      "No subscriptions"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sossoldi",
+   "pinned": "sossoldi",
+   "stack": "flutter",
+   "steps": [
+    {
+     "tap": "Start the set up",
+     "shows": [
+      "Set up your monthly budgets"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "connectbot",
+   "pinned": "connectbot",
+   "stack": "compose",
+   "steps": [
+    {
+     "tap": "Add host",
+     "shows": [
+      "Nickname"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "syncup",
+   "pinned": "syncup",
+   "stack": "rn",
+   "ignore": [
+    "^(?=.*-.*-.*-.*-)[a-z#-]{40,}$"
+   ],
+   "steps": [
+    {
+     "tap": "Folders",
+     "shows": [
+      "No folders yet"
+     ]
+    },
+    {
+     "tap": "Skip tour",
+     "gone": [
+      "Welcome to SyncUp"
+     ]
+    }
+   ]
+  }
+ ]
+}

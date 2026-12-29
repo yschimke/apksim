@@ -1,0 +1,253 @@
+- activity false
+fixed inflate
+fixed attach true
+onAttachFragment fixed
+fixed create
+fixed view false
+fixed viewCreated true
+- content
+onCreateLoader 1
+fixed activityCreated
+fixed restored ''
+fixed start
+fixed resume falsetrue
+loaded data 1
+- add
+a attach true
+onAttachFragment a
+a create
+a view true
+a viewCreated true
+a activityCreated
+a restored ''
+a start
+a resume truetrue
+committed true
+state fixed+ a+ / 0
+- replace
+id 0
+b attach true
+onAttachFragment b
+b create
+b view true
+b viewCreated true
+b activityCreated
+b restored ''
+b start
+b resume truetrue
+a pause
+a stop
+a destroyView
+stack 1
+state fixed+ b+ / 1
+- pop
+a view true
+a viewCreated true
+a activityCreated
+a restored 'kept'
+a start
+a resume truetrue
+b pause
+b stop
+b destroyView
+b destroy
+b detach
+stack 0
+- popped
+state fixed+ a+ / 0
+- hide
+a hidden true
+state fixed+ a-+ / 0
+a hidden false
+- detach
+a pause
+a stop
+a destroyView
+true null
+a view true
+a viewCreated true
+a activityCreated
+a restored 'kept'
+a start
+a resume truetrue
+- result
+fixed pause
+a pause
+a result 12 -1 reply
+fixed resume truetrue
+a resume truetrue
+- nest
+nest attach true
+onAttachFragment nest
+nest create
+nest view false
+nest viewCreated true
+nest activityCreated
+child attach true
+child create
+child view false
+child viewCreated true
+child activityCreated
+child restored ''
+nest restored ''
+nest start
+child start
+nest resume falsetrue
+child resume falsetrue
+child true
+- unnest
+child pause
+nest pause
+child stop
+nest stop
+child destroyView
+nest destroyView
+child destroy
+child detach
+nest destroy
+nest detach
+state fixed+ a+ / 0
+- list
+onAttachFragment rows
+rows 2 2
+- click
+clicked 1 two
+- dialog
+onAttachFragment ask
+onCreateDialog
+- asked
+showing true true true
+cancelled
+dismissed
+- answered
+ask null
+state fixed+ a+ / 0
+- loader
+loader true
+onCreateLoader 1
+loaded data 1
+- no container
+lost attach true
+onAttachFragment lost
+lost create
+refused
+- deep
+b attach true
+onAttachFragment b
+b create
+b view true
+b viewCreated true
+b activityCreated
+b restored ''
+b start
+b resume truetrue
+a pause
+a stop
+a destroyView
+lost destroy
+lost detach
+stack 1
+c attach true
+onAttachFragment c
+c create
+c view false
+c viewCreated true
+c activityCreated
+c restored ''
+c start
+c resume falsetrue
+stack 2
+state fixed+ b+ c+ / 2
+- recreate
+fixed pause
+b pause
+c pause
+fixed stop
+b stop
+c stop
+fixed save
+a save
+b save
+c save
+fixed destroyView
+fixed destroy
+fixed detach
+b destroyView
+b destroy
+b detach
+c destroyView
+c destroy
+c detach
+a destroy
+a detach
+b attach true
+onAttachFragment b
+b create saved b
+c attach true
+onAttachFragment c
+c create saved c
+started by its intent
+- activity true
+fixed inflate
+fixed attach true
+onAttachFragment fixed
+fixed create saved fixed
+fixed view false
+fixed viewCreated true
+- content
+fixed activityCreated
+fixed restored ''
+b view true
+b viewCreated true
+b activityCreated
+b restored 'typed'
+c view false
+c viewCreated true
+c activityCreated
+c restored ''
+fixed start
+b start
+c start
+loaded data 1
+fixed resume falsetrue
+b resume falsetrue
+c resume falsetrue
+- after
+state fixed+ b+ c+ / 2
+- typed
+text typed args b
+- pop both
+a attach true
+onAttachFragment a
+a create saved a
+a view true
+a viewCreated true
+a activityCreated
+a restored 'kept'
+a start
+a resume truetrue
+b pause
+b stop
+b destroyView
+b destroy
+b detach
+c pause
+c stop
+c destroyView
+c destroy
+c detach
+popped true
+state fixed+ a+ / 0
+- back
+finishing true
+fixed pause
+a pause
+fixed stop
+a stop
+fixed destroyView
+fixed destroy
+fixed detach
+a destroyView
+a destroy
+a detach
+reset 1

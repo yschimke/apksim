@@ -3,6 +3,88 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## Standalone ART radios
+
+The ART control command `network` reports the current state. `online`, `offline` and `airplane-off` change
+airplane mode. `wifi` and `cellular` (`mobile` or `data`) accept `on`, `off` or `toggle`. Turning off both
+radios stays offline even after `network online`. `wifi signal DBM` and `wifi signal level 0..4` change the
+signal. A launch with `--no-network` sets a separate ceiling in Vm.networkAllowed. Neither radio commands
+nor leaving airplane mode can lift it. `Connectivity.Profile` initializes the launch VM, the test discovery
+VM and each new test guest before application code runs. `--network-profile offline` starts with airplane
+mode on and remembers Wi-Fi for `network online`. `--no-network` always takes precedence, regardless of
+argument order. An unsupported profile fails at parse time. `JobsTest` covers the two kinds of offline
+launch and recovery, and `art-check.py` verifies the launch policy through the control socket.
+
+`Connectivity` publishes the default transport, preferring Wi-Fi, and rechecks JobScheduler network
+constraints. The DEX ConnectivityManager in `art/kit` compares each registration's old and new networks
+and posts changes on its Handler. A subscription for cellular can see it beside the default Wi-Fi. Wi-Fi
+signal changes publish a fresh capability snapshot. WifiManager, network broadcasts and Settings.Global
+read the same radio state. Rebuild `art/res/dev/apksim/art/kit.dex` with `art/kit/build.sh` after editing the
+kit. `network reconnect` or switching the default transport closes tracked guest TCP sockets and disconnects
+tracked HTTP connections. This does not cover every native or channel-based connection, telephony state
+or traffic capture. The next sections cover traffic conditions and HAR replay.
+
+`JobsTest` checks mobile fallback, metering, Wi-Fi signal snapshots, socket closure, blocked jobs and the
+launch ceiling. The java-core fixture checks callback dispatch. A separate guest callback probe exercised
+signal changes, Wi-Fi to cellular fallback, airplane mode, reconnection and restoring Wi-Fi.
+
+## Standalone ART traffic conditions
+
+The launcher and `network` control accept `3g`, `lossy`, `latency:MS` and `bandwidth:KBPS`.
+A space also separates the parameter in a control command. `TrafficProfile` shares the default
+engine's `Conditions` parser, rates, jitter and loss draws. A new profile closes existing direct
+connections when shaping first starts. `network offline` saves the previous profile for
+`network airplane-off`. `network online` clears it. Both options respect the launch network
+ceiling and a VM replaying a HAR never enables host sockets.
+
+`Traffic` counts an injected connect round trip against the guest's timeout. Writes and reads
+are paced separately in short chunks, carrying fractional milliseconds between calls. The first
+read after a write pays the response round trip. On a lossy connection a simulated refusal
+times out and a simulated response reset raises a socket error. The controls apply to the
+guest's Java sockets and HTTP(S) URL connections, including both HAR transports. The private
+guest loopback paths enter before the delay hooks. This approximation does not shape UDP,
+NIO channels, native sockets or arbitrary client transports. Socket streams count turns between
+uploads and downloads rather than decoding a multiplexed protocol.
+
+The kit clamps Wi-Fi and cellular link-rate snapshots to the selected bandwidth. Registrations
+hear a capability change when rates change. In-process instrumentation shell commands run the
+main looper's due callbacks before and after changing the network. Ordinary adb shell commands
+still use their control connection. `TrafficProfileTest` uses an injected delay clock, an in-memory
+HAR and a replay socket. It sends no external traffic. It checks pacing, connect timeouts, a
+radio round trip and stable capability snapshots, and the no-network launch ceiling.
+
+## Standalone ART replay
+
+`--network replay FILE` reads a local HAR once with the default engine's JSON parser. Each VM gets
+a cursor of its own before the application starts. `HarFile` indexes complete responses by method,
+normalized URL and the request body digest. Query order and default ports do not matter. Repeated
+parameters do. The last response to an identical request repeats. A HAR with redacted typed input
+can supply the fallback for that URL. Redacted response headers stay out and a body stored decoded
+is served without the old gzip encoding or length.
+
+`HarReplay.install` saves the simulated radios before turning off the VM's host socket flag. Changing
+the profile changes the network reported to the app but keeps that flag off, including for translated
+ARM64 code. `--no-network` still disables the radios. The platform URL handlers answer HTTP and
+HTTPS from the cursor. Java socket clients get an in-memory HTTP/1 stream. `ReplayWire` reads an
+ordinary or chunked request on the first read and replies with Connection close. `ReplayTls` only
+layers over that stream. It presents the recorded host certificate chain to the client. The TLS
+protocol and cipher values describe the simulated session. No server handshake occurs. The client
+continues to check hostnames and pins. A socket client needs a certificate chain in the HAR for
+HTTPS. Neither replay path contacts a real server or reads a secrets sidecar.
+
+A miss gives HTTP 599. `network unmatched` reports it and `network unmatched clear` acknowledges it.
+Instrumentation fails a test with an unacknowledged miss after running its teardown. `HarReplayTest`
+checks body matching, response ordering, radio isolation, errors and chunked requests. In the sample's
+`NetworkReplayTest`, run with `-e networkReplay true` and `--network replay` pointing at
+`app/src/androidTest/network/greeting.har`. The five ordinary cases cover OkHttp, HttpsURLConnection,
+a radio toggle, a cleared miss and a fresh test guest. With `-e unmatchedOnPurpose true`, the
+deliberate miss must fail its test. The separate offline startup test also takes
+`-e networkProfile offline --network-profile offline`.
+
+This path does not implement recording, fetching on a miss, custom matching flags, response timing,
+HTTP/2, WebSockets, pipelining or native socket replay. Native host libraries
+cannot be combined with replay. Plugins are trusted host code and do not run behind these hooks.
+
 ## Network usage
 
 `LazyBinderServices.onMiss("netstats")` supplies `NetworkStatsService` on first lookup (issue 847). The framework's

@@ -9,7 +9,6 @@
 --gles beam
 --gles mcp
 --move-shared-data mcp
---no-network mcp
 --rec-checkpoint serve
 --rec-checkpoint beam
 --rec-checkpoint mcp

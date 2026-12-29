@@ -1,0 +1,3 @@
+package faults;
+
+interface MissingFace {}

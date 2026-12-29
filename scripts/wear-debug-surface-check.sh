@@ -135,7 +135,7 @@ expect 'which is loaded by then' 'PlainFace shown' watchface
 expect 'the app list' 'launcher -> apps' 'launcher apps' launcher
 sent 'the watch face, shown' 'result=1' 'DEBUG_SYSUI --es operation show-watchface'
 expect 'the face' 'launcher -> face' launcher
-sent 'a face the app has not' "result=2, data=\"set-watchface failed. no watch face $app/$app.NoFace; the app has $app/.PlainFace\"" "DEBUG_SURFACE --es operation set-watchface --ecn component $app/.NoFace"
+sent 'a face the app has not' "result=2, data=\"set-watchface failed. no watch face $app/$app.NoFace; the app has $app/.BareFace, $app/.PlainFace\"" "DEBUG_SURFACE --es operation set-watchface --ecn component $app/.NoFace"
 sent 'a face without code' 'result=2, data="set-watchface failed. a face in the Watch Face Format is shown by its APK here: apksim watchface show FACE.apk"' 'DEBUG_SURFACE --es operation set-watchface --es watchFaceId dev.apksim.formatface'
 complication() { echo "DEBUG_SURFACE --es operation set-complication --ecn component '$app/$app.$1' --ecn watchface '$app/$app.$2' --ei slot $3 --ei type $4"; }
 sent 'a complication' 'result=1' "$(complication ClockComplication PlainFace 101 4)"

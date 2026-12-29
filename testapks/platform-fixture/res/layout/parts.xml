@@ -1,0 +1,4 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:orientation="vertical" android:layout_width="match_parent" android:layout_height="match_parent">
+  <fragment android:id="@+id/fixed" android:name="dev.apksim.platformfixture.Part" android:tag="fixed" android:layout_width="match_parent" android:layout_height="wrap_content" />
+  <FrameLayout android:id="@+id/slot" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" />
+</LinearLayout>

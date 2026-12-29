@@ -6,6 +6,8 @@
 # with no double quotes, backslashes or tabs. Lines that start with # and blank lines are ignored.
 # Pages under website/pages and website/docs carry the same two keys in their own front matter instead.
 restart.md	Apps that restart their own process	How apksim handles an Android app that restarts its own process, as ProcessPhoenix does: what counts as a restart and what the new launch keeps.
+art.md	Optional DEX interpreter	Try Android Views, Compose and background workers on Windows, Linux or macOS with the optional DEX interpreter. Measure memory on your APK.
+art-jni.md	JNI in the optional DEX interpreter	Enable native methods for trusted APKs, load Android libraries on Linux and package JNI builds for Windows, Linux and macOS.
 droidsim-engine.md	Run an App with Google's droidsim	Run an APK in the simulator of Google's Android CLI with apksim's options and control commands: setup, what is supported, and whose program it is.
 exit-statuses.md		The exit status apksim gives for each way a run ends (finished, crashed, hung, timed out, native crash), with --timeout and the ANR watchdog for scripts and CI.
 jvm-client.md		Start an Android APK from a JVM program, drive it over its control channel, take screenshots and learn how it ended: a small client jar with no dependencies.
@@ -15,7 +17,7 @@ ble.md	Simulate Bluetooth LE peripherals for Android apps	Test an Android app's 
 health-connect.md	Simulate Health Connect data for Android apps	Give an Android app Health Connect data without a device: apksim stands in for the platform service with steps, heart rate, sleep and workout records.
 scenes.md	Scenes: multi-device scripts for Android apps	A scene runs several linked Android app instances from one ordered script, such as two users of one backend or a phone and its watch, against a shared server.
 linux-docker.md	Build and configure the apksim Linux Docker image	Reference for the apksim Linux image: build it yourself, run it on a Mac, the cache volume, video and audio decoders, warm launches, memory and measurements.
-windows.md	Run apksim on Windows with Docker Desktop	Use the PowerShell wrapper to run an APK, open a browser session and run Android tests with the apksim Linux image on Windows.
+windows.md	Run apksim on Windows	Use PowerShell to run APKs and tests with Docker Desktop, or opt in to the experimental local DEX interpreter with a Windows JDK.
 ci-quickstart.md	Set up fast Android tests in CI	Give a coding agent the apksim CI skill or copy a GitHub Actions recipe. Benchmark Android test workers and check JUnit results on Mac or Linux.
 parallel.md	Run Android tests and instances in parallel	Run many Android test processes and app instances at once: suites side by side, sharded suites, class groups and fleets, with measurements and the limits found.
 workers.md	Test workers: one queue for an Android suite	instrument.py --workers keeps N test processes up and hands each the next class when it finishes one, so no process of an Android test run sits idle at the end.

@@ -1,0 +1,94 @@
+package dev.apksim.art;
+
+import dev.apksim.DeviceProfile;
+import java.util.Locale;
+
+/** Display changes use the same configuration dispatch as changes the app itself makes. */
+final class DisplayControls {
+  private static final float[] STEPS = {0.85f, 1f, 1.15f, 1.3f, 1.5f, 1.8f, 2f};
+
+  static void device(Framework app, String name) {
+    DeviceProfile p = DeviceProfile.find(name);
+    if (p == null) throw new IllegalArgumentException("unknown ART device: " + name);
+    int width = p.widthPx(), height = p.heightPx();
+    if (width < 1 || height < 1 || (long) width * height > 16_777_216 || Math.max(width, height) > 8192)
+      throw new IllegalArgumentException("invalid or oversized display: " + name);
+    app.profile = p;
+    app.tv = p.tv();
+    app.width = width;
+    app.height = height;
+    app.rotation = 0;
+    app.dpi = Math.round(p.density() * 160);
+  }
+
+  static int appearance(String value) {
+    return switch (value) {
+      case "light" -> 1;
+      case "dark" -> 2;
+      default -> throw new IllegalArgumentException("appearance takes dark or light");
+    };
+  }
+
+  static float scale(String value) {
+    float scale = Float.parseFloat(value);
+    if (!(scale > 0 && scale <= 10)) throw new IllegalArgumentException("font scale must be positive and at most 10");
+    return scale;
+  }
+
+  private static float step(float value, boolean up) {
+    int i = 0;
+    while (i < STEPS.length - 1 && STEPS[i] < value - 0.01f) i++;
+    if (up && STEPS[i] <= value + 0.01f) i++;
+    if (!up) i--;
+    return STEPS[Math.max(0, Math.min(STEPS.length - 1, i))];
+  }
+
+  static String command(Framework app, String verb, String arg) {
+    Configs configs = Configs.of(app.vm);
+    try {
+      switch (verb) {
+        case "device" -> {
+          if (arg.isEmpty()) return app.profile.name();
+          device(app, arg);
+          SensorControls.deviceChanged(app.vm);
+          app.windows.touchMode = !app.tv;
+        }
+        case "rotate" -> {
+          int turn = switch (arg) {
+            case "", "right" -> 1;
+            case "left" -> 3;
+            case "portrait" -> app.width > app.height ? 1 : 0;
+            case "landscape" -> app.width < app.height ? 1 : 0;
+            default -> throw new IllegalArgumentException("rotate left|right|portrait|landscape");
+          };
+          if (turn == 0) return "ok";
+          app.rotation = (app.rotation + turn) % 4;
+          int width = app.width;
+          app.width = app.height;
+          app.height = width;
+        }
+        case "locale" -> {
+          if (arg.isEmpty()) return configs.locale().toLanguageTag();
+          configs.language(arg);
+        }
+        case "appearance" -> app.context.nightMode = arg.isEmpty() || arg.equals("toggle")
+            ? app.context.nightMode == 2 ? 1 : 2 : appearance(arg);
+        case "fontscale" -> {
+          if (arg.isEmpty()) return Float.toString(app.fontScale);
+          app.fontScale = arg.equals("+") || arg.equals("-") ? step(app.fontScale, arg.equals("+")) : scale(arg);
+        }
+        default -> throw new AssertionError(verb);
+      }
+    } catch (IllegalArgumentException e) {
+      return "error: " + e.getMessage();
+    }
+    int mask = configs.refresh();
+    for (Win win : app.windows.shown()) {
+      win.insetsDirty = true;
+      win.requestLayout();
+    }
+    app.configurationChanged(mask);
+    app.tick();
+    return "ok";
+  }
+}

@@ -1,0 +1,13 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="8dp" android:divider="@drawable/box" android:showDividers="middle|end" android:dividerPadding="3dp">
+  <LinearLayout android:id="@+id/weights" android:layout_width="match_parent" android:layout_height="wrap_content" android:baselineAligned="true">
+    <TextView android:id="@+id/small" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="one" android:textSize="12sp"/>
+    <TextView android:id="@+id/big" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_weight="2" android:text="two lines\nhere" android:textSize="24sp"/>
+    <View android:id="@+id/fixed" android:layout_width="33dp" android:layout_height="match_parent" android:layout_marginStart="5dp" android:layout_marginEnd="7dp"/>
+  </LinearLayout>
+  <TextView android:id="@+id/gone" android:layout_width="match_parent" android:layout_height="40dp" android:visibility="gone"/>
+  <TextView android:id="@+id/centered" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="center_horizontal" android:text="@string/plain" style="@style/Words"/>
+  <LinearLayout android:id="@+id/largest" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="end" android:measureWithLargestChild="true">
+    <Button android:id="@+id/b1" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="a"/>
+    <Button android:id="@+id/b2" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="a longer one"/>
+  </LinearLayout>
+</LinearLayout>

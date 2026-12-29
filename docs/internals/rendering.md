@@ -3,6 +3,51 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## Optional DEX interpreter
+
+`GuestGraphics` connects View drawing to guest DEX callbacks. `GuestCanvas` supplies a Java2D software
+canvas translated into view coordinates, including during a custom group's `super.dispatchDraw`.
+TextureView uses a premultiplied ARGB buffer and calls the app's surface listener after layout, on resize,
+post and detach. The first draw and screenshots rasterize immediately. An idle headless app retains only
+its requested texture buffers. ObjectAnimator advances float properties from the framework clock.
+The software path approximates elevation and normal blur masks with three moving averages on the shape's
+alpha. It has no hardware RenderNode display lists or hardware layer effects. Y rotation uses orthographic
+projection and grouped alpha can differ on overlapping children.
+
+`GraphicsTest` in `scripts/art-check.py` launches the unmodified shadow and picture fixtures. It checks
+pixels of all twelve cards, movement and reversal at fixed times, matching path and round rectangle
+shadows, and a texture's colors before and after ticks, scrolling, removal, resize and bitmap capture.
+It also drives dialog and keyboard steps. The tests use the fixture's software drawing branches.
+The default engine's HWUI and partial-frame checks below remain separate.
+
+### Software ES 2
+
+`ActivityManager.getDeviceConfigurationInfo()` reports the ES 2.0 context version even before EGL
+initialization. `GraphicsTest` requests that version and checks it against the bound renderer's
+version and pixel output. This describes the context type. The shader and draw limits below still apply.
+
+`SoftwareEgl` keeps a draw and read binding per thread. Window surfaces include both a TextureView's
+SurfaceTexture and a standalone SurfaceTexture. The latter uses the ordinary Surface producer so
+that a swap posts to the listener and release invalidates the window. `ArmGl` routes ARM64
+`glGetString` and `glGetError` to the Java EGL context current on that thread. Native EGL still has no
+display. An ARM64 call to an unsupported GL operation with a current Java context fails by name.
+
+`SimpleShader` parses a narrow GLSL ES 1.00 subset. A vertex shader writes one position attribute
+to `gl_Position`, using literal components to complete a vec2 or vec3. A fragment shader writes a
+vec4 uniform or literal vec4 to `gl_FragColor`. Other shader operations report a failed compile and
+a diagnostic. `SoftwareTriangles` holds programs and shaders per EGL share group, with vertex
+bindings per context. Its client arrays take floats with an optional stride. `glDrawArrays` clips
+triangles, strips and fans in homogeneous coordinates against all six planes, divides by w,
+maps the viewport and tests pixel centers with a half-open edge rule. Scissor and color masks
+apply to the same top-down ARGB storage as clears and readback. Depth, stencil, culling, blending,
+texture sampling, buffer objects and indexed drawing remain unsupported. A draw requiring those
+features must fail visibly.
+
+`GraphicsTest` checks compilation and linking errors, bound positions, both windings, changing
+client memory, clipping, readback, mask and scissor, deferred deletion and texture release. The
+sample app's `GlesTest.drawsATriangleIntoAPbuffer` needs `--allow-native --translate-arm64 --no-network`
+on ART because it also reads the GL version from the APK's JNI library.
+
 ## Code notes
 - The host draws into its own surface. ViewRootImpl never gets a valid surface on which to
   submit its frame commit callbacks. Before each main-looper hardware window's `dispatchOnDraw`,
@@ -266,15 +311,18 @@ the view stays blank. With real GL, ANGLE or Mesa draws and the view shows it (n
   client version is made (GLSurfaceView's defaults for both failed: "No config chosen", then a NullPointerException).
 - A config chosen for an alpha size of exactly 0 says it has none. ANGLE's all have alpha, and GLSurfaceView's default
   chooser takes only one without.
-- Asked for no alpha size, `eglChooseConfig` answers what a device does, configs with and without alpha: where all of the
+- Asked for no alpha size, `eglChooseConfig` lists configs with and without alpha, as a device does: where all of the
   library's that match have it (ANGLE's), each comes once more after them, said to have none. Its handle is the library's
   with a bit set (`OPAQUE`), taken off again before the library sees it. libGDX's chooser asks for 4 bits a colour, then
-  looks for exactly 8, 8, 8 and 0, so every libGDX game with the default configuration ended on a Mac with "mEglConfig not
-  initialized" (Antimine). `GlesTest.configsWithAndWithoutAlphaAreOffered`. Only a Mac's run
-  tests it (`native-loader-check.sh`), as Mesa has configs without alpha itself. Not done: native EGL (`nativegl.c`), where
-  a game engine gets the library's list alone; RGB 565 configs, which ANGLE on Metal does not list; a number of its own for
-  the added config (`EGL_CONFIG_ID` is that of the one with alpha); and an app that passes such a config's
-  `getNativeHandle()` to native code.
+  looks for exactly 8, 8, 8 and 0, so libGDX games with the default configuration ended on a Mac with "mEglConfig not
+  initialized" (Antimine). `GlesTest.configsWithAndWithoutAlphaAreOffered`, which fails without this on a Mac only
+  (`native-loader-check.sh`), as Mesa has configs without alpha itself.
+  - The added configs come last, so whoever takes the first gets the library's as before; EGL sorts a smaller buffer first.
+  - Not done: the surface keeps its alpha, so `glReadPixels` and destination-alpha blending see what was written (a window
+    shows opaque); native EGL (`nativegl.c`), where a game engine gets the library's list alone; RGB 565 configs, which
+    ANGLE on Metal does not list; a number of its own for the added config (`EGL_CONFIG_ID` is that of the one with alpha);
+    an app that passes such a config's `getNativeHandle()` to native code; and the stand-in without a GLES library, where
+    these games still end the same way.
 - Test runs keep Robolectric's SurfaceHolder, so there no surface comes up and the renderer is not called.
 - Not done: OpenGL ES 1's own functions, so a renderer that draws with the matrix stack and vertex arrays runs but shows only what it clears.
 `scripts/replaced-class-check.sh`.
@@ -456,3 +504,11 @@ native code, with a readback of its own (native.md "Native EGL").
   display list in HWUI and draws nothing until recorded again. `GpuRenderNode` closes a content raster only a frame
   after the content is drawn in the screen's tree again; destroying a HardwareRenderer also deletes the display lists
   of everything it draws, so it empties its root first.
+
+## ART instrumentation screenshots
+
+On the standalone engine, HardwareRenderer.setDrawingEnabled(false) keeps layout running
+while Win.traverse defers drawing and frame commit callbacks. Re-enabling it wakes the
+main thread. UiAutomation.takeScreenshot renders the windows there, handing the guest
+its own frame buffer. It declines the whole capture if a shown window has FLAG_SECURE.
+FrameworkTest checks the callback, pixel contents and secure case.

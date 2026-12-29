@@ -212,10 +212,11 @@ final class ProcessDevice {
     else Control.submit(new Control.Pending(c));
   }
 
-  /** The commands that only another process of the app takes ({@link DeviceControls#run}). Null for any other. */
+  /** The commands that only another process of the app takes, and the dump of whichever has the screen ({@link DeviceControls#run}). Null for any other. */
   static String command(String[] c) {
-    if (!AppProcesses.other()) return null;
+    if (!AppProcesses.on) return null;
     if (c[0].equals(AwayCommands.UI_DUMP)) {
+      if (Host.awayInFront) return Answers.failed("no windows");  // but for a picture of another process's
       try {
         String xml = UiDump.xml(Boolean.parseBoolean(c[1]), Boolean.parseBoolean(c[2]));
         return xml == null ? Answers.failed("no windows") : xml;
@@ -223,7 +224,7 @@ final class ProcessDevice {
         return Answers.failed("error: " + e);
       }
     }
-    if (!c[0].equals("setting")) return null;
+    if (!AppProcesses.other() || !c[0].equals("setting")) return null;
     set(c);
     return "ok";
   }

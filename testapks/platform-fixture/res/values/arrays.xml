@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string-array name="sizes"><item>Small</item><item>Large</item></string-array>
+  <string-array name="size_values"><item>s</item><item>l</item></string-array>
+  <string-array name="days"><item>Monday</item><item>Tuesday</item><item>Wednesday</item></string-array>
+  <string-array name="day_values"><item>1</item><item>2</item><item>3</item></string-array>
+  <string-array name="some_days"><item>2</item></string-array>
+</resources>

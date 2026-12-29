@@ -216,6 +216,11 @@ final class ActivityResults {
     deliver(r, s.getResultCode(), data);
   }
 
+  /** Answers for all that are finishing, also one off the stack whose onPause ends the process. Any thread. */
+  void answerFinishing() {
+    for (ActivityController<? extends Activity> c : forOther.keySet()) if (c.get().isFinishing()) answerOther(c);
+  }
+
   /** What DONE answers another app, or a stand-in in the app's default process, if one of those started it. Once; any thread. */
   void answerOther(ActivityController<? extends Activity> done) {
     Integer token = forOther.remove(done);

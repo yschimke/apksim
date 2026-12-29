@@ -1,0 +1,6 @@
+<TableLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:stretchColumns="1" android:shrinkColumns="2">
+  <TableRow><TextView android:id="@+id/t00" android:text="A"/><TextView android:id="@+id/t01" android:text="BBBB"/><TextView android:id="@+id/t02" android:text="C is a much longer cell that has to shrink because it cannot fit"/></TableRow>
+  <TableRow><TextView android:id="@+id/t10" android:text="AAAA" android:layout_column="1"/><TextView android:id="@+id/t11" android:text="D" android:gravity="end"/></TableRow>
+  <View android:id="@+id/rule" android:layout_height="2dp"/>
+  <TableRow><TextView android:id="@+id/t20" android:layout_span="3" android:text="across everything"/></TableRow>
+</TableLayout>

@@ -1,0 +1,274 @@
+package android.net;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.HandlerThread;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+import java.util.Map;
+
+/**
+ * A validated unmetered Wi-Fi network and an optional metered mobile network. Registration snapshots
+ * are compared on each radio change and changes reach the handler on which the callback registered.
+ */
+public class ConnectivityManager {
+  public static final String ACTION_BACKGROUND_DATA_SETTING_CHANGED = "android.net.conn.BACKGROUND_DATA_SETTING_CHANGED";
+  public static final String ACTION_CAPTIVE_PORTAL_SIGN_IN = "android.net.conn.CAPTIVE_PORTAL";
+  public static final String ACTION_RESTRICT_BACKGROUND_CHANGED = "android.net.conn.RESTRICT_BACKGROUND_CHANGED";
+  public static final String CONNECTIVITY_ACTION = "android.net.conn.CONNECTIVITY_CHANGE";
+  public static final int DEFAULT_NETWORK_PREFERENCE = 1;
+  public static final String EXTRA_CAPTIVE_PORTAL = "android.net.extra.CAPTIVE_PORTAL";
+  public static final String EXTRA_CAPTIVE_PORTAL_URL = "android.net.extra.CAPTIVE_PORTAL_URL";
+  public static final String EXTRA_EXTRA_INFO = "extraInfo";
+  public static final String EXTRA_IS_FAILOVER = "isFailover";
+  public static final String EXTRA_NETWORK = "android.net.extra.NETWORK";
+  public static final String EXTRA_NETWORK_INFO = "networkInfo";
+  public static final String EXTRA_NETWORK_REQUEST = "android.net.extra.NETWORK_REQUEST";
+  public static final String EXTRA_NETWORK_TYPE = "networkType";
+  public static final String EXTRA_NO_CONNECTIVITY = "noConnectivity";
+  public static final String EXTRA_OTHER_NETWORK_INFO = "otherNetwork";
+  public static final String EXTRA_REASON = "reason";
+  public static final int MULTIPATH_PREFERENCE_HANDOVER = 1;
+  public static final int MULTIPATH_PREFERENCE_PERFORMANCE = 4;
+  public static final int MULTIPATH_PREFERENCE_RELIABILITY = 2;
+  public static final int RESTRICT_BACKGROUND_STATUS_DISABLED = 1;
+  public static final int RESTRICT_BACKGROUND_STATUS_ENABLED = 3;
+  public static final int RESTRICT_BACKGROUND_STATUS_WHITELISTED = 2;
+  public static final int TYPE_BLUETOOTH = 7;
+  public static final int TYPE_DUMMY = 8;
+  public static final int TYPE_ETHERNET = 9;
+  public static final int TYPE_MOBILE = 0;
+  public static final int TYPE_MOBILE_DUN = 4;
+  public static final int TYPE_MOBILE_HIPRI = 5;
+  public static final int TYPE_MOBILE_MMS = 2;
+  public static final int TYPE_MOBILE_SUPL = 3;
+  public static final int TYPE_VPN = 17;
+  public static final int TYPE_WIFI = 1;
+  public static final int TYPE_WIMAX = 6;
+
+  public interface OnNetworkActiveListener { void onNetworkActive(); }
+
+  public static class NetworkCallback {
+    private boolean known; // has been registered once
+    public static final int FLAG_INCLUDE_LOCATION_INFO = 1;
+    public NetworkCallback() {}
+    public NetworkCallback(int flags) {
+      if ((flags & ~FLAG_INCLUDE_LOCATION_INFO) != 0) throw new IllegalArgumentException("Invalid flags: " + flags);
+    }
+    public void onAvailable(Network network) {}
+    public void onLosing(Network network, int maxMsToLive) {}
+    public void onLost(Network network) {}
+    public void onUnavailable() {}
+    public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {}
+    public void onLinkPropertiesChanged(Network network, LinkProperties properties) {}
+    public void onBlockedStatusChanged(Network network, boolean blocked) {}
+    public void onReserved(NetworkCapabilities capabilities) {}
+  }
+
+  private static final Network WIFI = new Network(100), MOBILE = new Network(101);
+  private static Handler background;
+  private volatile Network bound;
+  private final Map<NetworkCallback, Registration> callbacks = new IdentityHashMap<>();
+  private final Map<OnNetworkActiveListener, Boolean> listeners = new IdentityHashMap<>();
+
+  private final Context context;
+  ConnectivityManager(Context context) { this.context = context; }
+
+  private static native boolean wifiConnected();
+  private static native boolean mobileConnected();
+  private static native int bandwidth(boolean down, int maximum);
+  private static native void permitted(); // throws without ACCESS_NETWORK_STATE
+  static Network active() { return wifiConnected() ? WIFI : mobileConnected() ? MOBILE : null; }
+  private static boolean connected(Network network) {
+    return WIFI.equals(network) && wifiConnected() || MOBILE.equals(network) && mobileConnected();
+  }
+
+  private static synchronized Handler background() {
+    if (background == null) {
+      HandlerThread thread = new HandlerThread("ConnectivityThread");
+      thread.start();
+      background = new Handler(thread.getLooper());
+    }
+    return background;
+  }
+
+  private NetworkCapabilities capabilities(Network network) {
+    NetworkCapabilities c = new NetworkCapabilities();
+    boolean wifi = WIFI.equals(network);
+    if (wifi) c.details = context.getSystemService(android.net.wifi.WifiManager.class).getConnectionInfo();
+    for (int each : new int[]{NetworkCapabilities.NET_CAPABILITY_INTERNET, NetworkCapabilities.NET_CAPABILITY_VALIDATED, NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
+        NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING, NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED, NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED,
+        NetworkCapabilities.NET_CAPABILITY_FOREGROUND, NetworkCapabilities.NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED, 28 /* NOT_VCN_MANAGED */}) c.capabilities |= 1L << each;
+    if (!wifi) c.capabilities &= ~(1L << NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+    c.transports = 1L << (wifi ? NetworkCapabilities.TRANSPORT_WIFI : NetworkCapabilities.TRANSPORT_CELLULAR);
+    c.down = bandwidth(true, 30000);
+    c.up = bandwidth(false, wifi ? 12000 : 15000);
+    c.signal = wifi ? ((android.net.wifi.WifiInfo) c.details).getRssi() : -90;
+    return c;
+  }
+
+  // An address behind the device's own router, as on an emulator. The computer's addresses and name servers stay private,
+  // so no server is listed: lookups through the system work, and an app with a resolver of its own uses its fallback.
+  private static LinkProperties link() {
+    LinkProperties p = new LinkProperties();
+    try {
+      InetAddress router = InetAddress.getByAddress(new byte[]{10, 0, 2, 2}), any = InetAddress.getByAddress(new byte[4]);
+      p.setInterfaceName("wlan0");
+      p.setLinkAddresses(Arrays.asList(new LinkAddress(InetAddress.getByAddress(new byte[]{10, 0, 2, 16}), 24, 128, 0)));
+      p.addRoute(new RouteInfo(new IpPrefix(any, 0), router, "wlan0"));
+      p.addRoute(new RouteInfo(new IpPrefix(router, 24), null, "wlan0"));
+      p.setDhcpServerAddress((Inet4Address) router);
+    } catch (UnknownHostException impossible) { throw new IllegalStateException(impossible); }
+    return p;
+  }
+
+  private static NetworkInfo info(int type, boolean connected) {
+    String[] names = {"MOBILE", "WIFI", "MOBILE_MMS", "MOBILE_SUPL", "MOBILE_DUN", "MOBILE_HIPRI", "WIMAX", "BLUETOOTH", "DUMMY", "ETHERNET"};
+    NetworkInfo n = new NetworkInfo(type, type == TYPE_MOBILE ? 13 : 0,
+        type == TYPE_VPN ? "VPN" : type < names.length ? names[type] : "", type == TYPE_MOBILE ? "LTE" : "");
+    n.setDetailedState(connected ? NetworkInfo.DetailedState.CONNECTED : NetworkInfo.DetailedState.DISCONNECTED, null, "");
+    n.setIsAvailable(connected);
+    return n;
+  }
+
+  public byte[] getNetworkWatchlistConfigHash() { return null; } // no list is set
+
+  private boolean current(Network network) { permitted(); return connected(network); }
+
+  public Network getActiveNetwork() { permitted(); return active(); }
+  @Deprecated public Network[] getAllNetworks() {
+    permitted();
+    if (wifiConnected() && mobileConnected()) return new Network[]{WIFI, MOBILE};
+    Network network = active();
+    return network == null ? new Network[0] : new Network[]{network};
+  }
+  public NetworkCapabilities getNetworkCapabilities(Network network) { return current(network) ? capabilities(network) : null; }
+  public LinkProperties getLinkProperties(Network network) { return current(network) ? link() : null; }
+  @Deprecated public NetworkInfo getActiveNetworkInfo() { permitted(); return getNetworkInfo(active()); }
+  @Deprecated public NetworkInfo getNetworkInfo(Network network) { return current(network) ? info(WIFI.equals(network) ? TYPE_WIFI : TYPE_MOBILE, true) : null; }
+  @Deprecated public NetworkInfo getNetworkInfo(int type) { permitted(); return type == TYPE_WIFI || type == TYPE_MOBILE ? info(type, type == TYPE_WIFI ? wifiConnected() : mobileConnected()) : null; }
+  @Deprecated public NetworkInfo[] getAllNetworkInfo() { return new NetworkInfo[]{getNetworkInfo(TYPE_WIFI), getNetworkInfo(TYPE_MOBILE)}; }
+  @Deprecated public static boolean isNetworkTypeValid(int type) { return type >= 0 && type <= 18; }
+  public boolean isActiveNetworkMetered() { permitted(); return !wifiConnected(); } // without a network the careful answer is yes
+  public boolean isDefaultNetworkActive() { return active() != null; }
+  public int getRestrictBackgroundStatus() { return RESTRICT_BACKGROUND_STATUS_DISABLED; }
+  @Deprecated public boolean getBackgroundDataSetting() { return true; }
+  public int getMultipathPreference(Network network) { return MULTIPATH_PREFERENCE_HANDOVER | MULTIPATH_PREFERENCE_RELIABILITY | MULTIPATH_PREFERENCE_PERFORMANCE; }
+  @Deprecated public int getNetworkPreference() { return DEFAULT_NETWORK_PREFERENCE; }
+  @Deprecated public void setNetworkPreference(int preference) {} // ignored since Android 9
+  public ProxyInfo getDefaultProxy() { return null; }
+  public boolean requestBandwidthUpdate(Network network) { return connected(network); }
+  // Only asks the system to check the network again, and its answer would be the same.
+  public void reportNetworkConnectivity(Network network, boolean works) {}
+  @Deprecated public void reportBadNetwork(Network network) {}
+
+  public boolean bindProcessToNetwork(Network network) {
+    if (network != null && !connected(network)) return false;
+    bound = network;
+    return true;
+  }
+  public Network getBoundNetworkForProcess() { return bound; }
+
+  public void addDefaultNetworkActiveListener(OnNetworkActiveListener listener) {
+    synchronized (callbacks) { listeners.put(given(listener), true); }
+  }
+  public void removeDefaultNetworkActiveListener(OnNetworkActiveListener listener) {
+    synchronized (callbacks) { listeners.remove(given(listener)); }
+  }
+
+  public void registerDefaultNetworkCallback(NetworkCallback callback) { permitted(); register(null, callback, null, 0); }
+  public void registerDefaultNetworkCallback(NetworkCallback callback, Handler handler) { permitted(); register(null, callback, given(handler), 0); }
+  public void registerNetworkCallback(NetworkRequest request, NetworkCallback callback) { permitted(); register(given(request), callback, null, 0); }
+  public void registerNetworkCallback(NetworkRequest request, NetworkCallback callback, Handler handler) { permitted(); register(given(request), callback, given(handler), 0); }
+  public void registerBestMatchingNetworkCallback(NetworkRequest request, NetworkCallback callback, Handler handler) { permitted(); register(given(request), callback, given(handler), 0, true); }
+  public void requestNetwork(NetworkRequest request, NetworkCallback callback) { register(given(request), callback, null, 0, true); }
+  public void requestNetwork(NetworkRequest request, NetworkCallback callback, Handler handler) { register(given(request), callback, given(handler), 0, true); }
+  public void requestNetwork(NetworkRequest request, NetworkCallback callback, int timeoutMs) { register(given(request), callback, null, timeout(timeoutMs), true); }
+  public void requestNetwork(NetworkRequest request, NetworkCallback callback, Handler handler, int timeoutMs) { register(given(request), callback, given(handler), timeout(timeoutMs), true); }
+
+  private static <T> T given(T value) { if (value == null) throw new IllegalArgumentException("null NetworkRequest or Handler"); return value; }
+  private static int timeout(int ms) { if (ms <= 0) throw new IllegalArgumentException("Non-positive timeout"); return ms; }
+
+  private void register(NetworkRequest request, NetworkCallback callback, Handler handler, int timeout) {
+    register(request, callback, handler, timeout, false);
+  }
+
+  private void register(NetworkRequest request, NetworkCallback callback, Handler handler, int timeout, boolean best) {
+    if (callback == null) throw new IllegalArgumentException("null NetworkCallback");
+    Handler on = handler == null ? background() : handler;
+    synchronized (callbacks) {
+      callback.known = true;
+      Registration registration = new Registration(request, callback, on, best);
+      callbacks.put(callback, registration);
+      registration.update(false, false);
+      if (timeout > 0 && !registration.satisfied) on.postDelayed(() -> {
+        synchronized (callbacks) {
+          if (registration.satisfied || callbacks.get(callback) != registration) return;
+          callbacks.remove(callback);
+        }
+        callback.onUnavailable();
+      }, timeout);
+    }
+  }
+
+  private final class Registration {
+    final NetworkRequest request;
+    final NetworkCallback callback;
+    final Handler handler;
+    final boolean best;
+    boolean wifi, mobile, satisfied;
+    Registration(NetworkRequest request, NetworkCallback callback, Handler handler, boolean best) {
+      this.request = request;
+      this.callback = callback;
+      this.handler = handler;
+      this.best = best;
+    }
+    private boolean matches(Network network) {
+      if (request == null) return active() == network;
+      return connected(network) && request.canBeSatisfiedBy(capabilities(network));
+    }
+    private boolean registered() { synchronized (callbacks) { return callbacks.get(callback) == this; } }
+    private void lost(Network network) { handler.post(() -> { if (registered()) callback.onLost(network); }); }
+    private void available(Network network, boolean signalOnly) {
+      NetworkCapabilities snapshot = capabilities(network);
+      handler.post(() -> {
+        if (!signalOnly && registered()) callback.onAvailable(network);
+        if (registered()) callback.onCapabilitiesChanged(network, snapshot);
+        if (!signalOnly && registered()) callback.onLinkPropertiesChanged(network, link());
+        if (!signalOnly && registered()) callback.onBlockedStatusChanged(network, false);
+      });
+    }
+    void update(boolean signal, boolean rates) {
+      boolean nextWifi = matches(WIFI);
+      boolean nextMobile = !(best && nextWifi) && matches(MOBILE);
+      if (wifi && !nextWifi) lost(WIFI);
+      if (mobile && !nextMobile) lost(MOBILE);
+      if (nextWifi && (!wifi || signal || rates)) available(WIFI, wifi);
+      if (nextMobile && (!mobile || rates)) available(MOBILE, mobile);
+      wifi = nextWifi;
+      mobile = nextMobile;
+      satisfied |= wifi || mobile;
+    }
+  }
+
+  // Called by the device after it has published the new radio state.
+  private void radiosChanged(boolean signal, boolean becameActive, boolean rates) {
+    synchronized (callbacks) {
+      if (!connected(bound)) bound = null;
+      for (Registration r : callbacks.values()) r.update(signal, rates);
+      if (becameActive) for (OnNetworkActiveListener listener : listeners.keySet())
+        background().post(listener::onNetworkActive);
+    }
+  }
+
+  public void unregisterNetworkCallback(NetworkCallback callback) {
+    if (callback == null) throw new IllegalArgumentException("null NetworkCallback");
+    synchronized (callbacks) {
+      if (!callback.known) throw new IllegalArgumentException("NetworkCallback was not registered");
+      callbacks.remove(callback); // a second time is only logged
+    }
+  }
+}

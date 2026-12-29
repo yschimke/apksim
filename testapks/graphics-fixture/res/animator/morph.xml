@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="utf-8"?>
+<set xmlns:android="http://schemas.android.com/apk/res/android" android:ordering="sequentially"><objectAnimator android:propertyName="pathData" android:valueType="pathType" android:valueFrom="M8,12 L40,12 M8,24 L40,24 M8,36 L40,36" android:valueTo="M8,8 L40,40 M24,24 L24,24 M8,40 L40,8" android:duration="150"/><objectAnimator android:propertyName="strokeColor" android:valueType="colorType" android:valueFrom="#ff000000" android:valueTo="#ff00aa44" android:duration="100"/></set>
