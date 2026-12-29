@@ -26,6 +26,7 @@ import java.util.ArrayDeque;
 public class Parts extends Activity implements LoaderManager.LoaderCallbacks<String> {
   private final Handler handler = new Handler();
   private final ArrayDeque<Runnable> steps = new ArrayDeque<>();
+  private final Runnable next = this::next;
   private static boolean again;
 
   @Override protected void onCreate(Bundle state) {
@@ -41,17 +42,19 @@ public class Parts extends Activity implements LoaderManager.LoaderCallbacks<Str
   @Override protected void onResume() {
     super.onResume();
     if (steps.isEmpty()) plan();
-    // Back from another activity soon enough, the step after the one that started it is still to come: two would run at once.
-    handler.removeCallbacks(next);
-    handler.postDelayed(next, 300);
+    after(300);
   }
-  private final Runnable next = this::next;
   private void next() {
     if (isFinishing() || !steps.isEmpty() && !hasWindowFocus() && !dialogOpen()) return;
     Runnable r = steps.poll();
     if (r == null) return;
     r.run();
-    handler.postDelayed(next, 200);
+    after(200);
+  }
+  /** One step waits at a time: on a slow machine the activity for a result ends before the step left by onResume has run. */
+  private void after(int ms) {
+    handler.removeCallbacks(next);
+    handler.postDelayed(next, ms);
   }
   private boolean dialogOpen() { return getFragmentManager().findFragmentByTag("ask") != null; }
   private void step(String name, Runnable r) { steps.add(() -> { log("- " + name); r.run(); }); }
