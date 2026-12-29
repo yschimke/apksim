@@ -2311,7 +2311,7 @@ public final class TestActivities {
       Activity from = target != null ? target : ShadowSimActivity.sending;
       if (Main.HAS_PLUGINS && !testRun()) {
         Cameras.checkCapturePermission(who, intent);
-        if (ServicePlugins.startActivity(from, null, intent, requestCode)) return null;
+        if (ServicePlugins.startActivity(who, from, null, intent, requestCode)) return null;
       }
       // Host shows a notice for general Settings. Wi-Fi and package-scoped requests have no stand-in, so
       // callers can catch ActivityNotFoundException (issue 504). Tests keep recorded starts.
@@ -2329,7 +2329,7 @@ public final class TestActivities {
       int blocked = Main.HAS_PLUGINS ? ServicePlugins.blocked(self) : 0;
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, asked, options);
       if (Main.HAS_PLUGINS && testRun() && r == null && ServicePlugins.blocked(self) == blocked) {
-        ServicePlugins.startActivity(from, null, intent, requestCode);
+        ServicePlugins.startActivity(who, from, null, intent, requestCode);
       }
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       AppTasks.requested(intent, who);
@@ -2355,12 +2355,12 @@ public final class TestActivities {
         String target, Intent intent, int requestCode, Bundle options) {
       Cameras.checkCapturePermission(who, intent);
       Activity from = who instanceof Activity a ? a : null;
-      if (Main.HAS_PLUGINS && !testRun() && ServicePlugins.startActivity(from, target, intent, requestCode)) return null;
+      if (Main.HAS_PLUGINS && !testRun() && ServicePlugins.startActivity(who, from, target, intent, requestCode)) return null;
       if (Glasses.on()) Glasses.asked(intent, who);  // before Host can take the start
       int blocked = Main.HAS_PLUGINS ? ServicePlugins.blocked(self) : 0;
       Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
       if (Main.HAS_PLUGINS && testRun() && r == null && ServicePlugins.blocked(self) == blocked) {
-        ServicePlugins.startActivity(from, target, intent, requestCode);
+        ServicePlugins.startActivity(who, from, target, intent, requestCode);
       }
       Restarts.started(intent);
       AppTasks.requested(intent, who);

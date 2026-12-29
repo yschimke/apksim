@@ -99,12 +99,16 @@ for reconnection. `LastingEligibility` alternates both kinds of refusal with suc
 cancelled in a running app, and only recorded in a test run. `ServicePlugins.startActivity` takes such a start where Robolectric's
 Instrumentation gets it (`TestActivities`), because only there is it known which activity or fragment asked. The plugin's handler runs on the
 main thread after the call. Its answer goes to `onActivityResult`, or to the ActivityResult API over it.
-- A start that names or resolves to an activity of the app is never offered. A test run still records the start, and a blocking
+- A start that names or resolves to an activity of the app is never offered, nor one that another app takes, on the shared desktop or run by
+  the system (`Host.appStarts`: the app's own PackageManager may not see that app). A test run still records the start, and a blocking
   `ActivityMonitor` of the test, or Espresso's `intending`, comes first.
 - `startIntentSenderForResult` is answered too. Robolectric's `PendingIntent` does not say which activity sends it, so
   `ShadowSimActivity.sending` does. A `PendingIntent.send()` has nobody to answer.
 - Both intents go through a `Parcel`, as between two processes, so each side reads a library's `Parcelable` as its own copy of the class.
 - The handler and the answer wait until no activity is inside a lifecycle transition (`ActivityController.whenSettled`).
+- A start with `FLAG_ACTIVITY_FORWARD_RESULT` answers the activity that started the one handing on, in another app on the shared desktop too.
+  `Host` takes that request over (`ServicePlugins.forward`) before it ends the activity in between, whose finish would answer it as cancelled. A test run has no such requests.
+  A request that came from another app of the system (`system deliver`) is handed on the same way, by its token.
 - Permission requests, activity starts too, stay with `--permissions` and the dialog.
 - The answer finds the activity after a `recreate` or `process-death` too.
 - An answer after the plugins are closed is dropped, so a test hears nothing of the one before.

@@ -158,6 +158,16 @@ public class Host {
     h.desktop.publish();
   }
 
+  /** Whether INTENT is for an activity of an app that runs here or beside this one: on the shared desktop, or by the system (SystemLink). */
+  static boolean appStarts(String callerPkg, Intent intent) {
+    ComponentName c = intent.getComponent();
+    if (DesktopIpc.hasPackage(c != null ? c.getPackageName() : intent.getPackage())) return true;  // which answers for what it has not, too
+    Host h = current;
+    // The app's PackageManager doesn't know, as it may not see the other app (package visibility).
+    if (h != null && h.desktop != null && h.desktop.resolve.apply(callerPkg, intent) != null) return true;
+    return c != null ? SystemLink.startable(c) : SystemLink.resolve(intent) != null;
+  }
+
   /** Orders all visible windows across desktop slots (bottom slot first, focused slot last), keeping translucent children over their paused parents. */
   static void desktopWindowsInOrder(List<Integer> slotOrder) {
     Host h = current;
@@ -3280,6 +3290,7 @@ public class Host {
       if (forResult) results.started(stack.peek(), request);
       if (token != 0) results.startedFor(stack.peek(), token);
     }
+    if (Main.HAS_PLUGINS) ServicePlugins.forward(results);
     if (desktop == null) {
       finishActivities(stack);
     } else {

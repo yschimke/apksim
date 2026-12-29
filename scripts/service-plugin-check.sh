@@ -98,9 +98,9 @@ status=0
 APKSIM_LOGCAT=1 run --timeout 15 --permissions grant --plugin "$out/screens.jar" --activity 'dev.apksim.resultfixture.Client$Outside' || status=$?
 test "$status" -eq 124  # the app stays, until the time is up
 sed -n 's/^I.ResultCheck: outside //p' "$out/run.log" | sort > "$out/results"
-printf '%s\n' 'activity 11 -1 null' 'activity 14 -1 answer there and back' 'activity 3 -1 answer' 'activity 4 -1 answer' 'activity 5 0 null' 'activity 7 -1 answer' \
+printf '%s\n' 'activity 11 -1 null' 'activity 14 -1 answer there and back' 'activity 16 -1 answer' 'activity 3 -1 answer' 'activity 4 -1 answer' 'activity 5 0 null' 'activity 7 -1 answer' \
   'activity 8 -1 answer 8' 'fragment 6 -1 answer' 'permission 13 0 null' | sort | diff - "$out/results"
-test "$(grep -c 'screen asked from Outside' "$out/run.log")" -eq 10
+test "$(grep -c 'screen asked from Outside' "$out/run.log")" -eq 11
 test "$(grep -c 'screen asked from null' "$out/run.log")" -eq 1
 # Rebuilt from its saved state in a new process, the app still gets the answer.
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
@@ -109,9 +109,14 @@ for _ in $(seq 100); do grep -q 'screen asked from Waiting' "$out/run.log" && br
 python3 scripts/drive.py "$port" process-death > "$out/death"
 grep -q 'ok, 1 activity rebuilt' "$out/death"
 for _ in $(seq 100); do grep -q 'outside activity 12 -1 answer' "$out/run.log" && break; sleep 0.1; done
+# Another app's request that an activity hands on is answered too, once and not cancelled.
+python3 scripts/drive.py "$port" "system deliver 77 $(sed -n 's/^forward intent //p' "$out/run.log" | head -1)" > /dev/null
+for _ in $(seq 100); do grep -q 'system: result 77' "$out/run.log" && break; sleep 0.1; done
 python3 scripts/drive.py "$port" quit > /dev/null
 wait $!
 grep -q 'outside activity 12 -1 answer' "$out/run.log"
+grep -q 'system: result 77 -1 ' "$out/run.log"
+test "$(grep -c 'system: result 77' "$out/run.log")" -eq 1
 run --plugin "$out/screens.jar" --instrument testapks/result-fixture/result-fixture-test.apk
 grep -q '^OK (5 tests)' "$out/run.log"
 # 11 starts in each of the two whole runs, 1 before the recreation, 1 in the onCreate that sleeps, and 1 beside the monitor,
