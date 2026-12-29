@@ -4,6 +4,7 @@ The [standalone interpreter](art.md) leaves APK native code disabled by default.
 `UnsatisfiedLinkError` and use its Java implementation. To run native code, pass **both** `--engine art`
 and `--allow-native` for a trusted APK. Host JNI code can read or change host files, use the network, start
 processes and crash the whole simulator. The in-memory guest filesystem does not constrain host JNI.
+On a Mac it stays inside [the sandbox](art.md#the-mac-sandbox), which denies your home folder and apksim's files.
 The launcher refuses `--allow-native` with `--no-network` unless you also specify `--translate-arm64`.
 That flag keeps all APK libraries in the interpreter, even when a host build is present.
 
@@ -68,6 +69,9 @@ Shared buffers stay resident. The guest's allocation limit is unchanged.
 - **Sockets** between threads of the app stay inside the VM, also with `--no-network`, and so does a Java `Socket` to a
   loopback port on which native code listens. Other connections need the network.
 - **libandroid**: loopers, assets, `ANativeWindow_lock` on surfaces, bitmaps, hardware buffers in memory, and the Choreographer.
+  Software producers can request fixed-size RGBA_8888 or RGBX_8888 buffers with
+  `ANativeWindow_setBuffersGeometry`. Posting scales the image to the surface. Setting both dimensions
+  to zero restores the surface size.
 
 The limit is 384 MiB of guest memory per VM.
 
@@ -91,10 +95,11 @@ dependencies on the app's private libraries and process-wide ELF symbol groups a
 - **React Native** apps run with Hermes, Fabric, Reanimated, Yoga and Expo modules. A bundle of plain JavaScript instead of
   Hermes bytecode is slow to start: with 11 MB, a video conference app takes 12 seconds to its first screen on an idle M-series Mac, and longer on a busy one. JavaScriptCore is untested.
 - **Go** libraries run, goroutines, garbage collector and HTTP server included.
-- **No GPU**: `eglGetDisplay` returns `EGL_NO_DISPLAY`, and `vkCreateInstance` finds no driver, as on a device whose GPU
-  driver did not load. Code with a software path uses it. Maps and animations that only draw with OpenGL ES (MapLibre, Rive),
-  `GLSurfaceView` and WebRTC video stay empty. They need a software OpenGL ES 2: a GLSL ES compiler, a triangle
-  rasterizer with depth, stencil and blending, textures and framebuffers, and EGL surfaces on `ANativeWindow`. None of it exists yet.
+- **Software OpenGL ES** supports EGL window surfaces on `ANativeWindow` and pbuffers.
+  Java EGL14 and translated native EGL share handles and current bindings. The ES 2 and ES 3
+  subset draws textured and colored triangles with depth, culling and blending.
+  [Rendering limits](art.md) include the shader subset and missing framebuffer objects.
+  GPU-dependent libraries can still fail. Vulkan has no driver.
 
 Measured on an M-series Mac with other work running: first frame and idle footprint after an interaction and two recreations.
 
@@ -158,7 +163,7 @@ must already be available to the host. Windows x64 and macOS can also interpret 
   passed to a native call. The same restrictions on parameter and return types apply in both directions.
   Looking up the class alone leaves the DEX initializer untouched.
 - The loader looks up a library by name inside this APK. A guest cannot request an arbitrary host file
-  through `System.load`. Native code itself is unrestricted.
+  through `System.load`. Host JNI runs with the permissions of the simulator process.
 - The JVM classes the library sees contain native declarations and forwarding methods. Guest fields,
   class inheritance, object construction by JNI, callbacks from native-created threads, Android framework
   JNI and hardware graphics are unsupported.

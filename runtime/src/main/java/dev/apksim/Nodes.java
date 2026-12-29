@@ -291,7 +291,7 @@ public final class Nodes {
    * `nodes tree`: every node, with its depth, class, view id name, state flags and bounds, whether or not it has
    * anything to say (scripts/crawl.py hashes the structure and finds what to tap). Records are separated by \u001e,
    * fields by a tab: depth, class, id, flags (c clickable, l long-clickable, e editable, k checkable, K checked,
-   * s scrollable, f focusable, p password, d disabled, v visible to the user, t text cut off: TextTruncation), l,t,r,b, text, description, hint
+   * s scrollable, f focusable, F focused, S selected, p password, d disabled, v visible to the user, t text cut off: TextTruncation), l,t,r,b, text, description, hint
    * (tabs and line breaks in them become spaces). With [ids] (`nodes tree ids`) a ninth field: the node's id in
    * `ui tree` (Inspect), where the node is there as `a11y`: v12 for a view's own node, c345 for a node Compose publishes
    * (its layout node's semantics id), v12:7 for another provider's virtual node 7 under view v12.
@@ -311,17 +311,7 @@ public final class Nodes {
     walkDepth(roots, (n, depth) -> {
       AccessibilityNodeInfo i = n.info;
       i.getBoundsInScreen(r);
-      StringBuilder f = new StringBuilder();
-      if (i.isClickable()) f.append('c');
-      if (i.isLongClickable()) f.append('l');
-      if (i.isEditable()) f.append('e');
-      if (i.isCheckable()) f.append('k');
-      if (i.isChecked()) f.append('K');
-      if (i.isScrollable()) f.append('s');
-      if (i.isFocusable()) f.append('f');
-      if (i.isPassword()) f.append('p');
-      if (!i.isEnabled()) f.append('d');
-      if (n.onScreen()) f.append('v');
+      StringBuilder f = flags(n);
       if (cut != null && !n.text().isEmpty() && cut.cutOff(n)) f.append('t');
       b.append(depth).append('\t').append(flat(String.valueOf(i.getClassName()))).append('\t')
           .append(i.getViewIdResourceName() == null ? "" : flat(i.getViewIdResourceName())).append('\t').append(f).append('\t')
@@ -332,6 +322,70 @@ public final class Nodes {
       b.append('\u001e');
     });
     return b.toString();
+  }
+
+  private static StringBuilder flags(Node n) {
+    AccessibilityNodeInfo i = n.info;
+    StringBuilder f = new StringBuilder();
+    if (i.isClickable()) f.append('c');
+    if (i.isLongClickable()) f.append('l');
+    if (i.isEditable()) f.append('e');
+    if (i.isCheckable()) f.append('k');
+    if (i.isChecked()) f.append('K');
+    if (i.isScrollable()) f.append('s');
+    if (i.isFocusable()) f.append('f');
+    if (i.isFocused()) f.append('F');
+    if (i.isSelected()) f.append('S');
+    if (i.isPassword()) f.append('p');
+    if (!i.isEnabled()) f.append('d');
+    if (n.onScreen()) f.append('v');
+    return f;
+  }
+
+  interface McpVisitor {
+    void visit(Node n, int depth, Rect bounds);
+  }
+
+  /** MCP reads, waits and destructive editor actions must agree on the usable part of a node.
+   * Keep scroll ancestors even if accessibility marks the container itself invisible. */
+  static void walkMcp(List<View> roots, int w, int h, boolean keepAncestors, McpVisitor visitor) {
+    record Clip(int depth, Rect bounds) {}
+    java.util.ArrayDeque<Clip> clips = new java.util.ArrayDeque<>();
+    clips.push(new Clip(-1, new Rect(0, 0, w, h)));
+    walkDepth(roots, (n, depth) -> {
+      while (clips.peek().depth >= depth) clips.pop();
+      Rect r = new Rect();
+      n.info.getBoundsInScreen(r);
+      Rect clip = clips.peek().bounds;
+      if (clip.isEmpty() || r.isEmpty() || !r.intersect(clip)) r.setEmpty();
+      if (n.info.isScrollable()) clips.push(new Clip(depth, r));
+      // The serialized depth walk needs invisible ancestors too, or their children can join a previous sibling.
+      if (keepAncestors || r.width() > 4 && r.height() > 4 && n.onScreen()) visitor.visit(n, depth, r);
+    });
+  }
+
+  /** A lossless fast tree for MCP: tabs and newlines in editable text survive the one-line reply.
+   * For a selector include its normal match data, so even a folded child has its ancestors for clipping. */
+  static String mcp(List<View> roots, String activity, int w, int h, Selector selector) {
+    JsonOut j = new JsonOut(4096).arr().str(activity).num(w).num(h).arr();
+    walkMcp(roots, w, h, true, (n, depth, r) -> {
+      String id = n.info.getViewIdResourceName();
+      j.arr().num(depth).str(n.role()).str(id == null || id.isEmpty() ? n.testTag() : id).str(flags(n))
+          .arr().num(r.left).num(r.top).num(r.right).num(r.bottom).endArr()
+          .str(n.info.isPassword() ? "" : n.text()).str(n.description()).str(n.hint()).str(n.uiId());
+      if (selector != null && selector.matches(n)) j.raw(Selector.json(n));
+      j.endArr();
+    });
+    return j.endArr().endArr().b.toString();
+  }
+
+  /** Never clear a different editor if focus moved between resolving the target and dispatch. */
+  static Node focusedEditor(List<View> roots, int w, int h, String id) {
+    List<Node> found = new ArrayList<>();
+    walkMcp(roots, w, h, false, (n, depth, bounds) -> {
+      if (n.info.isEditable() && n.info.isEnabled() && n.info.isFocused()) found.add(n);
+    });
+    return found.size() == 1 && (id == null || id.equals(found.get(0).uiId())) ? found.get(0) : null;
   }
 
   private static String flat(String s) {

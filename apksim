@@ -263,7 +263,7 @@ Usage: apksim [options] APP.apk      (or a set of splits: APP.apks, APP.xapk, AP
                                            an AVD Android Studio's Device Manager starts and stops (docs/adb-device.md)
        apksim use [X.Y.Z|latest|default]   switch this Mac to a release, older or newer (a web app's pinned version)
        apksim gles [status|install|remove]   the OpenGL ES library Flutter apps draw with on a Mac (ANGLE, from Google)
-       apksim maestro APP.apk FLOW.yaml   run Maestro headless with cold restarts and clearState
+       apksim maestro [--prop NAME=VALUE]... APP.apk FLOW.yaml   run Maestro headless with cold restarts and clearState
        apksim compat [--json] [--check] APP.apk   check compatibility without launching the app (--check: exit 3 on a likely blocker)
        apksim inspect [optional|on|off]    allow a web app's network inspector, and restart the beam agent
 
@@ -284,7 +284,7 @@ Common options (each is listed with its values in the README, "Devices and launc
   --engine apksim|art|droidsim  art: experimental standalone DEX interpreter (docs/art.md)
                                 droidsim: run the app with your own Android CLI's preview simulator instead, for an app
                                 apksim cannot run; Google's tool, not part of apksim (docs/droidsim-engine.md)
-  --allow-native                art only: allow trusted APK JNI code unrestricted host access
+  --allow-native                art only: run trusted APK native code (inside the Mac sandbox by default)
   --ez KEY true|false           art only: boolean extra for the launch intent (repeatable)
   --translate-arm64             with --allow-native, force ARM64 interpretation for a multi-ABI APK
   --control PORT|auto           command channel (scripts/drive.py, scripts/ctl.py)
@@ -309,10 +309,11 @@ Common options (each is listed with its values in the README, "Devices and launc
   --data-from DIR               start on a copy of the data that the command `data save DIR` saved (docs/internals/storage-and-device.md)
   --timeout SEC                 end the run with status 124 after SEC seconds; --anr-timeout N (default 5, 0 off): status 11
                                 with every thread's stack when the main thread does not answer for N s (docs/exit-statuses.md)
+  --prop NAME=VALUE             an Android system property (debug.myapp.api=http://...), set before the app starts (repeatable)
   --header "NAME: VALUE", --netrc   HTTP headers or ~/.netrc credentials for URL launches (Artifactory, private releases)
   --skip-library NAME           the app's System.loadLibrary(NAME) throws UnsatisfiedLinkError (repeatable)
   --move-shared-data            macOS: load 4 KB-aligned libraries with data on a code page (experimental)
-  --webview offline             ART on macOS: render local HTML with the installed WebKit adapter
+  --webview offline             ART: render local HTML with a trusted installed browser adapter
   --plugin FILE.jar             load a trusted local plugin (experimental, repeatable, cold launch)
   --experimental-gms-location   opt-in source-checkout GMS Fused Location pilot (getLastLocation(), getCurrentLocation(),
                                 requestLocationUpdates() with a listener or callback; #1011)
@@ -614,8 +615,8 @@ if [[ "${1:-}" == --spawn-standby ]]; then
   fi
   SOCK="" STALE="" DEAD="" NOW=""
   while read -r S; do
-    # Alive (booting, or ready on its socket), or there and out of reach: a beamed instance (this runs in its sandbox)
-    # may signal only itself, so kill -0 on its booting standby answers "not permitted", which is not a dead one.
+    # Alive (booting, or ready on its socket), or there and out of reach: inside a sandbox kill -0 on a booting standby
+    # may answer "not permitted", which is not a dead one.
     STALE="" DEAD=""
     if [[ -f "$S.pid" ]]; then
       # read, not $(cat): the file can go between the test and the read (a standby taking a launch or quitting,
@@ -686,6 +687,7 @@ if [[ "${1:-}" == --stop-standbys ]]; then
 fi
 ORIG=("$@")
 EXTRA=()
+PROPS=()
 PLUGIN_COUNT=0
 STANDBY_SOCK=""
 if [[ "${1:-}" == --standby ]]; then
@@ -764,6 +766,8 @@ if [[ -z "${SERVE:-}" && -z "$STANDBY_SOCK" && $# -gt 1 ]]; then
     set -- --device-profile "$DEFAULT_PROFILE" "$@"
   fi
 fi
+ART_JVM_ARG=()  # Raw --jvm values never grant the ART sandbox access to a path.
+ART_BARE=""
 ART_WEBVIEW=""
 ART_NATIVE=""
 ART_TRANSLATE=""
@@ -830,7 +834,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --avd-wipe) [[ "$2" =~ ^[0-9-]+$ ]] || { echo "--avd-wipe takes the id of a Wipe Data (digits and '-')" >&2; exit 2; }; EXTRA+=("-Dapksim.avdWipe=$2"); shift 2 ;;
     # An app's own AOT cache is not used with the user's JVM options; gapsAtExit (corpus-run.py's) only prints at the end.
     # A test run's may go with the options CI jobs give: memory, the JIT's limits, logs and properties.
-    --jvm) EXTRA+=("$2"); [[ "$2" == -Dapksim.gapsAtExit=* ]] || USER_JVM=1
+    --jvm) ART_JVM_ARG[${#EXTRA[@]}]=1; EXTRA+=("$2"); [[ "$2" == -Dapksim.gapsAtExit=* ]] || USER_JVM=1
       case "$2" in -Xm[xsn]*|-Xss*|-Xlog*|-XX:MaxRAM*|-XX:InitialRAM*|-XX:MinRAM*|-XX:MaxMetaspaceSize=*|-XX:TieredStopAtLevel=*|-XX:CICompilerCount=*|-XX:ActiveProcessorCount=*|-XX:?HeapDump*|-XX:HeapDump*|-D*) ;; *) TEST_JVM=1 ;; esac
       shift 2 ;;
     # A JDWP port for IntelliJ/Android Studio "Remote JVM Debug" (attach any time; the app does not wait), and app
@@ -914,7 +918,6 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --permissions) EXTRA+=("-Dapksim.permissions=$2"); shift 2 ;;
     --experimental-gms-wearable)
       EXP_JAR="$ROOT/work/experimental/gms-wearable.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-wearable: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
       EXTRA+=("-Dapksim.experimental.gmsWearable=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
     # Local plugins (repeatable, always a cold launch). One whose descriptor has an `api` line is a service plugin
     # (dev.apksim.ServicePlugins), any other has more hooks (dev.apksim.Plugins, docs/internals/plugins.md).
@@ -953,6 +956,10 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     --setting)
       [[ "$2" =~ ^(global|secure|system):[^=]+= ]] || { echo "--setting takes global|secure|system:KEY=VALUE" >&2; exit 2; }
       EXTRA+=("-Dapksim.setting.${SETTING_N:-0}=$2"); SETTING_N=$((${SETTING_N:-0} + 1)); shift 2 ;;
+    # An Android system property, as one the device booted with (repeatable; PropSpec.java has Android's rules for it).
+    --prop)
+      [[ "$2" == ?*=* ]] || { echo "--prop takes NAME=VALUE" >&2; exit 2; }
+      PROPS+=("-Dapksim.prop.${#PROPS[@]}=$2"); shift 2 ;;
     # A broadcast sent to the app's own package after Application.onCreate, before the first activity (repeatable):
     # 'ACTION;es:KEY=VALUE;ez:KEY=true;ei|el|ef:...' (LaunchBroadcasts.java).
     --broadcast)
@@ -1008,7 +1015,6 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     # Opt-in GMS Fused Location pilot (issue #1011): outside work/apksim.jar, cold-only, never loaded into standbys.
     --experimental-gms-location)
       EXP_JAR="$ROOT/work/experimental/gms-location.jar"
-      [[ -f "$EXP_JAR" ]] || { echo "[apksim] --experimental-gms-location: $EXP_JAR not built (run scripts/build.sh)" >&2; exit 2; }
       EXTRA+=("-Dapksim.experimental.gmsLocation=true"); EXTRA_CP="${EXTRA_CP:+$EXTRA_CP:}$EXP_JAR"; APK_AOT_OFF=1; shift ;;
     # Scripted BLE peripherals (dev.apksim.ble, docs/ble.md): a JSON file or a preset (heart-rate, battery). Repeatable.
     --ble) EXTRA+=("-Dapksim.ble.${BLE_N:-0}=$2"); BLE_N=$((${BLE_N:-0} + 1)); shift 2 ;;
@@ -1203,7 +1209,7 @@ while [[ -z "${SERVE:-}" && $# -gt 1 ]]; do
     # the download cache by then.)
     --header-file) [[ -f "$2" || -n "${APKSIM_RESTART:-}" ]] || { echo "--header-file: no file $2" >&2; exit 2; }; [[ -f "$2" ]] && HEADERS_FILE="$2"; shift 2 ;;
     --netrc) EXTRA+=("-Dapksim.downloadNetrc=true"); shift ;;
-    --no-sandbox) NO_SANDBOX=1; shift ;;
+    --no-sandbox) NO_SANDBOX=1; if (($# <= TYPED_ARGS)); then ART_BARE=1; fi; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -1252,6 +1258,7 @@ if [[ -n "${ENGINE:-}" ]]; then
           [[ -n "$ART_MAGIC" && "$ART_MAGIC" != c61fbc03 ]] && ART_C2=1 ;;
       esac
     fi
+    [[ "$STATE" == /* ]] || STATE="$PWD/$STATE"  # the sandbox moves to /
     ART_ARCHIVE=()
     if [[ ! -f "$ROOT/work/release" && -r "$ROOT/work/art.options" ]]; then
       ART_ARCHIVE=("@$ROOT/work/art.options")
@@ -1259,12 +1266,34 @@ if [[ -n "${ENGINE:-}" ]]; then
             -f "$ROOT/work/release" && -r "$ROOT/work/art.classlist" ]] && art_package_archive "$ROOT" "$STATE"; then
       ART_ARCHIVE=(-XX:ArchiveRelocationMode=0 "-XX:SharedArchiveFile=$STATE/cache/cds/art.jsa")
     fi
-    exec "$JAVA" "@$ROOT/art/jvm.options" ${ART_ARCHIVE[@]+"${ART_ARCHIVE[@]}"} ${ART_NATIVE:+"@$ROOT/art/jvm-native.options"} \
+    # Nothing but a --no-sandbox on this command line turns the sandbox off: not a saved one, APKSIM_NOCACHE or APKSIM_SANDBOXED.
+    ART_SANDBOX=() ART_PROPS=() ART_EXEC=exec
+    if [[ "$OS" == Darwin && -z "$ART_BARE" ]]; then
+      [[ -z "${NO_SANDBOX:-}" ]] || echo "[apksim] art: a saved --no-sandbox is ignored, type it to launch without the sandbox" >&2
+      has_script art art-sandbox.sh
+      source "$ROOT/scripts/art-sandbox.sh"
+      ART_APK=""; [[ ${#REST[@]} -eq 0 ]] || ART_APK="${REST[${#REST[@]}-1]}"
+      art_sandbox "$ART_APK" ${EXTRA[@]+"${EXTRA[@]}"}
+      ART_EXEC=art_exec
+    fi
+    if [[ -n "${APKSIM_SANDBOX_TEST:-}" ]]; then "$ART_EXEC" ${ART_SANDBOX[@]+"${ART_SANDBOX[@]}"} /bin/sh -c "$APKSIM_SANDBOX_TEST"; fi
+    "$ART_EXEC" ${ART_SANDBOX[@]+"${ART_SANDBOX[@]}"} "$JAVA" "@$ROOT/art/jvm.options" ${ART_ARCHIVE[@]+"${ART_ARCHIVE[@]}"} \
+      ${ART_PROPS[@]+"${ART_PROPS[@]}"} ${ART_NATIVE:+"@$ROOT/art/jvm-native.options"} \
       ${ART_C2:+"@$ROOT/art/jvm-c2.options"} "-Dapksim.state=$STATE" -jar "$ROOT/work/art.jar" \
       ${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"}
   fi
   [[ -n "${DEFAULT_PROFILE:-}" && -r "$DEFAULT_PROFILE" ]] && echo "[apksim] the default device profile ($DEFAULT_PROFILE) is not supported by the droidsim engine: left out (--device names one of droidsim's)" >&2
   exec python3 -I "$ROOT/scripts/droidsim-engine.py" "$STATE" ${CONF_ARGS[@]+"${CONF_ARGS[@]}"} ${REST[@]+"${REST[@]}"}
+fi
+# Only the default engine uses the Android-specific pilot JARs. ART resolves its own portable plugins.
+if [[ -n "$EXTRA_CP" ]]; then
+  for PILOT in location wearable; do
+    EXP_JAR="$ROOT/work/experimental/gms-$PILOT.jar"
+    if [[ ":$EXTRA_CP:" == *":$EXP_JAR:"* && ! -f "$EXP_JAR" ]]; then
+      echo "[apksim] --experimental-gms-$PILOT: $EXP_JAR not built (run scripts/build.sh)" >&2
+      exit 2
+    fi
+  done
 fi
 if [[ -n "${PROFILE_STARTUP_FILE:-}${PROFILE_HOT:-}" && -z "${PROFILE_FILE:-}" ]]; then
   echo "--record-startup-profile and --profile-hot go with --record-profile FILE" >&2; exit 2
@@ -1391,8 +1420,6 @@ fi
 # Where a GLES library may be (Gl.libraryDir): the launch's own environment, not the one its standby was started with.
 [[ " ${EXTRA[*]+"${EXTRA[*]}"} " == *" -Dapksim.gles.dir="* ]] || EXTRA+=("-Dapksim.gles.dir=${APKSIM_GLES_DIR:-}")
 EXTRA+=("-Dapksim.gles.sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" "-Dapksim.gles.installed=$VERSIONS/gles")
-# The browser a WebView's pages are shown with (ChromiumPath). A standby has looked for its own already: the launch goes cold.
-[[ "$OS" == Linux && -n "${APKSIM_CHROMIUM:-}" && " ${EXTRA[*]+"${EXTRA[*]}"} " != *" -Dapksim.webview.chromium="* ]] && EXTRA+=("-Dapksim.webview.chromium=$APKSIM_CHROMIUM")
 # Always pass the preview policy, even on a warm hand-off from a caller with a different setting.
 EXTRA+=("-Dapksim.canvasPreview=${APKSIM_CANVAS_PREVIEW:-local}")
 # A test run is headless; a --window typed on the command line (not APKSIM_WINDOW or a saved option) shows its screen in a
@@ -1444,6 +1471,8 @@ if [[ -n "${APKSIM_BEAM_SANDBOX:-}" ]]; then
   if [[ "${APKSIM_BEAM_ENV_TAG:-}" =~ ^[0-9]{1,10}$ ]]; then FLAGS="$FLAGS~$APKSIM_BEAM_ENV_TAG"; else unset APKSIM_BEAM_ENV_TAG; fi
   EXTRA+=("-Dapksim.beamSandbox=true")
 fi
+# Not before here: the tests above look for an option in "${EXTRA[*]}", where a value could pass for one.
+EXTRA+=(${PROPS[@]+"${PROPS[@]}"})
 # A standby takes only properties read after it takes the launch: the options above and a few switches. JVM options,
 # a debugger, test runs, other -D switches (read while the standby boots) and training (APKSIM_NOCACHE) launch cold.
 # On the Mac by default (APKSIM_STANDBY=0 turns them off). On Linux only when asked, APKSIM_STANDBY=1, which apksim
@@ -1468,8 +1497,8 @@ if [[ -n "$STANDBY_ON" && -x "$CLIENT" && -z "${APKSIM_NOCACHE:-}" && -z "${APKS
       -Dapksim.activity=*|-Dapksim.noActivity=*|-Dapksim.processes=*|-Dapksim.process=*|-Dapksim.home=*|-Dapksim.peer.*|-Dapksim.screenshot=*|-Dapksim.exitAfterFirstFrame=*|-Dapksim.control=*|-Dapksim.controlBind=*|-Dapksim.controlTokenFile=*|-Dapksim.adb=*|-Dapksim.adbServerPort=*|-Dapksim.consoleTokenFile=*|-Dapksim.avdName=*|-Dapksim.avdPath=*|-Dapksim.avdWipe=*) ;;
       -Dapksim.device=*|-Dapksim.fold=*|-Dapksim.deviceKind=*|-Dapksim.skinShape=*|-Dapksim.skin=*|-Dapksim.skinsDir=*|-Dapksim.skinsShared=*|-Dapksim.cutout=*|-Dapksim.appearance=*|-Dapksim.locale=*|-Dapksim.timezone=*|-Dapksim.fontScale=*|-Dapksim.permissions=*|-Dapksim.clock=*) ;;
       -Dapksim.serial=*|-Dapksim.features=*|-Dapksim.skipLibraries=*|-Dapksim.moveSharedData=*|-Dapksim.aaudio=*|-Dapksim.gles.dir=*|-Dapksim.gles.sdk=*|-Dapksim.gles.installed=*|-Dapksim.nativeFallthrough=*|-Dapksim.build.*|-Dapksim.bluetooth=*|-Dapksim.wifi=*|-Dapksim.cellular=*|-Dapksim.wifiSignal=*|-Dapksim.sensors=*|-Dapksim.location=*|-Dapksim.sysfs.*|-Dapksim.ble.*|-Dapksim.health.*|-Dapksim.camera=*|-Dapksim.mic=*|-Dapksim.cameraSizes=*|-Dapksim.setting.*) ;;
-      # Seeds and broadcasts travel twice in the hand-off's argv (macOS limits it): large ones launch cold.
-      -Dapksim.sdcard.*|-Dapksim.dataFile.*|-Dapksim.broadcast.*) SDCARD_BYTES=$((${SDCARD_BYTES:-0} + ${#e})); ((SDCARD_BYTES <= 49152)) || { WARM_OK=""; COLD_OPT="seeds and broadcasts over 48 KB"; } ;;
+      # Seeds, broadcasts and properties travel twice in the hand-off's argv (macOS limits it): large ones launch cold.
+      -Dapksim.sdcard.*|-Dapksim.dataFile.*|-Dapksim.broadcast.*|-Dapksim.prop.*) SDCARD_BYTES=$((${SDCARD_BYTES:-0} + ${#e})); ((SDCARD_BYTES <= 49152)) || { WARM_OK=""; COLD_OPT="seeds, broadcasts and properties over 48 KB"; } ;;
       -Dapksim.timeout=*|-Dapksim.anrTimeout=*|-Dapksim.maxFps=*|-Dapksim.video=*|-Dapksim.audio=*|-Dapksim.animScale=*|-Dapksim.tabRelay=*|-Dapksim.forwardLink=*) ;;
       # The flight recorder keeps everything in memory and saves into STATE, which every instance may write.
       -Dapksim.rec=*|-Dapksim.rec.*|-Dapksim.replay=*|-Dapksim.dataFrom=*) ;;
@@ -1629,16 +1658,8 @@ mkdir -p "$STATE/tmp/$$"
 SANDBOX=()
 CWD_DENIED=""
 # A standby started by a sandboxed instance is already inside the same sandbox (FLAGS are part of its name).
-# A beamed instance is inside one only when it is the beam sandbox (APKSIM_SANDBOXED=beam, set below): any other
-# value, or APKSIM_NOCACHE, in the agent's environment must not let a site's APK run without it.
-BEAM_INSIDE=""
-if [[ -n "${APKSIM_BEAM_SANDBOX:-}" && "${APKSIM_SANDBOXED:-}" == beam ]]; then
-  # Checked, not taken on its word: the beam profile refuses writes in STATE/beam outside out/<pid>, so a write
-  # there that succeeds means this is not inside it.
-  BEAM_INSIDE=1
-  mkdir -p "$STATE/beam" 2>/dev/null
-  if ( : > "$STATE/beam/.sandbox-probe.$$" ) 2>/dev/null; then rm -f "$STATE/beam/.sandbox-probe.$$"; BEAM_INSIDE=""; fi
-fi
+# A beamed instance never is: the launcher cannot run in the beam sandbox (no shell can), so it always gets the profile,
+# whatever APKSIM_SANDBOXED or APKSIM_NOCACHE the agent's environment has.
 # A maestro run's translated classes (scripts/maestro.py): the launcher's own cache/classes is only read (the seed), and the
 # run writes one folder of its own, cache/maestro-classes/<SHA-256 of the APK>/classes under the launcher's state folder
 # (kept between runs, pruned by scripts/maestro.py after 14 days unused). The sandbox allows that folder alone, and only when its path has that shape and no quote or backslash.
@@ -1671,7 +1692,7 @@ if [[ -n "$MAESTRO_REAL" && "${APKSIM_MAESTRO_SEED:-}" == /* && -d "$APKSIM_MAES
   fi
 fi
 WAS_SANDBOXED="${APKSIM_SANDBOXED:-}"
-if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}" && -z "$BEAM_INSIDE" \
+if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}" \
       || -z "${APKSIM_BEAM_SANDBOX:-}" && -z "${APKSIM_NOCACHE:-}" && -z "${APKSIM_SANDBOXED:-}" ) ]]; then
   if [[ -n "${APKSIM_BEAM_SANDBOX:-}" ]]; then export APKSIM_SANDBOXED=beam; else export APKSIM_SANDBOXED=1; fi
   # What runs outside the sandbox must stay out of an app's reach (it may write the home folder only in STATE): apksim's
@@ -1842,11 +1863,15 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
     # local socket but the resolver's and syslog's (not ssh-agent's, a container engine's or a standby's).
     # No terminal: a cold-launched instance is in the agent's terminal session, so /dev/tty (or the terminal's
     # /dev/ttysN) would let a site's app read what the visitor types there and write into it.
-    # Signals only to itself: not even its own sandbox, which every warm beamed instance shares (each spawns the next
-    # standby inside its own), so one site's app could otherwise end another's session. No pasteboard (the Mac's clipboard, even through
-    # native code or reflection past SimWindow's own check).
+    # Signals only to itself. No pasteboard (the Mac's clipboard, even through native code or reflection past
+    # SimWindow's own check).
+    # Only the JVM (also for restart), its launcher environment, the JDK's child helper and the cache copy may
+    # execute. The agent starts standbys from outside this sandbox. Resolve APKSIM_JAVA even when it names a link.
     RS="$(cd "$STATE" && pwd -P)"; RR="$(cd "$ROOT" && pwd -P)"; RL="$(cd "$LIBDIR" && pwd -P)"
-    RJ="$(cd "$(dirname "$JAVA")/.." && pwd -P)"; RH="$(cd "$HOME" && pwd -P)"
+    RJAVA="$(/bin/realpath "$(command -v "$JAVA")")"
+    RJ="${RJAVA%/*}"; RJ="${RJ%/*}"
+    [[ -x "$RJ/lib/jspawnhelper" ]] || echo "[apksim] $JAVA is not a JDK's own java or a link to it (APKSIM_JAVA?): the beam sandbox lets it start no other program, so it may not run" >&2
+    RH="$(cd "$HOME" && pwd -P)"
     # The checkout's own work/ too, which is the state folder unless APKSIM_HOME moves it (beam-check.py does): its
     # sign-ins, app data, scratch and serve's and the agent's files were readable through the apksim folder's rule.
     RW="$RR/work"; [[ -d "$ROOT/work" ]] && RW="$(cd "$ROOT/work" && pwd -P)"
@@ -1867,6 +1892,8 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
       GLES_FILES="$GLES_FILES (literal \"$P/libEGL.dylib\") (literal \"$P/libGLESv2.dylib\")"
     done
     mkdir -p "$STATE/beam/out" "$STATE/cache/data"  # made here: the instance may make only what is inside them
+    # Block host opens at both the operation and service boundaries (#1640). LaunchServices can fall back from
+    # lsd to the quarantine resolver. Keep launchservicesd for window registration when a session detaches.
     PROFILE="$PROFILE
 (deny file-write*)
 (allow file-write-create (require-all (regex #\"^$QS/cache/data/[^/]+\$\") (vnode-type DIRECTORY)))
@@ -1889,16 +1916,33 @@ ${BEAM_LB_RULES}(deny network-outbound (remote unix-socket))
 (allow signal (target self))
 (deny file-read* (regex #\"/dev[.]apksim[.]canvas[.]2$\"))
 (deny mach-lookup (global-name-regex #\"^dev[.]apksim[.]canvas[.]\"))
-(deny mach-lookup (global-name \"com.apple.pasteboard.1\"))"
+(deny mach-lookup (global-name \"com.apple.pasteboard.1\"))
+(deny process-exec*)
+(allow process-exec* (literal \"/usr/bin/env\") (literal \"/bin/cp\") (literal \"$RJAVA\") (literal \"$RJ/lib/jspawnhelper\"))
+(deny lsopen)
+(deny appleevent-send)
+(deny job-creation)
+(deny mach-lookup (global-name-prefix \"com.apple.lsd.\") (global-name \"com.apple.coreservices.quarantine-resolver\")
+  (global-name-prefix \"com.apple.SafariLaunchAgent\") (global-name-prefix \"com.apple.AuthenticationServices\"))"
+    # The profile's own check (beam-check.py) runs a shell script in it, in place of an app, whose tools may run. The JVM
+    # probe runs with the exact rules an app gets. Serve.instanceEnvironment strips this test hook from launches.
+    if [[ -n "${APKSIM_SANDBOX_TEST:-}" && "$APKSIM_SANDBOX_TEST" != java:/*.java ]]; then
+      PROFILE="$PROFILE
+(allow process-exec*"
+      for P in /bin/{sh,bash,dash,zsh,cat,ln,ls,mkdir,mv,rmdir,sleep} /usr/bin/{dscacheutil,grep,head,nc,nslookup,pbpaste,touch}; do
+        PROFILE="$PROFILE (literal \"$P\")"
+      done
+      PROFILE="$PROFILE)"
+    fi
     EXTRA+=("-Djava.net.preferIPv4Stack=true")
     # Its crash report where it may write (its scratch), for the agent to summarise (Session.beamHsErr).
     EXTRA+=("-XX:ErrorFile=$RS/tmp/$$/hs_err_pid%p.log")
   fi
   SANDBOX=(sandbox-exec -p "$PROFILE")
 fi
-# Fail closed: a beamed instance runs in the beam profile or inside one, never otherwise (not on Linux either, which
+# Fail closed: a beamed instance runs in the beam profile, never otherwise (not on Linux either, which
 # has none yet).
-if [[ -n "${APKSIM_BEAM_SANDBOX:-}" && ${#SANDBOX[@]} -eq 0 && -z "$BEAM_INSIDE" ]]; then
+if [[ -n "${APKSIM_BEAM_SANDBOX:-}" && ${#SANDBOX[@]} -eq 0 ]]; then
   echo "apksim: a beamed instance runs only in the beam sandbox (macOS); refusing to start it without one" >&2
   exit 2
 fi
@@ -1948,6 +1992,9 @@ if [[ -n "${APKSIM_BEAM_SANDBOX:-}" && -n "${APKSIM_BEAM_ENV:-}" ]]; then
 fi
 if [[ "$OS" != Darwin && -n "${NO_NET:-}" ]]; then
   echo "[apksim] --no-network is macOS-only; in a container use docker run --network none" >&2
+fi
+if [[ -n "${APKSIM_BEAM_SANDBOX:-}" && "${APKSIM_SANDBOX_TEST:-}" == java:/*.java ]]; then
+  exec "${SANDBOX[@]+"${SANDBOX[@]}"}" "${ENVP[@]+"${ENVP[@]}"}" "$JAVA" --enable-native-access=ALL-UNNAMED "${APKSIM_SANDBOX_TEST#java:}"
 fi
 if [[ -n "${APKSIM_SANDBOX_TEST:-}" ]]; then exec "${SANDBOX[@]+"${SANDBOX[@]}"}" "${ENVP[@]+"${ENVP[@]}"}" /bin/sh -c "$APKSIM_SANDBOX_TEST"; fi
 # Cold launches, standbys and test runs stop at C1: after B2 framework flattening, C1 keeps the same 120 fps on flings

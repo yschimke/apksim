@@ -61,8 +61,8 @@ python3 "$HERE/drive.py" "$PORT" "debug rtl on" > /dev/null
 sleep 1
 if grep -q "remote\] .*control .*debug rtl on$" "$LOG"; then echo "PASS right to left reaches the other process"
 else FAILED=1; echo "FAIL rtl: $(grep "debug rtl" "$LOG" | tail -3)"; fi
-python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" "sensor tilt +10 20" \
-  "biometrics auto" "biometrics unenroll" "biometrics enroll" > /dev/null
+python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" "sensor tilt +10 20" > /dev/null
+BIOMETRICS="$(python3 "$HERE/drive.py" "$PORT" "biometrics auto" "biometrics unenroll" "biometrics enroll" 2>&1)"
 sleep 1
 if grep -q "remote\] .*control .*sensor steps 12$" "$LOG"; then echo "PASS a step count that was added to reaches the other process"
 else FAILED=1; echo "FAIL steps: $(grep "sensor steps" "$LOG" | tail -3)"; fi
@@ -84,7 +84,11 @@ for _ in $(seq 1 40); do  # the new process is told of them one by one, as this 
   [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" -lt 2 ] || break
   sleep 0.25
 done
-if [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" = 2 ] && [ "$(grep -c "remote\] .*control .*biometrics auto$" "$LOG")" = 1 ]; then
+if [[ "$BIOMETRICS" == *"error: not supported by the art engine: biometrics"* ]]; then
+  # The ART engine's device has no fingerprint reader. It must say so, and tell the other processes nothing.
+  if grep -q "remote\] .*control .*biometrics" "$LOG"; then FAILED=1; echo "FAIL a refused biometrics command reached the other process"
+  else echo "PASS this engine has no biometrics command, and says so"; fi
+elif [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" = 2 ] && [ "$(grep -c "remote\] .*control .*biometrics auto$" "$LOG")" = 1 ]; then
   echo "PASS and not an automatic match that an unenroll ended"
 else FAILED=1; echo "FAIL biometrics: $(grep "biometrics" "$LOG" | tail -8)"; fi
 reaches "a later change" "network online" " network=on " "$DEVICE"

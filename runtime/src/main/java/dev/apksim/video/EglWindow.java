@@ -2,7 +2,7 @@ package dev.apksim.video;
 
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
-import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import dev.apksim.DirectBuffers;
 import dev.apksim.Host;
@@ -18,7 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * An EGL window surface on a {@link SurfaceTarget}: a TextureView or SurfaceView, an encoder's input Surface
+ * An EGL window surface on a {@link SurfaceTarget}: a TextureView, SurfaceView or window, an encoder's input Surface
  * ({@link InputSurface}), an ImageReader, or a standalone SurfaceTexture read with updateTexImage. EGL has no window to
  * draw into here, so the surface is a pbuffer (ShadowSimEGL14), and each swap reads it back and publishes it to its
  * consumer ({@link VideoSurfaces} or {@link SurfaceTarget}), as the display or BufferQueue would take the buffer on a
@@ -41,6 +41,8 @@ public final class EglWindow {
   private final SurfaceTarget target;
   /** Opened on a view's SurfaceTexture: once detached, keep ignoring swaps instead of treating it as standalone. */
   private final boolean forView;
+  /** A taken window loses its queue permanently on detach, even if the same root gets another one. */
+  private final boolean forWindow;
   private final long display;
   private final long config;
   private final boolean noAlpha;
@@ -102,6 +104,7 @@ public final class EglWindow {
   private EglWindow(SurfaceTarget target, long display, long config, boolean noAlpha, long handle, int[] size) {
     this.target = target;
     this.forView = target.view() != null;
+    this.forWindow = ShadowSimSurfaceTexture.isWindow(target.texture());
     this.display = display;
     this.config = config;
     this.noAlpha = noAlpha;
@@ -122,6 +125,8 @@ public final class EglWindow {
       if (size == null) size = VideoSurfaces.viewSize(target.texture());
       return size == null || size[1] <= 0 ? null : size;
     }
+    // A detached window has no buffers, even if its texture used to have a default size.
+    if (ShadowSimSurfaceTexture.isWindow(target.texture())) return null;
     int[] size = target.size();
     return size[0] <= 0 || size[1] <= 0 ? null : size;
   }
@@ -180,26 +185,32 @@ public final class EglWindow {
     SWAPPED.replace(handle, now - due > interval ? now : Math.min(due, now));
   }
 
-  /** Waits for the display or room in the encoder without holding a lock. Returns the pbuffer to swap. */
+  /** EGL_NO_SURFACE for a disconnected window. The pbuffer itself lives until eglDestroySurface. */
+  private long swapBuffer() {
+    return forWindow && target.view() == null ? 0 : pbuffer;
+  }
+
+  /** Waits for the display or room in the encoder without holding a lock. Checks the queue after the wait. */
   public static long beforeSwap(long handle) {
     awaitDisplay(handle);
     EglWindow w = WINDOWS.get(handle);
     InputSurface input = w == null ? null : InputSurface.of(w.target.texture());
     if (input != null) input.awaitRoom();
-    return w == null ? handle : w.pbuffer;
+    return w == null ? handle : w.swapBuffer();
   }
 
   /**
    * Surface [handle] was swapped: shows its frame if it is a window. Called on the thread that swapped, with its context
-   * still current; the handle is all it needs, so any eglSwapBuffers can end here.
+   * still current. Returns the next pbuffer, or EGL_NO_SURFACE if teardown raced the swap.
    */
-  public static void swapped(long handle) {
+  public static long swapped(long handle) {
     EglWindow w = WINDOWS.get(handle);
-    if (w == null) return;
+    if (w == null) return handle;
     Delivery delivery = w.present();
     // Deliver to ImageReader / standalone SurfaceTexture outside this window's lock so a direct-executor listener cannot
     // deadlock or mutate window state reentrantly during present().
     if (delivery != null) w.target.post(delivery.frame, delivery.time);
+    return w.swapBuffer();
   }
 
   /** Native EGL may be destroying a pbuffer or passing the wrong display. Only our own window needs closing. */
@@ -262,7 +273,7 @@ public final class EglWindow {
     if (current(EGL_DRAW) != draw) return null;
     long read = current(EGL_READ);
     boolean opaque = noAlpha || encoded
-        || (view != null ? (view instanceof SurfaceView s ? !ShadowSimSurfaceView.translucent(s) : view.isOpaque())
+        || (view != null ? (view instanceof TextureView ? view.isOpaque() : target.opaque())
             : target.reader() != null && target.reader().getImageFormat() == PixelFormat.RGBX_8888);
     if (view == null && !encoded) {
       if (read != draw && !makeCurrent(draw, draw)) return null;

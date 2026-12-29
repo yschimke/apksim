@@ -12,18 +12,20 @@ import static java.nio.file.StandardOpenOption.*;
 
 /** A read-only APK. Keep large DEX files out of the managed heap even when compressed. */
 record Apk(ArtManifest manifest, List<DexFile> files) {
+  /** Read just the package for the Mac data slot rule, with the same limits as the launch. */
+  public static void main(String[] args) throws IOException {
+    try (ZipFile zip = new ZipFile(Path.of(args[0]).toAbsolutePath().toFile())) {
+      System.out.println(manifest(zip).packageName());
+    }
+  }
+
   static Apk read(Path path) throws IOException {
     try (ZipFile zip = new ZipFile(path.toFile())) {
-      ZipEntry entry = zip.getEntry("AndroidManifest.xml");
-      if (entry == null || entry.getSize() < 8 || entry.getSize() > (8 << 20)) throw new IOException("missing or oversized manifest");
-      ArtManifest manifest;
-      try (InputStream in = zip.getInputStream(entry)) {
-        manifest = new ArtManifest(in.readNBytes((int) entry.getSize()));
-      }
+      ArtManifest manifest = manifest(zip);
       List<DexFile> files = new ArrayList<>();
       long total = 0;
       for (int i = 1; ; i++) {
-        entry = zip.getEntry(i == 1 ? "classes.dex" : "classes" + i + ".dex");
+        ZipEntry entry = zip.getEntry(i == 1 ? "classes.dex" : "classes" + i + ".dex");
         if (entry == null) break;
         if (entry.getSize() < 112 || (total += entry.getSize()) > (1L << 30))
           throw new IOException("invalid or oversized " + entry.getName());
@@ -41,6 +43,36 @@ record Apk(ArtManifest manifest, List<DexFile> files) {
         throw new IOException("no classes.dex in " + path);
       return new Apk(manifest, files);
     }
+  }
+
+  /** Resolve manifest integers before a device is configured, opening the table only on a reference. */
+  static ArtManifest manifest(ZipFile zip) throws IOException {
+    ZipEntry entry = zip.getEntry("AndroidManifest.xml");
+    if (entry == null || entry.getSize() < 8 || entry.getSize() > (8 << 20)) throw new IOException("missing or oversized manifest");
+    try (InputStream in = zip.getInputStream(entry)) {
+      return new ArtManifest(in.readNBytes((int) entry.getSize()), new java.util.function.IntUnaryOperator() {
+        private Table table;
+        private boolean read;
+        public int applyAsInt(int id) {
+          if (!read) {
+            read = true;
+            try {
+              table = Resources.readTable(zip, () -> ResConfig.of(Locale.ROOT, 0, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+            } catch (IOException e) { throw new UncheckedIOException(e); }
+          }
+          for (int depth = 0; table != null && depth < 16; depth++) {
+            int at = table.find(id);
+            if (at < 0) break;
+            Resources.Value v = table.raw(at);
+            if (v == null) break;
+            if (v.type() >= 16 && v.type() <= 18) return v.data();
+            if (v.type() != 1) break;
+            id = v.data();
+          }
+          return 0;
+        }
+      });
+    } catch (UncheckedIOException e) { throw e.getCause(); }
   }
 
   // Check the indexes used by DexFile before allocating any of its per-index caches. This is

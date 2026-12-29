@@ -72,6 +72,10 @@ def check_dex():
         compat["dex_refs"](d, compat["framework_stubs"](), surfaces, defaults)
         assert surfaces == {"play-services", "cronet", "ktor-cio", "bundled-sqlite"}, surfaces
         assert defaults == ({"android.graphics.Movie.duration()I"} if result else set()), defaults
+    js_surfaces, js_defaults = set(), set()
+    compat["dex_refs"](synthetic_dex([("Landroidx/javascriptengine/JavaScriptSandbox;", None)]),
+                       compat["framework_stubs"](), js_surfaces, js_defaults)
+    assert js_surfaces == {"javascriptengine"} and not js_defaults, (js_surfaces, js_defaults)
 
 
 def synthetic_dex(classes):
@@ -251,8 +255,8 @@ def check_native_activity():
         report = compat["scan"](apk)
         found = [f for f in report["findings"] if f["check"] == "native-activity"]
         assert len(found) == 1 and found[0]["status"] == "partial", found
-        assert ("launcher activity" in found[0]["message"] and "non-graphics" in found[0]["message"]
-                and "no ANativeWindow or AInputQueue" in found[0]["message"]), found
+        assert ("launcher activity" in found[0]["message"] and "ANativeWindow surface callbacks" in found[0]["message"]
+                and "AInputQueue" in found[0]["message"]), found
         # The first class definition in Android's numeric DEX order wins, not the first in ZIP order.
         native_main = synthetic_dex([("Lcom/example/Main;", "Landroid/app/NativeActivity;")])
         object_main = synthetic_dex([("Lcom/example/Main;", "Ljava/lang/Object;")])

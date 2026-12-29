@@ -118,12 +118,19 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 package includes it. Saved defaults cannot select an engine or pass ART intent extras (`--ez`). Named profiles can do both.
 The config writer and reader reject native access, plugins and WebView options in saved files,
 including a second option after a flag (`scripts/check-launch-config.sh`). Bash dispatches
-after merging options and before standby, class path and sandbox setup. PowerShell dispatches before Docker.
+after merging options and before standby, class path and default sandbox setup. On a Mac it enters a sandbox of its
+own ("The ART sandbox" below). PowerShell dispatches before Docker.
 The JAR is built separately with the existing binary manifest reader and DEX reader. No interpreter classes
 are on the default engine's path. Rebuild with `scripts/build-art.sh` or `scripts/build-art.ps1` after edits.
 
-- `ArtManifest` selects an enabled activity or alias by name or MAIN/LAUNCHER filter, using literal priorities.
-  Resource-valued priorities have no resolver yet. `Apk` reads small DEX entries directly and streams larger
+- `ArtManifest` selects an enabled activity or alias by name or MAIN/LAUNCHER filter. Within the APK it ranks
+  declared priorities, then CATEGORY_DEFAULT, then manifest order, as `AppInfo` does. The filter exposed to other
+  apps still caps positive priorities at zero. `Apk.manifest` opens the resource table only for a referenced
+  integer or boolean. For `--activity`, keep the default values of `android:enabled` references on activities and
+  aliases, even those without filters. `Main` selects the component after closing the APK and before installing the
+  device resolver. `ResourcesTest` checks both launch paths and the switch to device resources on the code-free
+  launch-priority fixture.
+  `Apk` reads small DEX entries directly and streams larger
   ones to temporary delete-on-close mappings. `Vm` resolves guest classes on demand, owns static initialization
   state and dispatches methods across DEX files. `Interpreter` executes code units in register frames with
   reference slots and raw numeric bits. `Arithmetic` and `Dynamic` implement arithmetic and a subset of method
@@ -800,3 +807,45 @@ is accepted through --jvm. Native host libraries and service plugins remain expl
 DeviceProfile holds the shared presets and custom display parser. DisplayControls applies their
 pixel dimensions, density and orientation to ART. Some platform widgets still have fixed pixel
 sizes and a round watch display is rectangular in the interpreter.
+
+### The ART sandbox
+
+`scripts/art-sandbox.sh` (sourced only for `--engine art` on a Mac, `--no-sandbox` not typed) writes the profile and the
+launcher execs `sandbox-exec -p PROFILE java ...`, which keeps the PID. User page: docs/art.md "The Mac sandbox".
+It is not the default engine's profile, whose rules forbid a list of places: this one denies all writes and the private
+places' reads, then allows what a launch needs. It reads the `-D` properties that the launcher's option loop made, so there
+is no second parser of the options. The launcher marks raw `--jvm` arguments by index so they never grant access.
+
+- **Paths.** The sandbox matches real paths in the disk's letter case. One `/bin/realpath` process resolves them all, links
+  and `/var` included. Every path is one quoted string of the profile, so quotes, backslashes and line breaks are refused
+  before the launch, also when a link leads to them. Outputs are single files that are not links (`vnode-type REGULAR-FILE`).
+- **Order** (later rules win): `/Users`, `/Volumes`, `HOME`, temporary folders, `STATE` and the checkout are denied. The JDK,
+  `work/runtime`, engine options, JARs, class archives and named inputs are then allowed. A new
+  file that the engine reads from `work` needs its place in that list. Metadata stays readable: resolving any path needs it.
+- **Working folder.** The JVM reads its own, which may be denied, so every launch moves to `/` and passes `-Duser.dir`. `java.nio`
+  resolves against that but `java.io` does not, so `Main` makes the paths it is given absolute.
+- **Scratch.** `java.io.tmpdir` is `STATE/tmp/PID`, made new (a killed launch's could hold links). On a Mac the JDK ignores
+  `TMPDIR`, so a child JVM must be passed the property (`AdbTests`). The engine removes the folder as it exits.
+- **Descriptors.** Both the manifest reader and the launch close all but stdin, stdout and stderr. An open one is not checked again by the sandbox. The terminal's
+  `ioctl`s are denied, as `TIOCSTI` types into it.
+- **Data slots.** The rule names the package's folder, and only the APK knows the package. With `--data-slots` alone a short
+  JVM (`Apk.main`) reads it first, in the same sandbox without network, with the regular manifest reader's size limit.
+  `DataSlot.save` prefixes the temporary file with the slot image name, so another slot name cannot read the pending write.
+- **Instrumentation.** The launcher resolves test outputs before changing folders. Only the two named report directories
+  and the Test Storage `googletest` subtree get read and write grants. Broad output roots and linked storage are refused.
+- **Offline Binder.** `--processes declared` with `--no-network` or replay gets a short private directory under
+  `/private/tmp` for Unix sockets. The kernel limits the socket path length. The sandbox permits outbound connections
+  only to sockets under this directory. Children inherit `apksim.art.binderDir` and the sandbox from the parent.
+- **The class archive** is made before the sandbox is entered and is read-only in it, as is its folder.
+- **WebKit** compiles content rules in `ContentRuleList*` and `SerializedNFA*` files in the user's temporary folder whatever
+  the process asks for, and fails without `nsurlsessiond`. Both are allowed with `--webview offline` only. If a macOS release changes these names the
+  page logs "the rules of what a page may reach did not compile".
+- Only a parsed `--no-sandbox` flag in the typed arguments turns it off. Values, saved options, `APKSIM_NOCACHE` and `APKSIM_SANDBOXED` cannot. `APKSIM_SANDBOX_TEST=COMMAND` runs a shell in place of the JVM.
+
+Measured on an M-series Mac under load from other work, headless and offline, alternating with `--no-sandbox`, whole process: keyboard fixture 587
+against 564 ms (25 pairs, median difference 19 ms), the Compose sample 2,351 against 2,396 ms (10 pairs, within the
+noise), `--data-slots` 105 ms more (15 pairs, noisy: 962 against 811 ms), nearly all of it the package's JVM.
+
+Not done: a list of allowed Mach services in place of the few denied, limits on loopback and on accepting connections, Linux and Windows,
+and the scripts that start the JAR without the launcher (`art-ready.py`, `art-bench.py`). A real window was not
+opened in a check: a Swing frame's native peer was made in the sandbox, not shown.

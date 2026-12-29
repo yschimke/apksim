@@ -2208,6 +2208,20 @@ public final class TestActivities {
       return super.bindService(intent, flags, executor, connection);
     }
 
+    // The WebView package's sandbox service for androidx.javascriptengine. Its class is loaded at the first bind of it, and
+    // it is no ExternalBinders entry: hasEntries() stays false for every app.
+    private static final String JS_SANDBOX = "org.chromium.android_webview.js_sandbox.service.JsSandboxService0";
+    private static volatile boolean jsSandboxAsked;
+
+    static void teardownJsSandbox(String pkg) {
+      if (!jsSandboxAsked) return;
+      ShadowSimInstrumentation instrumentation = Shadow.extract(ShadowInstrumentation.getInstrumentation());
+      for (android.content.ServiceConnection c : dev.apksim.webview.JsSandbox.teardown(pkg)) {
+        instrumentation.getBoundServiceConnections().removeIf(bound -> bound == c);
+        instrumentation.getUnboundServiceConnections().removeIf(unbound -> unbound == c);
+      }
+    }
+
     @Override
     protected void unbindService(android.content.ServiceConnection connection) {
       // A refused connection may also hold a binding that succeeded (the same connection bound before or after); that
@@ -2217,7 +2231,8 @@ public final class TestActivities {
       // (Both: one connection may be bound to a service here and to another app's.)
       boolean remote = RemoteServices.unbind(connection) | (AppProcesses.on && AppProcesses.unbind(connection));
       boolean external = ExternalBinders.unbind(connection);
-      if (!BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection) && !remote && !external) {
+      boolean jsSandbox = jsSandboxAsked && dev.apksim.webview.JsSandbox.unbind(connection);
+      if (!BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection) && !remote && !external && !jsSandbox) {
         List<android.content.ServiceConnection> robolectric = ReflectionHelpers.getField(this, "boundServiceConnections");
         if (wasRefused && !robolectric.contains(connection)) return;  // its binds returned false: nothing to call back
         super.unbindService(connection);
@@ -2237,6 +2252,10 @@ public final class TestActivities {
       return data.componentNameForBindService != null || data.binderForBindService != null
           || ReflectionHelpers.getField(this, "exceptionForBindService") != null
           || getUnbindableActions().contains(intent.getAction()) || unbindable.contains(intent.getComponent());
+    }
+
+    private static boolean isJsSandbox(android.content.ComponentName c) {
+      return c != null && JS_SANDBOX.equals(c.getClassName()) && InstallState.WEBVIEW.equals(c.getPackageName());
     }
 
     private int bindHere(Intent intent, int flags, java.util.concurrent.Executor executor, android.content.ServiceConnection connection) {
@@ -2262,6 +2281,15 @@ public final class TestActivities {
           && !BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, executor, connection)
           && !RemoteServices.bind(intent, flags, executor, connection)) {
         int ext = ExternalBinders.bind(intent, executor, connection);
+        if (ext == ExternalBinders.NOT_HANDLED && isJsSandbox(intent.getComponent())) {
+          jsSandboxAsked = true;
+          // Outside a desktop dispatch (e.g. a library worker), the guest owns its copy of the connection class.
+          String owner = DesktopIpc.currentPackage();
+          if (owner == null && DesktopIpc.active) owner = DesktopIpc.packageOfLoader(connection.getClass().getClassLoader());
+          if (owner == null) owner = DesktopIpc.primaryPackage();
+          ext = dev.apksim.webview.JsSandbox.bind(owner, intent.getComponent(), executor, connection)
+              ? ExternalBinders.BOUND : ExternalBinders.REFUSED;
+        }
         if (ext == ExternalBinders.REFUSED) {
           refused.add(connection);
           return ExternalBinders.REFUSED;

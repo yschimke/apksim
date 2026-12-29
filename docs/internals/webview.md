@@ -5,48 +5,83 @@ Agent reference notes. What a user sees is in `website/pages/limitations.md` "We
 On an Apple Silicon Mac (WKWebView) and in the Linux image (WebKitGTK 4.1), a page that an app gives to its WebView, as text (`loadData`, `loadDataWithBaseURL`, a `data:`
 address) or as a web address (issue 916), is loaded, laid out, scripted and drawn by WebKit (issue 903, the first part of the roadmap's
 WebView work; issue 916 has the wider design). Before, `android.webkit.WebView` was Robolectric's `ShadowWebView`: it kept
-what it was given and loaded nothing. On a Linux without WebKitGTK a Chromium that is on the machine shows the pages ("Linux with a Chromium" below). `apksim beam`, a Linux with neither (the image built with `--build-arg ENABLE_WEBVIEW=0`), and `--jvm -Dapksim.webview=false` still have that stand-in
+what it was given and loaded nothing. `apksim beam`, Linux images built with `--build-arg ENABLE_WEBVIEW=0`, and `--jvm -Dapksim.webview=false` still have that stand-in
 (`ShadowKnownGaps$ShadowAnnouncedWebView`), which says so once.
 
-**WebKit's pages have no dialogs yet, and `shouldInterceptRequest` is not called there for this Mac's own addresses and sites WebKit takes only the real certificate for.** Each of these says so when an app meets it.
+**Pages have no dialogs yet, and `shouldInterceptRequest` is not called for this Mac's own addresses and sites WebKit takes only the real certificate for.** Each of these says so when an app meets it.
 Message ports are missing without a word ("Not done" below).
 
-## Standalone ART, offline pages on macOS
+## The shared browser provider and standalone ART
 
-A source build can opt into WebKit with `--engine art --webview offline`. This requires Apple Silicon,
-macOS 14 or newer, a logged-in session and the trusted `runtime/libwebview.dylib` beside the ART jar.
-The separate ART implementation of `dev.apksim.webview.Mac` uses that JNI interface and the shared
-`PageScripts`. It loads nothing native until explicitly requested. `Mac.require` checks the jar location
-and fails on unsupported hosts or missing libraries. Without the option ART keeps its portable text view.
+Both jars compile the JDK-only `BrowserProvider`, `NativeBrowser` and `PageScripts`. Each engine's `Mac`
+keeps the existing JNI symbols and loads the library. The shared provider owns page handles, the
+event thread and per-page script replies. It copies no frames. Listeners copy BGRA pixels before
+returning and acknowledge the frame after the app has taken it. A weak handle and Cleaner release a
+page even without destroy. The default engine keeps its own network, cookie, file and request policy.
+The listener has a weak view reference before native creation, so an immediate profile-store failure
+can post the crash to the main looper before the page ID enters the lookup table.
+Its main looper, bridge thread and outstanding evaluation failure callbacks stay in its `Mac`.
 
-The guest's `Web` sends HTML bytes from loadData, loadDataWithBaseURL, data URLs and the guest's own
-readable HTML files to a fresh WKWebView. The document base for WebKit is always `about:blank`.
-The app's callbacks keep its requested address. The opt-in uses the native backend's closed network
-configuration throughout. There is no call to nativeOpen, no cookie import and no JavaScript interface.
-Navigation requests are refused. Requests reaching the file or content task handler are failed without
-opening a file. `--no-network` remains a separate switch for the rest of the APK.
+`--engine art --webview offline` requires macOS 14 or newer on Apple Silicon, a login session and
+`runtime/libwebview.dylib` beside the ART jar. No discovery from app classes, properties or PATH.
+The guest Web sends bytes from loadData, loadDataWithBaseURL, data URLs and guest-readable HTML
+files to a new page. An explicit HTTPS base with a valid host and no credentials on macOS gives the
+in-memory document its origin. Other bases use `about:blank`. The history address is independent.
+The bytes always go through WebKit's in-memory loader. The ART adapter has no nativeOpen binding.
+It refuses navigations and file and content tasks, and imports no cookies.
+Use `--no-network` for the rest of the APK. Without opt-in, ART keeps its portable WebText path.
 
-The event thread copies a BGRA snapshot before freeing the native buffer, then posts to the guest main
-looper. Only one picture per page can await that looper. Loading, the first visible picture and outstanding
-evaluateJavascript results count towards settle. A new document closes its predecessor. Destroy releases
-the page immediately and a Cleaner covers views the guest abandoned. The page supports initial script
-settings, evaluateJavascript, taps and resizing. No subresource requests to the app or internet,
-JavaScript interfaces, WebView text entry, page accessibility, scrolling, dialogs or browser navigation yet.
-For a headless check use `--headless --no-network --webview offline --activity dev.apksim.composeapp.WebViewActivity`
-with the Compose fixture. The title, progress, JavaScript dimensions and four corner colors were checked
-on macOS, with the unsupported bridge returning null. `WebViewTest` checks a scripted and a script-disabled
-page, JavaScript evaluation, a tap that changes the pixels, resizing and load completion.
+In offline mode `Packages` reports the adapter as `com.android.webview` version `1.0-apksim`.
+`WebControllers` keeps service worker settings and a client for each VM. Workers never run.
+Tracing records at most 1,024 local navigation timestamps, without URLs or page contents.
+There are no Chromium events. The plain markup renderer advertises no browser package.
+AndroidX loads the kit's `SupportLibReflectionUtil` in the guest. In offline mode the converter
+shares the algorithmic darkening preference with each view's framework settings.
+For apps targeting API 33 or later, an explicitly dark view theme and opt-in let WebKit
+apply its native dark palette to unstyled HTML. The isolated script runs after loading,
+so the first paint may be light. Authored styles and color schemes take precedence.
+An unresolved theme is light. Custom elements and visible shadow roots suppress the
+override, including when added later. Changes made only through CSSOM or a closed
+shadow root attached to an existing ordinary element can go undetected.
+This does not implement Chromium's general recoloring of styled pages.
+
+The ART kit's `CookieManager` lives in each guest VM, separately from the page provider.
+`flush()` writes app cookies, including session cookies, through `AtomicFile` to the guest data
+directory in the same tab-separated format as the default runtime. They survive an orderly restart
+with a data slot, and `--fresh` clears that slot. Deleting cookies updates the file. Guest paths
+never refer to a host browser store. Setting a cookie on the manager does not set one in WebKit.
+`CookieManagerTest` covers host and path parsing, UTF-8 size, secure origins, callback delivery,
+expiration, loading and removal.
+
+The guest main looper handles input replies, client callbacks and pictures. Settle tracks loads,
+first visible paint, evaluations and input through the corresponding picture or unchanged frame.
+Each new document gets its own handle. Queued replies from an older one cannot update it.
+`ArtJsBridge` exposes public non-static annotated DEX methods on the next script-enabled document,
+checking the document number and method again on a per-view guest HandlerThread. Its Looper
+dispatches work posted by guest methods and quits on destroy. An override without the
+annotation hides the inherited method. Calls are synchronous from JavaScript. Trust the whole page
+and the app. A bridge method runs as the guest and can exercise the app's permissions. Browser
+navigation, subresources, dialogs, page accessibility and full IME and fling behavior remain open.
+
+`BrowserProviderTest` checks frame ownership and bridge filtering without native code. `WebViewTest`
+runs with `APKSIM_TEST_ART_WEBVIEW=1` in scripts/art-check.py. On Mac the guest page, input, script
+settings and loopback refusal were checked headless. Relative image, fetch and navigation attempts from
+a document given an HTTPS base must leave the local test listener untouched. An evaluation before
+navigation creates an empty document with no history entry or load callbacks. An explicit `about:blank`
+load gets ordinary page callbacks. With the Compose debug APK present the test also
+calls its annotated Bridge and checks removal on reload. For an app check on either engine use
+`--headless --no-network --activity dev.apksim.composeapp.WebViewActivity` and the Compose APK.
+ART also needs `--engine art --webview offline`.
 
 ## The parts
-- `SimRunner.addLazyShadows` replaces these shadows, named as strings: `WebViewShadows$ShadowSimJsResult` (empty, so that the framework's own code runs: Robolectric's told nobody of an answer), `WebViewShadows$ShadowSimWebSettings` (the user agent), `$ShadowSimWebView` (no methods of its
+- `SimRunner.addLazyShadows` replaces three shadows, named as strings: `WebViewShadows$ShadowSimWebSettings` (the user agent), `$ShadowSimWebView` (no methods of its
   own but the package query, so the framework's own `WebView` class runs) and `$ShadowSimWebViewFactory`, whose
   `getProvider` makes the providers. The rest of the factory (storage, statics) answers as before; `CookieManager` is `ShadowSimCookieManager` (Cookies, below).
 - `SupportLibGlue`, `SimServiceWorkers`, `SimTracing`: "What androidx.webkit asks", below. The stand-in has them too (`$ShadowStandInWebViewFactory`).
 - `SimWebView`: the `WebViewProvider`, `ViewDelegate` and `ScrollDelegate` of one WebView, a `java.lang.reflect.Proxy` that
   looks for a method of its own by name, then for the framework's `PrivateAccess.super_NAME`, and else answers a default. A
   call in `NOT_YET` is said once on stderr (`[apksim] webview: WebView.X does nothing yet`).
-- `Engine`: what the rest asks of the browser and hears from it. `Mac` picks one: WebKit through its native methods (`Mac.WebKit`), or `Chromium`.
-- `Mac`: loads `libwebview.dylib` (on a Mac) and starts `apksim-webview`, the thread that takes what WebKit reported and posts it to
+- `Mac`: loads `libwebview.dylib` and starts `apksim-webview`, the thread that takes what WebKit reported and posts it to
   the app's main thread. The first call of an app's `@JavascriptInterface` method starts `apksim-webview-bridge`, a
   HandlerThread these methods run on, as on a device: without a Looper a method that shows a Toast threw. What `addJavascriptInterface` and
   `removeJavascriptInterface` do is for the next page loaded (`JsBridge.loaded`).
@@ -61,7 +96,7 @@ page, JavaScript evaluation, a tap that changes the pixels, resizing and load co
 **What androidx.webkit asks** (issue 1326). The library counts a feature as supported when the framework or the WebView has it, then
 calls the one that has it. Three things behind that were null, so an app that asked first still ended:
 - `WebView.getWebViewClassLoader()`. The library loads `org.chromium.support_lib_glue.SupportLibReflectionUtil` from it, the way into the WebView's half
-  (`SupportLibGlue`): handlers it casts to its own copies of Chromium's boundary interfaces, so methods go by name. Listed is `ALGORITHMIC_DARKENING` alone: "there" from Android 13 on, but
+  (`SupportLibGlue`): handlers it casts to its own copies of Chromium's boundary interfaces, so methods go by name. All providers list `ALGORITHMIC_DARKENING`: "there" from Android 13 on, but
   called only in the WebView's half. A feature is added to `SupportLibGlue.FEATURES` with its methods, never by itself. The class is in the runtime's jar under Chromium's name, so an app that looks for it in its
   own loader finds it, which on a device it does not.
 - `ServiceWorkerController.getInstance()` (`SimServiceWorkers`): the settings are kept, nothing goes by them.
@@ -140,6 +175,9 @@ dropped, or a drag would jump back. `window.scrollY` is a whole number of CSS pi
   `wrap_content`: `getScrollY` then ran a whole view past the end.
 - `overflow: hidden` or `clip` on the root, or on the body where the root has none, keeps a finger and the wheel from the page, not
   `scrollTo` (`ways`). The body's own overflow is the document's then: with `overflow: auto` on it a drag scrolled nothing.
+  As on a phone for a page as wide as the screen. One that is wider a phone shows smaller, and there a finger moves over the picture whatever `overflow` says, unless both the root and the body are `hidden`; here no page is shown smaller.
+  An app's `scrollTo` moves such a page here; on a phone the View says that it has and the page stays.
+- **How far a finger moves the page** is the finger's way less the touch slop, each time the same. On a phone the same drag of 200 dp gave 447 and 498 px in two runs, so there is no number to copy. A turn of the wheel is 64 dp on both.
 - A page with `scroll-snap` stops elsewhere than it was told. The View takes that place once no finger or fling moves it
   (`rest`); taken after every step, a slow drag would never leave the first place.
 - A finger a parent took, or whose document went, scrolls and flings nothing with the answers that still come
@@ -163,10 +201,11 @@ An `inputmode` counts for text, `search`, a password, a `textarea` and a `conten
 `SupportsInputModeAttribute`). A field that was a password once is one still, also where the page showed it before its first focus (`types` in `PageScripts` watches
 that), but a script that makes and changes an element before it is in the page, or does so in a shadow root, is not seen. A recording leaves such a field out whatever
 its `inputmode` (`password`). The keyboard comes with the focus, also where the same field had it a moment ago (`again`), not with a change of the field. Of 101 kinds and changes compared with that phone the `inputType`
-is another for the six date, time and colour fields alone: no text fields there, and here they take text for want of a picker ("Date, time and colour" below). Not done: Next
-is offered within a form only, where a device also goes on between fields outside of any, to a `<select>`, and not past a submit button. Its text is
+is another for the six date, time and colour fields alone: no text fields there, and here they take text for want of a picker ("Date, time and colour" below).
+Next is Chromium's (`beside`, `NextFocusableElementForImeAndAutofill`): on the way of the Tab key, `tabindex` included, the first field, `contenteditable` or `<select>` of the same form, or of none where the field has none. What is disabled, read-only,
+unseen or no field is passed over, and a button that submits ends the way, in a form or not. All 33 pages compared with that phone say the same. Unlike a device's, it does not go into or out of a frame or a shadow root. The field's text is
 a copy, changed at once by its own edits and by the page's when no input is on its way. A commit has `keydown` and `keyup` 229 around
-it, and "\n" is Enter. The keyboard is asked for when a field gets the focus and the page has had a touch or key, and again
+it, and "\n" is Enter. A key that comes to the page itself has `keydown`, `keypress` and `keyup` on both; one that is injected on a phone goes through its keyboard app first, which may put the text in instead, and then there is no `keypress`. The keyboard is asked for when a field gets the focus and the page has had a touch or key, and again
 by a tap on it; it is hidden when no field has the focus, unless another view has it by then. An edit is always followed by the
 page's own text (`apksimReport`'s `edited`), as `maxlength` or a script may have left it out. `deleteSurroundingText` selects and deletes
 each side in the page (`apksimDelete`): the selection stays, and a count of any size costs no more than the text there is.
@@ -383,117 +422,6 @@ there is no page. A tap and a key do give a page that right, and the clipboard i
 - `evaluateJavascript` gives JSON as Chromium does (`undefined` is `null`; numbers in their shortest form). `loadData` decodes
   percent escapes and base64, and takes a charset in the MIME type.
 
-## Linux with a Chromium
-Where `libwebview.so` is not there or cannot be loaded (`Mac.start`), or where the user names a browser (`APKSIM_CHROMIUM`).
-
-`Chromium` drives a headless Chromium over the DevTools protocol, on a pipe (`Browser`: no port anybody else could reach), with
-everything on one thread, `apksim-webview-chromium`. One process for all of an app's pages, started at the first page and ended 10 s after the
-last. It ends by `Browser.close`, and the next one has the same profile folder, so `localStorage` and databases last as long as the app, as on a Mac, and cookies are given back to it (`Jar`). `ChromiumPath` finds it: `-Dapksim.webview.chromium`, `APKSIM_CHROMIUM` (the launcher
-passes it on, and such a launch takes no standby), the `PATH`, Playwright's folders. One that is named and cannot be run is said on stderr.
-That class is outside the package, as `SimRunner` asks it at every launch on Linux: the shadows are installed only if there is a browser.
-
-What differs from webview.m, and why:
-- **A document is fetched before Chromium goes to it** (`wants`, `fetch`, `had`). While Chromium waits for the document of a navigation it answers no
-  `Runtime.evaluate` of the page, and `window.open` and `URL.createObjectURL` stand still in the page, for as long as it takes. So a navigation of
-  the page's is stopped first: in the `navigate` event of the Navigation API (`WATCH_FIRST`), or by failing the request Fetch
-  holds, where the page has no such event (an opaque origin: `about:blank`, `data:`), could answer it itself (`canIntercept`: the
-  same origin), or posts a form. Then Java decides, the document is fetched, and the page is sent there with the answer at hand
-  (`apksimGo`).
-- **Text is served at its base address**, by `Fetch.fulfillRequest`, so its origin is the real one. At `about:blank`, or a scheme Chromium does
-  not know, there is no request to answer: the text is written into an empty document (`write`), so `location.href` is `about:blank` there.
-- **The scripts** are `Page.addScriptToEvaluateOnNewDocument`'s, WATCH in an isolated world with a binding in place of WebKit's message handler. The
-  bridge is `prompt()` as on a Mac, but Chromium cuts a dialog's text at 10,240 characters: longer calls come in pieces (`Engine.longestPrompt`),
-  none of which ends inside a surrogate pair. An answer for a page that has gone is dropped: it would close the next page's dialog.
-- **Pictures** are PNG from `Page.captureScreenshot`, at the same pace as a Mac's. Chromium never answers one that a navigation or a new size comes between: after 3 s it
-  is asked again. To take one of a page whose density is not the browser's own it scales the page for a moment, and a click in that moment
-  came to half its place: so the browser is started with the display's density (`Browser.density`), and a click waits where it differs.
-  A new size waits for the picture on its way (`layout`): sent during it, Chromium put the old size back after it, for good. A document that `window.stop()` ended before its
-  `<body>` is never drawn at all: a transparent picture stands for it (`blank`).
-- **A view that asks the page for its height** is laid out 1 CSS pixel high, as on a Mac, but Chromium has no second viewport to scroll in: a page longer than the view
-  gets the view's height once it has said how long it is (`tall`).
-  Chromium finds nothing outside its window, so a touch, a wheel or a tap gives the page the view's height for as long as it takes
-  (`Chromium.stand`): the page sees a `resize` before and after.
-- **The focus.** A page without a window keeps the browser's focus, whatever DevTools says: `PAGE_TOO` tells the page itself (`hasFocus()`, `blur`, `focus`).
-- **Keys** come with the Mac's numbers and names, which `Keys` turns into Chromium's. Editing commands are `document.execCommand`, and paste is an event with the
-  device's clipboard: the browser's own clipboard is not read.
-- **The network** is a paragraph of its own, below.
-- **The app's answers** (`shouldInterceptRequest`) need neither the proxy nor a mark: Fetch says what each page asks for. For a view whose client asks (`Engine.ask`) each http or https
-  request that Fetch holds is an `EV_INTERCEPT`, which `PageRequests.start` puts to the app on `PageFiles`' threads, with the same headers, `Range` and answers as on a Mac. What comes back
-  goes the way of a file's bytes (`taskAnswer`, `taskData`, `taskEnd`) and is `Fetch.fulfillRequest`'s; without an answer the request goes on as before. A document's is asked for before it is
-  fetched (`Scout.first`), so it comes after `shouldOverrideUrlLoading`, and an answer with a file's type or a status of 400 or more is what a server's would be (`instead`).
-  No address is left out: localhost, this machine's own and IPv6 ones are asked about too. An app without the `INTERNET` permission never gives the browser the proxy's password, so nothing gets out, and what it does not answer is `net::ERR_INTERNET_DISCONNECTED`.
-  Not as on a Mac: DevTools takes an answer whole, so a page sees nothing of it before its end (`anAnswerCanBeAStream` is left out). A document's answer is read no further once
-  its navigation is stopped, replaced, or its view destroyed (`Nav.task`); what a page's own `fetch` has aborted, and a document gone back to, are still read to their end.
-- **Dialogs.** `alert`, `confirm` and `prompt` are an `EV_DIALOG`: `WebChromeClient` is asked first, then the framework's own `JsDialogHelper` shows its dialog; without a
-  client, or an activity to show it in, it is cancelled. Until it is answered the page's scripts stand still, and so do `evaluateJavascript`, input and pictures, so `settle` does not
-  wait for the page meanwhile (`SimWebView.dialog`). A load of the app's cancels it. `beforeunload` is not asked about: the page is left.
-- **Files** are `PageFiles`' here too (`EV_TASK`): Fetch holds what a page asks of `file:`, so Chromium reads none itself. `Body` keeps the bytes in pieces that are used again and
-  are written to the pipe as they are encoded: a page that reads 192 MB leaves the process as large as it was (1.6 GB larger before). `--allow-file-access-from-files` is on for every page, and `PageScripts.NO_READING` takes `fetch` and `XMLHttpRequest` back as on a Mac. What it does not take back: a page from a file can read the document of a frame that is one, and a worker of it can fetch files.
-  DevTools' pipe has a limit of 100 MB for one message, so an answer of over 72 MB fails with a line on stderr (`MOST`), and what a video asks for to the end comes in parts of 8 MB (`PART`).
-  A frame with a page of the web's has none of these, in a page that is a file too (`webFrames`).
-  The encoding of a page that names none is UTF-8 for all (`--blink-settings`), whatever `setDefaultTextEncodingName` says.
-- **`content:`** is a scheme Chromium hands to the desktop: a page there is loaded as `file:///.apksim-content/...` (`CONTENT`), which its `location.href` shows and Java never does. Pictures, scripts and video at such an
-  address work as they are, for a page that is itself a file (`paused`); a frame does not.
-- **Video:** Chromium on Linux has no HEVC, so of the test app's clip it plays the sound alone.
-- Its sandbox is on, except as root or with `APKSIM_CHROMIUM_NO_SANDBOX=1`. Site isolation is off, as in Android's WebView: frames of other
-  origins are in the page's one session.
-
-Beside what "Not done" says of both: the profile is a folder in the run's scratch, so nothing a page keeps outlives the app but its cookies. A page at a `data:` address (`loadData`)
-goes to a `#place` in itself only by a tap on a link, a moment later: Chromium lets no such page set `location.hash`. A page that wants to go to a `data:`
-address goes nowhere, and the app is not asked. `location.reload()` of a text finds nothing to load.
-
-**Loads close together.** Chromium says that a navigation begins (`begins`) before it answers the `Page.navigate` that asked for it, and names only the address. So what has
-been sent and not answered is kept in order (`sent`): one the app has replaced meanwhile was taken for the one after it, whose own start then looked like the page's. A second
-load of an address that is still on its way is answered `net::ERR_ABORTED` with no `loaderId`: it is asked for again (`go`). Both came up only with a browser that
-had just started. A test's reset therefore ends the browser each time (`Mac.reset`), which also takes `localStorage` with it.
-
-### The network with a Chromium
-**The way out is `net/PageProxy`, for everything,** as on a Mac, and it is there from the browser's start: `--proxy-server` names it, `--proxy-bypass-list=<-loopback>`
-takes away Chromium's exception for this machine's own addresses, and `--host-resolver-rules` lets the browser look up no name. So the proxy sees what WebKit goes to by itself
-(`PageProxy.start`'s `everything`: such addresses are let through, and plain http comes as `GET http://...`, not as `CONNECT`). `webview-check.py` part `web` reads the browser's sockets
-from `/proc`: none leads anywhere but to the proxy. WebRTC, WebTransport and shared workers are taken from the page.
-- **Closed until `Mac.open`,** for what opens the web on a Mac: Fetch refuses every request that is not the app's text, `data:`, `blob:`, a file or the app's own answer, and
-  the proxy's password is not given to what does not come through Fetch. `WebViewPageTest.noNetworkForAnyAddress` has the page that tries.
-- **The password** is asked for by the first request and given in `Fetch.authRequired`. A WebSocket's or a worker's request gets no such event, so a load of
-  `PageProxy.HELLO` (answered 204 by the proxy itself) puts it into the browser's memory first (`hello`).
-- **Certificates:** `--ignore-certificate-errors-spki-list` has the hash of `PageProxy.leafKey()`, so the browser takes those with the run's own key and judges all others.
-  It takes it for hosts it knows as https-only too, so none is carried past the proxy (`onlyItsOwn`).
-- `--no-network` is the Mac launcher's. `docker run --network none` holds for the browser too.
-
-**A document comes through a second tab** (`Scout`), for the reason above: a page whose next document is on its way has to go on running. The scout goes to the address, says each redirect,
-and hands status, headers and body to the page's tab, which gets them by `Fetch.fulfillRequest`. A GET that is not all there after 5 s (`ENDLESS_SECONDS`), such as one
-that never ends, is asked for once more by the page itself, which then shows it as it comes. It follows that:
-- a page shows when the server has sent its whole document, not while it comes, and one of more than 5 s is asked for twice;
-- `Sec-Fetch-Site` of a document is `none`, and a cookie with `SameSite=Strict` goes along on a link from another site;
-- a page's `Referrer-Policy` does not count for the document's `Referer`;
-- a page's service worker does not answer for a document;
-- `location.reload()` and `history.back()` of the page's own go to the server without the scout.
-
-**Cookies** ("Cookies" below) are the browser's, read and set by `Storage.getCookies` and its like (`Jar`). Between two browsers, and when one crashes, they are kept in Java. With
-`setAcceptCookie(false)` they are taken out, what a server sets is removed again, and `document.cookie` is empty. Those of other sites are kept from a page
-by `--test-third-party-cookie-phaseout`: without it a frame of another site had its `SameSite=None` cookie.
-
-**Back and forward, posts, headers and downloads** are those of the next sections; what is Chromium's own about them:
-- **Items** ("Back and forward") are the entries of `Page.getNavigationHistory` (`item`), which `EV_COMMITTED` and `EV_PLACE` wait for; what is told after them waits too (`tells`).
-  A page that calls `pushState` while it loads may be an entry further by then, so a new entry with the address is the one, and one that has been replaced already gets a number of its own.
-  While one document makes way for the next Chromium answers "Not attached to an active page": it is asked again. A load of the address that is there replaces the entry with a new one, which keeps the old one's number (`names`).
-- **Going to an item** is `Page.navigateToHistoryEntry`, for another document after the scout has fetched it, as for any load. The back-forward cache is off.
-- The empty page a tab begins with is taken out of the list, or `history.back()` of an app's first page would lead there.
-- **A form's answer** is in the browser's list as an ordinary address, as the document came through the scout: `answersForm` knows better, and Java refuses the page's own way back to it.
-- **Headers** of `loadUrl` are added to the scout's request, and taken from it once a redirect leaves the site (`sameSite`, by Guava's list of public suffixes).
-- **Downloads:** `<a download>` is kept from going in the `navigate` event, and the scout asks the server what the file is (`wantsFile`); what the page made itself (`blob:`, `data:`) is looked at in the page.
-  A download of a frame, or of a page without that event, is Chromium's `Page.downloadWillBegin`, after which the server is asked once more.
-- A page's own `history.back()` to one of the app's texts asks the server for the text's base address; a Mac passes over it.
-
-### Checked with a Chromium
-The tests differ where the text above says so (`onAMac` in them, and the clip's sound alone), and for a date field, which takes a day and a month as well as a year. `-Dapksim.webview.testPages=true` answers the
-`apksim-test:` addresses here too (at `https://apksim-test.invalid/`), and `-Dapksim.webview.trace=true` prints what goes to the browser and comes back.
-
-Checked on Linux x86-64 in a container, as root, with version 159 of Chrome for Testing and of `chrome-headless-shell` (`webview-check.py`), and with Standard Notes, whose
-whole interface is a page of its assets: started, a note written, and there after a restart. A page adds 19 to 25 MB to the app's process; `chrome-headless-shell`'s own
-processes hold about 390 MB (resident, shared pages counted more than once). Web addresses: against the servers of `scripts/webview-fixture.py` and by hand a gzipped document, one of 6 MB and one
-that takes 8 s. Not checked: a site on the internet (the container reaches none), arm64, Chrome itself, a system Chromium from a package or a snap, not as root, a visible window.
-
 ## Back and forward
 `PageHistory` is the list (`canGoBack`, `goBack`, `copyBackForwardList`, `clearHistory`, `saveState`...). WebKit's own is not enough: it has no item for
 `loadDataWithBaseURL`'s texts, which leaves it at the page before, nor for a load that failed, whose error page has an entry on a device.
@@ -514,20 +442,50 @@ that takes 8 s. Not checked: a site on the internet (the container reaches none)
   restored or failed, has no item and starts at the top.
 - `saveState` writes addresses, titles and texts, not what forms had sent. `restoreState` loads the current entry. 50 entries at most, Chromium's number.
 
+## AndroidX profiles
+On the Mac's JVM provider `SupportLibGlue` lists `MULTI_PROFILE` and `MULTI_PROCESS_QUERY` together (issue 1524).
+AndroidX checks the latter before accepting the former. WKWebView renders in another process. Linux and the
+stand-in (including beam) list neither. `PROXY_OVERRIDE` and reverse bypass remain unsupported everywhere.
+
+- `WebProfile` answers the store and profile boundaries. Only requesting profiles reads the app's
+  `apksim-web-profiles` preferences. They map names to UUIDs for the cookie files. Default has no entry and
+  uses the ordinary managers. A loaded profile cannot be deleted, even after its views are destroyed. A name
+  from an earlier launch can be deleted before opening it. The library can keep its store handler across tests,
+  so that handler resolves the app each time.
+- `SimWebView.boundary` binds once, before a load, evaluation or profile query. Every replacement page uses
+  the same profile. `Mac.prepare` queues a new non-persistent WKWebsiteDataStore and fills its cookies only
+  at the first page. The native id is unique for the life of the process. An unknown id fails the page.
+- Each store takes the current proxy, including the closed one, with failover off and the same DNS check.
+  Opening the web checks every existing store again before changing the rules. No profile chooses its own
+  route. `PageProxy` and its restrictions are shared. Cookie policy, fill completion and the network process
+  identifier used to detect a lost jar belong to one store. Reset drops all of them.
+- As for Default, cache and DOM storage are in WebKit for the run. A second view of the same profile can fetch
+  a response that the first still has cached. WebStorage's management methods remain
+  stand-ins. Geolocation grants and service worker settings are separate but do not control pages.
+- `WebViewProviderTest` checks the boundaries and binding errors. `WebViewNetworkTest.profilesIsolateCookiesAndStorage`
+  checks cookie headers, script and server changes, local storage and cache between four views of one mapped
+  HTTPS origin. It skips providers without the feature. The Mac driver requires it and repeats the test with
+  `--no-network` and an unmapped address. The two reset tests reuse a profile name and origin in one JVM.
+  `webview-check.py` part `web` also opens the test app twice in one slot, checking different server cookies
+  for Default and two named profiles after the process ends.
+
 ## Cookies
-An app has one set of cookies: what it gives `CookieManager` is in its pages' requests, and a sign-in on a page is there for `getCookie`.
-- **Before the first web page** they are `ShadowSimCookieManager`'s list, so an app that only sets cookies starts no WebKit. `Mac.open` gives that list to
-  WebKit (`share`), ahead of what is loaded next. From then on a change goes to both, and what is read is read from WebKit first (`look`).
+Each profile has one set of cookies: what it gives `CookieManager` is in its pages' requests, and a sign-in on a page is there for `getCookie`.
+- **Before the first page** they are `ShadowSimCookieManager`'s list, so an app that only sets cookies starts no WebKit. `Mac.prepare` gives WebKit
+  that list and the acceptance policy before creating a page, including Default. Another profile may already have opened the network, and
+  even a text where `needsWeb` sees no request can send one. From then on a change goes to both, and reads ask WebKit first (`look`).
 - **They are read each time**, as nothing in WebKit says that a page has changed them: an observer of its store hears of one change and never again. A read takes under
   1 ms and waits for 250 ms at most (`COOKIES_MS`), then the list as last seen answers and stderr says so. WebKit answers in the order it was asked, loads
-  included, and its thread never calls into Java, so the app's main thread can wait for it.
+  included, and its thread never calls into Java, so the app's main thread can wait for it. The same limit includes waiting for other views'
+  rule lists or store setup (`whenReady`). Otherwise removal could miss a cookie set by a page. A read checks the store object before
+  querying and again at completion, since reset reuses id zero for a new Default store.
 - WebKit's network process has them in memory alone. When it has ended (`_networkProcessIdentifier`, private, is another), an empty answer is not taken for a
   sign-out: pages get the list as last seen, but for what they have set since. The first page after that may have gone without.
 - A cookie WebKit does not take, one without a name, stays the app's alone (`notInPages`).
 - To remove a cookie WebKit wants all of it: without `HttpOnly` it leaves such a one in place.
 - **`setAcceptCookie(false)`** is about pages, as in Chromium: they send none and set none, while `setCookie` and `getCookie` go on. With WebKit's policy "disallow" those
   there are would still be sent, so they are taken out, and given back with `true`.
-- **They last:** `flush()`, a page that has loaded and the app's end (`SlotDevice.flush`, not its check every 250 ms) write them to `apksim-cookies.tsv` in its data folder, those without a date too, as Android's
+- **They last:** `flush()`, a page that has loaded and the app's end (`SlotDevice.flush`, not its check every 250 ms) write them to `apksim-cookies.tsv` (named profiles: `apksim-cookies-UUID.tsv`) in its data folder, those without a date too, as Android's
   WebView does.
 - Callbacks come later, on the Looper of the thread that asked; without one it is an `IllegalStateException`.
 
@@ -577,7 +535,11 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 (network.md "Read, once somebody asks"), from the first page of a client whose class has such a method of its own (`asks`) until the test's reset. An app without one is as before: a pipe, HTTP/2.
 - **Whose request it is:** all pages share the one proxy, so each view's rule list has one more rule, which puts the header `X-Apksim-View` with the view's random number on every request
   (`modify-headers`, whose patterns `_setActiveContentRuleListActionPatterns:` allows; private). Workers, `srcdoc` frames and synchronous requests have it as well. The proxy takes it out again.
-  Two kinds have none: a WebSocket, which is not asked about, and the `OPTIONS` before a request to another site, which goes to the only view there is, or one that asks and is at that `Origin`.
+  `PageRequests` checks that the marked view belongs to the connection's profile before calling its client.
+  For localhost, `PageHandled` takes the profile from the view and keeps it on redirects and downloads.
+  Two kinds have none: a WebSocket, which is not asked about, and the `OPTIONS` before a request to another site. The latter goes to the only
+  view in the connection's profile, or one in that profile that asks and is at that `Origin`. Two views of one origin in the same profile
+  are still indistinguishable for that preflight. `WebViewInterceptTest.eachViewAsksItsOwnClient` gives two profiles different allowed headers.
   The compile costs 7 to 14 ms, once a view that asks. A client that comes when its page is there already gets the mark into that page (`_updateWebpagePreferences:`, private). So that no page is without one, a view
   that asks opens the web with its first load, whatever that is.
 - **Who else sees the mark:** a host whose TLS is relayed because it is on WebKit's https-only list, as nobody can take it out there: a random number of this run and the view's. Not localhost, this Mac's own addresses,
@@ -594,8 +556,6 @@ An app has one set of cookies: what it gives `CookieManager` is in its pages' re
 - While requests are read a page has HTTP/1.1 and six connections a host.
 
 ### An app's own pages at localhost
-On a Mac. On Linux Chromium asks about these as about any other address, `<a download>` too, so nothing here is needed there, and `WebViewLocalhostTest` passes on both.
-
 Capacitor and Cordova have their pages at `https://localhost/` or `http://localhost/`, where no server is. WebKit goes there without asking any proxy, so nobody would hear of the request. A view about to load such an address
 (no port, or the scheme's own) for a client that asks gets a new WKWebView with a `WKURLSchemeHandler` for that scheme (`SimWebView.handles` and `renew`, webview.m `WebTasks`): WebKit refuses one for a scheme it loads itself, but asks
 `handlesURLScheme:`, which says no only while such a view is made. `PageHandled` then asks the app as above and gives the answer to the task.
@@ -641,12 +601,9 @@ elements without knowing of pages. It was one empty view before.
   A wrapper with no area takes the union of its visible children's clipped boxes. Otherwise the crawler would skip the
   whole subtree. Part `screen` checks nested wrappers, a link below the fold and that a paragraph there is not read with its visible group.
   UiAutomation still receives the node so it can scroll it into view.
-  What a view around the WebView cuts off (a page taller than the ScrollView it is in) is off the screen in the same way.
-  White space alone between two inline elements is a space in the words of what they are in. A control in the first legend of a disabled fieldset is enabled, as HTML has it.
 - *When*: nothing runs in a page until somebody reads the screen. After that the page says once that it has changed (a `MutationObserver`), and is walked again at the next reading.
   A control command waits (`LateTrees.waking`) for the page to have taken the input before it, then for a tree not older than 100 ms, 1 s at most. A test's reading does not
-  wait, as on a device: it gets the last tree and asks for the next, also when nothing said that the page changed and the tree is older than 100 ms: a script that sets
-  a field's `value` or a box's `checked` causes no mutation and no event. `wait until ... present` takes no node of a page while such a wait is on, as it may be from before the tap.
+  wait, as on a device: it gets the last tree and asks for the next.
 - *UiAutomator's waits*: the page is another process, and a test's clock jumps. A wait of 10 s passed in 0.3 s, before the first page of a run had
   loaded. While a page loads, draws, takes an input or tells its tree (`UiaWorkers.pageBusy`), the sleep between two looks therefore lasts in real time too, at most its own length,
   with `--uia classic` as well. A test's own loop with `SystemClock.sleep` has to give real time itself.
@@ -656,7 +613,7 @@ elements without knowing of pages. It was one empty view before.
 - One element that throws is left out and its children stay: a form's fields hide the form's own properties (a field named `title` is `form.title`), which took the tree of a
   whole site. `inside` uses the DOM getters directly so fields named `childNodes` or `shadowRoot` cannot break that fallback.
 - An `input` of type `password` is always a text field with bullets, even with `contenteditable` or an ARIA role that would
-  expose its value as text or a number. `WebViewTreeTest` (16 tests, only with `-e webview true`), in part `tests` of `webview-check.py`.
+  expose its value as text or a number. `WebViewTreeTest` (12 tests, only with `-e webview true`), in part `tests` of `webview-check.py`.
 - Autofill skips the WebView's provider and visits native children added by the app. `autofill fill` still waits for Flutter, but never for a page.
   Part `cost` checks that a native field inside the WebView is filled (`?login=child`) and the first `PageTree$Node` comes
   only with a later `nodes` command. Part `screen` checks that
@@ -669,7 +626,7 @@ elements without knowing of pages. It was one empty view before.
   `shouldOverrideUrlLoading` and `onPageFinished`, no error; what a device does was not compared.
 - Without a `WebViewClient` a page's own navigation starts no other app, as it would on a device.
 - `isReload` is false for a page that reloads itself (`location.reload()`).
-- On a Mac, `shouldInterceptRequest` for localhost with a port or without a network, this Mac's own addresses, IPv6 literals, https names with an underscore and HSTS-preloaded hosts: known gap `webview-network`, at the first such request of a client that has such a method. `X-Requested-With` is not sent.
+- `shouldInterceptRequest` for localhost with a port or without a network, this Mac's own addresses, IPv6 literals, https names with an underscore and HSTS-preloaded hosts: known gap `webview-network`, at the first such request of a client that has such a method. `X-Requested-With` is not sent.
 - `ServiceWorkerController`'s client is never asked (said once): a service worker's requests are asked of the page's view. Its settings change nothing.
 - Algorithmic darkening is kept and read back, but WebKit has nothing that darkens a page without a dark theme of its own. A page that has one gets it by the app's theme (`SimWebView.dark`).
 - `setBlockNetworkLoads(false)` of a view's settings does not throw in an app without the `INTERNET` permission, as an API 37 emulator's does.
@@ -677,22 +634,22 @@ elements without knowing of pages. It was one empty view before.
   WebKit's list, so it passes over texts and failed pages; `history.length` counts none of them either. Entries a page made without a touch are not
   skipped, as Chromium may do. Moves within a text, and of a frame, are not entries. WebKit's list is in the order pages came: after a restored entry was gone back to,
   the page's own `history.back()` may lead to one ahead of it. None of it was compared with a device.
-- On a Mac a `Secure` cookie of `http://localhost` is there for `getCookie`, as in Chromium, but WebKit sends it to `https:` only.
+- A `Secure` cookie of `http://localhost` is there for `getCookie`, as in Chromium, but WebKit sends it to `https:` only.
 - `setAcceptThirdPartyCookies` does nothing: WebKit keeps cookies of others from a page, as Android does by default, and can be told otherwise only for all
   pages at once. A cookie that does not say `SameSite` goes along from other sites; Chromium takes it for `Lax` in an app that targets Android 12.
 - `onReceivedSslError`, `onReceivedHttpAuthRequest`, `onCreateWindow` are never called. The app's `network_security_config` does not hold for pages, nor for its
   own sockets.
 - A server that leaves out an intermediate certificate fails, as the JDK fetches none; Chromium does.
-- On a Mac its own addresses are not seen by the proxy: they are not recorded, shaped or taken offline. An address with a port browsers do not go to
+- This Mac's own addresses are not seen by the proxy: they are not recorded, shaped or taken offline. An address with a port browsers do not go to
   (`http://127.0.0.1:1/`) shows about:blank and no error.
 - Known gap `webview-input`: pickers for date, time, colour and files, pinch zoom, and selecting text with a long press (no handles,
-  no copy and paste menu). On a Mac `alert`, `confirm` and `prompt`: `webview-dialogs`, each answered as dismissed.
+  no copy and paste menu). `alert`, `confirm`, `prompt`: `webview-dialogs`, each answered as dismissed.
 - Arguments of a `@JavascriptInterface` method are converted more kindly than Chromium is known to (`JsBridge.toJava`): `'2'`
   for an `int` is 2, where Chromium gives 0, and `undefined` for a `String` is null, where it gives `"undefined"`. That is
   from what is known of Chromium's code: compare with a device before changing it.
 - A view that was never in a window but was measured and laid out has a picture too (an app that draws a receipt by
   itself), but a moment after `onPageFinished`: drawn within that call it is still empty.
-- Touch and pointer events of a finger are not trusted ones; a page that asks `isTrusted` of them sees it. A second tap is a click of
+- Touch and pointer events of a finger, and the `keydown` and `keyup` 229 around an input method's text, are not trusted here, though they are on a phone: a page that asks `isTrusted` of them sees it, and WebKit lets no script change it. A second tap is a click of
   its own, not `dblclick`. `matchMedia('(pointer: coarse)')` and `hover` answer for a Mac's mouse.
 - A frame of another origin gets the click and the keys, not the touch events, and nothing scrolls in it by a drag.
 - The tree ("The tree"): what is in a frame of another origin (the frame itself is there, empty), text of CSS `::before` and `::after`, list markers, tables' rows and columns
@@ -703,7 +660,7 @@ elements without knowing of pages. It was one empty view before.
 - The `android.software.webview` feature is still absent.
 - WebKit is not Chromium: what a page can use and how it measures text differ. The viewport `meta` tag is ignored. The page's
   language (`Accept-Language` too), time zone and clock are the Mac's, not the simulated device's.
-- `beam` (and Linux with neither WebKitGTK nor a Chromium): the stand-in.
+- `beam` (and Linux images built with `--build-arg ENABLE_WEBVIEW=0`): the stand-in.
 - On Linux, `<video>` with H.264 inside a WebView does not play in the published image because Ubuntu's GStreamer H.264 plugins (`gstreamer1.0-libav`, `gstreamer1.0-plugins-bad`) pull in GPL/HEVC packages that the published image intentionally omits.
 - Not checked: beside an emulator (so neither what `wrap_content` does to `100vh`, which is from what is known of Chromium), in a visible window, in `apksim os`, on an Intel Mac, on macOS 14, in a signed release.
 
@@ -724,13 +681,13 @@ In the Linux Docker image (`docker/Dockerfile`, `ARG ENABLE_WEBVIEW=1`), `SimRun
   `aLoadWithoutAPageLeavesTheOneThereIs` wait for the first picture before navigating so a late one cannot hide this.
 - **Isolated world & extension (`webview_ext_linux.c`):** Hosts one persistent `WebKitScriptWorld` (`g_watch_world`), injects `PageScripts.WATCH` and a `__apksimPost` -> `WebKitUserMessage("page")` bridge into every frame via `window-object-cleared`, rewrites subresource `file://` requests to `apksim-file://` while keeping `file://` as `location.href` for main-frame loads, tags HTTP/HTTPS requests with `X-Apksim-View` via a per-process `<rules_dir>/mark-<page_id>`, strips `X-Apksim-Post` on redirects and non-document requests, evaluates scripts via `WebKitUserMessage("eval")` without forcing user activation, and classifies iframes, `<a download>`, and POST forms (only on form submissions, using `getAttribute` and checking form `target` against named frames) via `WebKitUserMessage("is-subframe")`.
 - **Network & SOCKS5 (`PageProxy` / `PageReader`):** Before `nativeOpen`, a content filter blocks `^https?:` and `^wss?:` and a dead SOCKS5 proxy (`127.0.0.1:1`) prevents any leak. After `nativeOpen`, `WebKitNetworkProxySettings` routes all HTTP/HTTPS/WS/WSS traffic through `PageProxy` via authenticated RFC 1928/1929 SOCKS5 (`Conn.socks`), preserving HTTP/2 unless `shouldInterceptRequest` or an armed POST requires `PageReader`. Relayed unverified TLS is disabled on `Conn.socks` because WebKitGTK ignores TLS errors and relies on `PageProxy` to verify every upstream certificate. Because SOCKS5 proxies `localhost` directly through `PageProxy`, `SimWebView.handles()` returns `Set.of()` on Linux (`PageHandled` is not needed for `localhost`, and `PageReader` sends `Connection: close` on Linux `localhost` answers to avoid libsoup 3 hanging on a TCP RST of a reused keep-alive TLS socket). `WebView.postUrl` and form resubmissions arm a one-time origin-bound body in `PageProxy` right before `nativeLoad` (closing open H2 SOCKS5 pipes to the POST's target host:port and retiring others with GOAWAY so the load enters `PageReader`) and pass `X-Apksim-Post: <proxy_password>:<form_id>`, which `PageReader` strips, validates, and rewrites into a real HTTP `POST` (stripped on redirects including 307/308, so 307/308 redirects after `postUrl` drop the body). `on_local_scheme` checks the top document's scheme and any `Referer` header for `content://` and `apksim-file://` subresources (`WebKitURISchemeRequest` in WebKitGTK 4.1 does not expose the requesting `WebKitFrame` or `WebKitSecurityOrigin`, so a `referrerpolicy="no-referrer"` web iframe inside a local `file://` page is not distinguishable from its parent local document).
-- **Input & dialogs:** Taps run `PageScripts.PAGE` touch events via `WebKitUserMessage("eval")` followed by a trusted `XTest` mouse click synchronized on `button-release-event` (temporarily growing `wrap_content` windows around the click and restoring `apply_size` before measurement). A page longer than its `wrap_content` view is laid out for the view's height and scrolls in it (`view_is_giant`). Native GTK `run-file-chooser`, `run-color-chooser`, and `context-menu` signals are cancelled/suppressed so no modal GTK window ever appears on Xvfb.
+- **Input & dialogs:** Taps run `PageScripts.PAGE` touch events via `WebKitUserMessage("eval")` followed by a trusted `XTest` mouse click synchronized on `button-release-event` (temporarily growing `wrap_content` windows around the click and restoring `apply_size` before measurement). Native GTK `run-file-chooser`, `run-color-chooser`, and `context-menu` signals are cancelled/suppressed so no modal GTK window ever appears on Xvfb.
 - **Verification (arm64 Linux image, 2026-12):** 199/199 non-video tests pass across all 8 WebView androidTest suites (`WebViewPageTest` 28/28, `WebViewProviderTest` 3/3, `WebViewNavigationTest` 25/25, `WebViewInputTest` 45/45 including `wrap_content` tap, `WebViewNetworkTest` 58/58, `WebViewFilesTest` 8/8 non-video, `WebViewInterceptTest` 15/15 non-video, `WebViewLocalhostTest` 17/17 non-video), plus `PageProxyCheck` on Linux, `known-gaps-check.py`, `apksim://webview` screenshot pixel check (`ci-smoke.sh`), and 7 suites (`WebViewPageTest`, `WebViewProviderTest`, `WebViewNavigationTest`, `WebViewInputTest`, `WebViewFilesTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`) in `ci-tests.sh`. Image delta: ~115 MB compressed (`~680 MB` vs `~565 MB` with `ENABLE_WEBVIEW=0`).
 
 ## Checks and costs
-`scripts/webview-check.py` (a Mac with somebody logged in, or Linux with a Chromium; `skipped` elsewhere, and CI does not run it), over
+`scripts/webview-check.py` (a Mac with somebody logged in; `skipped` elsewhere, so CI does not run it), over
 `WebViewPageTest` (28 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
-`WebViewInterceptTest` (17, the same), `WebViewLocalhostTest` (18, the same), `WebViewTreeTest` (12, the same), `WebViewDialogsTest` (4, with `-e webviewDialogs true`, with a Chromium alone), `WebViewNetworkTest` (60, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
+`WebViewInterceptTest` (17, the same), `WebViewLocalhostTest` (18, the same), `WebViewTreeTest` (12, the same), `WebViewNetworkTest` (63, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with
@@ -755,3 +712,63 @@ Measured on one Mac (macOS 26.1, 2026-12-22), 822x1782:
   before and 816 after, warm 298 and 317, 88 MB both).
 - Each tap, key or drag: `settle` answers in 0.2 to 0.4 s, after a fling in up to 2 s. A page with the focus in a field and one without
   cost about 1% of a core at rest.
+
+## androidx.javascriptengine
+`JavaScriptSandbox.isSupported()` looks only at the WebView package's version, which `InstallState.standInWebView` gives, and then binds
+`org.chromium.android_webview.js_sandbox.service.JsSandboxService0` in it. On a Mac `JsSandbox` is that service (issue 1378): scripts, no pages.
+On Linux there is no engine: the bind is refused, with one line that says so, and `isSupported()` stays true, as other apps read the same version.
+
+- **An isolate is a process**, `apksim-jsengine` (`native/jsengine.c`), which runs JavaScriptCore and talks to its worker thread
+  (`apksim-js-isolate-N`) over its standard input and output. A device's service is a process too. In apksim's own process a script could not
+  always be stopped: JavaScriptCore's execution time limit (a private call) never fired in a chain of promise jobs or in a WebAssembly loop
+  (macOS 26.1), and a script that fills the memory would end the app. No JNI: nothing of an isolate lives in the JVM but its pipes and thread.
+- **Stopping** (`isolate.close()`, `sandbox.close()`, an unbind, the end of the app however it comes): the pipe closes, and the engine, which looks
+  every 20 ms while a script runs, ends itself. `destroyForcibly` is only quicker: a beamed app's sandbox denies signals to other processes.
+  The library answers its waiting evaluations itself then, so the service calls nobody back, as a device's does.
+  In a shared desktop each binding belongs to the caller. `DesktopIpc.teardown` ends that package's bindings even if a crash
+  prevented an unbind. The other guests keep theirs. The guest keeps its class loader for revival. AndroidX 1.1.1
+  resets its one-sandbox guard only on close (or a failed connection), so close the client held in
+  `JavaScriptSandbox$ConnectionSetup.mJsSandbox` before forgetting the instrumentation's connection. On service
+  death `killImmediatelyOnThread` unbinds without resetting the guard. `CLIENTS` keeps the owner of each
+  AndroidX connection by weak key so teardown can still close that client. A pending bind gets a disconnect
+  instead. A raw service connection needs no library cleanup.
+- **Files.** `RemoteFds.send` makes one duplicate per write. Two submissions can write the very same descriptor
+  before either calls transact. The copies share their position with the app, so read each slice by position, even
+  at offset zero. A pipe is read in order and can still be interrupted by closing the isolate. If the script ends before the declared length,
+  the library reports `DataInputException`. Even with `--peer`, the library's asynchronous script writer
+  (`androidx.javascriptengine.common.Utils`) and the service's result writer (`LocalSockets.localPipe`) need real
+  pipes. A caller can also submit its own `createPipe()`, even one made before binding. With peers this
+  stays a file another app can reopen. Its reader reports unknown size so AndroidX does not freeze the length
+  at submission. `LocalSockets.awaitScript` checks every 10 ms for the declared number of unread bytes
+  or the last local writer closing. The wait is interruptible. A consumed header no longer counts toward
+  the script. This tracks ParcelFileDescriptor copies including `fromFd`, not detached numbers, native duplicates or a
+  writer in another process. Recheck the writer and connection names at library upgrades. R8 can rename them.
+- **Answers.** The service can ignore an exception thrown by the app's callback. If it cannot prepare the result pipe
+  or send the answer, it disconnects the service so the library fails pending evaluations with `SandboxDeadException`.
+  Recycling the callback Parcel closes its unread duplicate even if the callback rejects the transaction.
+  Otherwise a large answer leaves `apksim-js-result` blocked even after service death.
+- **Memory:** past 1 GB of its own footprint the engine ends with status 9, and what waited in that isolate gets
+  `MEMORY_LIMIT_EXCEEDED`, on which the library ends the sandbox. A crash of the engine is `onServiceDisconnected`: the library fails
+  every evaluation in every isolate with `SandboxDeadException`. The service is not started again by itself, as Android would for a bind that stays.
+- **Features offered:** `ISOLATE_TERMINATION`, `EVALUATE_WITHOUT_TRANSACTION_LIMIT` and `EVALUATE_FROM_FD`. Not done:
+  `WASM_FROM_ARRAY_BUFFER` (one flag for awaited promises, named data and WebAssembly from it), `ISOLATE_MAX_HEAP_SIZE_LIMIT`, `ISOLATE_CLIENT`,
+  `CONSOLE_MESSAGING` and `MESSAGE_PORTS`. The library leaves them out, so a heap limit an app sets is not kept and a promise gives an empty string.
+- **What a script can reach:** the language. There is no `fetch`, timer, file or module loader in the context. The engine inherits the app's
+  own sandbox (`--no-network`, beam), and starts with only `TZ` in its environment. Each isolate takes the device's zone
+  when it starts. JavaScriptCore accepts region names and whole-hour offsets after stripping the trailing `:00`.
+  A fractional offset like `GMT+05:30` falls back to the Mac's zone. Use a region such as `Asia/Kolkata` instead.
+  Script locale defaults come from the Mac, independently of `--locale`.
+- **An ordinary launch** pays one string comparison, and only for a bind that names a component nobody else took (`TestActivities.bindHere`).
+  It is no `ExternalBinders` entry, so `hasEntries()` stays false; the class is loaded, and a process started, only for an app that binds it.
+- **Signing:** JavaScriptCore compiles nothing in a program without `allow-jit` (a loop of ten million turns took 2.6 s instead of 0.12 s, macOS 26.1), so `build-native.sh` signs the engine with it
+  and `sign-macos.py` keeps it.
+- Error texts begin as V8's do (`Uncaught Error: boom`), then have JavaScriptCore's stack. The wording after `Uncaught SyntaxError: ` is JavaScriptCore's.
+
+`scripts/jsengine-check.py` (a Mac; in CI's `mac-native`): the engine alone, a launch that loads no sandbox service, and `JavaScriptSandboxTest` with the
+library itself in the ordinary sandbox, with `--no-network` and as beamed. It submits one descriptor concurrently
+(including one just read by `CREATOR`), forces `EMFILE`, rejects a large answer without reading its Parcel
+and reconnects after desktop teardown both before and after service death. `LinkedSandboxActivity` runs
+separately with `--peer`. It delays the library's first write, reads the three-million-byte answer and submits
+a caller's pipe before writing its script in two parts. It repeats with both ends copied by number,
+replaces each end using `Os.dup2`, then reads a four-byte header before submitting a four-byte script
+while the writer stays open. `crossapp-check.py` also sends a pipe to the peer.

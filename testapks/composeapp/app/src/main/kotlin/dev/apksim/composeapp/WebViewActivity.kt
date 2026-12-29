@@ -9,7 +9,6 @@ import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.JavascriptInterface
-import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -19,6 +18,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
 /**
  * apksim://webview: a page from memory (loadDataWithBaseURL) in a WebView, under four lines that say what the app heard
@@ -26,8 +27,8 @@ import android.widget.TextView
  * waited, and evaluateJavascript's answer. The page is green with a colour in each corner. ?url=URL loads that instead,
  * ?input a long page with a button, four fields and a list that scrolls, which says in the "bridge" line what it was given,
  * ?link=URL a green page that is a link there, ?login a page and a native form with the same labels.
- * With &hidden the view is not shown, with &throws the app throws when asked
- * about the link. With &alert=URL the app never answers an alert(), and loads that instead.
+ * With &profile=NAME the page is in that AndroidX profile. With &hidden the view is not shown, with &throws the app throws when asked
+ * about the link.
  * Drives scripts/webview-check.py; WebViewPageTest gives [WebViewActivity] pages of its own (the extra "blank").
  */
 class WebViewActivity : Activity() {
@@ -53,6 +54,13 @@ class WebViewActivity : Activity() {
     bridge = line("bridge:")
     val answer = line("evaluate:")
     web = WebView(this)
+    intent.data?.getQueryParameter("profile")?.let {
+      if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+        setContentView(line("WebView profiles unavailable"))
+        return
+      }
+      WebViewCompat.setProfile(web, it)
+    }
     web.settings.javaScriptEnabled = true
     web.addJavascriptInterface(Bridge(), "app")
     web.webViewClient = object : WebViewClient() {
@@ -82,12 +90,6 @@ class WebViewActivity : Activity() {
 
       override fun onProgressChanged(view: WebView, progress: Int) {
         title.text = "title: ${view.title}, progress $progress"
-      }
-
-      override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
-        val next = intent.data?.getQueryParameter("alert") ?: return super.onJsAlert(view, url, message, result)
-        view.post { view.loadUrl(next) }
-        return true
       }
     }
     val login = intent.data?.getQueryParameter("login") != null

@@ -26,7 +26,7 @@ new screen they lead to); the rest is carried over with its captures (docs/crawl
 line of JSON per finished screen and level on stdout.
 """
 import xml.etree.ElementTree as ET
-import argparse, concurrent.futures, difflib, hashlib, itertools, json, os, re, shlex, shutil, signal, subprocess, sys
+import argparse, collections, concurrent.futures, difflib, hashlib, itertools, json, os, re, shlex, shutil, signal, subprocess, sys
 import fnmatch, sqlite3, stat, struct, tempfile, threading, time, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -64,9 +64,10 @@ WAYPOINT_SETTLE = "settle 800 60"
 WAYPOINT_SETTLE_FAST = "settle 800 40 1000 tree 50"
 # A real-time `drag` (when `fast-drag` is not used: --base, --sweep, or an older host) sends one move per loop turn
 # (~60 turns for a 300 ms drag plus its zero-fling hold), which can exceed 1.5 s on a busy software-rendered runner.
-# Give it SETTLE_LONG's budget so discover_screen and replays never read a mid-drag tree (missing the scrolled alias).
+# Give it SETTLE_LONG's budget; a drag slower than that is waited for all the same (Instance.settle_drag).
 SCROLL_SETTLE = "settle 6000 100 1000 tree 100"
 SCROLL_SETTLE_FAST = "settle 6000 40 1000 tree 40"
+DRAG_MAX_S = 60  # a drag still under way after this long is given up
 FAST_SETTLES = {
     SETTLE: SETTLE_FAST,
     SETTLE_LONG: SETTLE_LONG_FAST,
@@ -123,7 +124,9 @@ def parse_tree(reply):
         except ValueError:
             continue
         if len(box) == 4:
-            recs.append(Rec(int(f[0]), f[1], f[2], f[3], box, f[5], f[6], f[7]))
+            # Focus and selection are transient. Keep them out of screen_sig's warm-return comparison.
+            flags = f[3].replace("F", "").replace("S", "")
+            recs.append(Rec(int(f[0]), f[1], f[2], flags, box, f[5], f[6], f[7]))
     return recs
 
 
@@ -706,13 +709,31 @@ class Instance(snapshot.Worker):
         drawn any more, where a fast walk is content with a tree that stopped changing."""
         if self.ctx.get("explore_fast") and not full:
             cmd = FAST_SETTLES.get(cmd, cmd)
-        reply = self.say(cmd)
+        reply = self.settle_reply = self.say(cmd)
         ok = not reply.startswith("error")
         self.last_settled = ok
         self.moving = not ok
         if full:
             self.layered = False
         return ok
+
+    def settle_drag(self):
+        """Waits for a real-time `drag` to end and the screen to be still. A settle that gives up while the finger is still
+        down ("input queued") says nothing about where the list stops, and what shows then is a structure of its own
+        (rows cut elsewhere). Taken for this screen scrolled, the place where every later replay of the same drag ends
+        is a structure nobody knows: a new screen in one walk and none in the other (#1593)."""
+        deadline = time.monotonic() + DRAG_MAX_S
+        while not self.settle(SCROLL_SETTLE) and "input queued" in self.settle_reply:
+            if time.monotonic() >= deadline:
+                raise ReplayFailed(f"a drag had not ended after {DRAG_MAX_S} s")
+        return self.last_settled
+
+    def settle_step(self, step, explore_fast):
+        """The wait after a scroll or a fill on the way to a control. `fast-drag` is answered once it is done."""
+        if not step.startswith("drag "):
+            self.settle(SETTLE)
+        elif not (explore_fast and getattr(self, "_has_fast_drag", True)):
+            self.settle_drag()
 
     def uncover(self):
         """Waits until nothing is drawn any more when the screen was reached from another of its activity (layered): the tab
@@ -1228,8 +1249,7 @@ class Instance(snapshot.Worker):
                 last_obs = self.wait_waypoint(want, prev_id=prev_wp)
                 self.last_settled = False
             elif step.startswith("drag "):
-                if not (explore_fast and getattr(self, "_has_fast_drag", True)):
-                    self.settle(SCROLL_SETTLE)
+                self.settle_step(step, explore_fast)
             elif want is not None and not is_last:
                 ok = self.settle(WAYPOINT_SETTLE)
                 if not ok:
@@ -1259,8 +1279,7 @@ class Instance(snapshot.Worker):
             self.uncover()
         for step in extra:
             self.step(step, settle_cmd=None)
-            if not (explore_fast and step.startswith("drag ") and getattr(self, "_has_fast_drag", True)):
-                self.settle(SCROLL_SETTLE if step.startswith("drag ") else SETTLE)
+            self.settle_step(step, explore_fast)
             last_obs = None
         self.say("pick cancel")
         return last_obs
@@ -1395,8 +1414,7 @@ class Instance(snapshot.Worker):
             self.uncover()
         for step in extra:
             self.step(step, settle_cmd=None)
-            if not (explore_fast and step.startswith("drag ") and getattr(self, "_has_fast_drag", True)):
-                self.settle(SCROLL_SETTLE if step.startswith("drag ") else SETTLE)
+            self.settle_step(step, explore_fast)
         return got
 
 
@@ -2092,7 +2110,7 @@ class Explorer:
         self.budget = Budget(args)
         self.t_explore = self.t_capture = 0.0
         self.explored = set()   # ids whose controls were tried in this run
-        self.partial = set()    # ids whose controls were tried only in part (the time ran out on them)
+        self.partial = set()    # ids whose controls were tried only in part (the time ran out on them, or a scroll failed)
         self.seed_unexplored = set()  # a seeded walk: the seed's own unexplored screens (carried as they were)
         self.cut_by = set()     # what left screens unexplored: max-seconds, max-screens, max-depth, stopped
         self.captured_now = set()  # a seeded walk: carried screens captured in this run (the seed, stopped, had none)
@@ -2350,6 +2368,9 @@ class Explorer:
                     continue
                 screen["actions"] = res["actions"]
                 screen["flaky"] = res.get("flaky")
+                screen.pop("unlisted", None)
+                if res.get("unlisted"):
+                    screen["unlisted"] = True  # [actions] is not all of its controls: appmap.unlisted
                 if res.get("unstable"):
                     screen["unstable"] = res["unstable"]
                 else:
@@ -2404,8 +2425,11 @@ class Explorer:
                 # Explored only now: a stop that comes in the middle of this merge lists the screen as unexplored, and a
                 # continuation walks it again (its edges merged so far are dropped then, as for any --only screen).
                 self.explored.add(screen["id"])
-                if res.get("truncated"):
+                if res.get("truncated") or res.get("unlisted"):
                     self.partial.add(screen["id"])
+                if res.get("unlisted"):
+                    self.incomplete.append(f"{screen['id']}: controls below the fold were not all listed, so screens behind "
+                                           "them may be missing from this walk")
                 self.screen_event(screen)
             level = nxt
         for sid, info in list(self.inline_shots.items()):
@@ -2488,7 +2512,7 @@ class Explorer:
         for screen, r in sorted(zip(targets, results), key=lambda t: bool(t[1].get("note"))):
             old = screen["id"]
             screen["origin"] = "walked"
-            for k in ("captures", "settled", "unsettled", "flaky", "actions", "deps", "unstable"):
+            for k in ("captures", "settled", "unsettled", "flaky", "actions", "unlisted", "deps", "unstable"):
                 screen.pop(k, None)
             screen["captures"], screen["actions"] = {}, []
             if r.get("crash"):
@@ -2531,7 +2555,7 @@ class Explorer:
                 ns = self.screens[new_id]
                 if ns.get("origin") == "carried":
                     self.edges = [e for e in self.edges if e["from"] != new_id]
-                    for k in ("captures", "settled", "unsettled", "flaky", "deps", "unstable"):
+                    for k in ("captures", "settled", "unsettled", "flaky", "unlisted", "deps", "unstable"):
                         ns.pop(k, None)
                     ns["captures"], ns["actions"], ns["origin"] = {}, [], "walked"
                 self.order.remove(old)
@@ -3021,10 +3045,13 @@ class Explorer:
             try:
                 inst.uncover()
                 inst.expect_ok(sc)
-                if not (self.explore_fast and getattr(inst, "_has_fast_drag", True)):
-                    inst.settle(SCROLL_SETTLE)
+                inst.settle_step(sc, self.explore_fast)
                 _, scrolled = inst.read_ui()
-            except ReplayFailed:
+            except ReplayFailed as e:
+                # The list may still be moving under the finger: what shows is no place to try a control or to read an id.
+                left = entry["unlisted"] = True
+                entry["findings"].append({"kind": "flaky", "path": screen["path"], "build": self.name,
+                                          "detail": f"{screen['id']}: controls below the fold were not all listed ({e})"})
                 break
             except Gone as e:
                 entry["findings"].append(self.crash_finding(e.crash, self.full_path(screen, prep + scrolls + [sc])))
@@ -3137,7 +3164,7 @@ class Explorer:
                     "aliases": set(), "scrolled": set(), "deps": None, "flaky": None, "unstable": None, "lenient": False, "failed": False,
                     "todo": [], "next_pos": 0, "edges_by_idx": {}, "findings": [], "truncated": False,
                     "back_failed": False, "failed_returns": set(), "relaunch_needed": False, "restart_misses": 0, "arrive_misses": 0,
-                    "clean_missed": False} for s in level]
+                    "clean_missed": False, "unlisted": False} for s in level]
         cond = threading.Condition()
         undiscovered = list(entries)
         discovered = []
@@ -3288,8 +3315,7 @@ class Explorer:
                         # Already on [screen] at [at_prefix]: apply any remaining scroll steps in place.
                         for step in want_prefix[len(at_prefix):]:
                             inst.expect_ok(step)
-                            if not (self.explore_fast and step.startswith("drag ") and getattr(inst, "_has_fast_drag", True)):
-                                inst.settle(SCROLL_SETTLE if step.startswith("drag ") else SETTLE)
+                            inst.settle_step(step, self.explore_fast)
                     else:
                         reused = False
                         if (try_restart and not lenient and state_at_s is not None and inst.from_launch_data()
@@ -3301,8 +3327,7 @@ class Explorer:
                                         inst.uncover()
                                     for step in prep + a["prefix"]:
                                         inst.expect_ok(step)
-                                        if not (self.explore_fast and step.startswith("drag ") and getattr(inst, "_has_fast_drag", True)):
-                                            inst.settle(SCROLL_SETTLE if step.startswith("drag ") else SETTLE)
+                                        inst.settle_step(step, self.explore_fast)
                                     state_at_s = inst.data_state(use_cache=not prep and not a["prefix"])
                                     reused = True
                                 else:
@@ -3558,7 +3583,7 @@ class Explorer:
             expected = len(acts[:self.args.max_actions])
             truncated = (not entry["failed"]) and (len(edges) < expected)
             results.append({"actions": [{k: a[k] for k in ("label", "cmd", "kind", "box", "skipped", "scrolls")} for a in acts],
-                            "edges": edges, "findings": entry["findings"], "truncated": truncated,
+                            "edges": edges, "findings": entry["findings"], "truncated": truncated, "unlisted": entry["unlisted"],
                             "flaky": entry["flaky"], "deps": entry["deps"], "unstable": entry["unstable"]})
         return results
 
@@ -3661,7 +3686,7 @@ class Explorer:
         d = {"build": self.name, "apk": os.path.basename(self.apk), "screens": [self.screens[i] for i in self.order],
              "edges": self.edges, "findings": self.findings, "incomplete": self.incomplete,
              "seconds": {"explore": round(self.t_explore, 1), "capture": round(self.t_capture, 1)}}
-        # Screens found and never explored (or explored in part: the time ran out on them), in discovery order, and what
+        # Screens found and never explored (or explored in part: self.partial), in discovery order, and what
         # cut the walk short: `--seed RUN --only-file` with these ids goes on from where it stopped.
         d["unexplored"] = self.unexplored()
         if self.partial:
@@ -4241,7 +4266,8 @@ def diff_seq(old, new, old_boxes=None, new_boxes=None):
 
 def ui_diff(base_s, new_s, above_fold_only=False, controls=True):
     """Semantic diff of two screens' title, visible texts (excluding clock ticks) and controls ([controls] False where a
-    walk never explored the screen on one side: it has no controls there because none were read)."""
+    walk never explored the screen on one side: it has no controls there because none were read). Where a walk could not
+    scroll to a screen's end (`unlisted`), a control only the other side has is no difference: it may be further down."""
     out = {}
     bt, nt = base_s.get("title") or "", new_s.get("title") or ""
     if bt != nt and not (TIME_RE.search(bt) and TIME_RE.search(nt)):
@@ -4261,10 +4287,23 @@ def ui_diff(base_s, new_s, above_fold_only=False, controls=True):
         acts = [a for a in (sc.get("actions") or [])
                 if a.get("kind") == "control" and (not above_fold_only or a.get("scrolls", 0) == 0)
                 and not TIME_RE.search(a.get("label", ""))]
-        return [a["label"] for a in acts], [a.get("box") for a in acts]
+        return [(a["label"], a.get("box")) for a in acts]
 
-    b_acts, b_ab = keep_acts(base_s)
-    n_acts, n_ab = keep_acts(new_s)
+    def known(acts, other):
+        """[acts] without those that [other], a list cut short, does not have (the second of a name against its second)."""
+        left = collections.Counter(label for label, _ in other)
+        out = []
+        for a in acts:
+            if left[a[0]] > 0:
+                left[a[0]] -= 1
+                out.append(a)
+        return out
+
+    b_keep, n_keep = keep_acts(base_s), keep_acts(new_s)
+    if not above_fold_only:  # the first screenful was read whatever the scrolls did
+        b_keep, n_keep = (known(b_keep, n_keep) if new_s.get("unlisted") else b_keep,
+                          known(n_keep, b_keep) if base_s.get("unlisted") else n_keep)
+    (b_acts, b_ab), (n_acts, n_ab) = [([x for x, _ in k], [box for _, box in k]) for k in (b_keep, n_keep)]
     ad = diff_seq(b_acts, n_acts, b_ab, n_ab) if controls else None
     if ad:
         out["controls"] = ad
@@ -4382,9 +4421,10 @@ class SeedCompare:
         return bc
 
     def read_controls(self, base_id, sid):
-        """Whether both walks read the screen's controls (each explored it)."""
+        """Whether both walks read the screen's controls (each explored it), if only in part: ui_diff knows an `unlisted` one."""
         explored = getattr(self.new, "explored", None)
-        return base_id not in self.seed.get("unexplored", []) and (explored is None or sid in explored)
+        return (base_id not in self.seed.get("unexplored", []) or bool(self.seed_by_id[base_id].get("unlisted"))) \
+            and (explored is None or sid in explored)
 
     def compare(self, sid, inst):
         """Compares one walked screen with its base and prints its `compare` event. Once only."""
@@ -4396,6 +4436,7 @@ class SeedCompare:
         ns, bs = self.new.screens[sid], self.base_by_pair[sid]
         unread = getattr(self.new, "unread_seed", {}).get(sid)
         missing_controls = sid in getattr(self.new, "unread_controls", ())
+        cut_short = bool(ns.get("unlisted"))
         ud = None if unread else ui_diff(bs, ns, above_fold_only=(getattr(args, "diff_controls", "all") == "none"),
                                          controls=not missing_controls and self.read_controls(bs["id"], sid))
         if ud:
@@ -4440,9 +4481,10 @@ class SeedCompare:
                 p["why"] = look
             elif look not in (p.get("why") or ""):
                 p["why"] = (p["why"] + "; " + look) if p.get("why") else look
-        if (unread or missing_controls) and p["status"] == "same":
+        if (unread or missing_controls or cut_short) and p["status"] == "same":
             why = (f"{unread} before the screen could be read. Its text is from the seed." if unread
-                   else "the screen was read, but its controls could not be checked.")
+                   else "the screen was read, but its controls could not be checked." if missing_controls
+                   else "the screen was read, but its controls below the fold were not all listed.")
             p.update(status="unknown", why=why + (" " + p["why"] if p.get("why") else ""))
         unstable_pair(p, ns, bs, "seed")
         ev = {k: p[k] for k in ("id", "base", "status", "was", "unstable_in", "why", "ui_diff", "unstable")

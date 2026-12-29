@@ -56,6 +56,7 @@ final class PhoneWindow implements Hosts.Attached {
     PhoneWindow window;
     private int top, bottom;
     Decor(Vm vm, Obj peer) { super(vm, peer); }
+    @Override Obj getWindowInsetsController() { return attachedWin() == null ? window.getInsetsController() : super.getWindowInsetsController(); }
 
     @Override boolean dispatchTouchEvent(Motion e) {
       Object cb = window.callback;
@@ -177,7 +178,8 @@ final class PhoneWindow implements Hosts.Attached {
     if (params.softInputMode == 0) params.softInputMode = a.i(A.windowSoftInputMode, 0);
     if (a.b(A.windowEnableSplitTouch, true)) params.flags |= 0x00800000;
     if (floating) params.flags &= ~0x10100;
-    else if (a.b(A.windowDrawsSystemBarBackgrounds, false)) params.flags |= 0x80000000;
+    else params.setCanPlayMoveAnimation(false);
+    if (!floating && a.b(A.windowDrawsSystemBarBackgrounds, false)) params.flags |= 0x80000000;
     if (floating) {
       if (!sized) { params.width = params.height = Lp.WRAP; }
       if (a.b(A.backgroundDimEnabled, floating)) { params.flags |= 2; if (!dimmed) params.dimAmount = a.f(A.backgroundDimAmount, .5f); }
@@ -204,6 +206,7 @@ final class PhoneWindow implements Hosts.Attached {
       background = bg != null ? bg : Drawables.vmColor(vm, floating ? 0 : 0xffffffff);
     }
     decor.setBackground(background);
+    barsOver(background);
     int elevation = a.px(A.windowElevation, 0);
     if (floating && elevation > 0) decor.setElevation(elevation);
     if (a.b(A.windowClipToOutline, false)) decor.setClipToOutline(true);
@@ -275,11 +278,21 @@ final class PhoneWindow implements Hosts.Attached {
   }
   private int pendingAppearance, pendingBehavior = 1;
 
+  /** Behind see-through bars, a light background asks for dark buttons, unless the app chose a color for the bar. */
+  private void barsOver(Obj background) {
+    if (enforced() && !navigationSet && theme().color(A.navigationBarColor, 0x00808080) == 0x00808080 && background.data instanceof ImageDrawables.Plain plain)
+      forceLight(Tones.luminance(plain.color()) > 0.5f);
+  }
+  private void forceLight(boolean on) { // APPEARANCE_FORCE_LIGHT_NAVIGATION_BARS
+    if (win != null) win.appearance = win.appearance & ~512 | (on ? 512 : 0);
+    else pendingAppearance = pendingAppearance & ~512 | (on ? 512 : 0);
+  }
+
   /** Show the decor on the screen. */
   void show() {
     install();
     if (win != null) { win.show(true); return; }
-    params.token = null;
+    params.token = screen == null ? null : screen.token(); // a dialog has its activity's
     win = fw.windows.add(decor, params, screen);
     win.phone = this;
     win.appearance |= pendingAppearance;
@@ -291,6 +304,7 @@ final class PhoneWindow implements Hosts.Attached {
     };
   }
   int pendingHidden;
+  private boolean pendingKeyboard; // asked for before the window was there, and shown with it
   void close() {
     if (win == null) return;
     Win old = win;
@@ -299,6 +313,7 @@ final class PhoneWindow implements Hosts.Attached {
   }
   void focusChanged(boolean on) {
     if (callback != null) vm.call(callback, "onWindowFocusChanged", "(Z)V", on ? 1 : 0);
+    if (on && pendingKeyboard && win != null && win.focused) { pendingKeyboard = false; fw.keyboard(true); }
   }
   void drawn() { if (bar != null) bar.firstMenu(); }
   Obj actionMode(Obj callback, int type) { return ActionModes.start(decor, callback, type); }
@@ -353,7 +368,7 @@ final class PhoneWindow implements Hosts.Attached {
   boolean isWideColorGamut() { return false; }
   void setElevation(float v) { install(); decor.setElevation(v); }
   void setClipToOutline(boolean v) { install(); decor.setClipToOutline(v); }
-  void setBackgroundDrawable(Obj d) { background = d == null ? Drawables.vmColor(vm, 0) : d; if (decor != null) decor.setBackground(d); }
+  void setBackgroundDrawable(Obj d) { background = d == null ? Drawables.vmColor(vm, 0) : d; if (decor != null) { decor.setBackground(d); barsOver(background); } }
   void setBackgroundDrawableResource(int id) { setBackgroundDrawable(id == 0 ? null : Attrs.drawable(vm, Themes.of(vm, context), id)); }
   void setBackgroundBlurRadius(int v) {} // blur behind is off, as isCrossWindowBlurEnabled reports
   boolean requestFeature(int id) {
@@ -386,8 +401,8 @@ final class PhoneWindow implements Hosts.Attached {
   Object early(String method, Object[] a) {
     if (win != null) return Win.control(vm, win, method, a);
     switch (method.substring(0, method.indexOf('('))) {
-      case "hide" -> pendingHidden |= (int) a[0] & ~8;
-      case "show" -> { pendingHidden &= ~(int) a[0]; if (((int) a[0] & 8) != 0) fw.keyboard(true); }
+      case "hide" -> { pendingHidden |= (int) a[0] & ~8; if (((int) a[0] & 8) != 0) pendingKeyboard = false; }
+      case "show" -> { pendingHidden &= ~(int) a[0]; if (((int) a[0] & 8) != 0) pendingKeyboard = true; }
       case "setSystemBarsAppearance" -> pendingAppearance = pendingAppearance & ~(int) a[1] | (int) a[0] & (int) a[1];
       case "getSystemBarsAppearance" -> { return pendingAppearance; }
       case "setSystemBarsBehavior" -> pendingBehavior = (int) a[0];
@@ -410,7 +425,7 @@ final class PhoneWindow implements Hosts.Attached {
   int getStatusBarColor() { install(); return statusColor; }
   int getNavigationBarColor() { install(); return navigationColor; }
   void setStatusBarColor(int v) { statusSet = true; if (!enforced() && statusColor != v) { statusColor = v; fw.invalidate(); } }
-  void setNavigationBarColor(int v) { navigationSet = true; if (!enforced() && navigationColor != v) { navigationColor = v; fw.invalidate(); } }
+  void setNavigationBarColor(int v) { navigationSet = true; forceLight(false); if (!enforced() && navigationColor != v) { navigationColor = v; fw.invalidate(); } }
   // Android 15 ignores bar colors in apps that target it, and Android 16 the theme's way out of that.
   private boolean enforced() { int target = fw.targetSdk(); return target >= 36 || target == 35 && !theme().b(A.windowOptOutEdgeToEdgeEnforcement, false); }
   int getNavigationBarDividerColor() { return dividerColor; }

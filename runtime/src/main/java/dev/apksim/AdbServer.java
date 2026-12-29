@@ -504,9 +504,20 @@ final class AdbServer {
     }
 
     private void open(int remote, String service) throws IOException {
-      if (TRACE && !service.equals("track-jdwp")) System.err.println("[apksim] adb open " + service.replace("\0", "\\0"));
+      if (TRACE && !service.equals("track-jdwp") && !service.contains("com.artemis.helper")) System.err.println("[apksim] adb open " + service.replace("\0", "\\0"));
       boolean known = service.startsWith("shell") || service.startsWith("exec:") || service.equals("sync:")
           || service.equals("root:") || service.equals("unroot:");
+      // Serve the helper on the adb stream itself. Reserve the device port after installation so a
+      // stale forward cannot send its token to an unrelated host service after uninstall.
+      if (service.equals("tcp:18888") && ArtemisHelper.reserved) {
+        Stream s = accept(remote, service);
+        s.forward = true;
+        s.deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        Thread t = new Thread(() -> ArtemisHelper.serve(s), "apksim-artemis-helper");
+        t.setDaemon(true);
+        t.start();
+        return;
+      }
       if (!known && isForward(service)) {
         // `adb forward tcp:N localabstract:NAME` (or tcp:PORT): the adb server opens this for each connection to N.
         // Connected on a thread of its own, so a slow or unreachable target does not hold up this connection's reader;
@@ -743,6 +754,8 @@ final class AdbServer {
     private final BlockingQueue<byte[]> incoming = new ArrayBlockingQueue<>(4);
     private static final byte[] EOF = new byte[0];
     private volatile boolean closed;
+    // Only single-request helper streams expire. Never time out an interactive shell or an ordinary forward.
+    long deadline;
     private final In input = new In();
     final InputStream in = input;
     final OutputStream out;
@@ -838,7 +851,8 @@ final class AdbServer {
         while (pos >= buf.length) {
           if (buf == EOF) return false;
           try {
-            byte[] next = incoming.take();
+            byte[] next = deadline == 0 ? incoming.take() : incoming.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            if (next == null || deadline != 0 && System.nanoTime() - deadline >= 0) throw new java.net.SocketTimeoutException();
             if (next == EOF) {
               buf = EOF;
               incoming.offer(EOF);
@@ -890,6 +904,7 @@ final class AdbServer {
           try {
             while (!window.tryAcquire(200, TimeUnit.MILLISECONDS)) {
               if (closed) throw new IOException("stream closed");
+              if (deadline != 0 && System.nanoTime() - deadline >= 0) throw new java.net.SocketTimeoutException();
             }
           } catch (InterruptedException e) {
             throw new IOException(e);

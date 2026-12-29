@@ -17,7 +17,6 @@ record PageErrors(int code, String text) {
   /** `since`: System.nanoTime() of when the load may have begun, so that the proxy's reason is not another's. */
   static PageErrors of(String domain, long code, String url, long since) {
     if (domain.equals("WebKitErrorDomain") && code == 104) return OFFLINE;  // by the rules (webview.m, useRules and barred)
-    if (domain.startsWith("net::")) return chromiums(domain, url, since);
     if (domain.equals(PageFiles.DOMAIN)) {
       return code == PageFiles.DENIED ? of("net::ERR_ACCESS_DENIED", WebViewClient.ERROR_UNKNOWN)
           : code == PageFiles.NOT_FOUND ? of("net::ERR_FILE_NOT_FOUND", WebViewClient.ERROR_UNKNOWN) : FAILED;
@@ -46,23 +45,6 @@ record PageErrors(int code, String text) {
       case -1202, -1203 -> of("net::ERR_CERT_AUTHORITY_INVALID", WebViewClient.ERROR_FAILED_SSL_HANDSHAKE);
       default -> FAILED;
     };
-  }
-
-  /** Chromium's own names. Of a host the proxy did not reach it knows as little as WebKit. */
-  private static PageErrors chromiums(String text, String url, long since) {
-    PageErrors why = proxys(Uri.parse(url), since);
-    if (why != null) return why;
-    String name = text.substring("net::".length());
-    return of(text, switch (name) {
-      case "ERR_NAME_NOT_RESOLVED", "ERR_ADDRESS_UNREACHABLE", "ERR_INTERNET_DISCONNECTED" -> WebViewClient.ERROR_HOST_LOOKUP;
-      case "ERR_CONNECTION_REFUSED", "ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_FAILED", "ERR_EMPTY_RESPONSE", "ERR_TUNNEL_CONNECTION_FAILED",
-          "ERR_CONNECTION_ABORTED" -> WebViewClient.ERROR_CONNECT;
-      case "ERR_CONNECTION_TIMED_OUT", "ERR_TIMED_OUT" -> WebViewClient.ERROR_TIMEOUT;
-      case "ERR_TOO_MANY_REDIRECTS" -> WebViewClient.ERROR_REDIRECT_LOOP;
-      case "ERR_INVALID_URL" -> WebViewClient.ERROR_BAD_URL;
-      case "ERR_UNKNOWN_URL_SCHEME" -> WebViewClient.ERROR_UNSUPPORTED_SCHEME;
-      default -> name.startsWith("ERR_CERT_") || name.startsWith("ERR_SSL_") ? WebViewClient.ERROR_FAILED_SSL_HANDSHAKE : WebViewClient.ERROR_UNKNOWN;
-    });
   }
 
   private static PageErrors of(String text, int code) {

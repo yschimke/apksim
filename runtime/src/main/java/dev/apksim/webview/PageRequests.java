@@ -50,8 +50,6 @@ final class PageRequests {
         return false;
       } catch (NoSuchMethodException e) {
         throw new AssertionError(e);
-      } catch (LinkageError e) {  // a client that names a class the app lacks, in some method nobody calls
-        return true;
       }
     });
   }
@@ -59,7 +57,14 @@ final class PageRequests {
   static PageProxy.Answer ask(PageProxy.Ask a) throws IOException {
     SimWebView v = of(a);
     if (v == null) return null;
-    Map<String, String> headers = said(a.headers());
+    Map<String, String> headers = new LinkedHashMap<>();
+    a.headers().forEach((name, value) -> {
+      String n = name.toLowerCase(Locale.ROOT);
+      if (!UNSAID.contains(n) && !n.startsWith("sec-fetch-")) headers.put(name, value);
+    });
+    // Only Chromium says so of the app's own loads too: Capacitor and others know a page by it.
+    if (headers.entrySet().stream().anyMatch(h -> h.getKey().equalsIgnoreCase("Accept") && h.getValue().startsWith("text/html,application/xhtml+xml")))
+      headers.putIfAbsent("Upgrade-Insecure-Requests", "1");
     boolean main = a.view() != null && a.view().endsWith(".1");
     Future<WebResourceResponse> f = PageFiles.pool.submit(() -> v.intercept(a.url(), a.method(), headers, main, true));
     WebResourceResponse r;
@@ -71,45 +76,18 @@ final class PageRequests {
     } catch (ExecutionException e) {  // the app's own exception, which its main thread has by now
       throw new IOException(e.getCause());
     }
-    return r == null ? null : part(a.headers(), answer(r));
+    return r == null ? null : part(a, answer(r));
   }
 
-  /** `s`: the address, the method, then names and values of headers. Chromium asks here, and holds the request meanwhile. */
-  static void start(SimWebView v, long key, String[] s, boolean main) {
-    PageFiles.pool.execute(() -> {
-      int failed = PageFiles.BROKEN;
-      try {
-        Map<String, String> headers = new LinkedHashMap<>();
-        for (int i = 2; i + 1 < s.length; i += 2) headers.put(s[i], s[i + 1]);
-        WebResourceResponse r = v == null ? null : v.intercept(s[0], s[1], said(headers), main, true);
-        if (r == null && v != null && !v.asks()) v.resource(s[0]);  // the client from before did, and Chromium has not said it
-        if (r != null) PageFiles.give(key, part(headers, answer(r)));
-        failed = r == null ? PageFiles.NOT_THE_APPS : 0;
-      } catch (Throwable e) {
-        System.err.println("[apksim] webview: the app's answer for " + s[0] + ": " + e);
-      }
-      Mac.engine.taskEnd(key, failed);
-    });
-  }
-
-  private static Map<String, String> said(Map<String, String> all) {
-    Map<String, String> headers = new LinkedHashMap<>();
-    all.forEach((name, value) -> {
-      String n = name.toLowerCase(Locale.ROOT);
-      if (!UNSAID.contains(n) && !n.startsWith("sec-fetch-")) headers.put(name, value);
-    });
-    // Only Chromium says so of the app's own loads too: Capacitor and others know a page by it.
-    if (headers.entrySet().stream().anyMatch(h -> h.getKey().equalsIgnoreCase("Accept") && h.getValue().startsWith("text/html,application/xhtml+xml")))
-      headers.putIfAbsent("Upgrade-Insecure-Requests", "1");
-    return headers;
-  }
-
-  /** The view the request says. WebKit's question before a request to another site does not: it is of the only view, or of one with a page of the site that asks. */
+  /** WebKit omits the mark on a preflight. Only consider views of the store that made the connection. */
   private static SimWebView of(PageProxy.Ask a) {
-    if (a.view() != null) return Mac.marked(a.view());
+    if (a.view() != null) {
+      SimWebView v = Mac.marked(a.view());
+      return v != null && v.profileId() == a.profile() ? v : null;
+    }
     String origin = a.headers().get("Origin");
     if (origin == null || !a.method().equals("OPTIONS")) return null;  // of a view whose client does not ask
-    List<SimWebView> all = Mac.views();
+    List<SimWebView> all = Mac.views(a.profile());
     if (all.size() == 1) return all.get(0);
     for (SimWebView v : all) if (v.asks() && v.isAt(origin)) return v;
     return null;
@@ -141,10 +119,10 @@ final class PageRequests {
    * But the Mac's player takes only a server's answer: 206, with how much it is a part of, and that much. So the stream is read to its end
    * where it does not say how long it is. And it asks for more parts than a device's, so there one the app has skipped or cut itself is taken as it is.
    */
-  private static PageProxy.Answer part(Map<String, String> asked, PageProxy.Answer whole) throws IOException {
+  private static PageProxy.Answer part(PageProxy.Ask a, PageProxy.Answer whole) throws IOException {
     String range = null;
     boolean media = false;
-    for (Map.Entry<String, String> h : asked.entrySet()) {
+    for (Map.Entry<String, String> h : a.headers().entrySet()) {
       if (h.getKey().equalsIgnoreCase("Range")) range = h.getValue();
       media |= h.getKey().equalsIgnoreCase(MEDIA);
     }
@@ -259,6 +237,6 @@ final class PageRequests {
     PageProxy proxy = Mac.proxy;
     String host = uri.getHost();
     return List.of("http", "https").contains(scheme) && proxy != null && host != null
-        && (proxy.asks(host, scheme.equals("https")) || (Mac.gtk() && host.equalsIgnoreCase("localhost")));
+        && (proxy.asks(host, scheme.equals("https")) || (!dev.apksim.HostOs.MAC && host.equalsIgnoreCase("localhost")));
   }
 }

@@ -185,6 +185,13 @@ public final class Descriptors {
     return n;
   }
 
+  /** The live descriptor behind a number returned by getFd, if it still owns that number. */
+  static FileDescriptor holder(int number) {
+    WeakReference<FileDescriptor> ref = TOLD.get(number);
+    FileDescriptor fd = ref == null ? null : ref.get();
+    return fd != null && number(fd) == number ? fd : null;
+  }
+
   static boolean told(int number) {
     WeakReference<FileDescriptor> holder = TOLD.get(number);
     if (holder == null || holder == NO_HOLDER) return holder != null;
@@ -199,11 +206,21 @@ public final class Descriptors {
     }
   }
 
+  /** Fill a new, unpublished descriptor for a ParcelFileDescriptor or a Parcel item. */
+  static void dupInto(FileDescriptor fd, FileDescriptor copy) throws IOException {
+    synchronized (fd) {
+      synchronized (LocalSockets.PIPE_LOCK) {
+        own(copy, dup(number(fd)));
+        LocalSockets.copyPipeEnd(fd, copy);
+      }
+    }
+  }
+
   /** {@link #dup(FileDescriptor)} as a RandomAccessFile, which has no constructor for a descriptor: one opened on nothing gets it. */
   static java.io.RandomAccessFile dupAsFile(FileDescriptor fd) throws IOException {
     java.io.RandomAccessFile f = new java.io.RandomAccessFile("/dev/null", "rw");
     close(f.getFD());
-    own(f.getFD(), dup(fd));
+    dupInto(fd, f.getFD());
     return f;
   }
 

@@ -5,6 +5,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef __APPLE__
+#include "elfmaps.h"
+#endif
 
 #ifndef __APPLE__
 // glibc before 2.38 has no strlcpy/strlcat.
@@ -46,6 +49,9 @@ typedef struct Module {
   const uint64_t *dynamic;  // the DYNAMIC segment (DT_NEEDED for dlsym(RTLD_NEXT))
   void *phdr_copy;
   int phnum;
+#ifdef __APPLE__
+  ElfMap map;  // for /proc/self/maps
+#endif
   int pending_irelative;
   const void *tls_image;
   size_t tls_filesz;
@@ -132,9 +138,12 @@ long bionic_gettid(void);              // the thread's number as Java and /proc 
 long bionic_gettid_of(pthread_t t);    // another's; -1: there is none (macOS)
 #ifdef __linux__
 #include <sys/types.h>
-struct timespec;
 pid_t bionic_tid_swap(pid_t tid);      // involution swapping the Android main thread's kernel tid with pid
-long bionic_linux_futex_pi(uint32_t *addr, int operation, const struct timespec *until);
+int bionic_clock_swap(int clock);      // the same in a thread's CPU clock
+int bionic_ptrace_is_ignored(int request);
+int bionic_is_proc_path(int dirfd, const char *p);  // whether a call that opens it is libdevicepaths.so's to answer
+long bionic_proc_readlinkat(int dirfd, const char *p, char *out, size_t size);
+int bionic_linux_futex(uint32_t *addr, int operation, uint32_t val, const void *val2, uint32_t *addr2, uint32_t val3, long *answer);
 #endif
 void bionic_pthread_exit(void *value);  // runs what the thread has pushed
 #ifdef __linux__
@@ -266,6 +275,13 @@ void *assets_lookup(const char *name);
 // name is the library's, through missing_stub.
 void nativegl_init(void *env);
 void *nativegl_lookup(const char *name);
+void *nativegl_java_binding(const char *name);  // Java shares native windows' split EGL bindings
+void *nativegl_env_for_call(void);         // ANativeActivity_* uses the same attachment as ANativeWindow_*
+// The NDK's ANativeWindow_fromSurface, _release, _getWidth and _getHeight, for nativeactivity.c.
+void *nativegl_window_from_surface(void *env, void *surface);
+void nativegl_window_release(void *window);
+int32_t nativegl_window_width(void *window);
+int32_t nativegl_window_height(void *window);
 int nativegl_available(void);              // whether there is such a library on this machine; loads no driver
 int nativegl_binds(const char *name);      // whether an import of this gl* or egl* name is that library's
 int nativegl_load(void);                   // loads it, once; 0 if there is none or it cannot be
@@ -293,3 +309,5 @@ void *atrace_lookup(const char *name);
 void *sharedmem_lookup(const char *name);
 int sharedmem_limit(int fd, size_t length, int prot);
 int sharedmem_seals(int fd);
+// nativeactivity.c: libandroid's ANativeActivity_*.
+void *nativeactivity_lookup(const char *name);

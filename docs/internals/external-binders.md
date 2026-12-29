@@ -88,7 +88,9 @@ A plugin can also draw the app's tiles, Wear widgets and faces in the Watch Face
 classes stay from one test of a run to the next, and so does the Binder in that client. With a loader per test, the client called into a
 closed one, and a class that nothing had needed before was not found (`NoClassDefFoundError`). Such a plugin has one loader until the process
 ends, and `registerLasting` for its services, so a bind the reset cut off is made again. A service it registers for one test and not for the
-next is refused there (`ExternalBinders.notLasting`).
+next is refused there (`ExternalBinders.notLasting`). A portable declaration still reserves its component
+for duplicate checks when private or disabled. Only a successful registration keeps the service eligible
+for reconnection. `LastingEligibility` alternates both kinds of refusal with successful binds across tests.
 - Reset between tests as for any plugin: the instance, its registrations and packages, and `close`. Only its statics stay, and `close` has
   to reset them. A Binder the app kept belongs to the earlier instance, so state both need goes in a static.
 - It is a choice of the plugin's, and not the rule for all, so that the others start every test with fresh statics whatever `close` does.
@@ -157,6 +159,29 @@ reconnect a Java client whose previous callback was still pending. Each test sta
 `scripts/art_plugin_check.py` and `ServicePluginTest` exercise the greeting, the independent Java
 probe and guest package discovery, unbind/rebind and Binder requests. The lasting-service/client
 pair runs five instrumented tests with four reconnects. A first install that deliberately
-fails in the four-method install suite must leave no service visible in the remaining three tests. The Android adapter covers basic
-package metadata, service intents and primitive parcels. Arbitrary framework API calls, signing
-metadata, full Intent extras and the bundled service pilots still need separate work.
+fails in the four-method install suite must leave no service visible in the remaining three tests. `PortableProbe` shares one endpoint across two
+clients and returns another for a third client. It checks typed extras and Parcel arrays, final
+unbind, rebind and one destruction per endpoint at teardown. The portable fixture also sends
+a nested Bundle with bytes and a boolean on an explicit bind, writes a long into a separate
+Parcel and reads both back from the test-only `PortableExtras` service. The plugin adapter uses
+the same field layout as `Parcels` for Message and Intent in both directions. `ServicePluginTest`
+checks their fields and the following word. The offline Messaging pilot also exercises a reply
+to the guest's Messenger through this path.
+
+`PortableRuntimeRegistry` and `PortableArtRegistry` translate the same `PortablePlugin` API.
+A portable plugin receives one registry for the duration of installation. ART closes
+registration even on failure. A disabled or private service reserves its component name
+without becoming available to clients. `scripts/art_plugin_check.py` checks both paths.
+`EndpointBindings` counts by endpoint identity per installation. Connections keep individual
+release callbacks, including when one ServiceConnection has several binds. The DEX side passes
+data through `ServicePlugins.GuestParcel` and maps callbacks back to guest binders. Synthetic
+packages expose service metadata, legacy signatures and SigningInfo. Separate plugins can add
+services to the same package. Generic Android framework classes and arbitrary Parcelable
+implementations remain outside the Java adapter.
+
+`scripts/build-portable-pilots.sh` builds separate opt-in descriptors against the standalone API.
+The ART launcher resolves the two experimental GMS switches relative to art.jar. The shell checks
+for the older Android-specific JARs only after dispatching ART. `scripts/portable-pilot-check.py`
+runs the offline clients on both engines. The Wearable pilot handles local messages and an empty
+peer list. The Measure pilot reports heart rate capability on watches only. No paired transport,
+cloud registration, exercise session or live measurement is supplied by those plugins.

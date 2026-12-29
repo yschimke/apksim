@@ -83,8 +83,7 @@ class Page(http.server.BaseHTTPRequestHandler):
             n = hits[host + url.path] = hits.get(host + url.path, 0) + 1
             if "X-Mine" in self.headers:
                 carried.append(host + url.path)
-        cookies = f" with {self.headers.get('Cookie')}" if self.path.startswith("/sent?") else ""
-        log(f"{self.server.name} {host} {self.command} {self.path}{cookies}")
+        log(f"{self.server.name} {host} {self.command} {self.path}")
         try:
             self.get(url.path, dict(urllib.parse.parse_qsl(url.query)), n, body)
         except OSError:
@@ -213,11 +212,7 @@ if __name__ == "__main__":
     servers = {"http": Server("http"), "https": Server("https", certificate("cert")), "bad": Server("https", certificate("bad"))}
     if sys.argv[2:]:
         servers["aia"] = Server("aia")
-        servers |= {"lan": Server("lan", ip=sys.argv[2]), "here": Server("here", certificate("here"))}
-        try:
-            servers["six"] = Server("six", certificate("six"), "::1")
-        except OSError:
-            pass  # a container without IPv6
+        servers |= {"lan": Server("lan", ip=sys.argv[2]), "six": Server("six", certificate("six"), "::1"), "here": Server("here", certificate("here"))}
         servers["own"] = Server("own", unfinished(sys.argv[2], f"http://127.0.0.1:{servers['aia'].server_port}/issuer"), sys.argv[2])
     print(json.dumps({k: s.server_port for k, s in servers.items()}), flush=True)
     sys.stdin.read()

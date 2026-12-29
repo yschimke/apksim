@@ -93,4 +93,9 @@ $C "$T/c" rm fast >/dev/null
 cmp -s "$T/defaults" "$T/c/defaults.conf" || fail "rm fast changed defaults"
 $C "$T/c" rm >/dev/null
 [[ ! -e "$T/c/defaults.conf" ]] || fail "defaults still present"
+# Repeatable --prop values (URLs, spaces, empty clear) round-trip through defaults.conf.
+$C "$T/c" set --prop debug.myapp.api=http://127.0.0.1:8080/ --prop "debug.msg=hello world" --prop debug.empty= >/dev/null
+[[ "$(run a.apk)" == "--prop|debug.myapp.api=http://127.0.0.1:8080/|--prop|debug.msg=hello world|--prop|debug.empty=|a.apk|" ]] || fail "--prop in defaults"
+! $C "$T/c" add --prop "debug.x=a " >/dev/null 2>&1 || fail "a value whose last space the launcher would trim was saved"
+$C "$T/c" rm >/dev/null
 echo "launch-config: ok"

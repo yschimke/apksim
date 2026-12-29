@@ -15,7 +15,7 @@ fail() { echo "package-release.sh: $*" >&2; exit 1; }
 source "$ROOT/scripts/jdk.sh"
 [[ "$(jdk_major "$JDK")" == 24 ]] || fail "$JDK is not a JDK 24 (the startup cache needs 24)"
 for f in work/apksim.jar work/runtime/apksim-client work/runtime/libsimwindow.dylib work/runtime/libandroid_runtime.dylib \
-         work/runtime/libwebview.dylib work/runtime/icu/icudt.dat; do
+         work/runtime/libwebview.dylib work/runtime/apksim-jsengine work/runtime/icu/icudt.dat; do
   [[ -e "$ROOT/$f" ]] || fail "$f is missing: run scripts/setup.sh first"
 done
 TESTAPK="$ROOT/testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
@@ -39,7 +39,7 @@ mkdir "$D/licenses" && cp "$ROOT"/licenses/* "$D/licenses/"
 # test suites; snapshot.py screenshot tests; crawl.py reads an APK's package with subsystem-audit.py's manifest reader.
 # pr-evidence.py (docs/bug-to-pr.md) runs crawl.py and crawl-select.py beside it; appmap.py (`apksim map`, and crawl.py's report) fills
 # in appmap.html, with its font.
-cp "$ROOT/scripts/art-jdk.sh" "$ROOT/scripts/use.sh" "$ROOT/scripts/gles.sh" "$ROOT/scripts/launch-config.sh" "$ROOT/scripts/finder.sh" "$ROOT/scripts/avd.sh" "$ROOT/scripts/migrate-state.sh" "$ROOT/scripts/train.sh" "$ROOT/scripts/ctl.py" "$ROOT/scripts/drive.py" "$ROOT/scripts/instrument.py" "$ROOT/scripts/throughput.py" \
+cp "$ROOT/scripts/art-jdk.sh" "$ROOT/scripts/art-sandbox.sh" "$ROOT/scripts/use.sh" "$ROOT/scripts/gles.sh" "$ROOT/scripts/launch-config.sh" "$ROOT/scripts/finder.sh" "$ROOT/scripts/avd.sh" "$ROOT/scripts/migrate-state.sh" "$ROOT/scripts/train.sh" "$ROOT/scripts/ctl.py" "$ROOT/scripts/drive.py" "$ROOT/scripts/instrument.py" "$ROOT/scripts/throughput.py" \
   "$ROOT/scripts/affected.py" "$ROOT/scripts/suitetimes.py" "$ROOT/scripts/suites.py" "$ROOT/scripts/launch-options.tsv" "$ROOT/scripts/capacity.py" "$ROOT/scripts/workers.py" "$ROOT/scripts/accounting.py" "$ROOT/scripts/coverage.py" "$ROOT/scripts/baseline-profile.py" "$ROOT/scripts/snapshot.py" "$ROOT/scripts/crawl.py" "$ROOT/scripts/appmap.py" "$ROOT/scripts/appmap.html" "$ROOT/scripts/appmap.woff2" "$ROOT/scripts/appmap-font-OFL.txt" "$ROOT/scripts/crawl-select.py" "$ROOT/scripts/pr-evidence.py" "$ROOT/scripts/device-profile.py" "$ROOT/scripts/device-profile-args.py" "$ROOT/scripts/droidsim-engine.py" "$ROOT/scripts/replay-adb.py" "$ROOT/scripts/headless-os.py" "$ROOT/scripts/maestro.py" "$ROOT/scripts/ArtMaestro.java" "$ROOT/scripts/mcp.py" \
   "$ROOT/scripts/subsystem-audit.py" "$ROOT/scripts/compat.py" "$ROOT/scripts/compat-stubs.tsv" "$ROOT/scripts/so-imports.py" "$D/scripts/"
 python3 -I "$ROOT/scripts/so-imports.py" --loader-tables mac > "$D/scripts/compat-loader.json"
@@ -124,6 +124,9 @@ MP=(); [[ -d "$JDK/jmods" ]] && MP=(--module-path "$JDK/jmods")
 mkdir "$D/art"
 cp "$ROOT"/art/{jvm,jvm-native,jvm-c2}.options "$D/art/"
 APKSIM_JDK="$JDK" "$ROOT/scripts/build-art.sh" --package "$D/work"
+# ClassArchive copies a private temporary file (0600). In a shared install every user needs
+# to read this list to build their own archive, just as they need to read the engine jar.
+chmod 644 "$D/work/art.classlist"
 python3 -I "$ROOT/scripts/notices.py" --package "$D" mac || fail "the package lacks a licence notice"
 # The launcher reads the JDK from work/jdk.path, relative to its folder.
 printf 'work/jre\n' > "$D/work/jdk.path"

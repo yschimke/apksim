@@ -10,8 +10,11 @@ import android.view.View;
 import dev.apksim.video.EglWindow;
 import dev.apksim.video.PicturePool;
 import dev.apksim.video.InputSurface;
+import dev.apksim.video.ShadowSimSurface;
+import dev.apksim.video.ShadowSimSurfaceTexture;
 import dev.apksim.video.ShadowSimSurfaceView;
 import dev.apksim.video.SurfaceTarget;
+import dev.apksim.video.TakenSurface;
 import dev.apksim.video.VideoSurfaces;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
@@ -55,6 +58,7 @@ final class NativeWindows {
 
   /** One ANativeWindow: a Surface, and the pictures its frames are copied into. */
   static final class Window {
+    // Null for a taken window: ViewRootImpl reuses its Surface for a different queue after Home.
     final Surface surface;
     /** Who takes the frames; null for a Surface of another kind, whose frames go nowhere. */
     final SurfaceTarget target;
@@ -69,7 +73,7 @@ final class NativeWindows {
     private boolean closed;  // guarded by this: native code has let go of it
 
     Window(Surface surface, SurfaceTarget target) {
-      this.surface = surface;
+      this.surface = target != null && ShadowSimSurfaceTexture.isWindow(target.texture()) ? null : surface;
       this.target = target;
     }
 
@@ -129,7 +133,13 @@ final class NativeWindows {
     SurfaceTarget target = SurfaceTarget.of(surface);
     synchronized (OPEN) {
       Window w = null;
-      for (Window o : OPEN) if (o.surface == surface && java.util.Objects.equals(o.target, target)) w = o;
+      // All wrappers of a taken window share its queue. Other kinds keep their Java Surface identity.
+      for (Window o : OPEN) {
+        if ((o.surface == null || o.surface == surface) && java.util.Objects.equals(o.target, target)) {
+          w = o;
+          break;
+        }
+      }
       if (w == null) OPEN.add(w = new Window(surface, target));
       w.opened++;
       return w;
@@ -141,27 +151,38 @@ final class NativeWindows {
   }
 
   static Surface surface(Object window) {
-    return ((Window) window).surface;
+    Window w = (Window) window;
+    if (w.surface != null) return w.surface;
+    // ANativeWindow_toSurface gives the caller a Surface it can release independently of the framework.
+    return w.target.open() ? ShadowSimSurface.windowSurface(w.target.texture()) : null;
   }
 
-  /** The size of the window's buffers ({@link SurfaceTarget#size}), width in the high half. */
+  /**
+   * The size of the window's buffers ({@link SurfaceTarget#size}), width in the high half; 0 once its Surface is gone (a
+   * view or window that was closed while native code held a reference), where a device's calls fail too.
+   */
   static long size(Object window) {
     SurfaceTarget t = ((Window) window).target;
+    if (t != null && !t.open()) return 0;
     int[] size = t == null ? new int[] {1, 1} : t.size();
     return (long) size[0] << 32 | size[1];
   }
 
   /**
    * The WINDOW_FORMAT_* of the window's buffers when native code sets none: a SurfaceView's is what its holder was given
-   * (RGB_565 for one that was given none or OPAQUE), an ImageReader's what it was made with, any other's RGBA_8888.
+   * (RGB_565 for one that was given none or OPAQUE), a taken window's what the window was ({@link TakenSurface}; RGBX_8888
+   * for OPAQUE), an ImageReader's what it was made with, any other's RGBA_8888.
    */
   static int format(Object window) {
     SurfaceTarget t = ((Window) window).target;
-    SurfaceView view = t != null && t.view() instanceof SurfaceView v ? v : null;
-    int format = view != null ? ShadowSimSurfaceView.format(view)
+    View view = t != null ? t.view() : null;
+    TakenSurface taken = t == null ? null : VideoSurfaces.windowOf(t.texture());
+    boolean layer = view instanceof SurfaceView || taken != null;
+    int format = view instanceof SurfaceView v ? ShadowSimSurfaceView.format(v)
+        : taken != null ? taken.format()
         : t != null && t.reader() != null ? t.reader().getImageFormat() : PixelFormat.RGBA_8888;
     if (format == PixelFormat.RGB_565 || format == PixelFormat.RGBX_8888) return format;  // the WINDOW_FORMAT_* too
-    return view != null && !PixelFormat.formatHasAlpha(format) ? PixelFormat.RGBX_8888 : PixelFormat.RGBA_8888;
+    return layer && !PixelFormat.formatHasAlpha(format) ? PixelFormat.RGBX_8888 : PixelFormat.RGBA_8888;
   }
 
   /**
@@ -181,10 +202,11 @@ final class NativeWindows {
    * SurfaceTexture no view shows and an encoder have it, with [time] (nanoseconds, or InputSurface.NOW), on return: no
    * display takes those, so nothing waits for one, but for an encoder to have room.
    */
-  static void post(Object window, ByteBuffer pixels, int width, int height, boolean wait, long time) {
+  static boolean post(Object window, ByteBuffer pixels, int width, int height, boolean wait, long time) {
     Window w = (Window) window;
     SurfaceTarget t = w.target;
-    if (t == null || width <= 0 || height <= 0 || !t.open()) return;
+    if (t == null) return true;  // an unsupported kind of Surface still accepts frames and discards them
+    if (width <= 0 || height <= 0 || !t.open()) return false;
     if (!t.keeps()) {
       synchronized (w) {
         w.queued = null;  // of the view that showed the texture until now: older than this one
@@ -193,7 +215,7 @@ final class NativeWindows {
       InputSurface input = InputSurface.of(t.texture());
       if (input == null) {
         t.post(pixels, width, height, time);
-        return;
+        return true;
       }
       input.awaitRoom();
       synchronized (w) {
@@ -201,12 +223,15 @@ final class NativeWindows {
         w.fill(b, pixels);
         VideoSurfaces.publish(t.texture(), b, time);  // read before the next frame is filled in
       }
-      return;
+      return true;
     }
     boolean queue = NativeVsync.loopRuns();
     Bitmap b;
     synchronized (w) {
-      if (queue && wait && Looper.myLooper() != Looper.getMainLooper()) w.awaitQueue(1_000_000_000L / Features.maxFps());
+      if (queue && wait && Looper.myLooper() != Looper.getMainLooper()) {
+        w.awaitQueue(1_000_000_000L / Features.maxFps());
+        if (!t.open()) return false;  // the main thread may have closed the queue while we waited
+      }
       b = w.queued;  // replaced before it was shown
       w.queued = null;
       if (b == null || b.getWidth() != width || b.getHeight() != height) b = w.pictures.spare(width, height);
@@ -220,6 +245,7 @@ final class NativeWindows {
       }
     }
     if (queue) NativeVsync.queue(w);
+    return true;
   }
 
   /** Java's window surfaces on [display], before native code's eglTerminate, for {@link #displayEnded}. */

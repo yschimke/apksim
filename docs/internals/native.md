@@ -17,6 +17,13 @@ instructions. A translated bundled SQLite driver executed opens, prepares and st
 These paths have no external networking or accelerated EGL display. Host JNI remains incompatible
 with `--no-network`. An explicit `--translate-arm64` prevents host fallback. Worker shutdown frees the thread's stack and TLS.
 
+`ArmWindow` keeps a native producer's requested buffer size separate from the consumer's. A zero pair
+restores the surface dimensions. The lock reports the chosen format and stride. On post, `GuestSurface`
+scales a fixed buffer to the current size and treats RGBX as opaque. A producer following the surface
+still loses a frame if it resized during drawing. `ArmLibcTest` checks sizes, format reset, pixels,
+invalid requests, lock exclusion and guest memory after release. Translated ARM64 EGL shares the software display with Java GLES.
+It supports windows and pbuffers, without a hardware display or arbitrary GPU extensions.
+
 During idle trim, `ArmMemory` releases full pages read from immutable files. Writable subpages keep
 the entire page resident, even after protection changes back to read-only. To let workers finish an
 in-flight read, the page table gets a new entry with the same backing and protection while existing
@@ -117,6 +124,12 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   The loader refuses that layout. `scripts/native-irelative-check.sh` tests two resolvers, a packed build
   and the refusal. The negative case builds at -O0 and checks the relocation with llvm-readelf.
   NDK 29 at -O2 folded its call to a constant. Named IFUNC imports are outside this path.
+- On the Mac, `protect_read_only` removes write access from pages used only by read-only LOADs. A failed `mprotect`
+  goes through the same cleanup as an executable protection failure, before `publish_map`, resolvers or constructors.
+  `native-irelative-check.sh` links `refuseprotect.c` into the test runner as a dylib to refuse that call, check the
+  list for `/proc/self/maps` stayed empty and load the same library again.
+  Before publication the loader records the VM objects of anonymous copies and privately patched file mappings so a remapped page
+  does not inherit the file offset of the code it replaced (storage-and-device.md, "maps").
 - **Where an import is looked up** (`import_scope`, `resolve` in `elfloader.c`): as bionic does it, in the global group (the libraries
   loaded so far that were linked with `-z global`, DF_1_GLOBAL, the oldest first; for a plugin's library the app's too, as bionic's `create_namespace` gives
   a new namespace its parent's `get_shared_group`), then in the local group of the library whose load brought this one (it and its DT_NEEDED
@@ -455,11 +468,12 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   process are closed at once as far as IN_CLOSE_WRITE goes; at most 4,096 watched files and folders in the process have a descriptor (`MAX_FILES`), and past that a file is followed by name only: its writes, closes and changed attributes are not told; so is a symlink or a pipe always, and one moved to another watched folder is an IN_DELETE there and an IN_MOVED_TO here, not a pair; a `dup` of the fd is a plain socket. `inotifyfixture.c` / `InotifyTest`; an earlier version of the same source as a program (`-DMAIN`) passed on a Linux 6.8 kernel, 3 of 3 runs.
 - System properties (`bionic_common.c`, both hosts): `ro.build.version.sdk` is "37", as `android_get_device_api_level`
   says, and `ro.build.version.codename` is "REL", through `__system_property_get`, `_find`, `_read` and `_read_callback`.
-  Every other name is absent ("" and NULL), which the readers take. The level was absent too but for a Mac with `APKSIM_AAUDIO=1`, and a library that cannot read it may
+  So is each property `--prop` or `setprop` set, from before the app's libraries load and as it changes (`SysProps.attachNative`, adb.md "System properties"); a value over 91 bytes (`ro.` only)
+  comes whole from `_read_callback`, and from the others as bionic's "Must use __system_property_read_callback() to read". Every other name is absent ("" and NULL), which the readers take. The level was absent too but for a Mac with `APKSIM_AAUDIO=1`, and a library that cannot read it may
   refuse to go on: MapLibre's `JNI_OnLoad` logged "cannot read the Android API level" and registered no methods. The
   NDK's `__builtin_available` reads both: with no level it takes 10000, and with no codename a preview, so either one
   missing makes it say yes to every version. The others stay absent: the device's identity is per instance and Java's (`DeviceIdentity`). `check_properties` in
-  `loaderfixture.c`.
+  `loaderfixture.c`; `propfixture.c` (`DeviceIdentityTest`, `LogTagTest`, `prop-check.py`) for the ones that are set.
 - Also for Flutter (Mac only): `sched_setaffinity` succeeds and changes nothing,
   `sched_getaffinity` gives every CPU, `__sched_cpucount` (CPU_COUNT) counts them, `pthread_getschedparam` gives
   SCHED_OTHER (Linux's 0) at 0; `__openat_2`, `lseek64`, `malloc_usable_size` (`malloc_size`), and `__gnu_strerror_r`
@@ -812,11 +826,26 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   pointers; `onSaveInstanceState` copies the returned buffer into a `byte[]` and frees it; content rect passes an
   `ARect`; `unloadNativeCode` calls `onDestroy`, deletes the refs and frees the state (libraries are never dlclosed);
   `getDlError` returns and clears the thread-local error, and Java-side loader errors are kept in the shadow field.
-  Surface and input-queue natives are no-ops: the activity is never handed an `ANativeWindow` or `AInputQueue`
-  (once per run `loadNativeCode` names that missing window through `KnownGaps.note`); native EGL/GLES and
-  `ANativeWindow_*` exist for an APK's own code on Apple Silicon and in the Linux image (nativegl.c), while
-  `AConfiguration_*`, the `ANativeActivity_*` helpers and Vulkan remain missing, so a winit/Vulkan NativeActivity
-  still draws nothing. Fixture `testapks/nativeactivity-fixture` and `scripts/nativeactivity-check.py` check load, create,
+  For a window taken with `Window.takeSurface`, `ShadowSimViewRootImpl` supplies a Surface during relayout
+  (rendering.md, `TakenSurface`). ViewRootImpl calls the framework's `SurfaceHolder.Callback2` on the main thread.
+  `onSurfaceCreatedNative` takes a reference through nativegl.c's `ANativeWindow_fromSurface` and holds it through
+  `onNativeWindowDestroyed`. A change for the same surface delivers `onNativeWindowResized`, including the first
+  change after creation. A replacement ends the old window before announcing the new one. Redraw uses the current
+  window. An app thread may hold its own reference across a stop, but even fixed-size buffers cannot be locked
+  after the queue closes. ViewRootImpl reuses its Java Surface for the next queue, so a taken window keeps only
+  its original SurfaceTexture. `ANativeWindow_toSurface` gives each caller a separately releasable wrapper of
+  that texture (null once closed). The wrapper's shadow holds the texture until release or collection. With
+  only the weak handle table, a collection after the last native release let `fromSurface` mistake it for a
+  Surface with no target and lock a 1x1 buffer. The texture remembers it belonged to a window after detach,
+  without keeping the view. `fromSurface` finds the same window while held and a disconnected queue after
+  Home, even if only the wrapper survived. Other kinds of Surface still use the Java object's identity.
+  The five `ANativeActivity_*` helpers share nativegl.c's attachment for native threads. They take a reference to
+  the live activity under a mutex, release the mutex before calling Java, and post finish, window format, window
+  flags (add and remove as a mask) or show/hide IME to the main looper. Queued work checks NativeActivity's
+  own mDestroyed field, even when the app's subclass declares a field of the same name.
+  `AInputQueue` callbacks remain no-ops (`KnownGaps.note`), and `AConfiguration_*` and Vulkan remain missing.
+  Fixture `testapks/nativeactivity-fixture` and `scripts/nativeactivity-check.py` check load, create, window callback
+  order and thread, posted pixels across Home and rotation, Surface round trips, late posts and swaps, all five helpers,
   the main lifecycle, focus, content-rect, configuration, low-memory, saved state across a recreate, and the
   `getDlError` message (issue 1144). `apksim compat` reports enabled NativeActivity activities and aliases
   targeting one as a partial `native-activity` finding (a launcher one is worded as such), with the limits above.
@@ -973,7 +1002,11 @@ How it works:
   has a few hundred bytes left). `linux_syscall` maps arm64 Linux's numbers to the shim's functions (`calls[]`), so a raw `openat`
   and an imported one are the same code; results are negative error numbers and errno is not touched. An unknown number
   is said once and gets ENOSYS. bionic's `syscall()` goes the same way now, which had five numbers before.
-- On Linux the kernel answers, but for `dup3` over 1 or 2 in this process (a child Go clones does get it) and, while the Linux main-thread TID swap is active (storage-and-device.md `/proc` `task`), TID-bearing syscalls (`gettid`, `set_tid_address`, `tkill`, `tgkill`, `rt_tgsigqueueinfo`, `timer_create` with `SIGEV_THREAD_ID`, `fcntl` `F_SETOWN_EX`/`F_GETOWN_EX` with `F_OWNER_TID`, `perf_event_open`, `sched_*`, `setpriority`/`getpriority`, `ioprio_*`), `/proc` `openat`/`readlinkat`, and PI `futex` operations (`bionic_linux_futex_pi`), dispatched via `raw_linux_svc` / `raw_linux_dispatch` without touching `errno` or other registers. `raw_linux_svc` saves its register frame on the stack (`Block`'s stack for the outer call, below the current `sp` when `Block.in_call` is already set) so a signal handler interrupting a raw call may invoke raw syscalls safely (for remaining edge cases — forked-child visibility of parent TIDs, `sigaltstack` `SS_ONSTACK` nesting, and hand-crafted thread CPU clock IDs — see #1625).
+- On Linux the kernel answers, but for `dup3` over 1 or 2 in this process (a child Go clones does get it) and, while the Linux main-thread TID swap is active (storage-and-device.md `/proc` `task`), TID-bearing syscalls (`gettid`, `set_tid_address`, `tkill`, `tgkill`, `rt_tgsigqueueinfo`, `timer_create` with `SIGEV_THREAD_ID`, `fcntl` `F_SETOWN_EX`/`F_GETOWN_EX` with `F_OWNER_TID`, `perf_event_open`, `sched_*`, `setpriority`/`getpriority`, `ioprio_*`, `ptrace`, `wait4`, `waitid`, and `clock_gettime`/`clock_getres`/`clock_nanosleep`/`timer_create` on a thread's CPU clock), `/proc` `openat`/`readlinkat`, and PI `futex` operations (`bionic_linux_futex`), dispatched via `raw_linux_svc` / `raw_linux_dispatch` without touching `errno` or other registers. `raw_linux_svc` saves its register frame on the stack (`Block`'s stack for the outer call, below the current `sp` when `Block.in_call` is already set) so a signal handler interrupting a raw call may invoke raw syscalls safely.
+  A handler on the alternate signal stack stays there as well, even when it interrupted no raw call (issue 1625): the kernel looks at `sp` alone, so once that was on `Block`'s stack the next `SA_ONSTACK` signal
+  started its handler at the top of the alternate stack, over the frames of the first. `raw_linux_svc` asks `sigaltstack` before each outer call it answers (one more system call for these; the others still go straight to the kernel).
+  `/proc`'s `openat` and `readlinkat` take some 20 KB of stack here, more than many an alternate stack has (a handler that read `/proc/self/task` with 16 KB ended the process when its signal came during a raw call), so a handler's run on
+  the lower 48 KB of the block's stack with every signal blocked (`proc_call`); one without `SA_ONSTACK` that interrupted a raw call is on that stack already and goes on below its own frames. `threadidfixture.c` `signalStack` / `aHandlersRawCallKeepsTheSignalStack`.
 - `dup2`/`dup3` over 1 or 2 are answered and not done, whoever asks (`bionic_keeps_output`, both hosts).
 - `setresuid`/`setresgid` (and raw) take -1 or the app's own id for each, and give EPERM for another, as the kernel does
   for a process without privileges; the host's ids are never changed. `getresuid`/`getresgid`, `setfsuid`/`setfsgid`, `dup3` and a `mincore` that
@@ -1031,19 +1064,33 @@ itself does this. On a device the linker writes relocations into data only; here
   gomobile's, so what apksim, the JVM or a test run prints on them once its library is loaded comes out through Go's reader as `GoLog` lines on stderr, and the last of it can be lost at the end (arm64 intercepts `dup3` in `raw_linux_svc` / `raw_linux_dispatch`), the JVM's own crash report too; a process that starts itself again in place (`nativeExec`, host.md) keeps the two, whose reader is gone by then, so it prints nothing; and another library than Go's that puts a pipe over 2 by its own `syscall`.
 
 ### Futexes that know their owner
-`FUTEX_LOCK_PI`, `FUTEX_LOCK_PI2`, `FUTEX_TRYLOCK_PI` and `FUTEX_UNLOCK_PI` (`rawsyscalls.c` on macOS, issue 1166; `linux/bionic_linux.c`'s `bionic_linux_futex_pi` on Linux while the main-thread TID swap is active), for `syscall()` and a library's own `svc`.
+`FUTEX_LOCK_PI`, `FUTEX_LOCK_PI2`, `FUTEX_TRYLOCK_PI` and `FUTEX_UNLOCK_PI` (`rawsyscalls.c` on macOS, issue 1166; `linux/bionic_linux.c`'s `bionic_linux_futex` on Linux while the main-thread TID swap is active), for `syscall()` and a library's own `svc`.
 libdispatch, under every Swift app, has them for its internal locks: free, a thread puts its `gettid` in the word and takes it out without a call; the first
 time two threads met at one, `FUTEX_LOCK_PI` answered ENOSYS and libdispatch ended the process (SIGTRAP in `_dispatch_unfair_lock_lock_slow`). On Linux, when the Android main thread's tid is swapped with `pid`, kernel PI futexes would write the real kernel tid into the word and fail `EPERM` on unlock after a userspace fast-path acquire, so the userspace handler serves every thread of the process while the swap is active (without the swap, Linux asks the kernel).
 - The rules are those of the kernel's `kernel/futex/pi.c` (read in v6.12): a waiter sets `FUTEX_WAITERS` in the word, so that the owner's own compare-and-swap fails
   and it calls `FUTEX_UNLOCK_PI`, which puts the longest waiter's tid in the word (with `FUTEX_WAITERS`, always) and wakes only that one. EDEADLK for a lock one has,
   EPERM for leaving one that is another's, ESRCH for an owner that is no thread of the process, EINVAL when somebody wrote over the word while others waited, EAGAIN from a refused try
   (which sets `FUTEX_WAITERS` too). `FUTEX_LOCK_PI`'s deadline is absolute on CLOCK_REALTIME, `FUTEX_LOCK_PI2`'s on CLOCK_MONOTONIC unless `FUTEX_CLOCK_REALTIME` is there.
-- The waiters are in 64 hash buckets (under `os_unfair_lock` on macOS, `pthread_mutex_t` on Linux), each waiter asleep on a word of its own stack. On Linux, private PI futexes key by virtual address while shared ones (without `FUTEX_PRIVATE_FLAG`) resolve their `MAP_SHARED` backing identity `(dev, ino, file_offset)` from `/proc/self/maps` so aliased mappings share one waiter queue.
+- The waiters are in 64 hash buckets (under `os_unfair_lock` on macOS, `pthread_mutex_t` on Linux), each waiter asleep on a word of its own stack. On Linux that is for those with `FUTEX_PRIVATE_FLAG`.
+- *On Linux without `FUTEX_PRIVATE_FLAG`* (issue 1625) the word may be in memory that other processes have too, whose waiters no queue of this one can hold: one waiting in another process was never woken, and an owner there was
+  taken for a thread that had ended (ESRCH). `pi_lock_shared` sleeps in the kernel on the word itself (`FUTEX_WAIT`), so the kernel finds the waiters of every process and of every mapping of the memory (before, `/proc/self/maps` was read
+  for that at each call). Who leaves the lock empties the word and wakes one; a waiter sets `FUTEX_WAITERS` before it sleeps or gives up, and has it in the word when it takes the lock after a sleep, so that its unlock is a call and
+  wakes the next. The owner is looked for among all processes' threads (`pi_lives_anywhere`; one that has ended and was not waited for yet, state Z, is gone). *An owner that has ended* leaves
+  the lock to who waits, and in the kernel (`exit_pi_state_list`) that is done as it exits, so one that comes later stands behind that waiter as behind any owner: ETIMEDOUT at its deadline, EAGAIN for `FUTEX_TRYLOCK_PI`, and no ESRCH should that waiter end too (in the moment before the waiter has run the kernel says EINVAL, which is not copied). Here the lock is taken by the first
+  waiter that finds out, so the late one asks who sleeps on the word (`pi_asleep`: a `FUTEX_CMP_REQUEUE` of no wakes and all moves from the word to itself, which answers the sleepers of every process and disturbs none): with somebody there it wakes the first, which takes the lock, and stands behind it (after a second in which nobody took it, it does); with nobody, ESRCH.
+  If `FUTEX_WAITERS` was in the word and nobody sleeps, the waiter may be awake just now, between two sleeps, so it looks again each 5 ms for 250 ms (or until its deadline; `FUTEX_TRYLOCK_PI` at once says ESRCH), and an owner that is another by then makes it a waiter. Left: a waiter kept from running for
+  more than those 250 ms, or at all while a `FUTEX_TRYLOCK_PI` asks, is not seen, and the late one gets ESRCH where the kernel has a new owner; nothing in the word says that such a waiter is there. It takes no lock of the process, so it works in a forked child, whichever locks other
+  threads had at the fork. A child uses it for shared words, where its parent's main thread has the app's number, and the kernel for private ones. What differs from the kernel: the one that waited longest is woken first, but another thread may
+  be faster, and the word is 0 in between.
+- *`FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI`* (Linux with the swap, issue 1625; ENOSYS on macOS), a condition variable's, reached the kernel, which put its own numbers in the lock's word and kept its waiters where the unlock above did not
+  look. `FUTEX_CMP_REQUEUE_PI` is the kernel's `FUTEX_CMP_REQUEUE` that wakes all it would have moved, and each takes the lock as above before its call returns, until the call's deadline: more threads wake than need to, to wait again.
+  In the kernel the moved ones stand in line for the lock from the requeue on, so an owner that ends before they have run leaves it to them: `pi_wait_requeue` takes the lock as one that waited already (with `FUTEX_OWNER_DIED`), for private futexes and shared ones, where it gave them ESRCH. Until they have run nobody else sees them: one that comes for that owner's lock in this time gets ESRCH, private or shared (at once, unless `FUTEX_WAITERS` was in the word, which the requeue here does not set and the kernel's does). Not checked: that
+  both sides name the same second futex (EINVAL in the kernel).
 - An owner that ends with the lock: the kernel hands it on with `FUTEX_OWNER_DIED` as the thread exits. Here the longest waiter looks twice a second whether the owner is still there
-  (`proc_pidinfo` on macOS, `tgkill(getpid(), bionic_tid_swap(owner), 0)` on Linux), so it gets the lock up to half a second later. Robust lists stay ignored (`set_robust_list`): with nobody waiting the word keeps the dead thread's tid, and the next one gets ESRCH.
-- Not done: priority inheritance itself (the waiters queue in the order they came); a word in memory shared with another process (on Linux while the TID swap is active, `tgkill(getpid(), owner, 0)` returns `ESRCH` for an owner in another process so a cross-process PI lock looks abandoned, #1625); `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI` (ENOSYS on macOS; still passed through to the kernel on Linux, where the lock word uses real kernel tids, #1625);
+  (`proc_pidinfo` on macOS, `tgkill` with signal 0 on Linux), so it gets the lock up to half a second later. A private lock's late caller finds that waiter in the queue and stands behind it. Robust lists stay ignored (`set_robust_list`): with nobody waiting the word keeps the dead thread's tid, and the next one gets ESRCH.
+- Not done: priority inheritance itself (the waiters queue in the order they came); on macOS a word in memory shared with another process, and `FUTEX_WAIT_REQUEUE_PI` and `FUTEX_CMP_REQUEUE_PI`; on Linux a lock shared with a program apksim does not run (one the app started: its waiters are the kernel's own), a private one between a process and its `clone(CLONE_VM)` child without `CLONE_THREAD` (the child's waits are the kernel's, the parent's queue does not know them), and a signal's handler that asks for a private one while its own thread is in such a call (it may wait for the queue's lock for good);
   and EDEADLK for a circle of locks: two threads that each wait for the other's stay asleep (or until their deadline), where the kernel follows the owners and refuses the second.
-- `futexfixture.c` / `NativeLoaderTest.piFutexesKeepTheirOwnerInTheWord`, `aPiFutexIsHandedToTheThreadThatWaits`, `contendedPiFutexesLetOneThreadIn` (12 threads, 3 locks), `sharedPiFutexesMatchAcrossAliasedMappings` (Linux), and `rawfixture.c` / `rawPiFutexesAgreeWithMainThreadTid`. Not run: an app with libdispatch.
+- `futexfixture.c` / `NativeLoaderTest.piFutexesKeepTheirOwnerInTheWord`, `aPiFutexIsHandedToTheThreadThatWaits`, `contendedPiFutexesLetOneThreadIn` (12 threads, 3 locks), `sharedPiFutexesMatchAcrossAliasedMappings` (Linux), and `rawfixture.c` / `rawPiFutexesAgreeWithMainThreadTid`; `threadidfixture.c` / `aPiFutexIsHeldAcrossProcesses` (a child that waits, is waited for and ends with the lock; 4 threads and 3 children in turns), `aRequeuedWaiterHasThePiFutex`, `aPiFutexOutlivesItsOwners` (one that comes when the owner has ended and another waits: its deadline, and the lock from a waiter that ends with it; an owner that ends right after it moved a waiter, private and shared). The last file's checks also pass as a static bionic program on a Linux 6.8 kernel, which answers there itself. Not run: an app with libdispatch.
 
 ### Realm
 realm-java 10.19.0 (issue 1179) opens a database, writes, reads, watches for changes from another thread and encrypts, on the Mac. Two things stopped it:
@@ -1102,6 +1149,24 @@ native code (issues 899 and 1010), which makes its context and draws into a view
   here a second may be made while the first one's frame is still being shown). One thread at a time has its software buffer, from `ANativeWindow_lock` to the end of `unlockAndPost`.
   `ANativeWindow_lock` gives memory of ours (RGBA, RGBX, 565) and `unlockAndPost` a picture to the view (`VideoSurfaces`, as a decoded video frame), so `shot`, recordings
   and streams have it. No GLES library is needed for these. The picture is one that nobody reads (rendering.md "Window surfaces").
+  A disconnected queue has size zero. `unlockAndPost` checks before converting even a buffer locked while live,
+  and `eglSwapBuffers` before reading back even a still-current pbuffer (`EGL_BAD_SURFACE`). Both also check
+  `NativeWindows.post`'s result in case the queue closed since, including while waiting for a vsync.
+  Java's `eglGetCurrentSurface` and the NDK's both use `window_handle` to recover the native window from
+  the driver's pbuffer. Both APIs hold the same counted reference through `swap_window`, so Java can deliver
+  a native window's frame too. When the app bound a different read surface, `read_frame` temporarily
+  binds the draw pbuffer for reading and restores the original read surface before posting. A failure of
+  either bind aborts the swap with the driver's error. A Java destroy unlinks the window and drops its reference as the NDK does
+  (rendering.md, "Window surfaces").
+- *A read pbuffer destroyed while current* must survive that temporary bind. Otherwise the driver frees it
+  when the swap changes to the draw pbuffer and rejects the restore. For a split binding drawing to a native
+  window, `bind_buffers` records the read handle under the shared GL lock. `destroy_buffer` defers the driver's
+  destroy even when another thread asks. A second destroy or an app bind using that handle fails with
+  `EGL_BAD_SURFACE`. A successful app rebind, `eglReleaseThread` or thread exit finishes the destroy. The last
+  `eglTerminate` clears the handles and leaves disposal to the driver. Each thread that used such a binding
+  keeps one record until exit. Java's calls use the same functions through `nativegl_java_binding`.
+  This covers native draw windows. Java-created draw windows have their own readback in `EglWindow`, and
+  other operations on the retired pbuffer, such as a query before unbinding, still reach the driver.
 - *Opaque means opaque*: an RGBX buffer, and any frame for an opaque SurfaceView or TextureView (the default for both), is handed over with its alpha
   set to 255 (`covers`), as players leave X at 0 and a game may clear to alpha 0. `Bitmap.setHasAlpha(false)` alone did not do: the pixels were copied
   with the alpha they had. It is done in the loop that turns the frame over, which takes no longer for it (0.24 ms for 822x1782).

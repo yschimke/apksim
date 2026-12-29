@@ -456,6 +456,7 @@ public class SimRunner extends RobolectricTestRunner {
       // SystemClock's shadow reads it; super publishes it again.
       org.robolectric.config.ConfigurationRegistry.instance = new org.robolectric.config.ConfigurationRegistry(config.map());
       ShadowSimProcess.starting(manifest);
+      SysProps.publish();  // --prop and setprop: before the static initializer of the app's Application
       Device.configured = false;
       DeviceSettings.seed();
       AdbServer.loaded();  // `adb install` of this build over another one: its answer, before the app's own code
@@ -598,6 +599,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.ShadowSimJobScheduler")) ShadowSimJobScheduler.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimCookieManager")) ShadowSimCookieManager.reset();
       if (isLoaded(loader, "dev.apksim.webview.Mac")) dev.apksim.webview.Mac.reset();
+      if (isLoaded(loader, "dev.apksim.webview.JsSandbox")) dev.apksim.webview.JsSandbox.reset();
       if (isLoaded(loader, "dev.apksim.webview.WebViewShadows")) dev.apksim.webview.WebViewShadows.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimParcel")) ShadowSimParcel.resetSim();
       if (isLoaded(loader, "dev.apksim.OsEnv")) OsEnv.reset();
@@ -702,13 +704,12 @@ public class SimRunner extends RobolectricTestRunner {
     for (String[] s : BASE_SHADOWS) {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, s[0], s[1], "1".equals(s[2]));
     }
-    // WebView shows pages with WebKit (WKWebView on macOS, WebKitGTK on Linux when libwebview.so is built), else on Linux
-    // with a Chromium if there is one (dev.apksim.webview, docs/internals/webview.md). A beamed app must not have this one,
-    // whose processes run outside its sandbox; there (and with --jvm -Dapksim.webview=false, or a Linux with neither) it is
+    // WebView shows pages with WebKit (WKWebView on macOS, WebKitGTK on Linux when libwebview.so is built;
+    // dev.apksim.webview, docs/internals/webview.md). A beamed app must not have this one, whose processes run outside
+    // its sandbox; there (and with --jvm -Dapksim.webview=false, or a Linux build without libwebview.so) it is
     // Robolectric's stand-in, which says so at the first page.
     boolean hasWebView = HostOs.MAC
-        || System.getProperty("apksim.runtime") != null && java.nio.file.Files.isRegularFile(HostOs.runtimeLib("libwebview"))
-        || ChromiumPath.find() != null;
+        || System.getProperty("apksim.runtime") != null && java.nio.file.Files.isRegularFile(HostOs.runtimeLib("libwebview"));
     if (hasWebView && !Boolean.getBoolean("apksim.beamSandbox") && !"false".equals(System.getProperty("apksim.webview"))) {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.webkit.WebView",
           "dev.apksim.webview.WebViewShadows$ShadowSimWebView", false);
@@ -796,8 +797,6 @@ public class SimRunner extends RobolectricTestRunner {
       {"libcore.icu.ICU", "dev.apksim.ShadowSimICU", "0"},
       {"libcore.icu.TimeZoneNames$ZoneStringsCache", "dev.apksim.ShadowSimZoneStrings", "0"},
       {"libcore.net.InetAddressUtils", "dev.apksim.ShadowSimInetAddressUtils", "0"},
-      {"android.webkit.JsPromptResult", "dev.apksim.webview.WebViewShadows$ShadowSimJsResult", "0"},
-      {"android.webkit.JsResult", "dev.apksim.webview.WebViewShadows$ShadowSimJsResult", "0"},
       {"android.view.KeyCharacterMap", "dev.apksim.ShadowDeviceKeyCharacterMap", "0"},
       {"android.view.KeyEvent", "dev.apksim.ShadowSimKeyEvent", "0"},
       {"android.hardware.biometrics.BiometricManager", "dev.apksim.ShadowNoBiometrics", "0"},

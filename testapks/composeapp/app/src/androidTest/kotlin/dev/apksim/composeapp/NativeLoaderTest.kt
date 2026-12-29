@@ -818,6 +818,16 @@ class NativeLoaderTest {
   // listed, read and opened again, and the threads by the numbers gettid gives.
   @Test fun aLibraryReadsItsLimitsOpenFilesAndThreadsInProc() = assertEquals("ok", libc("procLists"))
 
+  // Its own code and data in /proc/self/maps and smaps (issue 1095), and memory that comes and goes meanwhile. In the Linux
+  // image the list is the kernel's, for which a library is the loader's anonymous memory.
+  @Test fun aLibraryFindsItsMemoryInProc() {
+    val apksim = System.getProperties().stringPropertyNames().any { it.startsWith("apksim.") }
+    // With extractNativeLibs=false a device maps the APK itself. Still check the addresses and all the file operations.
+    val dir = InstrumentationRegistry.getInstrumentation().targetContext.applicationInfo.nativeLibraryDir
+    val named = mac || (!apksim && java.io.File(dir, "libloaderfixture.so").isFile)
+    assertEquals("ok", libc(if (named) "procMapsNamed" else "procMaps"))
+  }
+
   // A thread that native code named from another, which macOS cannot do itself, and that Java's setName then names.
   @Test fun aThreadHasTheNameItWasGivenLast() {
     var said = ""
@@ -1140,6 +1150,7 @@ class NativeLoaderTest {
     PageFixtures.load4k()
     assertEquals("ok", PageFixtures.check4k())
     assertEquals("ok", PageFixtures.check4k())
+    if (mac) assertEquals("ok", libc("maps4k"))
   }
 
   // On the Mac the rest need writable data moved off a page it shares with code, which only --move-shared-data does
@@ -1172,6 +1183,7 @@ class NativeLoaderTest {
     PageFixtures.loadNoRelro()
     assertEquals("ok", PageFixtures.checkNoRelro())
     assertEquals("ok", PageFixtures.checkNoRelro())
+    if (mac) assertEquals("ok", libc("mapsMoved"))
   }
 
   // Moved data a C++ exception's unwinding needs (the personality slot .eh_frame reaches indirectly, and the typed
@@ -1279,6 +1291,40 @@ class NativeLoaderTest {
     }
     assertEquals("ok", said)
   }
+
+  // On the Android main thread, whose number is the process's for the app and another for Linux's kernel (issue 1625).
+  private fun rawOnMain(name: String) {
+    assumeTrue(!mac)
+    var said = ""
+    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+      said = RawFixture.check(name, InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.path)
+    }
+    assertEquals("ok", said)
+  }
+
+  // A crash reporter's child signals, reads and traces its parent's threads by the numbers the app has for them: it got
+  // the JVM's first thread in the main thread's place.
+  @Test fun aForkedChildReachesItsParentsMainThread() = rawOnMain("childAndParent")
+
+  // A lock that names its owner in memory two processes share: the owner in the other one was taken for a thread that
+  // had ended, and a child slept on after its parent had left the lock.
+  @Test fun aPiFutexIsHeldAcrossProcesses() = rawOnMain("piProcesses")
+
+  // FUTEX_WAIT_REQUEUE_PI and FUTEX_CMP_REQUEUE_PI, a condition variable's: the kernel wrote its own number of the thread.
+  @Test fun aRequeuedWaiterHasThePiFutex() = rawOnMain("piRequeue")
+
+  // Locks whose owner ends as others come or are moved to it: who waited, or came behind one that did, got ESRCH.
+  @Test fun aPiFutexOutlivesItsOwners() = rawOnMain("piOwnersEnd")
+
+  // /proc by syscall() and svc: the main thread's own link, EFAULT for a path or a place that is not there, and a handler
+  // with little stack, whose call must not need more than the kernel's.
+  @Test fun procCallsOfOnesOwnFindTheMainThread() = rawOnMain("procPaths")
+
+  // ~tid << 3 | 6, the clock of a thread's CPU time, was the JVM's first thread's.
+  @Test fun aThreadsCpuClockIsMadeFromItsNumber() = rawOnMain("threadClock")
+
+  // A raw call by a handler on the alternate signal stack left that stack for the kernel to use again from its top.
+  @Test fun aHandlersRawCallKeepsTheSignalStack() = rawOnMain("signalStack")
 
   @Test fun rawFileCallsAnswerAsTheKernel() = raw("files")
 

@@ -155,7 +155,7 @@ final class ServicePlugins {
         if (type.getClassLoader() != loader) throw new IllegalArgumentException("reserved plugin class");
         ApksimPlugin plugin = type.asSubclass(ApksimPlugin.class).getConstructor().newInstance();
         active.add(plugin);
-        Context context = new Context(spec.id, app, components, spec.lasting);
+        Context context = new Context(spec.id, app, components, spec.lasting, active);
         try {
           plugin.onInstall(context);
         } finally {
@@ -298,20 +298,23 @@ final class ServicePlugins {
     }
   }
 
-  private static final class Context implements PluginContext {
+  static final class Context implements PluginContext {
     private final String id;
     private final Application app;
     private final Set<ComponentName> components;
     private final Set<ComponentName> own = new HashSet<>();
     private final boolean lasting;
+    private final List<AutoCloseable> cleanup;
     private final Thread owner = Thread.currentThread();
     private boolean installing = true;
+    private PortableRuntimeRegistry portable;
 
-    Context(String id, Application app, Set<ComponentName> components, boolean lasting) {
+    Context(String id, Application app, Set<ComponentName> components, boolean lasting, List<AutoCloseable> cleanup) {
       this.id = id;
       this.app = app;
       this.components = components;
       this.lasting = lasting;
+      this.cleanup = cleanup;
     }
 
     @Override public Application application() { return app; }
@@ -326,9 +329,28 @@ final class ServicePlugins {
       return SystemApks.load(app, apk);
     }
 
-    private void checkInstall() {
+    void checkInstall() {
       if (Thread.currentThread() != owner || !installing) {
         throw new IllegalStateException("register only during onInstall");
+      }
+    }
+
+    boolean isLasting() { return lasting; }
+
+    void reserveService(ComponentName component) {
+      if (!components.add(Objects.requireNonNull(component))) {
+        throw new IllegalArgumentException("duplicate plugin service " + component);
+      }
+    }
+
+    // Ineligible services still reserve their component, but cannot resume a bind from the last test.
+    void registeredService(ComponentName component) {
+      if (lasting) own.add(component);
+    }
+
+    void trackCleanup(AutoCloseable resource) {
+      synchronized (ServicePlugins.class) {
+        cleanup.add(resource);
       }
     }
 
@@ -340,12 +362,10 @@ final class ServicePlugins {
 
     @Override public void addBoundService(ComponentName component, Predicate<Intent> matcher, BoundServiceHandler handler) {
       checkInstall();
-      if (!components.add(Objects.requireNonNull(component))) {
-        throw new IllegalArgumentException("duplicate plugin service " + component);
-      }
+      reserveService(component);
       if (lasting) {
-        own.add(component);
         ExternalBinders.registerLasting(component, matcher, handler::onBind);
+        registeredService(component);
       } else {
         ExternalBinders.register(component, matcher, handler::onBind);
       }
@@ -364,6 +384,12 @@ final class ServicePlugins {
     @Override public void addCommand(CommandHandler handler) {
       checkInstall();
       if (commands.putIfAbsent(id, Objects.requireNonNull(handler)) != null) throw new IllegalStateException("one command per plugin");
+    }
+
+    @Override public dev.apksim.plugin.PortablePlugin.Registry portable() {
+      checkInstall();
+      if (portable == null) portable = new PortableRuntimeRegistry(app, this);
+      return portable;
     }
   }
 }

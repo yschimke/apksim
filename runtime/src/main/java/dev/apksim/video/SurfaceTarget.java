@@ -12,12 +12,12 @@ import java.nio.ByteBuffer;
 
 /**
  * The consumer at the other end of a Surface, whoever draws into it (a Canvas, HWUI, native EGL, a codec, the camera):
- * an app's ImageReader, or a SurfaceTexture, which a TextureView or SurfaceView shows ({@link VideoSurfaces}), an encoder
+ * an app's ImageReader, or a SurfaceTexture, which a TextureView, a SurfaceView or a window shows ({@link VideoSurfaces}), an encoder
  * takes ({@link InputSurface}) or the app reads itself (updateTexImage). Exactly one of the two is set.
  */
 public record SurfaceTarget(ImageReader reader, SurfaceTexture texture) {
 
-  /** [surface]'s consumer, or null for a Surface of another kind (a window's own) or one released. */
+  /** [surface]'s consumer, or null for a Surface of another kind or one released. */
   public static SurfaceTarget of(Surface surface) {
     if (surface == null) return null;
     ImageReader reader = ShadowSimImageReader.readerOf(surface);
@@ -51,14 +51,22 @@ public record SurfaceTarget(ImageReader reader, SurfaceTexture texture) {
     return reader != null ? ShadowSimImageReader.open(reader) : view() != null || ShadowSimSurfaceTexture.open(texture);
   }
 
+  /** A detached taken window must never acquire a standalone SurfaceTexture's default buffer. */
+  public boolean disconnectedWindow() {
+    return ShadowSimSurfaceTexture.isWindow(texture) && view() == null;
+  }
+
   /** Whether a Canvas can draw into its buffers: not into a reader's YUV or JPEG ones. */
   boolean drawable() {
     return reader == null || ShadowSimImageReader.drawable(reader);
   }
 
-  /** Whether the buffers have no alpha: an opaque SurfaceView's (RGBX_8888). */
+  /** Whether the buffers have no alpha: an opaque SurfaceView's (RGBX_8888) or window's ({@link TakenSurface}). */
   public boolean opaque() {
-    return view() instanceof SurfaceView v && !ShadowSimSurfaceView.translucent(v);
+    View view = view();
+    if (view instanceof SurfaceView v) return !ShadowSimSurfaceView.translucent(v);
+    TakenSurface window = VideoSurfaces.windowOf(texture);
+    return window != null && window.opaque();
   }
 
   /**

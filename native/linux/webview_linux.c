@@ -602,15 +602,6 @@ static void map_error(GError *err, const char **out_domain, int64_t *out_code) {
 
 // ---------------------------------------------------------------- snapshot / picture
 
-/**
- * A page longer than the view that asks it for its height (there is no more room), or than a picture can be: it is laid out for
- * the view's height and scrolls in it, and a picture is of what it has scrolled to.
- */
-static gboolean view_is_giant(SimView *v) {
-  double h = v->content_h * (double)(v->density > 0 ? v->density : 1.0f);
-  return v->open_height && (h > 16000.0 || (v->height_px > 0 && h >= v->height_px + 1.0));
-}
-
 static gboolean snapshot_timer_cb(gpointer data);
 static gboolean still_timer_cb(gpointer data);
 
@@ -759,7 +750,7 @@ static gboolean snapshot_timer_cb(gpointer data) {
   ctx->force = v->force_frame;
   v->force_frame = FALSE;
   ctx->input = v->input_done;
-  WebKitSnapshotRegion region = (v->open_height && !view_is_giant(v))
+  WebKitSnapshotRegion region = (v->open_height && v->content_h * v->density <= 16000.0)
       ? WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT : WEBKIT_SNAPSHOT_REGION_VISIBLE;
   webkit_web_view_get_snapshot(v->web, region, WEBKIT_SNAPSHOT_OPTIONS_NONE,
                                NULL, on_snapshot_ready, ctx);
@@ -846,10 +837,10 @@ static void measure_cb(SimView *v, const char *title, int64_t cw, int64_t ch, vo
   (void)title;
   (void)arg;
   if (cw == v->content_w && ch == v->content_h) return;
-  gboolean was_giant = view_is_giant(v);
+  gboolean was_giant = v->open_height && v->content_h * v->density > 16000.0;
   v->content_w = cw;
   v->content_h = ch;
-  gboolean is_giant = view_is_giant(v);
+  gboolean is_giant = v->open_height && v->content_h * v->density > 16000.0;
   if (was_giant != is_giant) {
     float d = v->density > 0 ? v->density : 1.0f;
     int w = v->open_width > 0 ? v->open_width : (v->width_px > 0 ? v->width_px : 1);
@@ -2612,7 +2603,8 @@ static void do_cookie(void *arg) { when_ready(do_cookie_ready, arg); }
 
 JNIEXPORT jboolean JNICALL Java_dev_apksim_webview_Mac_nativeCookie(
     JNIEnv *env, jclass c, jboolean gone, jstring jname, jstring jvalue, jstring jdomain,
-    jstring jpath, jboolean secure, jboolean httpOnly, jstring jsameSite, jdouble expires) {
+    jstring jpath, jboolean secure, jboolean httpOnly, jstring jsameSite, jdouble expires, jlong profile) {
+  (void)profile;
   (void)c;
   char *name = jstr_dup(env, jname);
   if (!name || !name[0]) { free(name); return JNI_FALSE; }
@@ -2638,7 +2630,8 @@ static void do_accept_cookies_ready(void *arg) {
 
 static void do_accept_cookies(void *arg) { when_ready(do_accept_cookies_ready, arg); }
 
-JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeAcceptCookies(JNIEnv *env, jclass c, jboolean accept) {
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeAcceptCookies(JNIEnv *env, jclass c, jboolean accept, jlong profile) {
+  (void)profile;
   (void)env; (void)c;
   if (!accept) cookie_filled = 0;
   on_gtk(do_accept_cookies, (void *)(intptr_t)(accept ? 1 : 0));
@@ -2658,7 +2651,8 @@ static void do_cookies_filled_ready(void *arg) {
 
 static void do_cookies_filled(void *arg) { when_ready(do_cookies_filled_ready, arg); }
 
-JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCookiesFilled(JNIEnv *env, jclass c) {
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCookiesFilled(JNIEnv *env, jclass c, jlong profile) {
+  (void)profile;
   (void)env; (void)c;
   cookie_filled = 0;
   int fill = ++cookie_fills;
@@ -2718,7 +2712,8 @@ static void do_query_cookies_ready(void *arg) {
 
 static void do_query_cookies(void *arg) { when_ready(do_query_cookies_ready, arg); }
 
-JNIEXPORT jobjectArray JNICALL Java_dev_apksim_webview_Mac_nativeCookies(JNIEnv *env, jclass c, jint ms) {
+JNIEXPORT jobjectArray JNICALL Java_dev_apksim_webview_Mac_nativeCookies(JNIEnv *env, jclass c, jint ms, jlong profile) {
+  (void)profile;
   (void)c;
   if (!cookie_filled) return NULL;
   CookieQuery *q = calloc(1, sizeof(CookieQuery));
@@ -2826,8 +2821,8 @@ static void apply_size(SimView *v) {
   int w = v->open_width > 0 ? v->open_width : (v->width_px > 0 ? v->width_px : 1);
   // For wrap_content / open_height views, keep the layout viewport at 1 CSS px tall (as Chromium and macOS's
   // _setFixedLayoutSize do) so 100vh / height:100% pages never grow in a feedback loop; snapshots use FULL_DOCUMENT
-  // unless the document is longer than the view or 16000 device px (view_is_giant): then the viewport is the view, and VISIBLE.
-  gboolean giant = view_is_giant(v);
+  // unless the document exceeds 16000 device px, where we size to the clamped viewport and capture VISIBLE.
+  gboolean giant = v->open_height && v->content_h * d > 16000.0;
   int h = (v->open_height && !giant) ? (int)ceilf(d) : (v->height_px > 0 ? v->height_px : 1);
   if (w > 4096) w = 4096;
   if (h > 4096) h = 4096;
@@ -3000,7 +2995,8 @@ static void do_create(void *arg) { when_ready(do_create_ready, arg); }
 
 JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCreate(
     JNIEnv *env, jclass c, jlong ident, jint w, jint h, jint openWidth, jboolean openHeight,
-    jfloat density, jstring juserAgent, jboolean dark, jobjectArray jhandled, jlong before) {
+    jfloat density, jstring juserAgent, jboolean dark, jobjectArray jhandled, jlong before, jlong profile) {
+  (void)profile;
   (void)c; (void)jhandled;
   CreateArg *a = calloc(1, sizeof(CreateArg));
   a->ident = (int64_t)ident;

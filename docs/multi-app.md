@@ -540,7 +540,7 @@ interval reuses the feed. Later opens attach a fresh one. Home and Recents keep 
 How it works: the bind goes through the shell (`[apksim] system: bind ID INTENT APK`; `system bind TOKEN INTENT` to
 the service's app, which binds its own service as any bind and answers `[apksim] system: bound TOKEN ENDPOINT HANDLE`;
 `system bound ID ENDPOINT HANDLE` to the client; `unbind` and `unbound` the same way), and the calls do not: each app
-that hands a binder out serves it from a loopback socket of its own (`RemoteBinders`), and the other app holds a proxy
+that hands a binder out serves it from a loopback socket of its own (`RemoteBinders`, over `BinderLink`), and the other app holds a proxy
 that sends each transaction's Parcel there and waits for the reply, as a BinderProxy does through the kernel. An
 endpoint takes only connections that open with its random key (ENDPOINT is "PORT:KEY", which only the system hands
 on). The instance log and command-line clients hide the endpoint on `system bound`. The endpoint caps frame sizes and
@@ -560,7 +560,11 @@ caller): the other app gets a working descriptor for the same file, in the same 
 descriptor returned with PARCELABLE_WRITE_RETURN_VALUE is closed in the app that returned it, as on a device.
 `RemoteFds` marks the Parcel item a ParcelFileDescriptor writes (a number only its own app can turn back
 into a file) with the file's path, mode and offset, and the other app opens the file again by path. That works because
-every app's sandbox may read the other apps' files, and beside other apps the pipes of `ParcelFileDescriptor.createPipe` are files. Unlike a device, the two
+every app's sandbox may read the other apps' files. Beside other apps, `ParcelFileDescriptor.createPipe` uses files
+for this hand-over. The JavaScript sandbox uses host pipes for its own scripts and results. When the app
+supplies a pipe, the sandbox waits for the requested bytes or for the local writers to close.
+Replacing a pipe end with a file using `Os.dup2` leaves earlier duplicates connected to the original pipe. A writer in
+another process cannot signal that it has finished. Unlike a device, the two
 descriptors' offsets move apart after the hand-over, and a file deleted while open cannot cross (the call fails).
 
 Each side of a binder connection says who it is when it connects (its uid, pid and package), so a call runs in the

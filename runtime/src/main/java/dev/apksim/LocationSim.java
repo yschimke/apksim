@@ -116,6 +116,12 @@ public final class LocationSim {
 
   private static volatile java.util.function.Consumer<Location> observer;
 
+  private static volatile java.util.function.Consumer<Location> pluginObserver;
+
+  static void setPluginObserver(java.util.function.Consumer<Location> obs) {
+    pluginObserver = obs;
+  }
+
   static void setObserver(java.util.function.Consumer<Location> obs) {
     observer = obs;
   }
@@ -131,6 +137,8 @@ public final class LocationSim {
     if (Plugins.ACTIVE) Plugins.onLocation(l);
     var obs = observer;
     if (obs != null) obs.accept(l);
+    var plugin = pluginObserver;
+    if (plugin != null) plugin.accept(l);
     var fixes = onFix;
     if (fixes != null) fixes.accept(l);
   }

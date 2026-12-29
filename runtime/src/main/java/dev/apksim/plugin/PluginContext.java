@@ -186,4 +186,9 @@ public interface PluginContext {
   default void addCommand(CommandHandler handler) {
     throw new UnsupportedOperationException("addCommand");
   }
+
+  /** Engine-backed portable registry with full Parcel, lifecycle, and host support. */
+  default PortablePlugin.Registry portable() {
+    return new PortableRegistry(this);
+  }
 }

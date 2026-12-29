@@ -24,8 +24,9 @@ its providers, after the others' are registered as remote: one's onCreate may as
 publishes providers then: a service asked for waits for the main thread, and so for onCreate. When the default process ends,
 so does it.
 
-**Calls.** Each process hands out one binder (`Node`, over `RemoteBinders`): bind, start and stop a service, a provider's
-binder, a broadcast. Each refuses a caller whose uid is not the app's: another app (`--peer`) shares the connection. The default process also keeps the list of processes, routes broadcasts and starts activities.
+**Calls.** Each process hands out one binder (`Node`, over `RemoteBinders`) for binding, starting and stopping services,
+getting a provider's binder and sending broadcasts. Both engines use the same Java class, `BinderLink`, for sockets,
+keys and frames. Each refuses a caller whose uid is not the app's: another app (`--peer`) shares the connection. The default process also keeps the list of processes, routes broadcasts and starts activities.
 Processes then call each other directly.
 
 - Services: `away` finds the ones another process runs, in `ShadowSimContextImpl`'s start, stop, bind and unbind. The
@@ -108,6 +109,9 @@ from a standby; 1 s and 190 MB resident in a 4-core x86-64 Linux container witho
 with the first are counted in both.
 
 **Not done.**
+- A call that comes back while its caller waits runs on another thread, not on the waiting one as the kernel's driver has it:
+  a monitor the caller holds is then a deadlock (`DeepBinder` in the fixture, which only the ART engine passes). A pipe
+  cannot be sent.
 - The picture of a process has all its visible activities, so a stand-in below another of its process draws nothing (`AwayActivity.inAnother`). With a see-through activity of another process between two of them, the upper one's picture has the lower one in it, and hides the one between.
 - The commands that read the screen ask one process, the one whose activity is in front. Where that leaves touches to an activity of another process beside it (`FLAG_NOT_TOUCH_MODAL`), a device's accessibility reports both; here `nodes`, `tap-text`, `ui` and `wait` do not see the one beside it. `tap` reaches it.
 - Of an activity in another process: `screenreader`, `debug layout`, the saved sign-in and the events of `events` see the default process's windows alone. The keyboard that apksim
@@ -136,3 +140,107 @@ with the first are counted in both.
 - Another app's broadcast to a receiver that another process registered while it runs, and the URI grants of one: they stay in the
   default process. The others know no other app, so such a receiver cannot answer it.
 - Test runs (`--instrument`), beamed instances, `apksim os` (it starts its apps with `--processes one`) and `--record*` options.
+
+## The ART engine (`dev.apksim.art.ArtProcesses`)
+
+With `--engine art --processes declared`, each process has its own JVM and interpreter. Without the option, or if the
+manifest names only one process, `vm.processes` stays null. `scripts/art-processes-check.py` checks the class log, thread
+dump and listening ports for both cases.
+
+- **Launch and exit.** The default process runs the same Java executable with `--headless --no-activity --process -`.
+  A private pipe supplies the process name, device state and Binder endpoint. Its key never goes on disk or on the
+  command line. The child checks its parent PID on startup and halts when its connection to the parent closes. The parent
+  checks the PID against the process it started. The main thread, watchdog and shutdown hook serialize on the shutdown
+  lock. The parent tracks children until OS exit, even after Binder disconnects. If a child survives both waits,
+  `DataSlot` refuses to overwrite the previous slot. `DataSlotTest` covers the race and the surviving child.
+- **Instrumentation.** With `--instrument --processes declared`, `InstrumentationRun` creates a hub after choosing
+  the manifest and before starting the application. The scanner and ignored tests start no processes. The hub and
+  the guest's private files last for one test method or for the class if it has shared fixtures. Children load only
+  the target APK. The last test closes the hub after its listener callbacks and before the guest threads and database.
+  A surviving child stops the run before a worker can accept another unit. Closing a hub unregisters its shutdown
+  hook so the worker can collect the old guest. The default engine's test restriction above still applies to it.
+- **Calls.** `ArtBinders` keeps guest handles and proxies over `BinderLink`. With nested calls enabled, a callback in a
+  synchronous call chain runs on the waiting thread, so it can take a monitor that thread holds. `linkToDeath` connects
+  even for a proxy that has never been called. The recipient gets the dead proxy if it implements `binderDied(IBinder)`.
+  A Parcel duplicates a descriptor and closes its copy when recycled. A separate connection carries a pipe's bytes.
+  Provider calls release their temporary request and reply descriptors even on failure. A remote job closes the
+  dequeue reply once the delivered intent has its own copies. If a job or provider reply fails partway
+  through decoding, the reader releases the copies it already made. A pending intent keeps its copies only
+  once every intent in the token has decoded. If a pipe writer cannot get a descriptor, its copy closes
+  immediately so the last writer can still signal EOF. Replacing or truncating parcel data
+  closes the discarded descriptors and leaves the reader's copy open (`ParcelDescriptorTest`).
+  A duplicate made from a file stream keeps its guest path and access mode when it crosses Binder.
+  The file owner applies append on every write, even if the sender's offset was zero. A positioned write
+  keeps the shared position even beyond EOF (`DescriptorStatusTest`). The Binder pipe relay waits for
+  space or data independently of guest nonblocking flags. Short nonblocking `writev` calls up to 4096
+  bytes must fit in full (`ParcelDescriptorTest`). Stopping a remote
+  service sends only its resolved class name so no unused descriptor from its intent reaches the receiver.
+  Each frame carrying pipe ends owns them until the receiver claims them on its stream sockets.
+  The receiver acknowledges delivery after decoding, including one-way calls and discarded replies.
+  A failed send or disconnect also releases unclaimed ends. Ordinary calls use the original frame format.
+  `ArtPipeTransferTest` checks that the last writer still signals EOF after a rejected or abandoned transfer.
+  `ParcelRoundTripTest` checks clip data, grant flags, job content triggers, network requests and byte
+  estimates locally and through the Binder encoder.
+  The Mac sandbox blocks outbound TCP in offline and replay runs. Each JVM then binds a Unix socket in a private
+  directory for the launch. The endpoint ID replaces the TCP port in the message and the key check stays the same.
+- **Files.** The default process keeps the guest file tree. Other processes use `ProcessFiles` to open handles there.
+  Writes are visible immediately and open files survive deletion. The default process closes the handles when their
+  process exits, including a process that died before publishing its providers. SQLite opens the host file in each JVM.
+  Before saving a slot, SQLite recovers hot rollback journals and completes WAL checkpoints, including databases
+  opened only by a killed child. A recovery or checkpoint failure leaves the previous slot image intact.
+- **Components.** The same process rules as above apply to services, providers, broadcasts, jobs, notifications,
+  permissions and Keystore keys. Provider clients keep the authority with the remote binder for `call` and `applyBatch`.
+  Service callbacks use a fresh registration number on the process binder after each bind. Unbind and death remove
+  that registration and its death listener, so a delayed callback cannot reach the next binding.
+  The scheduling process keeps the work queue. A remote `JobService` calls back on each `dequeueWork` and
+  `completeWork`, so a running service sees later enqueues. Each delivery gets a new number. On retry the
+  scheduler puts uncompleted deliveries ahead of waiting work in their original order and increments their
+  delivery counts when it hands them out again. An empty queue ends the run only after all deliveries are complete.
+  A remote `jobFinished` queues its reply before returning, so `sendPending` can flush it if the caller immediately
+  kills its process. Releasing the service still runs on the main looper.
+  The scheduling process sends trigger URIs and deadline status with each run. Stops use the scheduler's
+  callback binder and run number so an old stop cannot cancel a replacement. Connectivity loss respects
+  the service's retry decision. Retried jobs keep their original trigger URIs ahead of subsequent changes.
+  Completion, cancellation and scheduler death release the service and watch.
+  Deleting a channel removes its posts and their owners from the hub's startup snapshot, including when a
+  channel group is deleted. The fixture's `DeepWork` screen checks the snapshot in a new process and exercises
+  late enqueues, retry, stale and duplicate completions, cancellation, replacement and connectivity loss.
+  The hub checks the 8 MiB limit before saving posts. An oversized replacement removes the old post
+  from peers. During startup the child fetches each change separately before its main looper handles live
+  updates. `DeepNotifications` checks three 6 MiB posts and a 9 MiB replacement. Before this change
+  the combined reply exceeded Binder's 16 MiB limit and the new process could not attach.
+  An encoded pending intent can also exceed this limit even when the raw parcel fits. Check the side
+  objects before awaiting an acknowledgement. The size check releases its temporary pipe endpoints
+  immediately. Even a nested intent over the Parcel size limit stays local without failing the post.
+  A failed send clears only the matching pending sequence
+  so the process can receive the next update to that key. If an attachment has already closed,
+  a starting process skips that post and continues with the remaining snapshot entries.
+  `deviceChanged` forwards the last change of each kind to running processes and to one that starts later.
+
+**Checked on macOS.** `scripts/art-check.py` runs `scripts/art-processes-check.py` on Unix with SQLite (JDK 22+).
+It runs `app-processes-check.sh` on ART and checks adb and control with an empty activity stack. The process fixture's
+`Deep` and `DeepBinder` activities check shared files and SQLite, provider clients and extras, Binder exceptions,
+a Messenger, death recipients, nested calls from worker and main threads, and pipes. The script checks that no children
+survive quit, SIGTERM, SIGKILL during or after launch, a crash or a timeout. It also checks that TCP endpoints listen only
+on loopback and reject connections without the key. On macOS the offline and replay cases exercise nested calls
+and pipes with no TCP listeners. `process-fixture-test.apk` checks a provider at application startup, a bound
+service and a child writing the same files the test sees. The script checks two fresh guests, process-free listing,
+child shutdown between worker units and rejection of incomplete coverage or replay results.
+
+On macOS the launcher owns the private Binder directory up to exec. The owning JVM
+registers it for removal before parsing options. It passes the original PID and directory
+inode to its children. After a forced kill a surviving child reparented to launchd can
+remove numeric socket entries in that same directory. This is best effort. No process
+sweeps other launches' directories. SIGKILL bypasses JVM shutdown hooks.
+On timeout or SIGTERM, a shutdown hook removes temporary SQLite files after stopping
+children. It does not save the dying guest over a persistent slot.
+
+**Limits specific to ART.** The shared limits above apply except that ART supports nested Binder calls and pipes.
+- Its device has no fingerprint reader. The shared check expects an error for `biometrics`.
+- Instrumentation refuses persistent slots. For an app with secondary processes, `--instrument --processes declared`
+  also refuses `--coverage` and `--network replay`. Children do not report hits or replay misses to the test runner.
+- `FileChannel.lock` does not hold between processes, and a FileObserver hears only its own process's changes.
+- A descriptor has an independent offset after transfer. A descriptor for a deleted file cannot be sent.
+- A Keystore key made in another process loses its creation details in `KeyInfo`. Files shared to `/sdcard` are visible
+  across processes, but MediaStore listings are local to each process.
+- Not run on Windows or Linux.

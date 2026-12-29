@@ -252,8 +252,8 @@ app_replaced_class() {
   APKSIM="docker run --rm --platform $PLATFORM -e APKSIM_LOGCAT=1 -v $OUT:/work $IMAGE" OUTDIR="$OUT" "$ROOT/scripts/replaced-class-check.sh"
 }
 app_native_activity() {
-  # NativeActivity's framework loader and non-graphics lifecycle (testapks/nativeactivity-fixture; issue 1144).
-  APKSIM="docker run --rm --platform $PLATFORM -e APKSIM_LOGCAT=1 -e APKSIM_STANDBY=0 -v $OUT:/work $IMAGE" OUTDIR="$OUT" \
+  # NativeActivity's framework loader, lifecycle and window (testapks/nativeactivity-fixture; issue 1144).
+  APKSIM="docker run --rm --platform $PLATFORM -e APKSIM_LOGCAT=1 -e APKSIM_STANDBY=0 -p 127.0.0.1:7492:7492 -v $OUT:/work $IMAGE" OUTDIR="$OUT" PORT=7492 \
     python3 "$ROOT/scripts/nativeactivity-check.py"
 }
 app_key_back() {
@@ -1034,6 +1034,7 @@ if [[ -n "$UISERVER" ]]; then
   python3 "$ROOT/scripts/adb-check.py" "localhost:$ADB_PORT" "$UISERVER" "$APK"
   docker logs "$NAME" > "$OUT/adb-check.log" 2>&1
   python3 "$ROOT/scripts/adb-check.py" --log "$OUT/adb-check.log"
+  python3 "$ROOT/scripts/artemis-helper-check.py" --serial "localhost:$ADB_PORT"
   adb disconnect "localhost:$ADB_PORT" >/dev/null 2>&1 || true
 fi
 # cmd connectivity airplane-mode (AdbShell, the path Maestro's airplane steps take): enable takes the network offline and
@@ -1553,7 +1554,13 @@ device_show_taps() {
   docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
     /checks/show-taps-check.py app.apk --apksim apksim
 }
-device_notices_then_taps() { device_notices; device_show_taps; }
+device_props() {
+  # System properties (issue 1627): `--prop` before Application.onCreate at a cold and a warm launch, in Java and native
+  # code, setprop's rules, and what the processes of an `apksim maestro` run hand on.
+  docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
+    /checks/prop-check.py app.apk --apksim apksim
+}
+device_notices_then_taps() { device_notices; device_show_taps; device_props; }
 device_standby_and_pressure() {
   # A pool of standbys: several apps launched together all launch warm, each in a JVM of its own (APKSIM_STANDBYS).
   # --init: a JVM a standby became is not the script's child, and only PID 1 can reap it.

@@ -25,6 +25,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,9 @@
 #include <sys/xattr.h>
 #include <libproc.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include "elfmaps.h"
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <time.h>
 #else
@@ -79,7 +83,7 @@ static volatile int proc_on;
 static char proc_root[PATH_MAX];
 static size_t proc_root_len;
 static char proc_root_real[PATH_MAX];
-static size_t proc_root_real_len;
+static _Atomic size_t proc_root_real_len;
 #endif
 
 // The system's fonts, which every device has: /system/fonts and their list, /system/etc/fonts.xml, are the runtime's
@@ -137,12 +141,19 @@ static int font_path(const char *p) { return fonts_on && p && p[0] == '/' && p[1
 static JavaVM *ca_vm;
 static jclass ca_class;
 static jmethodID ca_method;
-static char ca[PATH_MAX];
-static size_t ca_len;
-static char ca_real[PATH_MAX];
-static size_t ca_real_len;
+// Each name and its realpath are immutable once published. A maps reader may have interrupted
+// set_folder itself, so it must neither wait for the writer nor look at either name until then.
+typedef struct {
+  pthread_mutex_t once;
+  atomic_int state;  // 0 until Java answered, then 1 for a usable path or -1 for a failed setup
+  char name[PATH_MAX], real[PATH_MAX];
+  size_t len, real_len;
+} LazyPath;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal handlers read lazy paths");
+static int path_state(const LazyPath *path) { return atomic_load_explicit(&path->state, memory_order_acquire); }
+static int made_ready(jmethodID method, LazyPath *path);
+static LazyPath ca = {.once = PTHREAD_MUTEX_INITIALIZER};
 static int ca_path(const char *p) { return ca_vm && p && p[0] == '/' && (p[1] == 's' || p[1] == 'a') && (under(p, CACERTS) || under(p, CACERTS_OLD)); }
-static int ca_ready(void);
 
 // The time zones a device has, all in one file: bionic's, Go's, Rust's and Swift's own time zone code reads it by path, not a
 // host's folder with a file for each. Made at the first call on either path too (DevicePaths.tzdata). Only the files: the
@@ -150,12 +161,8 @@ static int ca_ready(void);
 #define TZDATA "/apex/com.android.tzdata/etc/tz/tzdata"
 #define TZDATA_SYSTEM "/system/usr/share/zoneinfo/tzdata"
 static jmethodID tz_method;
-static char tz[PATH_MAX];
-static size_t tz_len;
-static char tz_real[PATH_MAX];
-static size_t tz_real_len;
+static LazyPath tz = {.once = PTHREAD_MUTEX_INITIALIZER};
 static int tz_path(const char *p) { return tz_method && p && p[0] == '/' && (p[1] == 's' || p[1] == 'a') && (!strcmp(p, TZDATA) || !strcmp(p, TZDATA_SYSTEM)); }
-static int tz_ready(void);
 
 /** Whether the answer to a call on [p] has to be turned back into a device path. */
 static int answers_device(const char *p) { return (active && device_path(p)) || proc_path(p) || font_path(p) || ca_path(p) || tz_path(p); }
@@ -213,8 +220,8 @@ static const char *map(const char *p, char *buf) {
   }
 #endif
   if (font_path(p)) return join(buf, fonts, fonts_len, under(p, FONTS) ? p + strlen(FONTS) : "/fonts.xml") ? buf : p;
-  if (ca_path(p)) return ca_ready() && join(buf, ca, ca_len, p + strlen(under(p, CACERTS) ? CACERTS : CACERTS_OLD)) ? buf : p;
-  if (tz_path(p)) return tz_ready() && join(buf, tz, tz_len, "") ? buf : p;
+  if (ca_path(p)) return made_ready(ca_method, &ca) && join(buf, ca.name, ca.len, p + strlen(under(p, CACERTS) ? CACERTS : CACERTS_OLD)) ? buf : p;
+  if (tz_path(p)) return made_ready(tz_method, &tz) && join(buf, tz.name, tz.len, "") ? buf : p;
   if (!active || !device_path(p)) return p;
   char d[PATH_MAX], f[PATH_MAX];
   const char *src = p;
@@ -252,8 +259,8 @@ static void unmap(char *out) {
   if (proc_on && out[0] == '/' && out[1] == 'p' && linux_unmap_proc(out)) return;
 #endif
   if (fonts_on && (swap_prefix(out, fonts_real, fonts_real_len, FONTS) || swap_prefix(out, fonts, fonts_len, FONTS))) return;
-  if (ca_len && (swap_prefix(out, ca_real, ca_real_len, CACERTS) || swap_prefix(out, ca, ca_len, CACERTS))) return;
-  if (tz_len && (swap_prefix(out, tz_real, tz_real_len, TZDATA) || swap_prefix(out, tz, tz_len, TZDATA))) return;
+  if (path_state(&ca) > 0 && (swap_prefix(out, ca.real, ca.real_len, CACERTS) || swap_prefix(out, ca.name, ca.len, CACERTS))) return;
+  if (path_state(&tz) > 0 && (swap_prefix(out, tz.real, tz.real_len, TZDATA) || swap_prefix(out, tz.name, tz.len, TZDATA))) return;
   if (!active) return;
   if (swap_prefix(out, host_real, host_real_len, DEVICE_ROOT) || swap_prefix(out, host, host_len, DEVICE_ROOT)) return;
   if (swap_prefix(out, skel_real, skel_real_len, "") || swap_prefix(out, skel, skel_len, "")) return;
@@ -353,12 +360,11 @@ static char *const *fts_paths(char *const *argv, char **store, char (*bufs)[PATH
 // initializer included.
 //
 // The files, written afresh at each open: stat, status and comm of this process on both, and on a Mac statm, cmdline,
-// limits, io, and /proc/meminfo (its figures are those at the process's start) and cpuinfo, and the folders task and fd
-// ("Threads" and "Open files" below). Asking about a file (stat, access, opendir)
-// reaches an empty one, as long as a device says they are. Nothing there can be written, made, renamed or deleted
-// (proc_refuses). Everything else under /proc is not found on a Mac, among it what a device refuses an app (/proc/stat,
-// uptime, loadavg: SELinux), and /proc/self/maps and smaps, which native hooking libraries would patch code by
-// (storage-and-device.md says why there is no true one).
+// limits, io, maps, smaps, and /proc/meminfo (its figures are those at the process's start) and cpuinfo, and the folders
+// task and fd ("Threads" and "Open files" below). Asking about a file (stat, access, opendir) reaches an empty one, as
+// long as a device says they are. Nothing there can be written, made, renamed or deleted (proc_refuses). Everything else
+// under /proc is not found on a Mac, among it what a device refuses an app (/proc/stat, uptime, loadavg: SELinux).
+// maps and smaps have a part of their own below.
 //
 // Two clocks: Java's SystemClock is Robolectric's, the app's native code reads the host's. The start is on the clock of
 // whoever opens the file, the JDK's file calls or anybody else (from_java). So on Linux only the JDK's opens are served:
@@ -378,13 +384,15 @@ static volatile uint64_t main_thread;  // macOS's id of the Android main thread,
 // On Linux the JVM's initial thread has real kernel tid == pid while Robolectric's Android main thread is a child
 // thread (real kernel tid == apksim_main_thread != pid). Swap the two tids as an involution (apksim_main_thread <-> pid)
 // across Java, bionic, and /proc so the Android main thread reports pid without colliding with or losing the initial thread.
+// A forked child has it too: a crash reporter there names its parent's threads by the numbers the app gave it (ptrace,
+// wait4, tgkill, /proc/<parent>/task). No thread of the child's own has either number, so nothing else changes there.
 __attribute__((visibility("default"))) volatile long apksim_main_thread;
 static volatile pid_t main_pid;
 
 static int linux_swap_active(pid_t *out_pid, long *out_main) {
   long m = __atomic_load_n(&apksim_main_thread, __ATOMIC_ACQUIRE);
   pid_t p = __atomic_load_n(&main_pid, __ATOMIC_ACQUIRE);
-  if (!m || m == p || getpid() != p) return 0;
+  if (!m || m == p) return 0;
   if (out_pid) *out_pid = p;
   if (out_main) *out_main = m;
   return 1;
@@ -403,7 +411,9 @@ __attribute__((visibility("default"))) long apksim_tid_swap(long tid) {
 }
 #endif
 #define PROC_MAX 32768
+#ifdef __APPLE__
 static char proc_buf[PROC_MAX];  // under proc_lock: on the stack it would be in the frame of every open
+#endif
 
 /** Whether a call that returns to [caller] is one of java.io's or java.nio's. */
 static int from_java(const void *caller) {
@@ -473,7 +483,7 @@ __attribute__((visibility("default"))) long apksim_thread_id_of(pthread_t t) {
 #endif
 
 // P_OWN_STAT: /proc/TID/stat, which has the thread's id, name and state with the process's times, as /proc/self/task/TID/stat has not.
-enum { P_NONE, P_STAT, P_OWN_STAT, P_STATUS, P_COMM, P_STATM, P_CMDLINE, P_MEMINFO, P_CPUINFO, P_LIMITS, P_IO };
+enum { P_NONE, P_STAT, P_OWN_STAT, P_STATUS, P_COMM, P_STATM, P_CMDLINE, P_MEMINFO, P_CPUINFO, P_LIMITS, P_IO, P_MAPS, P_SMAPS };
 
 /** [s] as a number written the way the kernel names a folder by it, up to its end or a '/' ([rest]); -1 when it is none. */
 static long long folder_number(const char *s, const char **rest) {
@@ -485,12 +495,24 @@ static long long folder_number(const char *s, const char **rest) {
 }
 
 #ifdef __APPLE__
+/** [n] in [base] (10 or 16), written so that it ends just before [end], with a 0 there; its first digit. For a signal handler, as maps_open is. */
+static char *digits(char *end, uint64_t n, unsigned base) {
+  *end = 0;
+  do *--end = "0123456789abcdef"[n % base]; while (n /= base);
+  return end;
+}
+/** "/proc/PID" in [me]; its length. */
+static size_t proc_me(char me[32]) {
+  char t[24];
+  strlcpy(me, "/proc/", 32);
+  return strlcat(me, digits(t + sizeof t - 1, (uint64_t)getpid(), 10), 32);
+}
 /** What follows /proc/self/ or /proc/PID/ in [f] (folded), or NULL. */
 static const char *proc_own(const char *f) {
   if (!strncmp(f, "/proc/self/", 11)) return f + 11;
   char me[32];
-  size_t n = (size_t)snprintf(me, sizeof me, "/proc/%d/", (int)getpid());
-  return strncmp(f, me, n) ? NULL : f + n;
+  size_t n = proc_me(me);
+  return strncmp(f, me, n) || f[n] != '/' ? NULL : f + n + 1;
 }
 
 // Threads. /proc/self/task has a folder for each of the process's threads, the JVM's and apksim's own among them, as a
@@ -538,7 +560,7 @@ static int fold_proc(const char *p, char *f, long long *tid) {
   long long n = strncmp(f, "/proc/", 6) ? -1 : folder_number(f + 6, &rest);
   if (n <= 0 || n == getpid() || !thread_info_of(n, &t)) return 1;
   char me[32];
-  snprintf(me, sizeof me, "/proc/%d", (int)getpid());
+  proc_me(me);
   swap_prefix(f, f, (size_t)(rest - f), me);
   *tid = n;
   return 1;
@@ -561,6 +583,8 @@ static int proc_file(const char *p, long long *tid) {
     if (!strcmp(r, "cmdline")) return P_CMDLINE;
     if (!strcmp(r, "limits")) return P_LIMITS;
     if (!strcmp(r, "io")) return P_IO;
+    if (!strcmp(r, "maps")) return P_MAPS;
+    if (!strcmp(r, "smaps")) return P_SMAPS;
     if (!strncmp(r, "task/", 5) && (*tid = folder_number(r + 5, &r)) > 0) {
       return !strcmp(r, "/stat") ? P_STAT : !strcmp(r, "/status") ? P_STATUS : !strcmp(r, "/comm") ? P_COMM : P_NONE;
     }
@@ -737,7 +761,7 @@ static int proc_folder(void) {
   static int made;
   pthread_mutex_lock(&proc_lock);
   if (!made) {
-    static const char *const OWN[] = {"task", "fd", "stat", "status", "comm", "statm", "cmdline", "limits", "io"};
+    static const char *const OWN[] = {"task", "fd", "stat", "status", "comm", "statm", "cmdline", "limits", "io", "maps", "smaps"};
     char d[PATH_MAX + 64], f[PATH_MAX + 96], me[16];
     snprintf(me, sizeof me, "%d", (int)getpid());
     mkdir(proc_root, 0700);
@@ -910,17 +934,59 @@ static void list_threads(int deep) {
 // none of the app's is not named (EACCES), as its path is the host's.
 
 enum { OWN_TREES = 2, OWN_FILES = 14, OWN_MAX = OWN_TREES + 1 + OWN_FILES };
-static char *own[OWN_MAX];  // under proc_lock: the app's data folder, the folder of the test or instance, java.io.tmpdir, then its APKs
 typedef struct { char shown[OWN_MAX][PATH_MAX], real[OWN_MAX][PATH_MAX]; } Folders;
 
-/** The app's folders as it knows them and as they are now: its data folder is a link, which a launch points at its slot. */
+// The app's data folder, the folder of the test or instance, java.io.tmpdir, then its APKs, "" for none. Read without a
+// lock, as a signal handler may have interrupted who holds it (maps_open): of two copies the one readers have is
+// [own_turn] / 2 % 2, and an odd [own_turn] says that the other is being written.
+// A second publication can reuse the copy a reader is still taking. Its bytes must be atomic too.
+_Static_assert(ATOMIC_CHAR_LOCK_FREE == 2 && ATOMIC_LLONG_LOCK_FREE == 2, "signal handlers read the folder names");
+static _Atomic char own[2][OWN_MAX][PATH_MAX];
+static _Atomic unsigned long long own_turn;
+
+/** Names the folders, under proc_lock. */
+static void own_set(char *const now[OWN_MAX]) {
+  unsigned long long t = atomic_load_explicit(&own_turn, memory_order_relaxed);
+  atomic_store_explicit(&own_turn, t + 1, memory_order_relaxed);
+  atomic_thread_fence(memory_order_release);
+  for (int i = 0; i < OWN_MAX; i++) {
+    const char *name = now[i] ? now[i] : "";
+    _Atomic char *out = own[(t / 2 + 1) % 2][i];
+    size_t n = strnlen(name, PATH_MAX - 1);
+    for (size_t j = 0; j < n; j++) atomic_store_explicit(&out[j], name[j], memory_order_relaxed);
+    atomic_store_explicit(&out[n], 0, memory_order_relaxed);
+  }
+  atomic_store_explicit(&own_turn, t + 2, memory_order_release);
+}
+
+/** The host path of the file or folder [path], links followed, in [out] (PATH_MAX), "" when it is not there: realpath in one system call. */
+static void full_path(const char *path, char *out) {
+  struct attrlist want = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_FULLPATH};
+  struct { uint32_t size; attrreference_t at; char text[PATH_MAX]; } got;
+  out[0] = 0;
+  if (path[0] && !getattrlist(path, &want, &got, sizeof got, 0)) strlcpy(out, (char *)&got.at + got.at.attr_dataoffset, PATH_MAX);
+}
+
+/** The app's folders as it knows them and as they are now, in [w]: its data folder is a link, which a launch points at its slot. No lock, no malloc. */
+static void own_now(Folders *w) {
+  unsigned long long t;
+  do {
+    t = atomic_load_explicit(&own_turn, memory_order_acquire) & ~1ULL;
+    for (int i = 0; i < OWN_MAX; i++) {
+      const _Atomic char *in = own[t / 2 % 2][i];
+      for (int j = 0; j < PATH_MAX; j++) {
+        w->shown[i][j] = atomic_load_explicit(&in[j], memory_order_relaxed);
+        if (!w->shown[i][j]) break;
+      }
+    }
+    // Seeing even one reused byte pairs this with own_set's release fence, so the check sees the reuse too.
+    atomic_thread_fence(memory_order_acquire);
+  } while (atomic_load_explicit(&own_turn, memory_order_relaxed) - t > 2);  // named twice meanwhile: this copy was written to
+  for (int i = 0; i < OWN_MAX; i++) full_path(w->shown[i], w->real[i]);
+}
 static Folders *own_folders(void) {
   Folders *w = malloc(sizeof *w);
-  if (!w) return NULL;
-  pthread_mutex_lock(&proc_lock);
-  for (int i = 0; i < OWN_MAX; i++) snprintf(w->shown[i], PATH_MAX, "%s", own[i] ? own[i] : "");
-  pthread_mutex_unlock(&proc_lock);
-  for (int i = 0; i < OWN_MAX; i++) if (!w->shown[i][0] || !realpath(w->shown[i], w->real[i])) w->real[i][0] = 0;
+  if (w) own_now(w);
   return w;
 }
 
@@ -1135,11 +1201,11 @@ static const char *map_proc(const char *p, char *buf) {
 
 /** The path of [p], a relative one, from the folder [fd] (AT_FDCWD: the working folder) in [out] when that is in one of the folders served here, as the app names it. */
 static int served_relative(int fd, const char *p, char *out) {
-  if (!p || !*p || p[0] == '/' || !(proc_root_real_len || fonts_real_len || ca_len)) return 0;
+  if (!p || !*p || p[0] == '/' || !(proc_root_real_len || fonts_on || path_state(&ca) > 0)) return 0;
   char d[PATH_MAX];
   if (fd == AT_FDCWD ? !getcwd(d, sizeof d) : fcntl(fd, F_GETPATH, d) != 0) return 0;
   if (!swap_prefix(d, proc_root_real, proc_root_real_len, "") && !(fonts_on && swap_prefix(d, fonts_real, fonts_real_len, FONTS)) &&
-      !(ca_len && swap_prefix(d, ca_real, ca_real_len, CACERTS))) return 0;
+      !(path_state(&ca) > 0 && swap_prefix(d, ca.real, ca.real_len, CACERTS))) return 0;
   size_t n = strlen(d);
   if (n + 2 > sizeof d) return 0;
   d[n] = '/', d[n + 1] = 0;
@@ -1168,11 +1234,32 @@ static const char *descriptor_name(int fd, const char *p, char *buf) {
   if (!n || p[n - 1] < '0' || p[n - 1] > '9' || !served_relative(fd, p, f) || !fold(f, buf)) return p;
   return proc_fd(buf, rest) >= 0 && !rest[0] ? buf : p;
 }
+/** Relative opens from a proc dirfd or cwd. Keep ordinary names off the getcwd/F_GETPATH path. */
+static const char *proc_relative(int fd, const char *p, char *buf) {
+  if (!p || p[0] == '/' || !proc_root_real_len) return p;
+  size_t n = strlen(p);
+  if (n < 4 || strcmp(p + n - 4, "maps")) return descriptor_name(fd, p, buf);
+  char f[PATH_MAX];
+  return served_relative(fd, p, f) && fold(f, buf) && under(buf, "/proc") ? buf : p;
+}
 /** Whether opening [p] with [flags] would write to or make a file there. A served file opened to be read is no longer here. */
 static int proc_refuses_open(int fd, const char *p, int flags) {
   return ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC))) && proc_refuses_at(fd, p);
 }
-static int proc_refuses_mode(const char *p, const char *mode) { return mode && strpbrk(mode, "wa+") && proc_refuses(p); }
+/** Exclusive creation checks existence before write permission, through both descriptors and stdio. */
+static int maps_exclusive(int file, int flags) {
+  if ((file != P_MAPS && file != P_SMAPS) || (flags & (O_CREAT | O_EXCL)) != (O_CREAT | O_EXCL)) return 0;
+  errno = EEXIST;
+  return 1;
+}
+static int proc_refuses_mode(const char *p, const char *mode) {
+  if (!mode || !strpbrk(mode, "wa+")) return 0;
+  if ((*mode == 'w' || *mode == 'a') && strchr(mode, 'x')) {
+    long long tid;
+    if (maps_exclusive(proc_file(p, &tid), O_CREAT | O_EXCL)) return 1;
+  }
+  return proc_refuses(p);
+}
 /** Whether access(W_OK) is refused: everything there but the path of a descriptor that may be written to. */
 static int proc_unwritable(int at, const char *p) {
   char rest[PATH_MAX];
@@ -1180,11 +1267,470 @@ static int proc_unwritable(int at, const char *p) {
   return fd >= 0 && !rest[0] && fd_writable(fd) ? 0 : proc_refuses_at(at, p);
 }
 
-/** A descriptor on the text of [p] if it is a served file opened to be read; -1 for the call to go on. */
+// /proc/self/maps and smaps (issue 1095). Each open walks the process's regions in address order and writes them
+// to an unlinked file. Other threads can change mappings during the walk. Check the kernel's path and offset answers
+// against the region, leaving the file unnamed when the offset is lost (maps_place). The loader names its libraries
+// from its own list (ElfMap), including data and patched code it put in anonymous memory.
+//
+// A crash reporter can use open or openat with an absolute path in its signal handler, even on a thread interrupted
+// inside malloc or with a lock held. So this path must avoid malloc, locks (proc_lock too) and what uses them: stdio,
+// realpath, mkstemp (its random numbers have a lock). What an open needs is in memory it maps for itself.
+__attribute__((visibility("default"))) ElfMaps apksim_elf_maps;
+
+typedef struct {
+  uint64_t start, end;
+  vm_prot_t prot, max_prot;
+  int shared;
+  uint64_t offset, ino;
+  uint32_t dev;  // stat's number, written in the two parts Linux's makedev puts together to the same
+  uint64_t rss, shared_clean, shared_dirty, private_clean, private_dirty, pss, anon, swap, locked;  // smaps: kB
+  char path[PATH_MAX];  // "": no name
+} MapLine;
+
+/** A region as the kernel has it. */
+typedef struct {
+  uint64_t start, end, offset;
+  vm_prot_t prot, max_prot;
+  vm32_object_id_t backing;  // VM object when the kernel cannot supply a file offset
+  int shared, file, placed;  // placed: [offset] is the file's
+  uint64_t resident, dirty, swapped, copied;  // smaps: pages
+  unsigned refs, wired;
+} Region;
+
+typedef struct {
+  int fd, err;
+  size_t used, column;  // column: how much of the line is written
+  char buf[16384];
+  int smaps, has_line;
+  uint64_t page_kb;
+  Folders own;
+  char temp[PATH_MAX];
+  const ElfMap *elfs;
+  struct { uint64_t start, next; vm32_object_id_t object; } told;  // maps_place: the region whose page told the last offset, and what follows those it told it for
+  MapLine line, next;  // the line not written yet, which the next region may continue; the one being made
+  struct proc_regionwithpathinfo info;
+} Maps;
+
+static void maps_flush(Maps *c) {
+  for (size_t at = 0; at < c->used && !c->err;) {
+    ssize_t n = write(c->fd, c->buf + at, c->used - at);
+    if (n > 0) at += (size_t)n;
+    else if (n == 0 || errno != EINTR) c->err = n ? errno : EIO;
+  }
+  c->used = 0;
+}
+static void maps_put(Maps *c, const char *s, size_t n) {
+  c->column += n;
+  while (n) {
+    if (c->used == sizeof c->buf) maps_flush(c);
+    size_t k = sizeof c->buf - c->used < n ? sizeof c->buf - c->used : n;
+    memcpy(c->buf + c->used, s, k);
+    c->used += k, s += k, n -= k;
+  }
+}
+
+static void maps_text(Maps *c, const char *s) { maps_put(c, s, strlen(s)); }
+/** [n] in [base], at least [width] wide, with [fill] before it. */
+static void maps_number(Maps *c, uint64_t n, unsigned base, size_t width, char fill) {
+  char t[32];
+  char *s = digits(t + sizeof t - 1, n, base);
+  while ((size_t)(t + sizeof t - 1 - s) < width) *--s = fill;
+  maps_text(c, s);
+}
+
+/** The host path [path] as the app knows it, in [out] (PATH_MAX); one it has no other name for stays as it is. */
+static void maps_path(const Maps *c, const char *path, char *out) {
+  strlcpy(out, path, PATH_MAX);
+  unmap(out);
+  if (strcmp(out, path)) return;
+  for (int i = 0; i < OWN_MAX; i++) if (swap_prefix(out, c->own.real[i], strlen(c->own.real[i]), c->own.shown[i])) return;
+}
+
+/** Writes the line that waits, if any. */
+static void maps_write(Maps *c) {
+  const MapLine *e = &c->line;
+  if (!c->has_line) return;
+  c->has_line = 0;
+  c->column = 0;
+  maps_number(c, e->start, 16, 8, '0');
+  maps_text(c, "-");
+  maps_number(c, e->end, 16, 8, '0');
+  const char perms[] = {' ', e->prot & VM_PROT_READ ? 'r' : '-', e->prot & VM_PROT_WRITE ? 'w' : '-', e->prot & VM_PROT_EXECUTE ? 'x' : '-', e->shared ? 's' : 'p', ' '};
+  maps_put(c, perms, sizeof perms);
+  maps_number(c, e->offset, 16, 8, '0');
+  maps_text(c, " ");
+  maps_number(c, e->dev >> 8 & 0xfff, 16, 2, '0');
+  maps_text(c, ":");
+  maps_number(c, (e->dev >> 12 & 0xfff00) | (e->dev & 0xff), 16, 2, '0');
+  maps_text(c, " ");
+  maps_number(c, e->ino, 10, 1, ' ');
+  if (e->path[0]) {
+    do maps_text(c, " "); while (c->column < 73);
+    for (const char *p = e->path; *p; p++) *p == '\n' ? maps_text(c, "\\012") : maps_put(c, p, 1);
+  }
+  maps_text(c, "\n");
+  if (!c->smaps) return;
+  const struct { const char *name; uint64_t kb; } rows[] = {
+      {"Size:           ", (e->end - e->start) >> 10}, {"KernelPageSize: ", c->page_kb}, {"MMUPageSize:    ", c->page_kb}, {"Rss:            ", e->rss},
+      {"Pss:            ", e->pss}, {"Shared_Clean:   ", e->shared_clean}, {"Shared_Dirty:   ", e->shared_dirty}, {"Private_Clean:  ", e->private_clean},
+      {"Private_Dirty:  ", e->private_dirty}, {"Referenced:     ", e->rss}, {"Anonymous:      ", e->anon}, {"AnonHugePages:  ", 0},
+      {"Swap:           ", e->swap}, {"SwapPss:        ", e->swap}, {"Locked:         ", e->locked}};
+  for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+    maps_text(c, rows[i].name);
+    maps_number(c, rows[i].kb, 10, 8, ' ');
+    maps_text(c, " kB\n");
+  }
+  maps_text(c, "VmFlags:");
+  if (e->prot & VM_PROT_READ) maps_text(c, " rd");
+  if (e->prot & VM_PROT_WRITE) maps_text(c, " wr");
+  if (e->prot & VM_PROT_EXECUTE) maps_text(c, " ex");
+  if (e->shared) maps_text(c, " sh");
+  if (e->max_prot & VM_PROT_READ) maps_text(c, " mr");
+  if (e->max_prot & VM_PROT_WRITE) maps_text(c, " mw");
+  if (e->max_prot & VM_PROT_EXECUTE) maps_text(c, " me");
+  if (e->shared) maps_text(c, " ms");
+  maps_text(c, "\n");
+}
+
+/** Takes c->next. One mapping of a file, which the kernel keeps in pieces (code the loader changed is one), is one line, as on Linux. */
+static void maps_add(Maps *c) {
+  MapLine *a = &c->line, *b = &c->next;
+  if (c->has_line && a->path[0] && a->end == b->start && a->prot == b->prot && a->max_prot == b->max_prot && a->shared == b->shared && a->dev == b->dev &&
+      a->ino == b->ino && b->offset == a->offset + (a->end - a->start) && !strcmp(a->path, b->path)) {
+    a->end = b->end;
+    a->rss += b->rss, a->pss += b->pss, a->anon += b->anon, a->swap += b->swap, a->locked += b->locked;
+    a->shared_clean += b->shared_clean, a->shared_dirty += b->shared_dirty, a->private_clean += b->private_clean, a->private_dirty += b->private_dirty;
+    return;
+  }
+  maps_write(c);
+  *a = *b;
+  c->has_line = 1;
+}
+
+/** The memory of c->next, the part of [r] it is: for all of a region what the kernel counted, for a piece its own pages. */
+static void maps_count(Maps *c, const Region *r) {
+  MapLine *e = &c->next;
+  uint64_t page = c->page_kb << 10;
+  uint64_t rss = r->resident * page, dirty = r->dirty * page, swap = r->swapped * page, copied = r->copied * page;
+  if (e->start != r->start || e->end != r->end) {
+    rss = dirty = swap = copied = 0;
+    // One Mac page may span several 4 KB ELF segments. Count only the bytes of it on this line.
+    for (uint64_t at = e->start & ~(page - 1); at < e->end;) {
+      int bits[256];
+      mach_vm_size_t count = (e->end - at + page - 1) / page;
+      if (count > 256) count = 256;
+      if (mach_vm_page_range_query(mach_task_self(), at, count * page, (mach_vm_address_t)bits, &count) != KERN_SUCCESS || !count) break;
+      for (mach_vm_size_t i = 0; i < count; i++, at += page) {
+        uint64_t bytes = (at + page < e->end ? at + page : e->end) - (at < e->start ? e->start : at);
+        if (bits[i] & VM_PAGE_QUERY_PAGE_PRESENT) {
+          rss += bytes;
+          if (bits[i] & VM_PAGE_QUERY_PAGE_DIRTY) dirty += bytes;
+          if (bits[i] & VM_PAGE_QUERY_PAGE_COPIED) copied += bytes;
+        }
+        if (bits[i] & VM_PAGE_QUERY_PAGE_PAGED_OUT) swap += bytes;
+      }
+    }
+  }
+  uint64_t size = e->end - e->start;
+  e->rss = (rss < size ? rss : size) >> 10;
+  e->swap = (swap < size ? swap : size) >> 10;
+  e->locked = r->wired ? e->rss : 0;
+  e->anon = !r->file || copied >= rss ? e->rss : copied >> 10;
+  dirty = (dirty >> 10) < e->rss ? dirty >> 10 : e->rss;
+  int shared = r->shared || (r->file && r->refs > 1 && !copied);
+  if (shared) {
+    e->shared_clean = e->rss - dirty;
+    e->shared_dirty = dirty;
+  } else {
+    e->private_clean = e->rss - dirty;
+    e->private_dirty = dirty;
+  }
+  e->pss = shared && r->refs > 1 ? e->rss / r->refs : e->rss;
+}
+
+/** c->next for [from, to) of [r], with no name yet. */
+static MapLine *maps_line(Maps *c, const Region *r, uint64_t from, uint64_t to) {
+  MapLine *e = &c->next;
+  memset(e, 0, offsetof(MapLine, path) + 1);
+  e->start = from, e->end = to, e->prot = r->prot, e->max_prot = r->max_prot, e->shared = r->shared;
+  if (c->smaps) maps_count(c, r);
+  return e;
+}
+
+/** The part [from, to) of [r] that belongs to no library of the loader's. */
+static void maps_plain(Maps *c, const Region *r, uint64_t from, uint64_t to) {
+  MapLine *e = maps_line(c, r, from, to);
+  if (r->file && r->placed) {
+    const struct vinfo_stat *s = &c->info.prp_vip.vip_vi.vi_stat;
+    e->offset = r->offset + (from - r->start), e->dev = s->vst_dev, e->ino = s->vst_ino;
+    c->info.prp_vip.vip_path[sizeof c->info.prp_vip.vip_path - 1] = 0;
+    if (c->info.prp_vip.vip_path[0]) {
+      maps_path(c, c->info.prp_vip.vip_path, e->path);
+      if (!s->vst_nlink) strlcat(e->path, " (deleted)", sizeof e->path);
+    }
+  }
+  maps_add(c);
+}
+
+/** Split at ELF page boundaries, even inside a host page. Permissions still come from the whole Mach region. */
+static int maps_segment(const Maps *c, const ElfMap *m, uint64_t at, uint64_t *to, uint64_t *offset) {
+  int found = 0;
+  for (int i = 0; i < m->phnum; i++) {
+    const ElfPhdr *p = &m->phdr[i];
+    if (p->type != 1 /* PT_LOAD */ || !p->filesz) continue;
+    uint64_t page = c->page_kb << 10;
+    if (p->align < page) page = 4096;
+    uint64_t addr = m->base + p->vaddr, start = addr & ~(page - 1);
+    uint64_t end = (addr + p->filesz + page - 1) & ~(page - 1);
+    if (addr - start > p->offset) start = addr - p->offset;
+    if (at < start) {
+      if (start < *to) *to = start;
+    } else if (at < end) {
+      if (end < *to) *to = end;
+      *offset = p->offset + at - addr;
+      found = 1;
+    }
+  }
+  return found;
+}
+
+// A protection change can split or join regions. Compare positions inside the object,
+// stopping at each original boundary even if the kernel no longer splits there.
+static int maps_original(const ElfMap *m, const Region *r, uint64_t from, uint64_t *to) {
+  if (!r->backing) return 0;
+  for (const ElfBacking *s = m->backings; s; s = s->next) {
+    if (from < s->start) {
+      if (s->start < *to) *to = s->start;
+    } else if (from < s->end) {
+      if (s->end < *to) *to = s->end;
+      return s->file == r->file && s->object == r->backing &&
+             s->offset + (from - s->start) == r->offset + (from - r->start);
+    }
+  }
+  return 0;
+}
+
+static void maps_region(Maps *c, const Region *r, uint64_t from, uint64_t end) {
+  while (from < end) {
+    const ElfMap *m = NULL;  // the first library that ends after [from]
+    for (const ElfMap *i = c->elfs; i; i = i->next) if (i->end > from && (!m || i->base < m->base)) m = i;
+    if (!m || m->base >= end) {
+      maps_plain(c, r, from, end);
+      return;
+    }
+    if (from < m->base) {
+      maps_plain(c, r, from, m->base);
+      from = m->base;
+    }
+    uint64_t to = end < m->end ? end : m->end, offset;
+    const struct vinfo_stat *s = &c->info.prp_vip.vip_vi.vi_stat;
+    // MAP_FIXED can replace a page with another of the same file or a fresh anonymous page.
+    int same = !r->file || ((r->placed || r->backing) && s->vst_ino == m->ino && s->vst_dev == (uint32_t)m->dev);
+    if (same && maps_segment(c, m, from, &to, &offset) &&
+        (r->placed ? r->offset + (from - r->start) == offset : maps_original(m, r, from, &to))) {
+      MapLine *e = maps_line(c, r, from, to);
+      e->offset = offset, e->dev = (uint32_t)m->dev, e->ino = m->ino;
+      maps_path(c, m->path, e->path);
+      maps_add(c);
+    } else {
+      maps_plain(c, r, from, to);  // zeroed data, or what the loader put after the library
+    }
+    from = to;
+  }
+}
+
+/** What the kernel says of the region at or after [*at], in the shared cache too ([depth] > 0 then); its error. */
+static kern_return_t maps_ask(mach_vm_address_t *at, mach_vm_size_t *size, natural_t *depth, vm_region_submap_short_info_data_64_t *i) {
+  for (mach_vm_address_t from = *at;; ++*depth) {
+    mach_msg_type_number_t n = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+    *at = from;
+    kern_return_t k = mach_vm_region_recurse(mach_task_self(), at, size, depth, (vm_region_recurse_info_t)i, &n);
+    if (k != KERN_SUCCESS || !i->is_submap) return k;
+  }
+}
+
+/**
+ * How far the file's offsets are from the kernel's for the region [start, end), which has [offset]: 1 with it in [shift], or 0 when no page tells.
+ * A page nobody wrote to is the file's own, in memory or not, and one answer of the kernel's has that (EXTERNAL), its
+ * offset in the file and the number of the file's object. The answer that named c->info's file has that number too, so a
+ * page of another file, which another thread mapped there just for this question, is not taken for one of this.
+ */
+static int maps_shift(const Maps *c, uint64_t start, uint64_t end, uint64_t offset, uint64_t *shift) {
+  uint64_t page = c->page_kb << 10;
+  for (uint64_t at = start; at < end;) {
+    int bits[256];
+    mach_vm_size_t n = (end - at) / page;
+    if (n > 256) n = 256;
+    if (mach_vm_page_range_query(mach_task_self(), at, n * page, (mach_vm_address_t)bits, &n) != KERN_SUCCESS || !n) return 0;
+    for (mach_vm_size_t i = 0; i < n; i++, at += page) {
+      if (!(bits[i] & VM_PAGE_QUERY_PAGE_EXTERNAL)) continue;
+      vm_page_info_basic_data_t p;
+      mach_msg_type_number_t count = VM_PAGE_INFO_BASIC_COUNT;
+      if (mach_vm_page_info(mach_task_self(), at, VM_PAGE_INFO_BASIC, (vm_page_info_t)&p, &count) != KERN_SUCCESS || !(p.disposition & VM_PAGE_QUERY_PAGE_EXTERNAL) ||
+          (uint32_t)p.object_id != c->info.prp_prinfo.pri_obj_id) continue;
+      if (p.offset < at - start || p.offset - (at - start) < offset) return 0;
+      *shift = p.offset - (at - start) - offset;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/** Whether there is a region at [start] with the object [object]; its end and offset. */
+static int maps_same(uint64_t start, vm32_object_id_t object, uint64_t *end, uint64_t *offset) {
+  mach_vm_address_t at = start;
+  mach_vm_size_t size;
+  natural_t depth = 0;
+  vm_region_submap_short_info_data_64_t i;
+  if (maps_ask(&at, &size, &depth, &i) != KERN_SUCCESS || depth || at != start || i.object_id != object) return 0;
+  *end = start + size, *offset = i.offset;
+  return 1;
+}
+
+/**
+ * The offset in its file of [r], a private mapping of c->info's file that has the object [object]. The first write to one
+ * puts an object for the changed pages before the file, and the region's offset is then one in that object, from 0. Any
+ * page not written to has the file's. Where all are, a neighbour that mprotect split off the same mapping since may have
+ * one: the same object is as far from the file for both. Else nothing the kernel answers has the offset, and r->placed
+ * stays 0: a wrong one would be believed. 0 when the region changed meanwhile.
+ */
+static int maps_place(Maps *c, Region *r, vm32_object_id_t object) {
+  uint64_t shift = 0, from = r->start, to = r->end, end, offset;
+  int known = maps_shift(c, from, to, r->offset, &shift);
+  if (!known && c->told.next == r->start && c->told.object == object && maps_same(c->told.start, object, &end, &offset)) {
+    from = c->told.start, to = end;
+    known = maps_shift(c, from, to, offset, &shift);
+  }
+  for (uint64_t at = r->end, k = 0; !known && k < 64 && maps_same(at, object, &end, &offset); at = end, k++) {
+    from = at, to = end;
+    known = maps_shift(c, from, to, offset, &shift);
+  }
+  // A neighbour can be replaced with a different part of the very same file. Its page still names
+  // the right file, but its offset no longer tells us anything about this object.
+  if (known && from != r->start) {
+    uint64_t before = offset;
+    if (!maps_same(from, object, &end, &offset) || end != to || offset != before) return 0;
+  }
+  if (!maps_same(r->start, object, &end, &offset) || end != r->end || offset != r->offset) return 0;
+  if (!known) return 1;
+  r->offset += shift, r->placed = 1;
+  c->told.start = from, c->told.next = r->end, c->told.object = object;
+  return 1;
+}
+
+/** The region at or after [at] in [r]: 1, 0 when there is none, or -1 with errno. */
+static int maps_next(Maps *c, uint64_t at, Region *r) {
+  for (int again = 0;; again++) {
+    mach_vm_address_t start = at;
+    mach_vm_size_t size = 0;
+    natural_t depth = 0;
+    vm_region_submap_short_info_data_64_t i;
+    kern_return_t k = maps_ask(&start, &size, &depth, &i);
+    if (k == KERN_INVALID_ADDRESS) return 0;
+    if (k != KERN_SUCCESS || !size || start + size <= at) return errno = EIO, -1;
+    memset(r, 0, sizeof *r);
+    r->start = start, r->end = start + size;
+    r->prot = i.protection, r->max_prot = i.max_protection, r->offset = i.offset, r->refs = i.ref_count, r->wired = i.user_wired_count;
+    r->shared = i.inheritance == VM_INHERIT_SHARE || i.share_mode == SM_SHARED || i.share_mode == SM_TRUESHARED || i.share_mode == SM_SHARED_ALIASED;
+    r->file = i.external_pager && !depth;  // deeper is the shared cache, whose files are not there to be named
+    if (c->smaps) {  // the pages. This answer alone does not do: in it a file's region whose every page was written to has no file
+      vm_region_submap_info_data_64_t full;
+      mach_vm_address_t same = start;
+      mach_msg_type_number_t n = VM_REGION_SUBMAP_INFO_COUNT_64;
+      if (mach_vm_region_recurse(mach_task_self(), &same, &size, &depth, (vm_region_recurse_info_t)&full, &n) == KERN_SUCCESS && same == start && start + size == r->end && !full.is_submap) {
+        r->resident = full.pages_resident, r->dirty = full.pages_dirtied, r->swapped = full.pages_swapped_out, r->copied = full.pages_shared_now_private;
+      } else if (again < 16) {
+        continue;
+      }
+    }
+    if (!r->file) {
+      if (!depth) r->backing = i.object_id;
+      return 1;
+    }
+    // Its file, from a question of its own, whose answer says which region it is about: another thread may have changed what is there.
+    const struct proc_regioninfo *f = &c->info.prp_prinfo;
+    if (proc_pidinfo(getpid(), PROC_PIDREGIONPATHINFO, start, &c->info, sizeof c->info) == sizeof c->info && f->pri_address == start &&
+        f->pri_size == r->end - start && f->pri_offset == r->offset && f->pri_protection == (uint32_t)r->prot && f->pri_inheritance == (uint32_t)i.inheritance) {
+      // A write to a replacement private mapping can turn any file offset into the same zero.
+      // Only an unshadowed object can be compared directly with the file object in the path answer.
+      if (!i.shadow_depth) {
+        if (!f->pri_shadow_depth && f->pri_obj_id == i.object_id) return r->placed = 1;
+      } else if (maps_place(c, r, i.object_id)) {
+        if (!r->placed) r->backing = i.object_id;
+        return 1;
+      }
+    }
+    if (again >= 16) return 1;  // still file-backed, but with no verified offset
+  }
+}
+
+/** A new file for the text, its path in c->temp; -1 with errno. No other process or thread, or handler that interrupts this one, has the name. */
+static int maps_temp(Maps *c) {
+  static _Atomic unsigned made;
+  char name[64], t[32];
+  for (int again = 0; again < 1000; again++) {
+    strlcpy(name, "/open.", sizeof name);
+    strlcat(name, digits(t + sizeof t - 1, (uint64_t)getpid(), 10), sizeof name);
+    strlcat(name, ".", sizeof name);
+    strlcat(name, digits(t + sizeof t - 1, atomic_fetch_add(&made, 1), 10), sizeof name);
+    if (!join(c->temp, proc_root, proc_root_len, name)) return errno = ENAMETOOLONG, -1;
+    int fd = open(c->temp, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd >= 0) return fd;
+    if (errno == ENOENT && !again) mkdir(proc_root, 0700);  // nothing looked at /proc yet
+    else if (errno != EEXIST && errno != EINTR) return -1;
+  }
+  return -1;
+}
+
+/** A descriptor on the text of maps, or smaps, as it is now; -1 with errno. */
+static int maps_open(int smaps, int flags) {
+  Maps *c = mmap(NULL, sizeof *c, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);  // zeroed
+  if (c == MAP_FAILED) return -1;
+  int fd = -1, r = 0, saved;
+  if ((c->fd = maps_temp(c)) < 0) {
+    saved = errno;
+  } else {
+    fd = open(c->temp, O_RDONLY | (flags & (O_CLOEXEC | O_NONBLOCK)));
+    saved = errno;
+    unlink(c->temp);
+    own_now(&c->own);
+    c->smaps = smaps;
+    c->page_kb = vm_page_size >> 10;
+    c->elfs = atomic_load_explicit(&apksim_elf_maps, memory_order_acquire);
+    // The kernel may coalesce our scratch mapping with its neighbours. Keep both sides and count
+    // their pages separately for smaps. This open gives back just its own pages before the first read.
+    uint64_t at = 0, scratch = (uintptr_t)c, after = scratch + ((sizeof *c + vm_page_size - 1) & ~(vm_page_size - 1));
+    Region region;
+    while (fd >= 0 && !c->err && (r = maps_next(c, at, &region)) > 0) {
+      uint64_t from = region.start > at ? region.start : at;
+      if (from < scratch) maps_region(c, &region, from, region.end < scratch ? region.end : scratch);
+      if (region.end > after) maps_region(c, &region, from > after ? from : after, region.end);
+      at = region.end;
+    }
+    if (r < 0) saved = errno;
+    maps_write(c);
+    maps_flush(c);
+    if (c->err) saved = c->err, r = -1;
+    close(c->fd);
+    if (r < 0 && fd >= 0) close(fd), fd = -1;
+  }
+  munmap(c, sizeof *c);
+  if (fd < 0) errno = saved;
+  return fd;
+}
+
+/** A descriptor on the text of [p] if it is a served file opened to be read; -1 for the call to go on, -2 for it to fail with errno. */
 static int proc_open(const char *p, int flags, const void *caller) {
   long long tid;
   int file = proc_file(p, &tid);
-  if (!file || (flags & O_ACCMODE) != O_RDONLY || (flags & O_DIRECTORY) || !proc_folder()) return -1;
+  int maps = file == P_MAPS || file == P_SMAPS;
+  if (maps_exclusive(file, flags)) return -2;
+  if (!file || (flags & O_ACCMODE) != O_RDONLY || (flags & (O_DIRECTORY | O_TRUNC))) return -1;
+  if (maps) {  // before anything that takes a lock
+    int text = maps_open(file == P_SMAPS, flags);
+    return text < 0 ? -2 : text;  // not the empty file that stands for it: a process without memory
+  }
+  if (!proc_folder()) return -1;
   int java = from_java(caller);
   pthread_mutex_lock(&proc_lock);
   size_t n = proc_text(file, tid, java, proc_buf);
@@ -1198,7 +1744,7 @@ static int proc_fopen(const char *p, const char *mode, FILE **out) {
   int plus = strchr(mode, '+') != NULL, more = (strchr(mode, 'e') ? O_CLOEXEC : 0) | (strchr(mode, 'x') ? O_EXCL : 0);
   int flags = (plus ? O_RDWR : mode[0] == 'r' ? O_RDONLY : O_WRONLY) | (mode[0] == 'w' ? O_TRUNC | O_CREAT : mode[0] == 'a' ? O_APPEND | O_CREAT : 0) | more;
   int fd, descriptor = fd_open(p, flags, &fd);
-  if (!descriptor && (fd = mode[0] == 'r' && !plus ? proc_open(p, flags, NULL) : -1) < 0) return 0;
+  if (!descriptor && (fd = mode[0] == 'r' && !plus ? proc_open(p, flags, NULL) : -1) == -1) return 0;
   *out = fd < 0 ? NULL : fdopen(fd, mode);
   if (fd >= 0 && !*out) close(fd);
   return 1;
@@ -1323,7 +1869,7 @@ static const char *map_at(int fd, const char *p, char *buf) {
  * Classifies a folded virtual Linux /proc path [f] for content rewriting:
  * - tid == 0: process-level /proc/self/{stat,status,comm} or /proc/<pid>/{stat,status,comm} (rewritten for Java only).
  * - tid > 0:  swapped thread-level file (virtual tid is pid or main_thread; rewritten for both Java and native).
- * - reopen_pid_file == 1: /proc/<main_thread>/{stat,status,comm}, backed by /proc/<pid>/{stat,status,comm}.
+ * - reopen_pid_file == 1: /proc/<main_thread>/{stat,status,comm}, backed by /proc/<main_pid>/{stat,status,comm}.
  */
 static int proc_file_linux_virt(const char *f, long long *tid, int *reopen_pid_file) {
   *tid = 0;
@@ -1425,13 +1971,16 @@ static int proc_served_virt(int fd, const char *vp, int flags, const void *calle
   long long tid;
   int reopen = 0;
   int file = proc_file_linux_virt(vp, &tid, &reopen);
-  int java = file ? from_java(caller) : 0;
+  // No lock of ours is taken: a signal's handler may ask while its own thread is in here. A forked child may have been made while
+  // another thread was in dladdr, whose lock nobody gives back there: it does not ask (no Java runs in one).
+  int child = main_pid && getpid() != main_pid;
+  int java = file && !child ? from_java(caller) : 0;
   if (!file || (!tid && !java)) return fd;
   int src = fd;
   if (reopen) {
     char alt[64];
     const char *leaf = file == P_STAT ? "stat" : file == P_STATUS ? "status" : "comm";
-    snprintf(alt, sizeof alt, "/proc/%d/%s", (int)getpid(), leaf);
+    snprintf(alt, sizeof alt, "/proc/%d/%s", (int)main_pid, leaf);
     int pfd = real_open()(alt, O_RDONLY | (flags & O_CLOEXEC), 0);
     if (pfd < 0) return fd;
     if (file == P_COMM) {
@@ -1440,16 +1989,19 @@ static int proc_served_virt(int fd, const char *vp, int flags, const void *calle
     }
     src = pfd;
   }
-  static char k[PROC_MAX];
   size_t n = 0;
-  pthread_mutex_lock(&proc_lock);
-  for (ssize_t r; n < sizeof k - 1 && (r = read(src, k + n, sizeof k - 1 - n)) > 0;) n += (size_t)r;
+  char *k = mmap(NULL, 2 * PROC_MAX, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *out = k + PROC_MAX;
+  if (k == MAP_FAILED) {
+    if (src != fd) close(src);
+    return fd;
+  }
+  for (ssize_t r; n < PROC_MAX - 1 && (r = read(src, k + n, PROC_MAX - 1 - n)) > 0;) n += (size_t)r;
   k[n] = 0;
   if (src != fd) close(src);
-  size_t len = proc_text(file, tid, java, k, n, proc_buf);
+  size_t len = proc_text(file, tid, java, k, n, out);
   int m = len ? memfd_create("proc", flags & O_CLOEXEC ? MFD_CLOEXEC : 0) : -1;
-  int ok = m >= 0 && write(m, proc_buf, len) == (ssize_t)len && lseek(m, 0, SEEK_SET) == 0;
-  pthread_mutex_unlock(&proc_lock);
+  int ok = m >= 0 && write(m, out, len) == (ssize_t)len && lseek(m, 0, SEEK_SET) == 0;
+  munmap(k, 2 * PROC_MAX);
   if (ok) {
     close(fd);
     return m;
@@ -1525,10 +2077,10 @@ static int dp_open(const char *p, int flags, ...) {
   }
   char b[PATH_MAX], d[PATH_MAX];
   int served;
-  p = descriptor_name(AT_FDCWD, p, d);
+  p = proc_relative(AT_FDCWD, p, d);
   if (proc_path(p)) {
     if (fd_open(p, flags, &served)) return served;
-    if ((served = proc_open(p, flags, __builtin_return_address(0))) >= 0) return served;
+    if ((served = proc_open(p, flags, __builtin_return_address(0))) != -1) return served < 0 ? -1 : served;
     if (proc_refuses_open(AT_FDCWD, p, flags)) return -1;
     proc_look(p, 0);
   } else if (proc_refuses_open(AT_FDCWD, p, flags)) {
@@ -1547,10 +2099,10 @@ static int dp_openat(int fd, const char *p, int flags, ...) {
   }
   char b[PATH_MAX], d[PATH_MAX];
   int served;
-  p = descriptor_name(fd, p, d);
+  p = proc_relative(fd, p, d);
   if (proc_path(p)) {
     if (fd_open(p, flags, &served)) return served;
-    if ((served = proc_open(p, flags, __builtin_return_address(0))) >= 0) return served;
+    if ((served = proc_open(p, flags, __builtin_return_address(0))) != -1) return served < 0 ? -1 : served;
     if (proc_refuses_open(fd, p, flags)) return -1;
     proc_look(p, 0);
   } else if (proc_refuses_open(fd, p, flags)) {
@@ -1598,7 +2150,7 @@ extern FILE *fopen_unix03(const char *, const char *) __asm("_fopen$DARWIN_EXTSN
 static FILE *dp_fopen_unix03(const char *p, const char *m) {
   char b[PATH_MAX], d[PATH_MAX];
   FILE *served;
-  p = descriptor_name(AT_FDCWD, p, d);
+  p = proc_relative(AT_FDCWD, p, d);
   if (proc_fopen(p, m, &served)) return served;
   return proc_refuses_mode(p, m) ? NULL : fopen_unix03(map(p, b), m);
 }
@@ -1647,14 +2199,43 @@ WRAPW1(int, mkfifo, (const char *p, mode_t m), (p, m))
 static FILE *dp_fopen(const char *p, const char *m) {
   char b[PATH_MAX], d[PATH_MAX];
   FILE *served;
-  p = descriptor_name(AT_FDCWD, p, d);
+  p = proc_relative(AT_FDCWD, p, d);
   if (proc_fopen(p, m, &served)) return served;
   return proc_refuses_mode(p, m) ? NULL : fopen(map(p, b), m);
 }
 INTERPOSE(dp_fopen, fopen)
 static FILE *dp_freopen(const char *p, const char *m, FILE *f) {
-  char b[PATH_MAX];
-  return proc_refuses_mode(p, m) ? NULL : freopen(map(p, b), m, f);
+  char b[PATH_MAX], d[PATH_MAX];
+  p = proc_relative(AT_FDCWD, p, d);
+  if (proc_refuses_mode(p, m)) {
+    int saved = errno;
+    fclose(f);  // freopen closes the original stream even when the new open fails.
+    errno = saved;
+    return NULL;
+  }
+  if (m && *m == 'r' && !strchr(m, '+')) {
+    long long tid;
+    int file = proc_file(p, &tid);
+    if (file == P_MAPS || file == P_SMAPS) {
+      // Let libc reset the stream, including buffered input and orientation. On Darwin /dev/fd/N
+      // duplicates the read descriptor, so the unlinked snapshot needs no second name.
+      int fd = maps_open(file == P_SMAPS, O_CLOEXEC);
+      if (fd < 0) {
+        int saved = errno;
+        fclose(f);
+        errno = saved;
+        return NULL;
+      }
+      snprintf(b, sizeof b, "/dev/fd/%d", fd);
+      FILE *out = freopen(b, m, f);
+      int saved = errno;
+      close(fd);
+      if (out && strchr(m, 'e')) fcntl(fileno(out), F_SETFD, FD_CLOEXEC);
+      errno = saved;
+      return out;
+    }
+  }
+  return freopen(map(p, b), m, f);
 }
 INTERPOSE(dp_freopen, freopen)
 WRAP1(int, getattrlist, (const char *p, void *a, void *b2, size_t n, unsigned int o), (p, a, b2, n, o))
@@ -2311,40 +2892,34 @@ static void remember(JNIEnv *env, jclass c) {
   }
 }
 
-/** Whether the folder or file [method] of DevicePaths makes is there; made by Java the first time ([done]), on whatever thread asks, its path then in [dst] and [real]. */
-static int made_ready(jmethodID method, pthread_mutex_t *once, volatile int *done, char *dst, size_t *len, char *real, size_t *real_len) {
-  if (*done) return *len > 0;
+static void publish_path(LazyPath *path, const char *f) {
+  int ok = f && set_folder(f, path->name, &path->len, path->real, &path->real_len);
+  atomic_store_explicit(&path->state, ok ? 1 : -1, memory_order_release);
+}
+
+/** Whether the folder or file [method] of DevicePaths makes is there. Only a lookup by device name asks Java to make it. */
+static int made_ready(jmethodID method, LazyPath *path) {
+  int state = path_state(path);
+  if (state) return state > 0;
   int saved = errno, attached = 0;
-  pthread_mutex_lock(once);
+  pthread_mutex_lock(&path->once);
   JNIEnv *env = NULL;
-  if (!*done && (*ca_vm)->GetEnv(ca_vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+  if (!path_state(path) && (*ca_vm)->GetEnv(ca_vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
     attached = (*ca_vm)->AttachCurrentThreadAsDaemon(ca_vm, (void **)&env, NULL) == JNI_OK;
     if (!attached) env = NULL;
   }
-  if (!*done && env && !(*env)->ExceptionCheck(env)) {
+  if (env && !(*env)->ExceptionCheck(env)) {
     jstring made = (*env)->CallStaticObjectMethodA(env, ca_class, method, NULL);
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     const char *f = made ? (*env)->GetStringUTFChars(env, made, NULL) : NULL;
-    if (f && !set_folder(f, dst, len, real, real_len)) *len = 0;
+    publish_path(path, f);
     if (f) (*env)->ReleaseStringUTFChars(env, made, f);
     if (made) (*env)->DeleteLocalRef(env, made);
-    __sync_synchronize();
-    *done = 1;
   }
   if (attached) (*ca_vm)->DetachCurrentThread(ca_vm);
-  pthread_mutex_unlock(once);
+  pthread_mutex_unlock(&path->once);
   errno = saved;
-  return *len > 0;
-}
-static int ca_ready(void) {
-  static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
-  static volatile int done;
-  return made_ready(ca_method, &once, &done, ca, &ca_len, ca_real, &ca_real_len);
-}
-static int tz_ready(void) {
-  static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
-  static volatile int done;
-  return made_ready(tz_method, &once, &done, tz, &tz_len, tz_real, &tz_real_len);
+  return path_state(path) > 0;
 }
 
 /**
@@ -2448,11 +3023,9 @@ JNIEXPORT void JNICALL Java_dev_apksim_DevicePaths_nativeFolders(JNIEnv *env, jc
     (*env)->ReleaseStringUTFChars(env, s, t);
   }
   pthread_mutex_lock(&proc_lock);
-  for (int i = 0; i < OWN_MAX; i++) {
-    free(own[i]);
-    own[i] = now[i];
-  }
+  own_set(now);
   pthread_mutex_unlock(&proc_lock);
+  for (int i = 0; i < OWN_MAX; i++) free(now[i]);
 #else
   (void)env, (void)data, (void)made, (void)tmp, (void)apks;
 #endif

@@ -183,7 +183,6 @@ class WebViewFilesTest {
     val web = web()
     loads(web, "$ASSETS/") { it.loadDataWithBaseURL("$ASSETS/", "<video id=v muted src='content://${context.packageName}.shared/clip.mp4'></video>", "text/html", "utf-8", null) }
     waitFor("the video") { evaluate(web, "var v = document.getElementById('v'); v.readyState > 0 || v.error != null") == "true" }
-    if (evaluate(web, NO_HEVC) == "true") return assertEquals("its sound", "true", evaluate(web, "v.readyState > 0"))
     assertEquals("true", evaluate(web, "v.videoWidth > 0"))
   }
 
@@ -237,6 +236,3 @@ class WebViewFilesTest {
     const val ASSETS = "file:///android_asset/web"
   }
 }
-
-/** Chromium on Linux: of the clip it has the sound alone. */
-internal const val NO_HEVC = "!document.createElement('video').canPlayType('video/mp4; codecs=\"hvc1.1.6.L93.B0\"')"

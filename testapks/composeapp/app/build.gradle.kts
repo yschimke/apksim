@@ -159,9 +159,13 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.datasource.okhttp)
   implementation(libs.androidx.media3.ui)
+  // WebViewActivity and WebViewProviderTest use the AndroidX profile and feature APIs.
+  implementation(libs.androidx.webkit)
   // Time zones: Joda-Time up to 2.10 reads user.timezone before the JDK's default (apksim://timezone, WallClockTest;
   // issue 91). 2.12 reads a property of its own instead, so this stays on 2.10.
   implementation(libs.joda.time)
+  // LinkedSandboxActivity and JavaScriptSandboxTest: scripts in the WebView package's sandbox (issue 1378).
+  implementation(libs.androidx.javascriptengine)
   // Tooling
   debugImplementation(libs.androidx.compose.ui.tooling)
   // Instrumented tests
@@ -181,8 +185,6 @@ dependencies {
   androidTestUtil(libs.androidx.test.services)
   androidTestImplementation(libs.androidx.test.espresso.core)
   androidTestImplementation(libs.androidx.test.uiautomator)
-  // WebViewProviderTest: what the library says WebView has, it can call (issue 1326).
-  androidTestImplementation(libs.androidx.webkit)
   androidTestImplementation(libs.mockito.android)
   // MockK: inline, object, static and constructor mocks, which on the JVM need Byte Buddy's agent (MockkTest).
   androidTestImplementation(libs.mockk.android)

@@ -84,6 +84,17 @@ when the content above was there.
 
 `scripts/art-ready-dev.json` holds 12 pinned public apps.
 
+## Check an installed macOS package
+
+Add `--art-install DIR` to the ART run, where `DIR` contains the installed `apksim` launcher
+and `work/jre`. The checker requires the release marker and executable bundled Java.
+It clears host Java overrides and checks the ART startup message. The launcher selects ART
+explicitly and runs headless with networking disabled. Keep each app's output directory
+and the JSON report separate from the reference recording.
+Each invocation gets a temporary state directory. The runner moves the screenshots from that
+directory into the usual report before removing it. Use the same set and recorded reference
+as for the source build. The default engine still records the reference separately.
+
 ## The reference
 
 ```bash
@@ -92,7 +103,7 @@ python3 scripts/art-ready.py --set SET.json --reference REF --engine default [--
 ```
 
 On a Mac, the first command runs the same scripts on the default engine and keeps, for each app, the labels and their boxes,
-the four pictures, where each tap landed, its log's exceptions and its memory. The state folder is `work/art-ready-home`, so
+the four pictures, where each tap landed, its log's exceptions and its memory. The state folder is `work/ready-home`, so
 the checkout that runs the engine is not written to. The second judges the default engine by its own recording. Every
 app must pass there first, or its script does not repeat and says nothing about the interpreter. Look at the pictures
 before trusting a recording, and exclude what the default engine does not really show.

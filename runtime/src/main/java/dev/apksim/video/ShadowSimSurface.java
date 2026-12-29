@@ -50,6 +50,17 @@ public class ShadowSimSurface extends ShadowNativeSurface {
     return t == null ? null : t.get();
   }
 
+  // ANativeWindow_toSurface can outlive both ViewRootImpl's queue and the last native reference. Keep the
+  // original (possibly disconnected) texture on that wrapper alone, never in the static handle table.
+  private SurfaceTexture windowTexture;
+
+  public static Surface windowSurface(SurfaceTexture texture) {
+    Surface surface = new Surface(texture);
+    ShadowSimSurface shadow = org.robolectric.shadow.api.Shadow.extract(surface);
+    shadow.windowTexture = texture;
+    return surface;
+  }
+
   @RealObject private Surface real;
   private SurfaceTexture lockedTexture;
   private Canvas lockedCanvas;
@@ -61,18 +72,28 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   // is unavailable. Keep the posted image unchanged while the producer draws the next frame.
   @Implementation
   protected Canvas lockCanvas(Rect dirty) throws Surface.OutOfResourcesException {
-    awaitRoom();
+    prepareCanvas();
     return lock(dirty);
   }
 
   @Implementation
   protected Canvas lockHardwareCanvas() {
-    awaitRoom();
+    prepareCanvas();
     return reflector(SurfaceReflector.class, real).lockHardwareCanvas();
   }
 
-  /** An encoder's: without this object's lock or Surface's own, which release() takes. */
-  private void awaitRoom() {
+  @Implementation
+  protected Canvas lockHardwareWideColorGamutCanvas() {
+    prepareCanvas();
+    return reflector(SurfaceReflector.class, real).lockHardwareWideColorGamutCanvas();
+  }
+
+  private void prepareCanvas() {
+    // Check before the JNI discard canvas or a cached HWUI context can bypass the native lock.
+    if (windowTexture != null && VideoSurfaces.windowOf(windowTexture) == null) {
+      throw new IllegalArgumentException("Canvas on a disconnected window");
+    }
+    // Wait for an encoder without this object's lock or Surface's own, which release() takes.
     InputSurface input = InputSurface.of(real);
     if (input != null) input.awaitRoom();
   }
@@ -147,6 +168,7 @@ public class ShadowSimSurface extends ShadowNativeSurface {
   @Filter(order = Filter.Order.AFTER)
   protected synchronized void release() {
     super.release();
+    windowTexture = null;
     dropFrames();
   }
 
@@ -274,6 +296,7 @@ public class ShadowSimSurface extends ShadowNativeSurface {
     SurfaceTarget target = targetOf(handle);
     // A window's own Surface: what is drawn into it is seen by nothing here.
     if (target == null) throw new IllegalArgumentException("apksim: lockCanvas on a Surface with no consumer");
+    if (target.disconnectedWindow()) throw new IllegalArgumentException("Canvas on a disconnected window");
     if (!target.drawable()) throw new IllegalArgumentException("lockCanvas on an ImageReader's YUV or JPEG buffers");
     int[] size = target.size();
     Software s = SOFTWARE.get(handle);
@@ -300,7 +323,7 @@ public class ShadowSimSurface extends ShadowNativeSurface {
     if (s == null) return;
     canvas.setBitmap(null);
     SurfaceTarget target = targetOf(handle);
-    if (target == null) {
+    if (target == null || target.disconnectedWindow()) {
       // Its consumer is gone.
     } else if (target.reader() != null) {
       dev.apksim.camera.ShadowSimImageReader.offerCanvas(target.reader(), s.bitmap, System.nanoTime());
@@ -411,6 +434,9 @@ public class ShadowSimSurface extends ShadowNativeSurface {
 
     @Direct
     Canvas lockHardwareCanvas();
+
+    @Direct
+    Canvas lockHardwareWideColorGamutCanvas();
 
     @Static
     @Direct

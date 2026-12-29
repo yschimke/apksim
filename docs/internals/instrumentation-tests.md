@@ -26,7 +26,7 @@ resources. A runner subclass's newApplication and onCreate run in the guest. And
 the application and activity events, and ActivityScenario can launch helpers declared in the test manifest.
 
 Each ordinary test gets a fresh VM, including its statics. Ordinary class fixtures share a guest within the
-class. Filtered custom runner leaves can repeat class setup. Runner listeners, Test Storage, arbitrary custom
+class. Filtered custom runner leaves can repeat class setup. Arbitrary custom
 runners, full Espresso and UiAutomator coverage, and per-method hard timeouts for fixture APKs without JUnit
 remain incomplete. Use a process timeout. The raw result stream uses am instrument status codes. A test failure
 exits 1 and an invalid target or selector exits 2.
@@ -37,6 +37,68 @@ that repeats methods, parameter names with commas, the runner's application, an 
 The sample listing matched all 1,884 distinct default-runtime names in the verification build. A separate run of
 20 selected tests passed 19 and skipped one on its declared assumption. Discovery alone does not establish
 execution parity across the suite.
+
+`TestBundles` writes the default engine's bundle from the same points. The body is the reflective call of the test
+method (`GuestMember`), the Espresso handler is wrapped through `Espresso.BASE.failureHolder()`, and the runner's report
+stands for the listener. The tree is read late for a handled failure, as an activity finishes. ART's bundle has no
+deadline per part, `looper.txt` has no queued messages, and `logcat.txt` has no times or thread IDs.
+During Activity.finish the main thread tries the capture lock once. If the Espresso handler holds it while
+waiting for main, the body or teardown handles any pending tree. `InstrumentationTest` bounds this path at two
+seconds with another thread holding the lock. If a redaction would alter `repro.sh`, the file contains only a notice
+and exits 1. Never run a partly redacted shell command.
+ART records whole options and their values during parsing. Replay skips saved defaults and keeps option-shaped
+values in place so that removing worker and reporting options cannot turn a value into a sandbox opt-out.
+
+`TestCoverage` reads the selected classes' lines from the DEX. The interpreter has no check for it. A covered method
+(`Covered`) runs its own copy of the code, with the unused opcode 0x73 at each line's first instruction. At a mark the
+interpreter counts the line, restores its instruction and puts the previous mark back. One copy per active
+frame keeps memory linear in the method size. A line that loops to itself counts once until another line runs.
+Covered methods are never compiled or inlined, and invocations count as they end. The universe holds every
+line in the debug info.
+
+`TestListeners` makes the listeners in the test's guest after the runner's onCreate, on the instrumentation thread.
+Their descriptions carry the method's annotations. JUnit's own Result listener counts the events before
+other listeners read the result. Its class initialization needs ObjectStreamClass.getFields in `GuestSerial`.
+After teardown, the runner checks for unmatched replay requests before it sends the final callbacks and decides
+whether to keep a bundle. With both Compose APKs built, `InstrumentationTest` checks a test that accepts HTTP 599.
+`ReplayListener` must hear testFailure before testFinished and count one failure in Result for the same test that
+the raw stream reports as failed. JUnit 4.13 also gets suite callbacks.
+After the final callbacks for each test, the runner drains any new misses as listener failures. JUnit has
+already counted that test, and the next test can share its guest. With two tests in one guest, the check
+makes a request in the first testFinished or in testRunFinished. Both tests pass and the run fails in each case.
+
+An ignored test starts no guest, so the next guest's listeners hear of it, or the last one's. A unit with only
+ignored tests starts no listeners. A listener that throws or cannot be made fails the run. A broken listener
+cancels instrumentation (shortMsg and INSTRUMENTATION_CODE 0), leaving the tests' own statuses intact.
+The worker carries that count across units and reports it at EOF.
+`instrument.py` reports a run failure even when a test also failed. A normal assertion failure alone still
+finishes with code -1.
+
+`TestStorageProvider` answers the storage authorities with host files (`Descriptors.openHostFile`), under
+`cache/test-outputs` in the state folder by default. `TestFiles` checks each guest path component before
+descending into it, including bundle class and method directories. File opens refuse symbolic links.
+Descriptors and streams use guest numbers. Duplicates share the open channel and its position, and guest
+shutdown closes any left open. FileInputStream and FileOutputStream channels over regular descriptors
+follow that same position. For Test Storage, `TestFileChannel` restricts access to both the stream
+direction and the descriptor mode. Close and detach invalidate only that number's views. Mapping
+takes a read-only snapshot and file locks are local to the open file and its duplicates.
+`DescriptorChannelTest` exercises these rules through the provider. A Binder transfer snapshots the current append flag. Later changes are
+local to each process. Transferring a native socket fails with IOException and leaves it open.
+The host must keep the output directories stable during the run.
+
+`--test-worker` runs units from stdin in the frames `TestWorker` reads. Each unit ends with APKSIM_UNIT,
+then EOF retires the process with INSTRUMENTATION_CODE. Without that footer a clean worker can report a
+spurious run failure. A test that ignores its timeout's interrupts for 10 s ends the process as on the default
+engine. Before halting, ART stops child writers and removes temporary databases without taking SQLite
+locks. The halt skips ordinary JVM shutdown hooks. `workers-check.py --engine art -n 1` compares the same 53 outcomes across single-process, recycled
+and budgeted runs, including two deliberate process deaths, two assertion failures and replay.
+
+`Launches` keeps the task of the test package's activities (ActivityScenario's helpers) apart from the app's when a start
+clears the task. A second ActivityScenario still clears the first one's activity, as on a device. The default engine
+leaves it, so `FailureBundleTest` starts its dialog activity with `startActivitySync`. The target Application's
+callbacks exclude test-only helpers. A pending service bind retains the first intent per filter even if the
+client unbinds before service creation. Thermal listeners get the initial NONE status on their executor.
+ART has no thermal changes from the shell.
 
 ## Instrumentation tests (androidTest APKs)
 `./apksim --instrument app-debug-androidTest.apk [-e KEY VALUE]... app-debug.apk` runs a test APK against the app as
@@ -407,7 +469,9 @@ a lock's catch-all range); it translates them and runs them on a plain JVM. `mul
 files, a class in `classes.dex` making a super call to a default method that only its superclass in `classes2.dex`
 reaches (issue 522): the translator asks the whole app for superclasses and interfaces (`dex/Hierarchy`, AppClasses'
 across every DEX file and the test APK's; the class cache keeps each answer used as 14 bits of a hash in two
-one-byte entries, under a `NUL class NUL method` key and the same key with a trailing NUL (`AppClasses.shapeAnswer`), so a pack still depends on other DEX files only through recorded answers). Its `build.sh` rebuilds the committed
+one-byte entries, under a `NUL class NUL method` key and the same key with a trailing NUL (`AppClasses.shapeAnswer`), so a pack still depends on other DEX files only through recorded answers). It also has React
+Native's `createTimer` in `classes.dex` with its renamed clock and a stand-in `android.os.SystemClock` in `classes2.dex` (issue 1603),
+which `scripts/TimerClockCacheCheck.java` reads too. Its `build.sh` rebuilds the committed
 `.dex` files. When the translator miscompiles a new shape, add it there and check it fails before the fix.
 The native loader's is `testapks/loader-fixture` (`loaderfixture.c`, built with the NDK by its `build.sh` into the
 test app's `jniLibs` for arm64-v8a and x86_64; the `.so` files are committed so the test app needs no NDK), run by
@@ -976,6 +1040,25 @@ The device-difference probe catches framework getters that answer null, a defaul
   was added first (ActivityRecord's rule): a dialog shown in onCreate or onResume was hidden behind it, without the focus. Test app: `apksim://dialogs?open=popupfull|fullpopup`.
 
 ## ART test input
+
+With the debug Compose APKs built, `python3 scripts/art-guest-check.py` checks the identity and
+outcome of each selected AndroidX test and verifies a child process starts for the remote provider.
+On Apple Silicon use `--graphics --descriptors --webview` for translated GLES, file ownership and offline WebKit
+with the trusted sample. Each group runs headlessly with networking disabled.
+Add `--art-install DIR` to run the selection against a packaged launcher and bundled Java
+with a temporary home, outside the checkout. The runner checks ART's startup message
+as well as the identity of every passing test.
+
+Small fixture suites sharing the UI thread wait at most one display interval for a pending
+traversal in `InstrumentationApi.idle`. A TextureView listener may otherwise never get the first surface
+before its caller waits for a render thread. A packaged JUnit runner has a separate test
+thread, so the main loop can draw at the next vsync. Run all five replaced-class fixture
+tests together to exercise the transition between views.
+
+At the end of a declared-process guest, stop admitting Binder callbacks, interrupt running
+calls and wait for them and the process queues to drain. If that fails, retire the worker
+even when a failing listener suppressed the shutdown exception. `ArtPipeTransferTest`
+covers callbacks after disconnection and `InstrumentationTest` checks the combined failure.
 
 TestInput hands input from the instrumentation thread to the UI queue. A synchronous injection
 from the main thread throws to avoid a self-wait. The focused window gets key events, the virtual
