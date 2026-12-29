@@ -138,7 +138,7 @@ TURNING_OFF then OFF, with an ACTION_STATE_CHANGED broadcast for each and Settin
 only record of it; name Build.MODEL, address
 02:00:00:00:00:00 as a device tells apps; Robolectric's LE scanner, which finds nothing; no adapter at all without
 android.hardware.bluetooth; in test runs each test starts with the launch's state, and `executeShellCommand("svc
-bluetooth disable")` switches it, `BluetoothTest`), `recreate` (as a configuration change: ViewModels kept),
+bluetooth disable")` switches it, `BluetoothTest`; `bluetooth connect|disconnect|battery|forget|devices|rfcomm`: classic devices, below), `recreate` (as a configuration change: ViewModels kept),
 `process-death` (state saved, activities destroyed and rebuilt from it; statics and the Application survive, so this
 tests state saving, not a cold start), `kill-restore ID` (MCP's `device` setting `process-death`, a standalone
 launch with control). Host backgrounds the task and FlightRecorder writes the intents and saved bundles
@@ -259,6 +259,18 @@ The commands of Google's services (`google`, `billing`, `map`, `cast` ...) come 
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
 find and talk to (apksim answers their IBluetoothScan/IBluetoothGatt binders), in running instances and test runs
 (`BleTest`; `scripts/ble-check.py` drives `apksim://ble`).
+`bluetooth connect ADDR [profiles=a2dp,hfp|none] [battery=N] [uuids=UUID,...] [class=HEX] [name=NAME]`, `disconnect ADDR`,
+`battery ADDR N`, `forget ADDR`, `devices` (`ClassicBluetooth`, docs/bluetooth.md): headphones and other classic devices.
+One map is the only record: the profile proxies (`ShadowSimBluetoothA2dp`, `ShadowSimBluetoothHeadset`, a new one for each
+`getProfileProxy`, given on the main thread), `getBondedDevices`, `getProfileConnectionState` and AudioManager's lists read it, and
+nothing of it runs before the first `connect`. The order of broadcasts is that of the simulator android-simulator had before,
+written from AOSP's Bluetooth stack; not compared with a phone. The adapter going off disconnects all, before STATE_OFF.
+Each test starts with none (`ClassicBluetoothTest`).
+`bluetooth rfcomm [send ADDR[#SOCKET] HEX | close ADDR[#SOCKET]]` and `rfcommwatch`, a connection of its own (`Rfcomm`): RFCOMM
+sockets, whose streams are apksim's (`ShadowSimBluetoothSocket`), without the framework's LocalSocket behind them. Robolectric's
+pipes end when the thread that wrote last does, so an app that writes from a short thread lost its socket. The end of
+the link is read as `BluetoothSocket.read` has it: an IOException, or -1 with the compat change
+MAKE_SOCKET_READ_BEHAVIOR_CONSISTENT (target 37). `scripts/bluetooth-check.py` drives `apksim://bluetooth?serial=ADDR`.
 `health [add FILE|PRESET|JSON|clear [TYPE]|list TYPE|types]` and `--health FILE|PRESET` (repeatable; `dev.apksim.health`,
 docs/health-connect.md): Health Connect. On API 34+ AndroidX's HealthConnectClient asks `getSystemService("healthconnect")`
 (null before: no such service in Robolectric's ServiceManager, so SDK_UNAVAILABLE) and uses the framework's own

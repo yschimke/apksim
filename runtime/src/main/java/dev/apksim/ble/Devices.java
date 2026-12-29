@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothSocket;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.content.Context;
 import android.content.Intent;
@@ -11,6 +12,7 @@ import android.os.Handler;
 import android.os.Looper;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -67,7 +69,7 @@ public final class Devices {
 
   /**
    * connectGatt goes to the framework's own (Robolectric's made a BluetoothGatt of its own shadow), and bonding to
-   * Ble. Everything else is Robolectric's ShadowBluetoothDevice.
+   * Ble, serial sockets to Rfcomm. Everything else is Robolectric's ShadowBluetoothDevice.
    */
   @Implements(value = BluetoothDevice.class, isInAndroidSdk = false)
   public static class ShadowSimBluetoothDevice extends ShadowBluetoothDevice {
@@ -114,7 +116,18 @@ public final class Devices {
     @Implementation
     @Override
     protected boolean removeBond() {
-      return Ble.removeBond(self);
+      return Ble.removeBond(self) || dev.apksim.ClassicBluetooth.forget(self);
+    }
+
+    @Implementation
+    @Override
+    protected BluetoothSocket createRfcommSocketToServiceRecord(UUID uuid) {
+      return dev.apksim.Rfcomm.socket(self, uuid);
+    }
+
+    @Implementation
+    protected BluetoothSocket createInsecureRfcommSocketToServiceRecord(UUID uuid) {
+      return dev.apksim.Rfcomm.socket(self, uuid);
     }
   }
 }

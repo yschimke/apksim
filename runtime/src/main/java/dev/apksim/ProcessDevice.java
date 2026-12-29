@@ -84,7 +84,8 @@ final class ProcessDevice {
       case "fontscale" -> new String[] {"fontscale", String.valueOf(config.fontScale)};
       case "clock" -> SimClock.frozen() != null ? new String[] {"clock", SimClock.frozen()}
           : new String[] {"clock", String.valueOf(SimClock.offset())};  // an instant would be a little later there
-      case "bluetooth" -> new String[] {"bluetooth", r.contains("(on)") ? "on" : "off"};
+      case "bluetooth" -> a[1].matches("connect|disconnect|forget|battery") ? a
+          : a[1].matches("devices|rfcomm") ? null : new String[] {"bluetooth", r.contains("(on)") ? "on" : "off"};
       case "battery" -> r.replaceAll("[:%,]", "").split(" ");  // the answer names all of it: "battery: 50%, ac, saver off"
       case "biometrics" -> a[1].equals("auto") ? a : a[1].matches("toggle|enroll|unenroll") ? new String[] {"biometrics", Biometrics.enrolled ? "enroll" : "unenroll"} : null;
       case "network" -> network(a, r);
@@ -128,6 +129,7 @@ final class ProcessDevice {
           : c[1].matches("wifi|cellular") ? "network " + c[1] : "network";
       case "sensor" -> c[1].equals("shake") ? null
           : "sensor " + c[1] + (c.length == 3 && c[2].matches("on|off") ? " there" : "");
+      case "bluetooth" -> c.length < 3 ? c[0] : "bluetooth " + (c[1].equals("battery") ? "battery " : "") + c[2];  // the adapter, or a device
       case "biometrics" -> c[1].equals("auto") ? "biometrics auto" : "biometrics";  // auto also holds after an enroll
       case "sysfs" -> "sysfs " + (c[1].equals("clear") ? c[2] : c[1]);
       case "setting" -> "setting " + c[1] + " " + c[2];
@@ -140,7 +142,8 @@ final class ProcessDevice {
   /** The launch option that is the same as C, or null where there is none. */
   private static String option(String[] c) {
     return switch (c[0]) {
-      case "appearance", "locale", "timezone", "bluetooth", "cutout" -> c[0];
+      case "appearance", "locale", "timezone", "cutout" -> c[0];
+      case "bluetooth" -> c.length < 3 ? c[0] : null;
       case "fontscale" -> "fontScale";
       case "animscale" -> "animScale";
       case "network" -> c[1].equals("wifi") ? c.length > 3 ? "wifiSignal" : "wifi" : c[1].equals("cellular") ? "cellular" : "networkProfile";
