@@ -372,7 +372,8 @@ the broadcasts a device sends with it: POWER_CONNECTED/DISCONNECTED and CHARGING
 at 20% again (AOSP's levels), POWER_SAVE_MODE_CHANGED. A charger turns battery saver off, and it does not go on while on one, as on a device.
 Full and unplugged at launch and at each test's setup; `restart` keeps it. Not done: the drawn status bar's icon stays full, jobs with a charging or
 battery-not-low constraint do not wait for it (`jobs run ID`), battery saver changes nothing else, `dumpsys battery`.
-The app's databases, preferences and content providers are read and changed by android-simulator's `app-data` plugin (`plugin app-data db ...`).
+The app's databases, preferences and content providers are read and changed by android-simulator's `app-data` plugin (`plugin app-data db ...`): under a write lease each counts as a write, and what takes
+longer than a moment answers `{"later":ID}`, to ask for again.
 `adb shell content` is the device's tool, with its words and its text (adb.md).
 `data save DIR [replace]` (`SavedData`) writes the app's data folder, /sdcard, the Settings values and the granted runtime permissions into DIR (%20 for a space), which
 `--data-from DIR` starts a launch from (storage-and-device.md), and answers JSON: `path`, `package`, `versionCode`, `files`, `bytes`, `permissions`, `notes`. `data backup DIR [cloud|d2d] [replace]` (`Backups`) keeps only what Android's auto backup would take of
