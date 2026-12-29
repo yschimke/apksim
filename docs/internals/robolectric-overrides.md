@@ -20,7 +20,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `writeItem`, and `FakeEncodedItem(int, Object)` with its `sizeBytes` and `value`. Re-check them at every Robolectric
   upgrade: only `scripts/crossapp-check.py` (ci-smoke's device leg) would catch a break. ShadowParcel stores a file
   descriptor as its int, so a bare descriptor cannot cross (the other app reads null). `RemoteFds` subclasses `ShadowParcelFileDescriptor`
-  (running instances; SimRunner adds it) and reads its private `file`, `origFile`, `origMode`, `lazyFileId`,
+  (running instances; SimRunner adds it) and reads its private `file`, `origFile`, `origMode`,
   `filesInTransitById` and `NEXT_FILE_ID`, and for `LocalSockets.ShadowSimParcelFileDescriptor`
   `closed`, `handler` and `onCloseListener`: the same rule applies to them (`DescriptorOwnershipTest` reads those).
 - ART's own methods of `java.io.FileDescriptor` (`getInt$`, `setInt$`, `release$`, `getOwnerId$`, `setOwnerId$`,
@@ -51,7 +51,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   mostly the JVM's jars and apksim's own files and sockets, and a device's `dup2` closes whatever is there. So a number only native code knows is refused too; onto 1 and 2 it does nothing (native.md).
   Who keeps the file once its sender closes it has a descriptor of its own: `ShadowSimParcel` writes the number of a duplicate, closed with the
   Parcel's data (recycle, a smaller data size; an `appendFrom` shares it), and gives each reader another; a `ParcelFileDescriptor` puts a duplicate
-  in Robolectric's transit (its reader threw before, for one with a file until the writer closed its own), which is closed again when the Parcel goes to another app (that app opens a file by its path).
+  in Robolectric's transit on every write, even when an earlier copy still waits there. Sharing an ID lost the second
+  transfer when two isolates got the same descriptor at once. `ShadowSimParcel.HELD` counts each transit ID
+  across `appendFrom` and `DesktopBinders.copyParcel`. Recycling, destroying or shortening the last Parcel closes
+  an unread duplicate, including one decoded from another app. The shadow wraps Robolectric's `CREATOR` to
+  claim the file before returning the descriptor. It then belongs to the reader even when the Parcel goes away,
+  and concurrent first uses cannot race to remove the same ID. A Parcel going to another app releases its
+  duplicate after encoding (that app opens a file by its path).
   For one made from a bare descriptor (`RemoteFds.NONE`), sending -1 made the peer's CREATOR construct a
   ParcelFileDescriptor with no file in transit. Opening the stream failed before it could close that wrapper.
   `RemoteBinders.encode` now releases the duplicates and refuses the call locally. The peer logged 50 CloseGuard
@@ -61,10 +67,20 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `ParcelFileDescriptor.createPipe` and `createReliablePipe` make a pipe of the host's (`RemoteFds.pipe`). Robolectric's was a file both
   ends had open, so a read that caught up with the writer, or came first, answered the end of the content: a service
   or provider that answers with a stream it is still writing was cut short. Beside other apps (`SystemLink.linked`) it
-  is still a file, because RemoteFds hands a file over by its path. Not done: the message of a `closeWithError` does not reach the other end;
+  is still a file, because RemoteFds hands a file over by its path, except for the local JavaScript sandbox's
+  own pipes. `LocalSockets.LinkedPipe` tracks local readers and writers of those files for script input (webview.md).
+  For `fromFd`, `Descriptors.holder` recovers the live FileDescriptor that supplied the number to `getFd`.
+  Look it up even before the first linked pipe exists: the file may become that pipe via `dup2` before the copy.
+  Duplicating it preserves the pipe end even after the original closes. A closed holder cannot identify a reused number.
+  `Os.dup` also copies the end. On a successful `Os.dup2` over a live holder, `copyPipeEnd` removes that holder
+  from its old pipe and writer set before copying the source's role, if any. A failed call or a copy onto itself changes nothing.
+  Take the source descriptor's monitor, then `LocalSockets.PIPE_LOCK` for the host call and pipe bookkeeping
+  together. The source monitor alone cannot exclude a concurrent replacement through another descriptor.
+  `Descriptors.dupInto` does the same for ParcelFileDescriptor and Parcel copies. Construct the framework
+  wrapper after dropping both locks.
+  Not done: the message of a `closeWithError` does not reach the other end;
   a thread that waits in a read of a pipe is not woken when another thread closes the reading end (a device throws InterruptedIOException there), only when the last writer closes;
-  a `ParcelFileDescriptor`'s duplicate in a Parcel nobody reads stays open, so the reader of a pipe whose writing end is in one waits;
-  two read from the same place in one Parcel, or read after one was written twice with neither copy read yet, share a duplicate, so closing one unused closes the other's.
+  the same `ParcelFileDescriptor` item can be read only once, including across copies of that Parcel.
   A non-blocking descriptor with nothing to read or no room is EAGAIN (0, which is the end of a file); `sendfile` and `splice` stop there, with what had no room still in the input. `OsDescriptorsTest`; its last test has eight threads open, share and
   close at once. Not done: sockets (`Os.socket`), `Os.poll` of a pipe, fdsan's tags, `Parcel.hasFileDescriptors`; on a Mac `fcntl` has only the
   commands to duplicate and to get and set flags. A number closed behind its owner's back (by native code, or through a second FileDescriptor of the
@@ -193,8 +209,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `ShadowSimNativeActivity` (issue 1144) extends `TestActivities.ShadowSimActivity` for `android.app.NativeActivity`
   (one shadow per object) and implements its framework natives (`loadNativeCode`, `getDlError`, `unloadNativeCode`
   and the `on*Native` callbacks) through `NativeActivityBridge` / `native/nativeactivity.c` (native.md). The framework's
-  own Java lifecycle code still runs; NativeActivity's surface and input-queue callbacks are no-ops until the window
-  and input wiring exist (issues 899, 1132), and `loadNativeCode` notes the missing window once through `KnownGaps.note`.
+  own Java lifecycle code still runs. `ShadowSimViewRootImpl.updateRenderTargetIfNeeded` gives a window with
+  `mSurfaceHolder` its own valid Surface (rendering.md, `TakenSurface`), so the framework calls the activity's
+  surface methods. Only the input-queue callbacks are no-ops.
 - Known gaps (`KnownGaps`, `ShadowKnownGaps`): what apksim is known to lack, said when an app meets it (the tripwire above
   finds the natives nobody knew of). Three kinds, each in `gaps` (`known gap: ...` after the natives), after the exit
   line (`[apksim] known gaps in this run: ...`, `Exits.log`) and in a native crash's summary (host.md "Fatal signals"):
@@ -213,7 +230,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     without `--mic`, `SpeechRecognizer`, classic Bluetooth sockets, the legacy
     camera, data and multimedia messages. A new entry needs a `missing` row (`partial` where only a part is) in `subsystem-audit.py`'s STATUS.
   - Limitations of a partly supported subsystem, one line when reached (`KnownGaps.note`): a loaded `NativeActivity`
-    has no `ANativeWindow` or `AInputQueue` yet, so an app that draws stays black (`ShadowSimNativeActivity`).
+    has no `AInputQueue` to deliver touches or keys to native code (`ShadowSimNativeActivity`).
 
   The state is in system properties: `AppInfo` runs outside the sandbox, the shadows inside it, each with its own copy of
   the class. In a test run the lines come once per process, whatever the test; `serve` and `beam` sessions have them in
@@ -265,7 +282,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`throwException`, `subscriptionList`), and `ShadowTelecomManager` (`accounts`). Re-check those field names at every
   Robolectric upgrade (`PermissionGuardsTest`, `Target28Test`).
 - `org.robolectric.android.controller.ActivityController` (apksim's copy of Robolectric 4.18.1's, ahead of it on the
-  class path), seven changes. First, a configuration change that recreates an activity no longer calls `System.gc()`.
+  class path), eight changes. First, a configuration change that recreates an activity no longer calls `System.gc()`.
   Robolectric collects there after destroying the old activity (its activities share one base context, and
   it wants AppCompat's weak per-context caches flushed so tests do not depend on when a collection last ran): a full
   stop-the-world collection inside every rotation, appearance, locale or font-scale change, for each activity of the
@@ -291,7 +308,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   finishes before it is resumed is neither resumed nor shown, at a start, `recreate` and a configuration change, as
   ActivityThread does. Sixth, `windowFocusChanged` leaves the focus with a dialog the activity showed in onCreate or
   onResume, before its own window was added: that dialog is above the window (`Host.stackSubWindows`,
-  `DialogFocusTest`). Seventh, an activity started on another display is made again there. At an upgrade: re-apply all seven (the comment at the top of the file lists them).
+  `DialogFocusTest`). Seventh, an activity started on another display is made again there. Eighth, `stop` and `configurationChange`
+  call `performStop` with preserveWindow false for a taken surface. The framework then stops the window and
+  dispatches `surfaceDestroyed` before `onStop`. Other windows keep the old behaviour. At an upgrade: re-apply all eight (the comment at the top of the file lists them).
 - `org.robolectric.res.android.CppAssetManager2` (apksim's copy of Robolectric 4.18.1's, ahead of it on the class
   path) and `ResourceHits`: two hook lines (`GetResource`, and `GetBag(int, List)` before its cache) record every
   resource id the framework resolves, for the `deps resources` command and `crawl.py --record-deps`. Off unless

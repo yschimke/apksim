@@ -9,8 +9,8 @@ apksim has only a silent stand-in for. An app that declares and uses none of it 
 
 The launch line must be word for word what `apksim compat` says of the same APK. Native crashes: the summary names the
 missing functions called before one and the library's others; a library's own system call (macOS only: issue 914) ends
-with a line naming the library. On a Mac, and on Linux with a Chromium, a WebView's pages load (webview-check.py): the stand-in's lines are checked with
--Dapksim.webview=false, and that a page, from memory or from an
+with a line naming the library. On a Mac a WebView's pages load (webview-check.py): the stand-in's lines are checked with
+-Dapksim.webview=false there, and that a page, from memory or from an
 address (example.com, brought to this machine), has none. Exits 1 if any check fails."""
 import importlib.util
 import os

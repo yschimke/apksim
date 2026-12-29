@@ -136,14 +136,18 @@ class WebViewInputTest {
   private fun number(script: String): Double = (js(script) as Number).toDouble()
 
   private val onApksim = runCatching { Class.forName("dev.apksim.Host", false, WebView::class.java.classLoader) }.isSuccess
-  /** Neither on a device nor where apksim has Chromium for its pages. */
-  private val onAMac = runCatching { Class.forName("dev.apksim.HostOs", false, WebView::class.java.classLoader).getField("MAC").getBoolean(null) }.getOrDefault(false)
   private val density get() = web.resources.displayMetrics.density
 
   // ---------------------------------------------------------------- fingers, at CSS pixels of the view
 
+  /** Keys go to the page itself: a phone gives them to its keyboard app first, which may put the text in instead of them. */
+  private var keysToThePage = false
+
   /** The way of UiAutomator, `adb shell input` and Espresso's own injector: the window manager's, not a call of the view's. */
-  private fun inject(e: InputEvent) = assertTrue("injected $e", instrumentation.uiAutomation.injectInputEvent(e, true))
+  private fun inject(e: InputEvent) {
+    if (keysToThePage && e is KeyEvent) onMain { web.dispatchKeyEvent(e) }
+    else assertTrue("injected $e", instrumentation.uiAutomation.injectInputEvent(e, true))
+  }
 
   /** Real time for the page and as much of the app's, whose clock a test run moves by itself. */
   private fun pace(ms: Long) {
@@ -275,7 +279,7 @@ class WebViewInputTest {
   @Test fun aFieldWithoutItsPickerSaysSo() = page("<input id=d type=date class=box style='top:40px'><input type=file class=box style='top:110px' onclick='say(\"file\")'>") {
     tap(60f, 70f)
     type("2026")
-    if (onAMac) assertEquals("2026", js("d.value"))  // Chromium's field takes a day, a month and a year
+    assertEquals("2026", js("d.value"))
     tap(60f, 140f)
     assertEquals("file", log())
     if (!onApksim) return@page
@@ -609,24 +613,6 @@ class WebViewInputTest {
     assertFalse(onMain { web.canScrollVertically(1) })
   }
 
-  /** As high as its page, as far as there is room, or as wide as it: what is drawn is where the page has scrolled to. */
-  @Test fun aViewWithThePagesSizeShowsWhereItIs() {
-    for (width in listOf(MATCH_PARENT, WRAP_CONTENT)) page("", setUp = {
-      (it.web.parent as ViewGroup).removeView(it.web)
-      it.setContentView(FrameLayout(it).apply { addView(it.web, FrameLayout.LayoutParams(width, WRAP_CONTENT)) })
-    }) {
-      load("<body style='margin:0'><div style='width:200px;height:1000px;background:#f00'></div><div style='width:200px;height:2000px;background:#00f'></div>")
-      fun colour() = onMain {
-        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-        web.draw(Canvas(bitmap).apply { translate(-web.scrollX - 20f, -web.scrollY - 20f) })
-        bitmap.getPixel(0, 0).also { bitmap.recycle() }
-      }
-      waitFor("the top, width $width") { colour() == Color.RED }
-      onMain { web.scrollTo(0, (1500 * density).toInt()) }
-      waitFor("further down, width $width") { colour() == Color.BLUE }
-    }
-  }
-
   /** A tap inside a wrap_content WebView still produces a real click even though the layout viewport is 1 CSS px tall. */
   @Test fun aViewWithThePagesHeightTakesTaps() = page(
       "<button id=b style='position:absolute;left:20px;top:120px;width:160px;height:60px'>go</button><div style='height:400px'></div>",
@@ -639,8 +625,11 @@ class WebViewInputTest {
     assertEquals("clicked:true", log())
   }
 
-  /** A page that shows a dialog of its own keeps what is behind it still; an app may move it all the same. */
+  /** A page that shows a dialog of its own keeps what is behind it still; it may move that itself all the same. */
   @Test fun aPageThatLocksItsScrolling() = page("<div style='width:2000px;height:3000px'></div>") {
+    // Else Chromium shows the whole width, smaller, and a finger moves over that whatever the page's overflow says.
+    js("document.querySelector('meta[name=viewport]').content += ',minimum-scale=1'")
+    settled()
     for (lock in listOf("body.style.overflow = 'hidden'", "document.documentElement.style.overflow = 'hidden'", "body.style.overflow = 'clip'")) {
       js("document.body.style.overflow = document.documentElement.style.overflow = ''; document.$lock".replace("document.document.", "document."))
       drag(200f, 400f, 200f, 200f)
@@ -650,9 +639,15 @@ class WebViewInputTest {
       assertEquals("$lock: down", 0, scrollY())
       assertEquals("$lock: across", 0, onMain { web.scrollX })
     }
-    onMain { web.scrollTo(0, 300) }
-    agree("the app")
-    assertEquals(300, scrollY())
+    js("document.body.style.overflow = 'hidden'")
+    js("scrollTo(0, 120)")
+    agree("the page")
+    assertEquals(120.0, number("scrollY"), 1.01)
+    if (onApksim) {  // on a phone the View says that it is there and the page does not move
+      onMain { web.scrollTo(0, 300) }
+      agree("the app")
+      assertEquals(300, scrollY())
+    }
     onMain { web.scrollTo(0, 0) }
     settled()
     js("document.body.style.overflow = ''; document.body.style.overflowX = 'hidden'")
@@ -807,6 +802,8 @@ class WebViewInputTest {
 
   @Test fun keysTypeInTheField() = page(form, "keydown keypress input keyup") {
     tap(60f, 70f)
+    keysToThePage = true
+    fun coded(s: String) = if (onApksim) s else s.replace(Regex("/[A-Za-z]+/"), "//")  // a device has `code` from the scan code, and these keys have none
     assertEquals("a", js("document.activeElement.id"))
     type("ab")
     assertEquals("ab", js("a.value"))
@@ -815,7 +812,7 @@ class WebViewInputTest {
     key(KeyEvent.KEYCODE_DEL)
     assertEquals("a", js("a.value"))
     key(KeyEvent.KEYCODE_SHIFT_LEFT)
-    assertTrue(log(), log().endsWith("keydown Shift/ShiftLeft/16 keyup"))
+    assertTrue(log(), log().endsWith(coded("keydown Shift/ShiftLeft/16 keyup")))
     type("x @!%")
     assertEquals("ax @!%", js("a.value"))
     key(KeyEvent.KEYCODE_DPAD_LEFT)
@@ -823,9 +820,9 @@ class WebViewInputTest {
     key(KeyEvent.KEYCODE_MOVE_HOME)
     type("<")
     assertEquals("<ax @!", js("a.value"))
-    assertTrue(log(), log().startsWith("keydown Backspace/Backspace/8 input keyup keydown Shift/ShiftLeft/16 keyup keydown x/KeyX/88 keypress input"))
+    assertTrue(log(), log().startsWith(coded("keydown Backspace/Backspace/8 input keyup keydown Shift/ShiftLeft/16 keyup keydown x/KeyX/88 keypress input")))
     key(KeyEvent.KEYCODE_ENTER)
-    assertTrue("Enter sends the form", log().endsWith("keydown Enter/Enter/13 keypress submit keyup"))
+    assertTrue("Enter sends the form", log().endsWith(coded("keydown Enter/Enter/13 keypress submit keyup")))
     assertEquals("a password", "secret7", tap(60f, 140f).let { type("secret7"); js("p.value") })
     key(KeyEvent.KEYCODE_TAB)
     assertEquals("Tab", "t", js("document.activeElement.id"))
@@ -892,7 +889,7 @@ class WebViewInputTest {
     assertEquals(expected, expected.keys.associateWith { of(it)?.inputType })
     assertEquals(EditorInfo.IME_ACTION_SEARCH, of("search")!!.imeOptions and EditorInfo.IME_MASK_ACTION)
     assertEquals(EditorInfo.IME_ACTION_SEND, of("send")!!.imeOptions and EditorInfo.IME_MASK_ACTION)
-    assertEquals(EditorInfo.IME_ACTION_GO, of("text")!!.imeOptions and EditorInfo.IME_MASK_ACTION)
+    assertEquals(EditorInfo.IME_ACTION_NEXT, of("text")!!.imeOptions and EditorInfo.IME_MASK_ACTION)
   }
 
   /** As a phone's WebView 159 answers for each of these. */
@@ -1018,7 +1015,7 @@ class WebViewInputTest {
     onMain { c.commitText("hello ", 1) }
     settled()
     assertEquals("hello ", js("a.value"))
-    assertEquals("keydown! 229 input", log())
+    assertEquals("keydown 229 input", log().replace("keydown!", "keydown"))  // not a trusted one here, as it is a script's: WebKit has no other
     js("lines = []")
     onMain { c.setComposingText("wor", 1); c.setComposingText("worl", 1) }
     settled()
@@ -1047,6 +1044,27 @@ class WebViewInputTest {
     onMain { connection()!!.performEditorAction(EditorInfo.IME_ACTION_GO) }
     settled()
     assertTrue("Go: ${log()}", log().contains("submit"))
+  }
+
+  /** As Chromium: the way of the Tab key, to a field or a list of the same form (or of none, too), and a button that submits ends it. */
+  @Test fun nextIsTheFieldTheTabKeyGoesTo() = page("") {
+    val next = listOf("<input><input id=n>", "<input><select id=n><option>1</select>", "<input><textarea id=n></textarea>", "<input><div contenteditable id=n>x</div>", "<input type=url><input id=n>",
+      "<input><button type=button>b</button><input id=n>", "<input><input type=checkbox><a href=x>a</a><input id=n>", "<input><form><input></form><input id=n>", "<form><input><button type=reset>r</button><input id=n></form>",
+      "<form id=f><input></form><input><input form=f id=n>", "<input disabled><input tabindex=1 class=first><input tabindex=3><input id=n tabindex=2>")
+    val none = listOf("<input>", "<input><button>b</button><input>", "<form><input><button>b</button><input></form>", "<form><input><input type=image alt=i><input></form>", "<input><input disabled>", "<input><input readonly>",
+      "<dialog><input><button type=button>b</button></dialog><input>", "<input><details><summary>s</summary><input></details><button>b</button>", "<input><input type=date>", "<input><input tabindex=-1>", "<input><input style='display:none'>", "<input><input style='visibility:hidden'>", "<form><input></form><input>", "<input><form><input></form>")
+    for (html in next + none) {
+      load(html)
+      js("document.querySelector('dialog')?.showModal(); 0")
+      js("(document.querySelector('.first') || document.querySelector('input:enabled')).focus()")
+      waitFor("the field of $html") { connection() != null }
+      val info = EditorInfo()
+      val c = connection(info)!!
+      assertEquals(html, if (html in next) EditorInfo.IME_ACTION_NEXT else EditorInfo.IME_ACTION_GO, info.imeOptions and EditorInfo.IME_MASK_ACTION)
+      if (html !in next) continue
+      onMain { c.performEditorAction(EditorInfo.IME_ACTION_NEXT) }
+      waitFor("the next one of $html") { js("document.activeElement.id") == "n" }
+    }
   }
 
   /** What an input method deletes around the selection, which stays: as much as there is, in every kind of field. */
@@ -1254,5 +1272,29 @@ class WebViewInputTest {
     settled()
     assertTrue("settle gave up first: ${(System.nanoTime() - at) / 1_000_000} ms", System.nanoTime() - at < 8_500_000_000)
     assertEquals("and the page still answers after it", 2.0, number("1 + 1"), 0.0)
+  }
+
+  /** As high as its page, as far as there is room, or always as high as the room: what is drawn is where the page has scrolled to. */
+  @Test fun aViewWithThePagesSizeShowsWhereItIs() {
+    for (weight in listOf(0f, 1f)) page("", setUp = {
+      (it.web.parent as ViewGroup).removeView(it.web)
+      it.setContentView(LinearLayout(it).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(it.web, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, weight))
+      })
+    }) {
+      load("<body style='margin:0'><div style='width:200px;height:1000px;background:#f00'></div><div style='width:200px;height:2000px;background:#00f'></div>")
+      fun colour() = onMain {
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        web.draw(Canvas(bitmap).apply { translate(-web.scrollX - 20f, -web.scrollY - 200f) })
+        bitmap.getPixel(0, 0).also { bitmap.recycle() }
+      }
+      waitFor("the top, weight $weight") { colour() == Color.RED }
+      val room = onMain { web.height }
+      onMain { web.scrollTo(0, (1500 * density).toInt()) }
+      waitFor("further down, weight $weight") { colour() == Color.BLUE }
+      load("<p>short</p>")
+      if (weight == 0f) waitFor("as high as a short page after a long one") { onMain { web.height } < room / 2 }
+    }
   }
 }

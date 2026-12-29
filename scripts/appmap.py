@@ -168,10 +168,23 @@ def unread(screens, unexplored, partly):
     return (set(unexplored or []) - set(partly or [])) | {s["id"] for s in screens if s.get("flaky") and not s.get("actions")}
 
 
+def unlisted(screens):
+    """Ids of screens whose `actions` are not all of their controls: a scroll to more of them failed (crawl.py). A control
+    missing there may be further down. Not the same as a screen the time ran out on, whose controls were all seen: which
+    of those were not tried, [untried] tells."""
+    return {s["id"] for s in screens if s.get("unlisted")}
+
+
+def not_listed(screens):
+    """Whether the control [label] of screen [i] may be one that a walk did not list there: f(i, label)."""
+    short, listed = unlisted(screens), {(s["id"], a.get("label")) for s in screens for a in s.get("actions") or []}
+    return lambda i, label: i in short and (i, label) not in listed
+
+
 def route_changes(new, base, pairs, new_unread, base_unread):
     """Transitions added, removed and retargeted between two graphs ({"screens", "edges"}), out of the screens [pairs] names
-    ((id, base id), a base screen may be in two). Only what both walks know: a control one of them did not try, or a screen
-    whose controls it never read, is no difference."""
+    ((id, base id), a base screen may be in two). Only what both walks know: a control one of them did not try, one missing
+    where it did not list them all, or a screen whose controls it never read, is no difference."""
     names, ends = {}, {}
     for i, b in pairs:
         ends.setdefault(b, {b}).add(i)
@@ -189,42 +202,46 @@ def route_changes(new, base, pairs, new_unread, base_unread):
         return t
     cur, old = table(new["edges"], lambda i: [i] if i in base_of else []), table(base["edges"], lambda b: names.get(b, []))
     new_open, base_open = untried(new["screens"], new["edges"]), untried(base["screens"], base["edges"])
+    new_short, base_short = unlisted(new["screens"]), unlisted(base["screens"])
     res = {"added": [], "removed": [], "retargeted": []}
     for k, to in cur.items():
         if to is None:
             continue
         if k not in old:
-            if (base_of[k[0]], k[1]) not in base_open:
+            if (base_of[k[0]], k[1]) not in base_open and base_of[k[0]] not in base_short:
                 res["added"].append({"from": k[0], "action": k[1], "to": to})
         elif old[k] is not None and to not in ends.get(old[k], {old[k]}):
             res["retargeted"].append({"from": k[0], "action": k[1], "to": to, "base_to": old[k]})
     for k, to in old.items():
-        if to is not None and k not in cur and k[:2] not in new_open:
+        if to is not None and k not in cur and k[:2] not in new_open and k[0] not in new_short:
             res["removed"].append({"from": k[0], "action": k[1], "base_to": to})
     return res
 
 
 def far_screens(doc, nodes, index, base_index):
     """Marks what a walk cannot vouch for, node["far"]: a new screen the base walk had no chance to see, as every way to one
-    is a control it did not try, on a screen it did not explore, or on another such screen; and a gone screen a control that
-    is still there may lead to, which this walk did not try (or it did not explore the screen the control is on)."""
+    is a control it did not try or may not have listed, on a screen it did not explore, or on another such screen; and a gone
+    screen a control that is still there may lead to, which this walk did not try or may not have listed (or it did not
+    explore the screen the control is on)."""
     screens, edges = doc.get("screens") or [], doc.get("edges") or []
     bases = {s["id"]: s for s in [*screens, *(doc.get("base_screens") or [])]}.values()  # a seeded walk's hold only those walked again
     base_edges = doc.get("base_edges") or []
-    blank, not_tried = unread(bases, doc.get("base_unexplored"), None), untried(bases, base_edges)
+    blank, not_tried = unread(bases, doc.get("base_unexplored"), unlisted(bases)), untried(bases, base_edges)
+    hidden = not_listed(bases)
     far = {i for i, n in enumerate(nodes) if n["st"] == "new"}
     ways = {i: [] for i in far}
     for e in edges:
         i, f = index.get(e.get("to")), index.get(e["from"])
         if i in far and f is not None and f != i:
             b = nodes[f].get("base")
-            ways[i].append((f, b in blank or (b, e["action"]) in not_tried))
+            ways[i].append((f, b in blank or (b, e["action"]) in not_tried or hidden(b, e["action"])))
     while True:
         out = {i for i in far if nodes[i]["p"] == -1 or not ways[i] or any(not open_ and f not in far for f, open_ in ways[i])}
         if not out:
             break
         far -= out
     blank, not_tried = unread(screens, doc.get("unexplored"), doc.get("partly_explored")), untried(screens, edges)
+    hidden = not_listed(screens)
     gone = {i for i, n in enumerate(nodes) if n["st"] == "gone"}
     hid, grew = set(), True
     while grew:
@@ -233,7 +250,8 @@ def far_screens(doc, nodes, index, base_index):
             i, f = base_index.get(e.get("to")), base_index.get(e["from"])
             if i in gone and i not in hid and f is not None and f != i:
                 n = nodes[f]
-                if f in hid or n["st"] != "gone" and (n["id"] in blank or (n["id"], e["action"]) in not_tried):
+                if f in hid or n["st"] != "gone" and (n["id"] in blank or (n["id"], e["action"]) in not_tried
+                                                         or hidden(n["id"], e["action"])):
                     hid.add(i)
                     grew = True
     for i in far | hid:
@@ -267,7 +285,7 @@ def moves_of(doc, nodes, index, base_index):
         ch = route_changes(doc, {"screens": doc.get("base_screens") or [], "edges": doc["base_edges"]},
                            [(p["id"], p["base"]) for p in doc["compare"] if p.get("id") and p.get("base")],
                            unread(doc["screens"], doc.get("unexplored"), doc.get("partly_explored")),
-                           unread(doc.get("base_screens") or [], doc.get("base_unexplored"), None))
+                           unread(doc.get("base_screens") or [], doc.get("base_unexplored"), unlisted(doc.get("base_screens") or [])))
 
     def place(i, base=False):
         """An index, or the word for a transition that ends on no screen (EXIT, CRASH)."""

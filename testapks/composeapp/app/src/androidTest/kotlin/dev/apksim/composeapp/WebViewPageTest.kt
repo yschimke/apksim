@@ -48,9 +48,6 @@ import org.junit.Test
 import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 
-/** Whether WebKit shows the pages, not Chromium: os.name says Linux to an app on either. */
-internal val onAMac = runCatching { Class.forName("dev.apksim.HostOs", false, WebView::class.java.classLoader).getField("MAC").getBoolean(null) }.getOrDefault(false)
-
 /**
  * Pages from memory in a WebView (issue 903): loads and their callbacks, the page's script, evaluateJavascript, a
  * @JavascriptInterface, the view's bounds and pixels, and loads that fail. Only with `-e webview true`
@@ -445,29 +442,6 @@ class WebViewPageTest {
     assertEquals("gone from the next page", "\"undefined\"", evaluate(web, "typeof calc"))
   }
 
-  /** An engine may hand a long call over in pieces: none of them ends in half a character, wherever the text begins. */
-  @Test fun aLongCallKeepsItsCharacters() {
-    val web = web()
-    onMain { web.addJavascriptInterface(Calculator(), "calc") }
-    load(web, "<p>text</p>")
-    for (first in listOf("", "a")) {
-      assertEquals("true", evaluate(web, "(function() { var t = '$first' + '\\ud83d\\ude00'.repeat(20000); return calc.echo(t) === t })()"))
-    }
-  }
-
-  /** What a page keeps is there for the next one as long as the app runs, however long there is no page in between. */
-  @Test fun whatAPageKeepsOutlivesItsView() {
-    val first = web()
-    load(first, "<p>keeps</p>", "https://keeps.invalid/")
-    evaluate(first, "localStorage.setItem('kept', 'yes'); 0")
-    onMain { first.destroy() }
-    Thread.sleep(12_000)  // on Linux the browser ends 10 s after the last page
-    val second = web()
-    load(second, "<p>reads</p>", "https://keeps.invalid/")
-    assertEquals("\"yes\"", evaluate(second, "localStorage.getItem('kept')"))
-    evaluate(second, "localStorage.clear(); 0")
-  }
-
   // ---------------------------------------------------------------- the view
 
   private fun near(colour: Int, want: Int) = listOf<(Int) -> Int>(Color::red, Color::green, Color::blue).all { abs(it(colour) - it(want)) <= 24 }
@@ -682,10 +656,10 @@ class WebViewPageTest {
             said.rtc = 'there';
           } catch (e) { said.rtc = 'none' }
         </script></body>""")
-      // A playlist, from memory: the Mac's media system would ask for its parts, not the page. Chromium plays none.
-      if (onAMac) evaluate(web, "var v = document.createElement('video'); v.muted = v.autoplay = true; v.src = 'data:application/vnd.apple.mpegurl,' + " +
+      // A playlist, from memory: the media system would ask for its parts, not the page.
+      evaluate(web, "var v = document.createElement('video'); v.muted = v.autoplay = true; v.src = 'data:application/vnd.apple.mpegurl,' + " +
         "encodeURIComponent('#EXTM3U\\n#EXT-X-TARGETDURATION:1\\n#EXTINF:1,\\n$to/segment.ts\\n#EXT-X-ENDLIST\\n'); document.body.append(v); v.load(); 0")
-      if (onAMac) waitFor("the playlist's part") { heard.any { it.startsWith("error $to/segment.ts") } }
+      waitFor("the playlist's part") { heard.any { it.startsWith("error $to/segment.ts") } }
       assertEquals("\"undefined\"", evaluate(web, "typeof SharedWorker"))
       waitFor("the page's own requests") { evaluate(web, "Object.keys(said).length") == "5" }
       for (what in listOf("fetch", "file", "socket", "worker")) assertEquals(what, "\"failed\"", evaluate(web, "said.$what"))

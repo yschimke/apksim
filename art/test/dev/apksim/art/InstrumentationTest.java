@@ -2,6 +2,7 @@ package dev.apksim.art;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 
@@ -17,18 +18,33 @@ public final class InstrumentationTest {
   }
 
   private static String run(int expected, Path app, Path tests, Map<String, String> args) throws Exception {
+    return run(expected, app, tests, args, InstrumentationRun.Options.NONE);
+  }
+
+  private static String run(int expected, Path app, Path tests, Map<String, String> args, InstrumentationRun.Options options) throws Exception {
+    return run(expected, app, tests, args, options, -1);
+  }
+
+  private static String run(int expected, Path app, Path tests, Map<String, String> args, InstrumentationRun.Options options,
+      int instrumentationCode) throws Exception {
+    return run(expected, app, tests, args, options, instrumentationCode, null);
+  }
+
+  private static String run(int expected, Path app, Path tests, Map<String, String> args, InstrumentationRun.Options options,
+      int instrumentationCode, HarReplay replay) throws Exception {
     PrintStream original = System.out;
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     int code;
     try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
       System.setOut(out);
-      code = InstrumentationRun.run(app, tests, args, "en-US", "phone", "ask", Connectivity.Profile.BLOCKED, false, false, List.of(),
-          new Main.Environment(false, 1, 1, null, List.of(), List.of(), List.of()));
+      var profile = replay == null ? Connectivity.Profile.BLOCKED : Connectivity.Profile.ONLINE;
+      code = InstrumentationRun.run(app, tests, args, "en-US", "phone", "ask", profile, false, false, List.of(),
+          new Main.Environment(false, 1, 1, null, List.of(), List.of(), List.of(), true, List.of(), replay, null, null, 1, List.of(), 120), options);
     } finally {
       System.setOut(original);
     }
     String output = bytes.toString(StandardCharsets.UTF_8);
-    if (code != expected || !output.contains("INSTRUMENTATION_CODE: -1")) throw new AssertionError(code + "\n" + output);
+    if (code != expected || !output.stripTrailing().endsWith("INSTRUMENTATION_CODE: " + instrumentationCode)) throw new AssertionError(code + "\n" + output);
     return output;
   }
 
@@ -96,7 +112,274 @@ public final class InstrumentationTest {
       throw new AssertionError(executed);
   }
 
+  /** Bundles and coverage leave a run's results alone, and hold what the default engine's do. */
+  private static void observed(Map<String, String> only) throws Exception {
+    Path dir = java.nio.file.Files.createTempDirectory("art-observed"), bundles = dir.resolve("bundles"), coverage = dir.resolve("coverage");
+    try {
+      var options = new InstrumentationRun.Options(new TestBundles.Config(bundles, false, 50, List.of(java.util.regex.Pattern.compile("AssertionError")), List.of("-e", "marker", "AssertionError", "APP.apk")),
+          coverage, null, false, false, null);
+      String output = run(1, apk("manifest", "-process"), TEST, only, options);
+      results(output, -2, 1);
+      Path bundle = bundles.resolve(CLASS).resolve(TestBundles.folder(CLASS, METHOD));
+      try (var files = java.nio.file.Files.list(bundle)) {
+        var names = files.map(f -> f.getFileName().toString()).collect(java.util.stream.Collectors.toSet());
+        if (!names.containsAll(Set.of("failure.txt", "logcat.txt", "looper.txt", "nodes.txt", "repro.sh", "threads.txt", "windows.txt")))
+          throw new AssertionError(names);
+      }
+      String failure = java.nio.file.Files.readString(bundle.resolve("failure.txt"));
+      if (!failure.contains("test: " + CLASS + "#" + METHOD) || !failure.contains("[redacted]") || failure.contains("AssertionError")) throw new AssertionError(failure);
+      String repro = Files.readString(bundle.resolve("repro.sh"));
+      if (repro.contains("AssertionError") || !repro.contains("[redacted]") || repro.contains("exec ")) throw new AssertionError(repro);
+      String hits = null, universe = null;
+      try (var files = java.nio.file.Files.list(coverage)) {
+        for (Path f : files.toList()) {
+          if (f.getFileName().toString().startsWith("cov-")) hits = java.nio.file.Files.readString(f);
+          else universe = java.nio.file.Files.readString(f);
+        }
+      }
+      String method = "M\t" + METHOD + "\t()V\t";
+      if (hits == null || !hits.contains(method + "1\nL\t") || universe == null || !universe.contains(method + "0\nL\t"))
+        throw new AssertionError(hits + "\n" + universe);
+      run(0, APP, TEST, Map.of("fixture", "given"), options);
+      try (var left = java.nio.file.Files.list(bundles.resolve(CLASS))) {
+        if (left.count() != 1) throw new AssertionError("a passing test left a bundle");
+      }
+    } finally {
+      try (var files = java.nio.file.Files.walk(dir)) {
+        for (Path f : files.sorted(Comparator.reverseOrder()).toList()) java.nio.file.Files.delete(f);
+      }
+    }
+  }
+
+  private static Descriptors.Fd open(Vm vm, String name, String mode) {
+    String authority = "androidx.test.services.storage.outputfiles";
+    Vm.Obj provider = TestStorageProvider.provider(vm, authority);
+    Vm.Obj uri = GuestUri.parse("content://" + authority + "/" + name);
+    Vm.Obj parcel = (Vm.Obj) ((Dynamic.Target) provider.data).call(vm, "openFile(", new Object[] {provider, uri, mode});
+    return (Descriptors.Fd) parcel.data;
+  }
+
+  private static void denied(Vm vm, String name) {
+    for (String mode : List.of("r", "w")) {
+      try { open(vm, name, mode); }
+      catch (Vm.Thrown e) {
+        if (e.value instanceof FileNotFoundException) continue;
+        throw e;
+      }
+      throw new AssertionError("unexpected " + mode + " access to " + name);
+    }
+  }
+
+  private static void refusedBundle(Vm vm, Path root, String cls) throws Exception {
+    var bundles = new TestBundles(new TestBundles.Config(root, false, 1, List.of(), List.of()));
+    bundles.testStarted(cls, METHOD, null, METHOD, null);
+    PrintStream original = System.err;
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+      System.setErr(out);
+      bundles.listenerFailure(vm, new AssertionError("fixture"));
+    } finally {
+      System.setErr(original);
+    }
+    if (!bytes.toString(StandardCharsets.UTF_8).contains("not written: java.io.IOException"))
+      throw new AssertionError("unsafe bundle path " + cls + ": " + bytes);
+  }
+
+  private static void storage() throws Exception {
+    Path dir = Files.createTempDirectory("art-storage");
+    Path outputs = dir.resolve("outputs"), files = outputs.resolve("googletest/test_outputfiles");
+    Vm vm = new Vm(List.of(), "fixture");
+    Descriptors.Fd leaked;
+    try {
+      try {
+        vm.instrumentation = new InstrumentationApi(vm, TEST, "en-US", Apk.read(TEST).manifest(), Map.of(), outputs);
+        denied(vm, "%2e%2e/escape");
+        denied(vm, "nested/%2e%2e/escape");
+        denied(vm, "nested%5cescape");
+        try (OutputStream stream = (OutputStream) Descriptors.hostStream(vm, open(vm, "nested/out", "w"), true)) {
+          stream.write(65);
+        }
+        try (OutputStream stream = (OutputStream) Descriptors.hostStream(vm, open(vm, "nested/out", "wa"), true)) {
+          stream.write(66);
+        }
+        Descriptors.Fd original = open(vm, "nested/out", "r");
+        Vm.Obj in = new Vm.Obj("Ljava/io/FileInputStream;");
+        in.data = Descriptors.hostStream(vm, original, false);
+        Object handle = vm.call(in, "getFD", "()Ljava/io/FileDescriptor;");
+        Vm.Obj copy = (Vm.Obj) vm.callStatic(Descriptors.PFD, "dup", "(Ljava/io/FileDescriptor;)" + Descriptors.PFD, handle);
+        leaked = (Descriptors.Fd) copy.data;
+        if ((int) vm.call(in, "read", "()I") != 65) throw new AssertionError("test storage read");
+        vm.call(in, "close", "()V");
+        if ((int) vm.call(handle, "valid", "()Z") != 0 || !leaked.host.isOpen()
+            || !Arrays.equals(((InputStream) Descriptors.hostStream(vm, leaked, false)).readAllBytes(), new byte[] {66}))
+          throw new AssertionError("test storage append or duplicate descriptor");
+        Path bundles = Files.createDirectory(dir.resolve("bundles"));
+        refusedBundle(vm, bundles, "../escape");
+        refusedBundle(vm, bundles, "nested/class");
+        if (Files.exists(dir.resolve("escape")) || Files.exists(bundles.resolve("nested")))
+          throw new AssertionError("class created an unexpected directory");
+        Path unrelated = Files.createDirectories(bundles.resolve("other").resolve(TestBundles.folder("other", METHOD)));
+        Path note = Files.writeString(unrelated.resolve("notes"), "keep");
+        refusedBundle(vm, bundles, "other");
+        if (!Files.readString(note).equals("keep")) throw new AssertionError("removed unrelated file");
+        Path outside = Files.writeString(dir.resolve("outside"), "original");
+        if (dir.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+          Files.createLink(files.resolve("hardlink"), outside);
+          denied(vm, "hardlink");
+        }
+        try {
+          Files.createSymbolicLink(files.resolve("link"), dir);
+          Files.createSymbolicLink(files.resolve("leaf"), outside);
+        } catch (java.nio.file.FileSystemException | UnsupportedOperationException e) {
+          if (!System.getProperty("os.name").startsWith("Windows")) throw e;
+        }
+        if (Files.isSymbolicLink(files.resolve("leaf"))) {
+          Files.createSymbolicLink(bundles.resolve("linked"), dir);
+          refusedBundle(vm, bundles, "linked");
+          Path bundle = Files.createDirectories(bundles.resolve(CLASS).resolve(TestBundles.folder(CLASS, METHOD)));
+          Files.createSymbolicLink(bundle.resolve("failure.txt"), outside);
+          refusedBundle(vm, bundles, CLASS);
+          if (!Files.isSymbolicLink(bundle.resolve("failure.txt"))) throw new AssertionError("removed unrelated link");
+          denied(vm, "link/outside");
+          denied(vm, "leaf");
+          if (!Files.readString(outside).equals("original")) throw new AssertionError("overwrote link target");
+        }
+      } finally {
+        vm.threads.close();
+      }
+      if (leaked.host.isOpen()) throw new AssertionError("descriptor survived its guest");
+    } finally {
+      try (var all = Files.walk(dir)) {
+        for (Path file : all.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
+      }
+    }
+  }
+
+  /** Main must be free to service the capture waiting for it on the instrumentation thread. */
+  private static void finishDuringCapture() throws Exception {
+    Vm vm = new Vm(List.of(), "fixture");
+    try (GuestThreads threads = vm.threads) {
+      TestBundles bundles = vm.bundles = new TestBundles(null);
+      Screen screen = new Screen(vm.framework, new Vm.Obj("Landroid/app/Activity;"), null);
+      var pending = TestBundles.class.getDeclaredField("nodesPending");
+      pending.setAccessible(true);
+      pending.setBoolean(bundles, true);
+      var field = TestBundles.class.getDeclaredField("lock");
+      field.setAccessible(true);
+      var lock = (java.util.concurrent.locks.ReentrantLock) field.get(bundles);
+      lock.lock();
+      try {
+        var finish = new java.util.concurrent.FutureTask<Void>(screen::finish, null);
+        Thread main = new Thread(finish, "apksim-test-finishing");
+        main.setDaemon(true);
+        main.start();
+        finish.get(2, java.util.concurrent.TimeUnit.SECONDS);
+        if (!screen.finishing || !pending.getBoolean(bundles)) throw new AssertionError("lost pending tree");
+      } finally {
+        lock.unlock();
+      }
+    }
+  }
+
+  private static String unit(int n, String extra) {
+    String body = "class\0" + CLASS + "#" + METHOD + "\0" + extra;
+    return "UNIT fixture " + n + " " + body.length() + "\n" + body;
+  }
+
+  /** A later successful unit must not hide the earlier listener failure at worker retirement. */
+  private static void workerListenerFailure() throws Exception {
+    InputStream original = System.in;
+    try {
+      String input = unit(1, "listener\0no.such.Listener\0") + unit(2, "");
+      System.setIn(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
+      var worker = new InstrumentationRun.Options(null, null, null, true, false, null);
+      String output = run(1, APP, TEST, Map.of(), worker, 0);
+      results(output, 0, 2);
+      if (!output.contains("APKSIM_UNIT: fixture 2 ") || !output.contains("INSTRUMENTATION_RESULT: shortMsg=1 runner or listener failure"))
+        throw new AssertionError(output);
+    } finally {
+      System.setIn(original);
+    }
+  }
+
+  /** The runner's listeners and Test Storage, and what the listeners hear of tests that never start. */
+  private static void listeners(Path app, Path tests) throws Exception {
+    String pkg = "dev.apksim.composeapp.";
+    Path outputs = java.nio.file.Files.createTempDirectory("art-outputs"), files = outputs.resolve("googletest/test_outputfiles");
+    var options = new InstrumentationRun.Options(null, null, outputs, false, false, null);
+    try {
+      results(run(0, app, tests, Map.of("class", pkg + "RunnerListenersTest"), options), 0, 8); // one is a test's own status
+      for (String heard : List.of("listener", "listener-started")) {
+        Path file = files.resolve(heard).resolve(pkg + "RunnerListenersTest#theRunnersListenerHearsTheTest.txt");
+        if (java.nio.file.Files.size(file) == 0) throw new AssertionError(file);
+      }
+      if (java.nio.file.Files.exists(files.resolve("never-written"))) throw new AssertionError("a read made a folder");
+      results(run(0, app, tests, Map.of("class", pkg + "ClassFixtureArgumentsTest", "runnerState", "given"), options), 0, 2);
+      try (var runs = java.nio.file.Files.list(files.resolve("listener-runs"))) {
+        for (Path file : runs.toList())
+          if (!java.nio.file.Files.readString(file).equals("started\nfinished\n")) throw new AssertionError(file);
+      }
+
+      // The body accepts the 599. Only the runner can tell JUnit this request failed the test.
+      String method = "z_anUnmatchedRequestLeftUnclearedFailsItsTest";
+      String missed = "no recorded response for POST https://api.apksim.test/v1/elsewhere";
+      HarReplay replay = HarReplay.load(Path.of("testapks/composeapp/app/src/androidTest/network/greeting.har"));
+      String output = run(1, app, tests, Map.of("class", pkg + "NetworkReplayTest#" + method, "networkReplay", "true",
+          "unmatchedOnPurpose", "true", "listener", pkg + "ReplayListener"), options, -1, replay);
+      if (!results(output, -2, 1).equals(List.of(method)) || !output.contains(missed)) throw new AssertionError(output);
+      String events = Files.readString(files.resolve("replay-listener.txt"));
+      if (!events.startsWith("failure " + method + " ") || !events.endsWith(missed + "\nfinished " + method + "\nrun 1 failed 1\n"))
+        throw new AssertionError(events);
+
+      // @BeforeClass keeps both tests in one guest. A miss in the first testFinished must not fail the second.
+      for (String callback : List.of("testFinished", "testRunFinished")) {
+        output = run(1, app, tests, Map.of("class", pkg + "FlakyClassOrderTest", "flakyOnPurpose", "true",
+            "listener", pkg + "ReplayListener", "replayMissIn", callback), options, 0, replay);
+        results(output, 0, 2);
+        if (output.contains("OK (") || !output.contains("INSTRUMENTATION_RESULT: shortMsg=1 runner or listener failure"))
+          throw new AssertionError(output);
+        events = Files.readString(files.resolve("replay-listener.txt"));
+        if (!events.contains(callback + " 599\n") || !events.endsWith("run 2 failed 0\n"))
+          throw new AssertionError(events);
+      }
+    } finally {
+      try (var all = java.nio.file.Files.walk(outputs)) {
+        for (Path file : all.sorted(Comparator.reverseOrder()).toList()) java.nio.file.Files.delete(file);
+      }
+    }
+    // A listener that cannot be made fails the run, and no test.
+    PrintStream err = System.err;
+    ByteArrayOutputStream said = new ByteArrayOutputStream();
+    String missing;
+    try (PrintStream out = new PrintStream(said, true, StandardCharsets.UTF_8)) {
+      System.setErr(out);
+      missing = run(1, app, tests, Map.of("class", pkg + "RunnerListenersTest#theRunnersListenerHearsTheTest", "listener", "no.such.Listener"), InstrumentationRun.Options.NONE, 0);
+    } finally {
+      System.setErr(err);
+    }
+    results(missing, 0, 1);
+    if (missing.contains("OK (") || !missing.contains("INSTRUMENTATION_RESULT: shortMsg=1 runner or listener failure"))
+      throw new AssertionError(missing);
+    if (!said.toString(StandardCharsets.UTF_8).contains("1 runner or listener failure(s): the run fails")) throw new AssertionError(said);
+  }
+
+  private static void failedTeardown() throws Exception {
+    var listener = new AssertionError("listener failed");
+    InstrumentationRun.checkTeardown(listener);
+    try (Closeable guest = () -> { throw new IOException("Binder callback still running"); }) {
+      throw listener;
+    } catch (AssertionError e) {
+      try {
+        InstrumentationRun.checkTeardown(e);
+        throw new AssertionError("worker reused after failed shutdown");
+      } catch (IOException shutdown) {
+        if (shutdown.getCause() != listener) throw shutdown;
+      }
+    }
+  }
+
   public static void main(String[] args) throws Exception {
+    failedTeardown();
     String ruleClass = "dev.apksim.manifestfixture.ClassRuleArgumentsTest";
     String ruleTest = "theClassesFixturesHadTheRunsArguments";
     String all = run(0, APP, TEST, Map.of("fixture", "given"));
@@ -112,6 +395,10 @@ public final class InstrumentationTest {
     String failed = run(1, apk("manifest", "-process"), TEST, only);
     if (!results(failed, -2, 1).equals(List.of(METHOD)) || !failed.contains("stack=java.lang.AssertionError")
         || !failed.contains(CLASS + "." + METHOD)) throw new AssertionError(failed);
+    observed(only);
+    storage();
+    finishDuringCapture();
+    workerListenerFailure();
     // The process variant fails if a listing ever executes the test.
     String listed = run(0, apk("manifest", "-process"), TEST, Map.of("log", "true", "class", CLASS + "#" + METHOD));
     if (!results(listed, 0, 1).equals(List.of(METHOD))) throw new AssertionError(listed);
@@ -138,7 +425,10 @@ public final class InstrumentationTest {
     if (!results(ui, 0, 5).equals(results(ui, 1, 5))) throw new AssertionError(ui);
     Path sample = args.length == 0 ? Path.of("testapks/composeapp/app/build/outputs/apk") : Path.of(args[0]);
     Path app = sample.resolve("debug/app-debug.apk"), tests = sample.resolve("androidTest/debug/app-debug-androidTest.apk");
-    if (args.length > 0 || java.nio.file.Files.isRegularFile(app) && java.nio.file.Files.isRegularFile(tests)) compose(app, tests);
+    if (args.length > 0 || java.nio.file.Files.isRegularFile(app) && java.nio.file.Files.isRegularFile(tests)) {
+      compose(app, tests);
+      listeners(app, tests);
+    }
     System.out.println("ART instrumentation: both fixture suites, selectors, listing, sharding and failure reporting passed");
   }
 }

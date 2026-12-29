@@ -13,7 +13,23 @@ settings. apksim does the same: the instance ends and the app is launched again,
 launch options, in the same data slot. This works for a plain launch, an `apksim serve` session and an `apksim beam`
 session (issue 658).
 
-## What counts as a restart
+## Opt-in ART engine
+
+For a managed app running in one process, ART recognizes a main-thread exit with a pending
+`NEW_TASK | CLEAR_TASK` start of its launcher. It also recognizes ProcessPhoenix 3 when the
+helper kills the caller with a restart intent for that launcher. A new guest VM runs the
+application and launcher inside the same host JVM. The host PID, control port and guest
+files survive. The app's classes, threads and activity stack start fresh. A pending control
+wait can return `error: app restarted`. Send the next command on the same connection.
+
+`--fresh`, launch extras, file seeds and broadcasts apply to the first guest only. The original
+timeout covers the entire run. ART allows three restarts in a minute. Use
+`--no-relaunch-on-exit` to let the original exit stand. Alarm restarts, arbitrary activity
+targets and worker-thread exits are outside this support. First-frame-only launches,
+instrumentation, secondary processes, adb, native code, plugins, offline WebKit and network
+replay also keep the original exit behavior.
+
+## What counts as a restart on the default engine
 
 A start of one of the app's own activities that has not landed yet (no activity resumed since), followed within one
 second of real time by `System.exit`, `Runtime.exit` or `Process.killProcess(Process.myPid())`
@@ -49,7 +65,7 @@ instrumentation, as on a device.
 
 | | |
 | --- | --- |
-| Launch options | The same command line: device, locale, appearance, features, `--setting`, network options, and so on. |
+| Launch options | The same command line: device, locale, appearance, features, `--setting`, `--prop`, network options, and so on. System properties set since with `adb shell setprop` are lost. |
 | App data | The same data slot, with what the app just wrote. `--fresh` is not applied again. |
 | Android Keystore | The new process reads the test keystore from the app's data folder on first use. If the file or any entry cannot be read, readable aliases remain available but changes fail until a new process can load the whole store. |
 | Device state kept with the slot | `/sdcard` and the Settings values, as the app left them: `--sdcard-file` and `--setting` seeds are not written again, and `--broadcast` is not sent again. |

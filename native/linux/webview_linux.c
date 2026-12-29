@@ -463,6 +463,8 @@ struct SimView {
   gboolean from_text;
   gboolean there_from_text;
   gboolean is_app_load;
+  // WebKit has not yet asked about the app's latest load: an earlier one's commit, still on its way, must not end it.
+  gboolean app_undecided;
   int64_t cur_decision_of;
   int64_t told_item;
   gboolean download_pending;
@@ -604,11 +606,14 @@ static void map_error(GError *err, const char **out_domain, int64_t *out_code) {
 
 /**
  * A page longer than the view that asks it for its height (there is no more room), or than a picture can be: it is laid out for
- * the view's height and scrolls in it, and a picture is of what it has scrolled to.
+ * the view's height and scrolls in it, and a picture is of what it has scrolled to. A view as high as SimWebView.drawnHeight
+ * goes may be longer than that itself. One CSS pixel more is rounding.
  */
 static gboolean view_is_giant(SimView *v) {
-  double h = v->content_h * (double)(v->density > 0 ? v->density : 1.0f);
-  return v->open_height && (h > 16000.0 || (v->height_px > 0 && h >= v->height_px + 1.0));
+  double d = v->density > 0 ? v->density : 1.0f;
+  double h = v->content_h * d;
+  int drawn = MIN(16384, (16 << 20) / CLAMP(v->width_px, 1, 16384));
+  return v->open_height && (h > 16000.0 || (v->height_px > 0 && v->height_px < drawn && h > v->height_px + d));
 }
 
 static gboolean snapshot_timer_cb(gpointer data);
@@ -842,23 +847,25 @@ static void view_facts(SimView *v, void (*cb)(SimView *, const char *, int64_t, 
   g_free(script);
 }
 
-static void measure_cb(SimView *v, const char *title, int64_t cw, int64_t ch, void *arg) {
-  (void)title;
-  (void)arg;
-  if (cw == v->content_w && ch == v->content_h) return;
+static void apply_size(SimView *v);
+static void view_measure(SimView *v);
+
+/** The page's size. What it was laid out for changes with view_is_giant, and after a view's height it is asked once more. */
+static void view_content(SimView *v, int64_t cw, int64_t ch) {
   gboolean was_giant = view_is_giant(v);
   v->content_w = cw;
   v->content_h = ch;
   gboolean is_giant = view_is_giant(v);
-  if (was_giant != is_giant) {
-    float d = v->density > 0 ? v->density : 1.0f;
-    int w = v->open_width > 0 ? v->open_width : (v->width_px > 0 ? v->width_px : 1);
-    int h = is_giant ? (v->height_px > 0 ? v->height_px : (int)ceilf(d)) : (int)ceilf(d);
-    if (w > 4096) w = 4096;
-    if (h > 4096) h = 4096;
-    gtk_widget_set_size_request(v->window, w, h);
-    gtk_window_resize(GTK_WINDOW(v->window), w, h);
-  }
+  if (was_giant == is_giant) return;
+  apply_size(v);
+  if (was_giant) view_measure(v);
+}
+
+static void measure_cb(SimView *v, const char *title, int64_t cw, int64_t ch, void *arg) {
+  (void)title;
+  (void)arg;
+  if (cw == v->content_w && ch == v->content_h) return;
+  view_content(v, cw, ch);
   emit0(EV_SIZE, v->ident, cw, ch, 0);
 }
 
@@ -1267,8 +1274,7 @@ static void install_user_scripts(SimView *v, const char *bridge_js, const char *
 static void finished_facts_cb(SimView *v, const char *title, int64_t cw, int64_t ch, void *arg) {
   char *url = (char *)arg;
   if (!v->destroyed && !view_superseded(v)) {
-    v->content_w = cw;
-    v->content_h = ch;
+    view_content(v, cw, ch);
     emit2(EV_FINISHED, v->ident, cw, ch, 0, url, title);
     v->force_frame = TRUE;
     view_changed(v);
@@ -1318,6 +1324,7 @@ static void handle_same_doc_move(SimView *v, WebKitBackForwardListItem *cur, con
     v->last_bfl_item = cur;
     tag_item_doc_gen(cur, v->doc_gen);
     v->is_app_load = FALSE;
+    v->app_undecided = FALSE;
     free(v->there_url);
     v->there_url = strdup(uri);
     view_settled(v);
@@ -1423,7 +1430,7 @@ static void on_load_changed(WebKitWebView *wv, WebKitLoadEvent ev, gpointer data
     v->to_item_move = FALSE;
     free(v->loading_uri);
     v->loading_uri = NULL;
-    if (v->begun) v->is_app_load = FALSE;
+    if (v->begun && !v->app_undecided) v->is_app_load = FALSE;
     WebKitBackForwardList *bfl = webkit_web_view_get_back_forward_list(wv);
     v->last_bfl_item = webkit_back_forward_list_get_current_item(bfl);
     v->doc_gen++;
@@ -1831,6 +1838,7 @@ static gboolean on_decide_policy(WebKitWebView *wv, WebKitPolicyDecision *decisi
 
     if (!is_new_win && v->loading_file_bytes && starts_ci(url, "file://")) {
       v->loading_file_bytes = FALSE;
+      v->app_undecided = FALSE;  // the latest load is the app's file, asked about here
       g_free(url);
       webkit_policy_decision_use(decision);
       return TRUE;
@@ -1878,6 +1886,10 @@ static gboolean on_decide_policy(WebKitWebView *wv, WebKitPolicyDecision *decisi
         }
       }
     }
+
+    // Only its own address ends the wait: an earlier load's question may still arrive, and is the app's too. A reload
+    // may be of another address than the one kept (after pushState).
+    if (is_mine && (url_matches_app || nav_type == WEBKIT_NAVIGATION_TYPE_RELOAD)) v->app_undecided = FALSE;
 
     if (!is_new_win && (is_mine || is_in_page || is_script)) {
       free(sch);
@@ -2612,7 +2624,8 @@ static void do_cookie(void *arg) { when_ready(do_cookie_ready, arg); }
 
 JNIEXPORT jboolean JNICALL Java_dev_apksim_webview_Mac_nativeCookie(
     JNIEnv *env, jclass c, jboolean gone, jstring jname, jstring jvalue, jstring jdomain,
-    jstring jpath, jboolean secure, jboolean httpOnly, jstring jsameSite, jdouble expires) {
+    jstring jpath, jboolean secure, jboolean httpOnly, jstring jsameSite, jdouble expires, jlong profile) {
+  (void)profile;
   (void)c;
   char *name = jstr_dup(env, jname);
   if (!name || !name[0]) { free(name); return JNI_FALSE; }
@@ -2638,7 +2651,8 @@ static void do_accept_cookies_ready(void *arg) {
 
 static void do_accept_cookies(void *arg) { when_ready(do_accept_cookies_ready, arg); }
 
-JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeAcceptCookies(JNIEnv *env, jclass c, jboolean accept) {
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeAcceptCookies(JNIEnv *env, jclass c, jboolean accept, jlong profile) {
+  (void)profile;
   (void)env; (void)c;
   if (!accept) cookie_filled = 0;
   on_gtk(do_accept_cookies, (void *)(intptr_t)(accept ? 1 : 0));
@@ -2658,7 +2672,8 @@ static void do_cookies_filled_ready(void *arg) {
 
 static void do_cookies_filled(void *arg) { when_ready(do_cookies_filled_ready, arg); }
 
-JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCookiesFilled(JNIEnv *env, jclass c) {
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCookiesFilled(JNIEnv *env, jclass c, jlong profile) {
+  (void)profile;
   (void)env; (void)c;
   cookie_filled = 0;
   int fill = ++cookie_fills;
@@ -2718,7 +2733,8 @@ static void do_query_cookies_ready(void *arg) {
 
 static void do_query_cookies(void *arg) { when_ready(do_query_cookies_ready, arg); }
 
-JNIEXPORT jobjectArray JNICALL Java_dev_apksim_webview_Mac_nativeCookies(JNIEnv *env, jclass c, jint ms) {
+JNIEXPORT jobjectArray JNICALL Java_dev_apksim_webview_Mac_nativeCookies(JNIEnv *env, jclass c, jint ms, jlong profile) {
+  (void)profile;
   (void)c;
   if (!cookie_filled) return NULL;
   CookieQuery *q = calloc(1, sizeof(CookieQuery));
@@ -3000,7 +3016,8 @@ static void do_create(void *arg) { when_ready(do_create_ready, arg); }
 
 JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeCreate(
     JNIEnv *env, jclass c, jlong ident, jint w, jint h, jint openWidth, jboolean openHeight,
-    jfloat density, jstring juserAgent, jboolean dark, jobjectArray jhandled, jlong before) {
+    jfloat density, jstring juserAgent, jboolean dark, jobjectArray jhandled, jlong before, jlong profile) {
+  (void)profile;
   (void)c; (void)jhandled;
   CreateArg *a = calloc(1, sizeof(CreateArg));
   a->ident = (int64_t)ident;
@@ -3268,6 +3285,7 @@ static char *js_escape_string(const char *s) {
 static void view_load_file_main_ex(SimView *v, const char *url, int64_t token, gboolean of_app, int64_t dec_of) {
   v->load_token = token;
   v->is_app_load = of_app;
+  v->app_undecided = of_app;
   v->cur_decision_of = dec_of;
   v->from_text = FALSE;
   v->starting = TRUE;
@@ -3342,6 +3360,7 @@ static void run_load_now(void *arg) {
   v->bridge_js = a->script ? strdup(a->script) : NULL;
   v->load_token = a->token;
   v->is_app_load = TRUE;
+  v->app_undecided = TRUE;
   v->cur_decision_of = 0;
   v->from_text = (a->base != NULL);
   v->place_active = FALSE;
@@ -3383,6 +3402,7 @@ static void run_load_now(void *arg) {
     if (starts_ci(a->base, "javascript:")) {
       emit1(EV_STARTED, v->ident, 0, a->token, 0, a->base);
       emit3(EV_ERROR, v->ident, -1, 0, 1, a->base, "NSURLErrorDomain", "Unsupported base URL");
+      v->app_undecided = FALSE;
       free_load_arg(a);
       return;
     }
@@ -3430,6 +3450,7 @@ static void run_load_now(void *arg) {
         webkit_web_view_send_message_to_page(v->web, msg, NULL, NULL, NULL);
         g_free(js);
         free(v->there_url); v->there_url = strdup(url);
+        v->app_undecided = FALSE;
         emit1(EV_PLACE, v->ident, a->token, 0, current_item_code(v), url);
         v->force_frame = TRUE;
         view_changed(v);
@@ -3672,7 +3693,7 @@ static void stop_facts_cb(SimView *v, const char *title, int64_t cw, int64_t ch,
   (void)arg;
   if (v->destroyed) return;
   emit1(EV_STATE, v->ident, 0, 0, 0, title);
-  v->content_w = cw; v->content_h = ch;
+  view_content(v, cw, ch);
   emit0(EV_SIZE, v->ident, cw, ch, 0);
 }
 
@@ -3805,6 +3826,7 @@ static void do_decide_ready(void *arg) {
           v->deferred_finish = FALSE;
           v->active_seq = v->load_seq;
           v->is_app_load = FALSE;
+          v->app_undecided = FALSE;
           v->starting = TRUE;
           v->begun = FALSE;
           v->cur_decision_of = a->decision;

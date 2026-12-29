@@ -126,10 +126,9 @@ Read each finding as a prediction for the path that uses that feature.
   BLE and biometrics findings include the relevant controls. Cronet and Ktor CIO bypass the network tap.
   Bundled SQLite bypasses framework SQL recording. A Play Services or WebView reference may come from
   unused library code. An unresolved function import can let the library load but fail when called. An
-  enabled activity that is, or extends, `android.app.NativeActivity` has partial non-graphics lifecycle
-  support: surface and input-queue callbacks are not dispatched, and `AConfiguration_*`, the `ANativeActivity_*`
-  helpers and Vulkan are unsupported (native EGL/GLES and `ANativeWindow_*` are available to native code on
-  Apple Silicon and in the Linux image); a library or import failure is still reported separately.
+  enabled activity that is, or extends, `android.app.NativeActivity` has partial support. The default runtime
+  delivers lifecycle and `ANativeWindow` surface callbacks and implements the `ANativeActivity_*` helpers.
+  `AInputQueue`, `AConfiguration_*` and Vulkan are unsupported. Library and import failures appear separately.
   Components explicitly disabled with `android:enabled="false"` (or a disabled application) are ignored
   (resource-valued flags are not resolved).
   A library that uses Vulkan, which apksim does not have, is named: apps that fall back to OpenGL ES or the CPU run.
@@ -286,6 +285,7 @@ at all. The app runs and renders the same in each; click the Dock icon to bring 
 | `--data-from DIR` | Start on a copy of the data that the command `data save DIR` saved, in place of what the app had (see [Debugging](debugging.md)) |
 | `--data-slots NAME` | Use the first free slot in a separate group (`NAME-0`, `NAME-1`, …). Use 1 to 16 lowercase ASCII letters or digits, starting with a letter. The name `instance` is reserved. |
 | `--setting NS:KEY=VALUE` | A `Settings.Global`, `Secure` or `System` value (`global:my_flag=1`) set before `Application.onCreate`, as `adb shell settings put` before a first launch would. Repeatable |
+| `--prop NAME=VALUE` | An Android system property (`debug.myapp.api=http://127.0.0.1:8080/`) set before the app starts, as `adb shell setprop` before a first launch would. Repeatable |
 | `--sdcard-file PATH=VALUE` | A file written to `/sdcard/PATH` in the data slot before the app starts. Repeatable |
 | `--data-file PATH=VALUE` | A file written into the app's own data folder (`files/`, `cache/`, `shared_prefs/`, `databases/`) before the app starts. Repeatable |
 | `--broadcast 'ACTION;es:K=V;ez:K=true'` | One broadcast to the app's own package, after `Application.onCreate` and before the first activity. Repeatable |
@@ -416,6 +416,20 @@ and `MediaRecorder` their input. Your Mac's microphone is never used.
 is API 37. In test runs leave `FINGERPRINT` alone: with a device's, Compose's test rule waits for draw passes that
 never come.
 
+With the default engine, **`--prop`** sets a property before the app's first code runs, on cold and warm launches.
+The app can read it through `android.os.SystemProperties` or native code. You can read it with `adb shell getprop`.
+
+- **Names and values** follow Android's rules: letters, digits and `_ - . @ :` in a name, and at most 91 bytes in a
+    value unless the name starts with `ro.`. A value may hold spaces, quotes, commas and `=`; quote it for your shell.
+- **Several for one name:** the last one wins. `--prop NAME=` takes away one that a saved configuration sets.
+- **`Build` fields** follow their property: `--prop "ro.product.model=Pixel 9"` changes `Build.MODEL` too. If `--build` (or
+    `--serial`, for `ro.serialno`) sets the same field, it wins for the field.
+    They are set just before `Application.attachBaseContext`; the property itself is there earlier.
+- **Limits:** `ro.build.version.sdk` cannot be changed. `persist.sys.timezone` and `persist.sys.locale` change only the
+    property: use `--timezone` and `--locale` for the device's.
+- **While the app runs**, `adb shell setprop` changes a property, except a `ro.` one that has a value. See
+    [adb device](adb-device.md).
+
 ### Per-instance costs
 
 | Option | Effect |
@@ -444,7 +458,7 @@ rate. It is the biggest saving for many headless instances: the test app's Shade
 | Option | Effect |
 |---|---|
 | `--no-network` | Only localhost (127.0.0.1 and ::1) is reachable. macOS only, enforced by the sandbox (not with `--no-sandbox`); in a Linux container use `docker run --network none` |
-| `--no-sandbox` | Run without the `sandbox-exec` profile (macOS) |
+| `--no-sandbox` | Run without the `sandbox-exec` profile (macOS). With `--engine art` only when typed, not from saved options |
 | `--network record\|replay FILE` | Record the app's HTTP(S) into a HAR file, or answer from one with no backend ([below](network-overview.md)) |
 | `--network-profile NAME` | Start with `offline`, `3g`, `lossy`, `latency:MS`, `bandwidth:KBPS` or both (`latency:300,bandwidth:500`) |
 | `--network-host H=ADDR[:PORT]` | Send connections for host H to a fixture server instead (`--network-trust CERT` for its certificate) |

@@ -128,8 +128,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
     `Permissions.cancelFor(pkg)`, detaches windows via `DesktopCrash.forceDetachWindow`
     (clearing `ViewRootImpl.mIsInTraversal = false` — Trap B — calling `unscheduleTraversals()`
     and `WindowManagerGlobal.removeView` with `doRemoveView` fallback) and
-    `HwRenderer.dropWindow`, tears down services/binders/providers/broadcasts/jobs
-    (`DesktopIpc.teardown`, keeping `AppEntry` for `NEW_TASK` revival), cleans up main-looper
+    `HwRenderer.dropWindow`, tears down services/binders/providers/broadcasts/jobs and that package's
+    JavaScript sandboxes (`DesktopIpc.teardown`, keeping `AppEntry` for `NEW_TASK` revival), cleans up main-looper
     messages, `AnimationHandler` callbacks and background threads
     (`DesktopCrash.cleanupPackageRuntime`), and calls `DesktopCrash.recoverMainLooper()` to
     re-schedule surviving main-looper `ViewRootImpl`s stuck with `mTraversalScheduled == true`
@@ -184,8 +184,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   time, comes later by it). A DOWN is
   set back by 50 ms at most, or a tap that waited for longer than the long press timeout was one. What the window keeps for
   itself (a key of the software keyboard, a notification's banner) sends no MOVE and UP either (`pressKept`).
-  The same queue holds the place of an `open` behind the input sent before it (`AFTER_INPUT`), and Back, keys and text at
+  The same queue holds the place of an `open`, a clear, a replacement or an ARTEMIS edit behind earlier input (`AFTER_INPUT`), and Back, keys and text at
   its head wait for a new activity's first layout (`windowTakes`; issue 1178, control-commands.md).
+  `endReplacement` clears the queued edit before returning its pending command. Each caller marks success or
+  failure directly so the control failure check sees the same result as a `checked` client.
   A burst sent with no time between its moves is therefore a down, a few moves (1-10 of 200 measured, whichever were queued at each dispatch) and an up, and its fling follows from those few, backwards when they bunch at the end: pace moves for a real drag. When nothing is wanted (no frame, no input for 100 ms, no command or `settle`), it sleeps in
   Robolectric's `ShadowPausedLooper.poll` until the next main-queue message is due, at most 250 ms (cold `-Dapksim.idleSleepMaxMs`, previously 40 ms; capped to 40 ms while `controls.busy()` has a permission/biometric/picker/sign-in prompt; waking catches up the clock before input/`stats` so idle CPU drops ~54%, 2.46% -> 1.05-1.22%, with no clock drift): a post to the main
   queue ends it, as do `Control.submit` and window input (`apksim-input-wait` thread); `-Dapksim.idleSleep=false`
@@ -505,6 +507,28 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   process ends the helper too. `Host.start` calls `Restarts.beforeCreate` to record the first target it carries
   when the PID matches, even if the original start of the helper has expired. The test app's `apksim://exit?kind=phoenix`
   delays delivery past one second. The smoke test uses a marker file to check that the launcher came back.
+- ART guest timers use JDK queues and daemon threads owned by `GuestThreads`.
+  Shutdown cancels each timer and interrupts callbacks already running. `Bridge.fromHost`
+  registers a timer callback under the worker lock before it enters guest code, so a task
+  taken from the queue just before shutdown cannot slip into a replacement guest.
+  `ThreadTest` blocks inside a task and checks interruption, cancellation and late dispatch.
+- **ART app restart** (`AppRestarts`, `Main.launch`, [limits](../restart.md#opt-in-art-engine)). A main-thread
+  kill from ProcessPhoenix with the current PID and a launcher intent, or an exit after a pending explicit
+  launcher task reset, unwinds past the guest exception bridge. The main loop builds a fresh VM from the
+  original APK. A named `DataSlot` retains its lock across save and restore. For temporary data, materialize
+  in-memory preferences and stream the writable filesystem through a delete-on-close file before database
+  cleanup. Keep the control socket and watchdog. Complete already dispatched waits with an error and ignore
+  stale looper wakeups. A `FutureTask` can catch the restart signal, so the main thread checks it again
+  before dispatching more work. A late exit callback from a discarded guest has no effect. On failed
+  shutdown or a blocked WAL checkpoint, release the named slot and leave its last image untouched.
+  `DataSlotTest` checks both transfers, those failure paths and the loop guard.
+  `scripts/art-corpus.py --sample-activities` drives the real `apksim://exit?kind=phoenix` link so the helper
+  receives the caller PID and intents. It checks for a restart, launcher frame and activity on the original
+  connection. `--direct-activities` reproduces the missing-extras failure from launching that helper alone.
+  `--trusted-arm64` turns on offline translation for the ARM64, NativeActivity and sample native surface
+  fixtures only. `--require-all` still fails on code-free manifest input and guest exceptions, including the
+  library fixture's expectation of a default-engine provider setting. The interpreter leaves that setting
+  unchanged. `ResourcesTest` checks selection on the code-free launch-priority fixture.
 - **An app's restart** (`Restarts`, issue 658, docs/restart.md): `Restarts.started` (every `execStartActivity` of one
   of the app's activities) and `resumed` keep the last start that has not landed; `Exits.appExit`/`killed` call
   `Restarts.exiting(CALL)` before the exit line. Within 1 s of such a start (or with such an alarm, `Restarts.alarmLine`) it prints the restart line and, by

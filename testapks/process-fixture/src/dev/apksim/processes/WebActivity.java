@@ -8,12 +8,15 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.database.Cursor;
+import android.net.Uri;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
@@ -28,6 +31,8 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
 /**
@@ -61,7 +66,7 @@ public class WebActivity extends Activity {
 
   @Override
   protected void onCreate(Bundle saved) {
-    if ("see through".equals(getIntent().getStringExtra("do"))) setTheme(android.R.style.Theme_Translucent_NoTitleBar);
+    if (String.valueOf(getIntent().getStringExtra("do")).startsWith("see through")) setTheme(android.R.style.Theme_Translucent_NoTitleBar);
     super.onCreate(saved);
     todo = getIntent().getStringExtra("do");
     if ("redirect".equals(todo)) {
@@ -70,7 +75,7 @@ public class WebActivity extends Activity {
       return;
     }
     FrameLayout all = new FrameLayout(this);
-    if (!"see through".equals(todo)) all.setBackgroundColor(0xff3366cc);
+    if (todo == null || !todo.startsWith("see through")) all.setBackgroundColor(0xff3366cc);
     text = new EditText(this);
     text.setSingleLine();
     text.setId(android.R.id.edit);  // so that what is typed is kept when the activity is made again
@@ -81,10 +86,7 @@ public class WebActivity extends Activity {
       public void afterTextChanged(Editable s) {
         log("text " + s);
         if (s.toString().equals("solid")) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
-        if (s.toString().endsWith("beside")) {
-          setFinishOnTouchOutside(false);
-          getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
-        }
+        if (s.toString().endsWith("beside")) beside();
         if (s.toString().equals("busy")) SystemClock.sleep(400);
         if (s.toString().equals("over")) {
           SystemClock.sleep(300);
@@ -127,6 +129,10 @@ public class WebActivity extends Activity {
       });
       View blue = new View(this);
       blue.setBackgroundColor(0xff3366cc);
+      blue.setOnTouchListener((v, e) -> {
+        log("dialog touch " + MotionEvent.actionToString(e.getAction()));
+        return true;
+      });
       Dialog d = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
       d.setContentView(blue);
       d.setOnDismissListener(x -> finish());
@@ -144,8 +150,12 @@ public class WebActivity extends Activity {
         own.setVisibility(View.VISIBLE);
       }, 2500);
     }
+    if ("beside".equals(todo)) beside();
     if ("through".equals(todo)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
     state("created in " + App.getProcessName());
+    if (System.getProperty("apksim.snapshot") != null) log("draws for a snapshot");
+    log("has noAutofill " + System.getProperty("apksim.noAutofill") + " anrTimeout " + System.getProperty("apksim.anrTimeout")
+        + " navBar " + System.getProperty("apksim.navBar") + " maxFps " + System.getProperty("apksim.maxFps"));
     if (getIntent().hasExtra("list")) log("list " + getIntent().getStringArrayListExtra("list"));
     log("is " + size());
   }
@@ -168,6 +178,12 @@ public class WebActivity extends Activity {
     in.addView(b);
   }
 
+  /** Touches beside its window go to what is below. */
+  private void beside() {
+    setFinishOnTouchOutside(false);
+    getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
+  }
+
   private void answer(String text) {
     setResult(RESULT_OK, new Intent().putExtra("text", text));
     finish();
@@ -177,7 +193,7 @@ public class WebActivity extends Activity {
   protected void onResume() {
     super.onResume();
     state("resumed");
-    if (todo == null || todo.equals("slow") || todo.equals("dialog behind") || todo.equals("late") || todo.equals("through") || todo.equals("see through") || todo.equals("only dialog") || todo.equals("turn see through") || done) return;
+    if (todo == null || todo.equals("slow") || todo.equals("dialog behind") || todo.equals("late") || todo.equals("through") || todo.equals("beside") || todo.startsWith("see through") || todo.equals("only dialog") || todo.equals("turn see through") || done) return;
     done = true;
     switch (todo) {
       case "answer": answer(App.getProcessName()); break;
@@ -201,6 +217,8 @@ public class WebActivity extends Activity {
         break;
       case "answer and end in onPause": answer(App.getProcessName()); break;
       case "answer and end": answer(App.getProcessName()); Process.killProcess(Process.myPid()); break;
+      case "pick": startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 20); break;
+      case "save": startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").putExtra(Intent.EXTRA_TITLE, "web.txt"), 21); break;
       case "kill": Process.killProcess(Process.myPid()); break;
       default: answer("cannot " + todo);
     }
@@ -221,11 +239,30 @@ public class WebActivity extends Activity {
 
   @Override
   protected void onActivityResult(int request, int code, Intent data) {
+    if (request == 20) {
+      log("picked " + (data == null ? "nothing" : read(data.getData())));
+      return;
+    }
+    if (request == 21) {
+      log("saves to " + (data == null ? "nothing" : data.getData()));
+      return;
+    }
     if ("ask behind".equals(todo)) {
       log("has the result while " + state);
       return;
     }
     answer(request + " " + code + " " + (data == null ? "nothing" : data.getStringExtra("text")) + " paused " + pauses);
+  }
+
+  /** The name, size, type and text of the file at URI. */
+  private String read(Uri uri) {
+    try (Cursor c = getContentResolver().query(uri, null, null, null, null); InputStream in = getContentResolver().openInputStream(uri)) {
+      c.moveToFirst();
+      return c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) + " " + c.getLong(c.getColumnIndexOrThrow(OpenableColumns.SIZE))
+          + " " + getContentResolver().getType(uri) + " " + new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (Exception e) {
+      return e.toString();
+    }
   }
 
   @Override public void onWindowFocusChanged(boolean has) { log("focus " + has); }
@@ -234,6 +271,7 @@ public class WebActivity extends Activity {
   @Override
   protected void onPause() {
     super.onPause();
+    if ("see through, then hidden".equals(todo)) text.postDelayed(() -> getWindow().getDecorView().setVisibility(View.INVISIBLE), 700);
     if ("turn see through".equals(todo)) {
       text.postDelayed(() -> {  // as one made anew under another may be
         setTheme(android.R.style.Theme_Translucent_NoTitleBar);
@@ -243,6 +281,7 @@ public class WebActivity extends Activity {
     }
     if (text != null && text.getText().toString().startsWith("busy")) log("has as it pauses: " + text.getText() + ".");
     pauses++;
+    if (isFinishing()) log("is finishing as it pauses");
     if ("dialog behind".equals(todo)) {
       text.postDelayed(() -> {
         android.app.Dialog d = new android.app.Dialog(this) {

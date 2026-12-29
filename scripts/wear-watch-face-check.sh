@@ -92,6 +92,34 @@ looks() {
   printf 'wear-watch-face-check: %s: %s\n' "$what" "$got" >&2
   exit 1
 }
+# says TEXT: the app prints it, within 15 s.
+says() {
+  for _ in $(seq 1 60); do
+    logged
+    if grep -Fq -- "$1" "$out/runtime.log"; then return; fi
+    sleep 0.25
+  done
+  echo "wear-watch-face-check: the app never said \"$1\"" >&2
+  exit 1
+}
+
+# Built again with another colour, and with the size and the time of the file before.
+rebuild() {
+  python3 - "$out/format.apk" <<'PY'
+import os, struct, sys, zipfile, zlib
+apk = sys.argv[1]
+was = os.stat(apk)
+old = zipfile.ZipFile(apk).read("resources.arsc")  # stored, not compressed
+new = old.replace(struct.pack("<I", 0xFF00FFFF), struct.pack("<I", 0xFFFF8000))
+data = open(apk, "rb").read()
+crc = [struct.pack("<I", zlib.crc32(x)) for x in (old, new)]
+if new == old or data.count(old) != 1 or crc[0] not in data: sys.exit("the bar's colour is not where it was in " + apk)
+open(apk, "wb").write(data.replace(old, new).replace(*crc))
+os.utime(apk, ns=(was.st_atime_ns, was.st_mtime_ns))
+now = os.stat(apk)
+assert (was.st_size, was.st_mtime_ns) == (now.st_size, now.st_mtime_ns)
+PY
+}
 
 rm -f "$out/control.log"
 if [[ -n "${WEAR_HOME:-}" ]]; then
@@ -175,11 +203,26 @@ if [[ -n "${WEAR_HOME:-}" ]]; then
   expect 'the clock there too' 'launcher -> face' back 'wait 500' launcher
   looks clock-again 000000 000000
   expect 'and no face' 'watchface -> no watch face' watchface
+  # An activity's face that is made again behind the watch's own screens is not the one that the commands are for.
+  expect 'the face once more' '-> ok' 'watchface show PlainFace'
+  expect 'one in an activity' 'FaceActivity=resumed' lock 'watchface show PlainFace' 'wait 1000' stack
+  expect 'made again behind the app list' 'FaceActivity=stopped' home 'wait 500' 'launcher apps' 'fontscale 1.2' 'wait 1000' stack
+  expect 'taking the picked one away' 'watchface -> no watch face' 'watchface remove' 'wait 500' watchface
+  expect 'the clock once more' 'launcher -> face' 'launcher face' 'wait 500' launcher
+  looks clock-behind 000000 000000
+  expect 'the one in the activity' 'FaceActivity=stopped' stack
   # One without code, which the list of faces does not have: it stays the watch's behind the app list.
   expect 'a face without code' '-> ok dev.apksim.formatface' "watchface show $shots/format.apk"
   looks format 000040 00FFFF
   expect 'its name' 'watchface -> dev.apksim.formatface shown' 'launcher apps' 'wait 300' 'launcher face' watchface
   looks format-again 000040 00FFFF
+  # Another build, shown over the lock screen, is the one that is installed: the watch's own face is of it too, also when it is made again.
+  rebuild
+  expect 'another build of it' '-> ok dev.apksim.formatface' lock "watchface show $shots/format.apk" unlock 'wait 1000'
+  expect 'home' '-> ok' home
+  looks format-rebuilt 000040 FF8000
+  expect 'another font size' '-> ok' 'fontscale 1.1'
+  looks format-remade 000040 FF8000
   drive quit >/dev/null
   echo "The fixture's watch face was picked on the watch, covered, and taken away"
   exit 0
@@ -303,6 +346,17 @@ expect 'burn-in' '-> ok' 'ambient on burnin'
 looks burnin 000000 FFFFFF left right bottom
 expect 'and back' '-> ok' 'ambient off'
 looks after 004000 004000 left right bottom
+# A source that is replaced while it still has to answer: its late update is for its other slot, and not for the source that has its place.
+expect 'one source in two slots' '-> ok' 'watchface set 101 CountComplication'
+until_it 'shown in both' '; slot 101 [250,295][363,386] LONG_TEXT,SHORT_TEXT: dev.apksim.watchface/.CountComplication SHORT_TEXT shown' watchface
+touch "$out/late"
+expect 'one more, late' '-> ok' 'tap 150 340'
+says 'CountComplication: asked, and is late'
+expect 'another in one of them' '-> ok' 'watchface set 101 ClockComplication'
+until_it 'its data' '.ClockComplication LONG_TEXT shown requests=1 answers=1 text="in ' watchface
+rm "$out/late"
+until_it 'the late update' '.CountComplication SHORT_TEXT shown requests=1 answers=2 text="2"' watchface
+expect 'not in the other slot' '.ClockComplication LONG_TEXT shown requests=1 answers=1 text="in ' 'wait 500' watchface
 expect 'an emptied slot' '-> ok' 'watchface set 101'
 looks emptied 004000 004000 left bottom
 # A command that is handled in the same turn as `remove`, before the face's activity is destroyed: both wait behind the screenshots.
@@ -321,16 +375,6 @@ PY
 [[ "$got" == *$'\nok\nerror: no watch face is shown'* || "$got" == *$'\nok\nok' ]] || { printf 'wear-watch-face-check: a style right after remove:\n%s\n' "$got" >&2; exit 1; }
 expect 'taking it away' 'watchface -> no watch face' 'wait 500' watchface
 # A face that tells of itself only once it was taken away: it is released all the same.
-# says TEXT: the app prints it, within 15 s.
-says() {
-  for _ in $(seq 1 60); do
-    logged
-    if grep -Fq -- "$1" "$out/runtime.log"; then return; fi
-    sleep 0.25
-  done
-  echo "wear-watch-face-check: the app never said \"$1\"" >&2
-  exit 1
-}
 touch "$out/late"
 expect 'one that is late' '-> ok' 'watchface show PlainFace'
 says 'late face: made'
@@ -358,21 +402,7 @@ expect 'a checkpoint' 'checkpoint #' 'rec on input' 'rec checkpoint now' 'wait 1
 expect 'a recording' '-> saving' "rec save 1 $shots/face.apkrec"
 until_it 'the recording' ' KB in ' 'rec status'
 expect 'no more of it' '-> ' 'rec off'
-# Built again with another colour, and with the size and the time of the file before.
-python3 - "$out/format.apk" <<'PY'
-import os, struct, sys, zipfile, zlib
-apk = sys.argv[1]
-was = os.stat(apk)
-old = zipfile.ZipFile(apk).read("resources.arsc")  # stored, not compressed
-new = old.replace(struct.pack("<I", 0xFF00FFFF), struct.pack("<I", 0xFFFF8000))
-data = open(apk, "rb").read()
-crc = [struct.pack("<I", zlib.crc32(x)) for x in (old, new)]
-if new == old or data.count(old) != 1 or crc[0] not in data: sys.exit("the bar's colour is not where it was in " + apk)
-open(apk, "wb").write(data.replace(old, new).replace(*crc))
-os.utime(apk, ns=(was.st_atime_ns, was.st_mtime_ns))
-now = os.stat(apk)
-assert (was.st_size, was.st_mtime_ns) == (now.st_size, now.st_mtime_ns)
-PY
+rebuild
 expect 'the same file, other contents' '-> ok dev.apksim.formatface' "watchface show $shots/format.apk"
 looks format-rebuilt 000040 FF8000
 expect 'the other face' '-> ok' 'watchface show .PlainFace'

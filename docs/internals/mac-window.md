@@ -171,24 +171,23 @@ each only while the device has it and the app has not hidden it (`wshot` shows t
 slot and the Wi-Fi/battery `W-60` to `W-16` point slot at the current zoom (`deviceScale`), shifting the clock
 8 points right or the right icons 8 points left of an overlapping camera (clamped clear of the clock). Streamed
 bars use the device density instead, with the same distances in dp.
-The Mac and app clipboards stay in sync both ways. http(s)/mailto links the
+In an ordinary Mac window the Mac and app clipboards stay in sync both ways. http(s)/mailto links the
 app opens outside itself go to the Mac's browser/mail app. The app's PackageManager finds a browser for any http(s) VIEW
 (`InstallState.standInBrowser`: Chrome's package, behind the app's own filters and other apps'), when its `<queries>` let
 it see one, as on a device; starting the page needs no `<queries>`. A browser sign-in comes back (issue 336,
 `DeviceControls.openOnHost`): a web link with a `redirect_uri`/`redirect_url` that one of the app's own VIEW/BROWSABLE
 filters takes (a custom scheme; an https App Link never: `ASWebAuthenticationSession` needs an Associated Domains entitlement for its host, so it goes the way below, issue 436) runs in `ASWebAuthenticationSession`
-(`SimWindow.webAuth`), in the Mac window and in a beamed instance (its window is hidden, not absent), and the callback
-URL is delivered as `open URL` does; cancelled delivers nothing. Without a window (`apksim serve`), or when this Mac
+(`SimWindow.webAuth`) in an ordinary Mac window. A callback delivers the URL like `open URL`. Cancellation delivers nothing.
+In `apksim serve`, in Beam (even with a window, `BeamSandbox.ON`, issue 1640), or when this Mac
 cannot wait for the redirect, the link goes to the session's tab: the instance's `hostwatch` control connection
 (`HostLinks`: `o URL [REDIRECT]`), `Session.watchLinks`, `d {"link","redirect"}`, and the page's card with the link and,
-for a sign-in, a box whose address is sent back as `open URL` (`scripts/serve-link-check.py`, CI). With neither, the link
-opens as any other and a stderr line says to paste the final address into Open URL.... The redirect reaches the waiting
+for a sign-in, a box whose address is sent back as `open URL` (`scripts/serve-link-check.py`, CI; `scripts/check-host-links.sh` for links no tab watches for, which wait 30 s, or in Beam while the app's process lives). Only an ordinary Mac window can
+fall back to the browser when no tab watches. In that case stderr asks for the final address in Open URL.... The redirect reaches the waiting
 activity because Host honours launch modes for a running activity (`Host.deliverToRunning`: singleTask/singleInstance,
 singleTop on top, CLEAR_TOP with SINGLE_TOP: those above finish and it gets onNewIntent; before, every start stacked a
 copy, which test runs alone did not). The test app's `apksim://signin` (`SignInActivity`, singleTask, and
 `SignInRedirectActivity`) does it as Auth0 and AppAuth do: "signin: code=abc (instances 1, new intents 1)". Not checked:
-a session finished by hand against a real provider (it starts; the consent dialog needs a person), and the session
-inside the beam sandbox. The keyboard sends Control shortcuts, Shift selection,
+a session finished by hand against a real provider (it starts; the consent dialog needs a person). The keyboard sends Control shortcuts, Shift selection,
 Option+arrow (as Ctrl+arrow: by word), Home/End/Page/Forward Delete as Android key events.
 The drawn keyboard spans the display. Its keys stop above the navigation bar, with a dark background under it
 (`buildKeyboard`, `keyboardHit`, issue 1269). A change of the bar's height lays out the keys again. The gesture
@@ -228,7 +227,9 @@ command re-applies them for the new kind. `pm list features` and getSystemAvaila
 NAME[=false]` (repeatable, after the defaults: `=false` takes one away, a default too) and
 `--build FIELD=VALUE` (repeatable: any public static Build or Build.VERSION field, `MODEL=Pixel 9`,
 `VERSION.SECURITY_PATCH=...`, typed by the field; not VERSION.SDK_INT, and leave FINGERPRINT alone in test runs,
-see "Instrumentation tests"; Robolectric resets them between tests, and they are set again for each). `Build.TIME` is
+see "Instrumentation tests"; Robolectric resets them between tests, and they are set again for each). `--prop NAME=VALUE`
+(repeatable) sets a system property before the app starts, and with it the Build field Android reads from that property, unless `--build`
+(or `--serial` for `ro.serialno`) names the field too: adb.md "System properties". `Build.TIME` is
 the API 37 image's (Robolectric's was before 1970) unless `--build TIME=` says otherwise, and the
 configuration's `fontWeightAdjustment` is 0 from the start (no bold text; it was undefined, `Integer.MAX_VALUE`). `DeviceIdentityTest`
 checks them (CI runs it with the options). `--setting global|secure|system:KEY=VALUE` (repeatable) puts a Settings value

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks instrument.py --workers (docs/workers.md) against the real runtime; pool-check.py's sibling.
 
-Usage: workers-check.py APP.apk TEST.apk [--apksim CMD] [--local DIR] [-n WORKERS]
+Usage: workers-check.py APP.apk TEST.apk [--apksim CMD] [--local DIR] [-n WORKERS] [--engine apksim|art]
 
 Runs the same tests in one process and with --workers (and --recycle-tests), two of them ending their process on purpose
 (ProcessDeathTest with -e crashOnPurpose true) and two failing (FailureBundleTest with -e failOnPurpose true), and checks:
@@ -12,7 +12,8 @@ finish in each that ended by itself (the test app's RecordingListener, through -
 bundle has worker.txt and a repro.sh that does not name --test-worker; and --replay-worker runs the same tests in the
 same order before it, and it fails again. Then --workers auto on a budget of WORKERS slots (APKSIM_JOBS, docs/parallel.md): the same
 results, never more slots held, and none once it is over. With --apksim (the Linux image), APP and TEST are paths that apksim sees and
---local is the folder they are in here. Exits 1 on any problem.
+--local is the folder they are in here. With --engine art each class with shared fixtures, and each other test, has a guest of
+its own (docs/art.md), so the listener hears a run in each of those instead of one in each process. Exits 1 on any problem.
 """
 import argparse, glob, os, re, shutil, subprocess, sys, tempfile, threading
 import xml.etree.ElementTree as ET
@@ -37,6 +38,8 @@ def run(a, name, out_local, out_seen, options, env=None):
            "-e", "crashOnPurpose", "true", "--bundles", os.path.join(out_seen, name + "-bundles"), "--test-timeout", "300"] + options
     if a.apksim:
         cmd += ["--apksim", a.apksim, "--bundles-local", os.path.join(out_local, name + "-bundles")]
+    if a.engine != "apksim":
+        cmd += ["--engine", a.engine]
     cmd += ["--", "--test-outputs", os.path.join(out_seen, name + "-outputs")]
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
                        env=dict(os.environ, **(env or {})))
@@ -85,6 +88,19 @@ def budgeted(a, out_local, out_seen, only, one):
     return problems
 
 
+def retirement(a, out_local, out_seen):
+    """A failure elsewhere in a process can mask its missing instrumentation footer. Recycle two clean workers."""
+    cls = PKG + "RunnerListenersTest"
+    tests = {(cls, "theRunnersListenerHearsTheTest"), (cls, "testStorageKeepsAnOutputFile")}
+    options = ["-e", "class", ",".join("#".join(t) for t in sorted(tests)),
+               "--workers", "1", "--group-size", "1", "--recycle-tests", "1", "--prewarm", "off"]
+    code, got, _, problems = run(a, "retire", out_local, out_seen, options)
+    places = {r[1][:2] for r in got.values() if r[1]}
+    if code or set(got) != tests or any(r[0] != "passed" for r in got.values()) or len(places) != 2:
+        problems.append(f"clean worker retirement: exit {code}, tests {sorted(got)}, processes {sorted(places)}")
+    return problems
+
+
 def main():
     p = argparse.ArgumentParser(usage=__doc__)
     p.add_argument("app")
@@ -92,6 +108,7 @@ def main():
     p.add_argument("--apksim")
     p.add_argument("--local", help="with --apksim: the folder here that apksim sees as its working directory")
     p.add_argument("-n", type=int, default=2)
+    p.add_argument("--engine", choices=("apksim", "art"), default="apksim")
     a = p.parse_args()
     if a.apksim and not a.local:
         p.error("--apksim needs --local DIR")
@@ -126,7 +143,19 @@ def main():
     heard = [open(f).read().split("\n") for f in glob.glob(os.path.join(out_local, "workers-outputs", "**", "listener-runs", "*.txt"),
                                                          recursive=True)]
     started, finished = [sum(1 for lines in heard for line in lines if line.startswith(w)) for w in ("started", "finished")]
-    if len(heard) != len(processes) or started != len(processes) or finished != len(processes) - len(CRASHES):
+    if a.engine == "art":
+        # The tests that ran, by the listener's own files, and each guest's run ended unless its test ended the process.
+        # Tests that share a guest share its run, so there are at most as many runs as tests.
+        tests = {os.path.basename(f) for f in glob.glob(os.path.join(out_local, "workers-outputs", "**", "listener-started", "*.txt"), recursive=True)}
+        ended = {os.path.basename(f) for f in glob.glob(os.path.join(out_local, "workers-outputs", "**", "listener", "*.txt"), recursive=True)}
+        if ended != tests - {f"{c}#{m}.txt" for c, m in CRASHES}:
+            problems.append("listener test finishes did not match starts apart from the two crashes")
+        problems += retirement(a, out_local, out_seen)
+        whole = sum(lines == ["started", "finished", ""] for lines in heard)
+        if not 0 < len(heard) <= len(tests) or started != len(heard) or whole != len(heard) - len(CRASHES):
+            problems.append(f"the run listener heard {started} runs start and {whole} finish in {len(heard)} guests; {len(tests)} tests "
+                            f"started, {len(CRASHES)} of them ended their process")
+    elif len(heard) != len(processes) or started != len(processes) or finished != len(processes) - len(CRASHES):
         problems.append(f"the run listener heard {started} runs start and {finished} finish in {len(heard)} processes; {len(processes)} "
                         f"ran tests, {len(CRASHES)} of them ended by a test")
     bundle = got.get(FAILS, (None,) * 4)[3]

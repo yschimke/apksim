@@ -11,11 +11,11 @@ import java.util.Map;
 final class Animators {
   private static final String PKG = "Landroid/animation/", ANIMATOR = PKG + "Animator;", VALUE = PKG + "ValueAnimator;", SET = PKG + "AnimatorSet;",
       OBJECT = PKG + "ObjectAnimator;", HOLDER = PKG + "PropertyValuesHolder;", KEYFRAME = PKG + "Keyframe;", STATES = PKG + "StateListAnimator;";
-  private static final int FRAME = 16;
+  private static final int FRAME = 8;
   private final Vm vm;
   private final List<Value> running = new ArrayList<>();
   private final List<Widget> moving = new ArrayList<>();
-  private long nextFrame;
+  private long nextFrameNs = Long.MIN_VALUE;
 
   Animators(Vm vm) { this.vm = vm; }
 
@@ -40,12 +40,24 @@ final class Animators {
 
   // ---- frames ----
 
-  long delay(long now) { return running.isEmpty() && moving.isEmpty() ? Long.MAX_VALUE : Math.max(0, nextFrame - now); }
+  void rateChanged() { nextFrameNs = Long.MIN_VALUE; }
+  long delayNanos(long nowNs) {
+    if (running.isEmpty() && moving.isEmpty()) return Long.MAX_VALUE;
+    return nextFrameNs <= nowNs ? 0 : nextFrameNs - nowNs;
+  }
+
+  long delay(long now) {
+    long ns = delayNanos(now * 1_000_000L);
+    return ns == Long.MAX_VALUE ? Long.MAX_VALUE : (ns + 999_999L) / 1_000_000L;
+  }
 
   /** Step everything that is due. True when an animation ran. */
-  boolean animate(long now) {
-    if (delay(now) > 0) return false;
-    nextFrame = now + FRAME;
+  boolean animateNanos(long nowNs) {
+    if (delayNanos(nowNs) > 0) return false;
+    long frameNs = vm.framework.frameNanos();
+    if (nextFrameNs == Long.MIN_VALUE || nowNs - nextFrameNs >= frameNs) nextFrameNs = nowNs + frameNs;
+    else nextFrameNs += frameNs;
+    long now = nowNs / 1_000_000L;
     for (Value v : running.toArray(Value[]::new)) if (running.contains(v)) v.frame(now);
     for (Widget w : List.copyOf(moving)) {
       if (w.animation == null || w.animation.ended || w.attachedWin() == null) moving.remove(w);
@@ -53,6 +65,7 @@ final class Animators {
     }
     return true;
   }
+  boolean animate(long now) { return animateNanos(now * 1_000_000L); }
   void run(Widget w) { if (!moving.contains(w)) moving.add(w); wake(); }
   private void wake() { vm.framework.invalidate(); vm.wakeMain(); }
 
@@ -164,9 +177,9 @@ final class Animators {
       return o;
     }
     static Obj ofPropertyValuesHolder(Vm vm, Object[] holders) { Obj o = make(vm, VALUE); ((Value) o.data).setValues(holders); return o; }
-    static float getDurationScale() { return 1; }
-    static boolean areAnimatorsEnabled() { return true; }
-    static boolean registerDurationScaleChangeListener(Object l) { return true; } // the scale never changes here
+    static float getDurationScale(Vm vm) { return vm.framework.animScale; }
+    static boolean areAnimatorsEnabled(Vm vm) { return getDurationScale(vm) > 0; }
+    static boolean registerDurationScaleChangeListener(Object l) { return true; } // live listener callbacks are not implemented
     static boolean unregisterDurationScaleChangeListener(Object l) { return true; }
     static long getFrameDelay() { return FRAME; }
     static void setFrameDelay(long ms) {} // frames follow the display, as on a phone
@@ -258,7 +271,10 @@ final class Animators {
       Animators all = vm.framework.animators;
       if (worker) turn();
       else if (!all.running.contains(this)) all.running.add(this);
-      if (!worker && all.running.size() == 1) all.nextFrame = Math.min(Math.max(all.nextFrame, vm.framework.now()), vm.framework.now() + FRAME);
+      if (!worker && all.running.size() == 1) {
+        long nowNs = vm.framework.nowNanos(), frameNs = vm.framework.frameNanos();
+        all.nextFrameNs = Math.min(Math.max(all.nextFrameNs, nowNs), nowNs + frameNs);
+      }
       if (delay == 0 || seek >= 0 || reversing) {
         begin();
         if (seek == -1) setCurrentPlayTime(0); else setCurrentFraction(seek);
@@ -269,41 +285,45 @@ final class Animators {
     /** Frames of an animator that another looper's thread started, on that thread. */
     private void turn() {
       int mine = ++turns;
-      vm.framework.loopers.postHere(() -> {
+      vm.framework.loopers.postHereAtNanos(() -> {
         if (mine != turns) return;
         frame(vm.framework.now());
         vm.framework.invalidate();
         if (mine == turns) turn();
-      }, FRAME);
+      }, vm.framework.nowNanos() + vm.framework.frameNanos());
     }
+    // The public duration and play time are in animation time. The frame clock is in wall time.
+    private long scaledDuration() { return (long) (duration * (double) getDurationScale(vm)); }
     void setCurrentPlayTime(long ms) { setCurrentFraction(duration > 0 ? (float) ms / duration : 1); }
     void setCurrentFraction(float f) {
       if (!ready) prepare();
       f = clamp(f);
-      if (startTime >= 0 && started) startTime = vm.framework.now() - (long) (duration * f); else seek = f;
+      if (startTime >= 0 && started) startTime = vm.framework.now() - (long) (scaledDuration() * f); else seek = f;
       overall = f;
       apply(current(f, reversing));
     }
     long getCurrentPlayTime() {
       if (seek >= 0) return (long) (duration * seek);
-      return !started || startTime < 0 ? 0 : vm.framework.now() - startTime;
+      float scale = getDurationScale(vm);
+      return !started || startTime < 0 ? 0 : (long) ((vm.framework.now() - startTime) / (scale > 0 ? scale : 1));
     }
     void frame(long now) {
-      if (startTime < 0) startTime = reversing ? now : now + delay;
+      if (startTime < 0) startTime = reversing ? now : now + (long) (delay * (double) getDurationScale(vm));
       if (paused) { if (pausedAt < 0) pausedAt = now; return; }
       if (pausedAt >= 0) { startTime += now - pausedAt; pausedAt = -1; }
       if (!on) {
         if (startTime > now) return;
         begin();
       }
-      if (seek >= 0) { startTime = now - (long) (duration * seek); seek = -1; }
+      if (seek >= 0) { startTime = now - (long) (scaledDuration() * seek); seek = -1; }
       if (step(Math.max(now, startTime))) finish();
     }
     boolean step(long now) {
       boolean done = false;
-      float all = duration > 0 ? (float) (now - startTime) / duration : 1, last = overall;
+      long scaled = scaledDuration();
+      float all = scaled > 0 ? (float) (now - startTime) / scaled : 1, last = overall;
       boolean turned = (int) all > (int) last, over = repeat >= 0 && all >= repeat + 1;
-      if (duration == 0) done = true;
+      if (scaled == 0) done = true;
       else if (turned && !over) tell(listeners, "Repeat");
       else if (over) done = true;
       overall = clamp(all);
@@ -341,7 +361,7 @@ final class Animators {
     void reverse() {
       if (startTime >= 0 && started) {
         long now = vm.framework.now(), played = now - startTime;
-        startTime = now - (duration - played);
+        startTime = now - (scaledDuration() - played);
         reversing = !reversing;
       } else if (started) { reversing = !reversing; end(); }
       else play(true);
@@ -645,7 +665,37 @@ final class Animators {
           vm.call(property, "setValue", "(Ljava/lang/Object;F)V", target, Float.floatToRawIntBits(f));
         else if (value instanceof Integer i && vm.isInstance(property, "Landroid/util/IntProperty;")) vm.call(property, "setValue", "(Ljava/lang/Object;I)V", target, i);
         else vm.call(property, "set", "(Ljava/lang/Object;Ljava/lang/Object;)V", target, v);
-      } else if (name != null && !name.isEmpty()) setter(vm, target, name, value instanceof Float || value instanceof Integer ? value : v);
+      } else if (name != null && !name.isEmpty()) {
+        if (value instanceof Float || value instanceof Integer) {
+          if (!absent(target, value instanceof Float ? FLOATS : INTS)) setter(vm, target, name, value);
+        } else setter(vm, target, name, v);
+      }
+    }
+
+    private static final List<String> FLOATS = List.of("(F)V", "(Ljava/lang/Float;)V", "(D)V", "(I)V"),
+        INTS = List.of("(I)V", "(Ljava/lang/Integer;)V", "(J)V", "(F)V", "(D)V"),
+        GET_FLOAT = List.of("()F"), GET_INT = List.of("()I");
+    private String checkedType, checkedName;
+    private List<String> checkedSignatures;
+    private boolean missing;
+
+    /** A missing numeric property is a warning. A real method that fails must still throw.
+     * Cache the lookup across frames, including changes to the property name or value type. */
+    private boolean absent(Object target, List<String> signatures) {
+      String type = vm.type(target);
+      if (signatures == checkedSignatures && name.equals(checkedName) && type.equals(checkedType)) return missing;
+      checkedName = name;
+      checkedType = type;
+      checkedSignatures = signatures;
+      String method = (signatures == FLOATS || signatures == INTS ? "set" : "get") + cap(name);
+      for (String d : signatures) if (vm.hasMethod(target, method, d)) return missing = false;
+      for (String t = type; t != null; t = vm.superType(t)) {
+        if (!t.startsWith("Landroid/")) continue;
+        for (Members.Member m : Members.of(t)) if (m.name().equals(method) && signatures.contains(m.type())) return missing = false;
+      }
+      vm.callStatic("Landroid/util/Log;", "w", "(Ljava/lang/String;Ljava/lang/String;)I", "PropertyValuesHolder",
+          "Method " + method + " not found on " + type);
+      return missing = true;
     }
     /** Call the setter that takes this value, as ObjectAnimator finds it by reflection. */
     static void setter(Vm vm, Object target, String name, Object value) {
@@ -678,6 +728,7 @@ final class Animators {
         return kind == 'F' ? (Object) Guest.number(v).floatValue() : kind == 'I' ? (Object) Guest.number(v).intValue() : v;
       }
       String method = "get" + cap(name);
+      if ((kind == 'F' || kind == 'I') && absent(target, kind == 'F' ? GET_FLOAT : GET_INT)) return kind == 'F' ? (Object) 0f : (Object) 0;
       if (kind == 'F') return Float.intBitsToFloat((int) vm.call(target, method, "()F"));
       if (kind == 'I') return (int) vm.call(target, method, "()I");
       Object known = frames.stream().map(f -> f.value).filter(java.util.Objects::nonNull).findFirst().orElse(null);

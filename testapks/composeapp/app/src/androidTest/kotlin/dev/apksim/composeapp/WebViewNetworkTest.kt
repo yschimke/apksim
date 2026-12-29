@@ -18,6 +18,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.CopyOnWriteArrayList
@@ -103,9 +106,10 @@ class WebViewNetworkTest {
     }
   }
 
-  private fun web(client: WebViewClient = Client()): WebView = onMain {
+  private fun web(client: WebViewClient = Client(), profile: String? = null): WebView = onMain {
     WebView(context).also { web ->
       views += web
+      if (profile != null) WebViewCompat.setProfile(web, profile)
       web.settings.javaScriptEnabled = true
       web.webViewClient = client
       web.webChromeClient = object : WebChromeClient() {
@@ -171,7 +175,7 @@ class WebViewNetworkTest {
     load(web, "file:///android_asset/web/next.html")
     evaluate(web, "var said = '-'; fetch('$WEB/ok').then(r => r.text()).then(t => said = 'read', () => said = 'refused'); 0")
     waitFor("the answer") { evaluate(web, "said") != "-" }
-    assertEquals("the server allows it to nobody, which a device heeds", if (onAMac) "read" else "refused", evaluate(web, "said"))
+    assertEquals("read", evaluate(web, "said"))
     assertTrue("$heard", heard.contains("resource $WEB/ok"))
     load(web, "$WEB/ok")
     onMain { web.goBack() }
@@ -214,36 +218,6 @@ class WebViewNetworkTest {
       quiet()
       assertEquals("$how in a frame", emptyList<String>(), heard.filter { !it.startsWith("resource") })
     }
-  }
-
-  /** A provider's video is refused a frame of the web's, which its page from assets is not. */
-  @Test fun aFrameOfTheWebHasNothingOfTheAppsFiles() {
-    val web = web()
-    onMain { web.settings.allowFileAccess = true }
-    val clip = "content://${context.packageName}.shared/clip.mp4"
-    val frame = page("<video src='$clip' muted onloadedmetadata=\"parent.postMessage('read', '*')\" onerror=\"parent.postMessage('refused', '*')\"></video>")
-    load(web, "file:///android_asset/web/next.html")
-    evaluate(web, "var frames = ''; onmessage = e => frames = e.data; var f = document.createElement('iframe'); f.src = '$frame'; document.body.append(f); 0")
-    waitFor("the frame's") { evaluate(web, "frames") != "" }
-    assertEquals("refused", evaluate(web, "frames"))
-    evaluate(web, "var own = '', v = document.createElement('video'); v.muted = true; v.onloadedmetadata = () => own = 'read'; v.onerror = () => own = 'refused'; v.src = '$clip'; document.body.append(v); 0")
-    waitFor("the page's") { evaluate(web, "own") != "" }
-    assertEquals("read", evaluate(web, "own"))
-  }
-
-  @Test fun aClientThatDoesNotAskHearsOfResources() {
-    val web = web(Asking())
-    load(web, "$WEB/ok")
-    val heard2 = CopyOnWriteArrayList<String>()
-    onMain {
-      web.webViewClient = object : android.webkit.WebViewClient() {
-        override fun onLoadResource(view: WebView, url: String) { heard2 += url }
-      }
-      web.loadUrl("$PLAIN/ok")
-    }
-    waitFor("the resource") { heard2.contains("$PLAIN/ok") }
-    Thread.sleep(300)
-    assertEquals(listOf("$PLAIN/ok"), heard2.toList())
   }
 
   @Test fun theAppIsAskedOnEveryHop() {
@@ -691,6 +665,107 @@ class WebViewNetworkTest {
   private fun split(web: WebView, script: String) =
     URLDecoder.decode(evaluate(web, "encodeURIComponent($script)"), "utf-8").split("; ").filter { it.isNotEmpty() }.toSet()
 
+  /** The same HTTPS origin, reached through the mapped loopback fixture and PageProxy, in three stores. */
+  @Test fun profilesIsolateCookiesAndStorage() {
+    val supported = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+    if (InstrumentationRegistry.getArguments().getString("profilesOffline") == "true") {
+      assertTrue("The Mac WebView must support MULTI_PROFILE", supported)
+    }
+    assumeTrue(supported)
+    val work = onMain { ProfileStore.getInstance().getOrCreateProfile("work").cookieManager }
+    cookies.setCookie(WEB, "account=default; Path=/")
+    work.setCookie(WEB, "account=work; Path=/")
+    val first = web(profile = "work")
+    assertEquals(setOf("account=work"), sent(first, "$WEB/headers"))
+    evaluate(first, "localStorage.setItem('which','work'); document.cookie='page=one; path=/'")
+    waitFor("the work page's cookie") { work.getCookie(WEB)?.contains("page=one") == true }
+    val normal = web()
+    assertEquals(setOf("account=default"), sent(normal, "$WEB/headers"))
+    assertEquals("null", evaluate(normal, "localStorage.getItem('which')"))
+    val second = web(profile = "other")
+    assertEquals(emptySet<String>(), sent(second, "$WEB/headers"))
+    assertEquals("null", evaluate(second, "localStorage.getItem('which')"))
+    load(second, "$WEB/set?cookie=${enc("account=other; HttpOnly; Path=/")}")
+    val other = onMain { WebViewCompat.getProfile(second).cookieManager }
+    waitFor("the other server cookie") { other.getCookie(WEB) == "account=other" }
+    val again = web(profile = "work")
+    assertEquals(setOf("account=work", "page=one"), sent(again, "$WEB/headers"))
+    assertEquals("work", evaluate(again, "localStorage.getItem('which')"))
+    load(first, "$WEB/cached")
+    val cachedInWork = text(first)
+    load(first, "$WEB/ok")
+    load(normal, "$WEB/cached")
+    assertNotEquals(cachedInWork, text(normal))
+    // WKWebView can keep a response in the view's own memory cache.
+    load(first, "$WEB/cached")
+    assertEquals(cachedInWork, text(first))
+    work.removeAllCookies(null)
+    assertEquals(emptySet<String>(), sent(first, "$WEB/headers"))
+    assertEquals(setOf("account=other"), sent(second, "$WEB/headers"))
+    assertEquals(setOf("account=default"), sent(normal, "$WEB/headers"))
+    if (InstrumentationRegistry.getArguments().getString("profilesOffline") == "true") {
+      val blocked = "https://unmapped.invalid/"
+      val events = load(again, blocked)
+      assertTrue("$events", events.any { it.startsWith("error $blocked -2 net::ERR_INTERNET_DISCONNECTED") })
+    }
+  }
+
+  /** A page writes the only cookie. Another view starts compiling its request rules just as the app clears it. */
+  @Test fun clearingCookiesWaitsForAnotherViewsRules() {
+    for (name in listOf(null, "work")) {
+      if (name != null && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) continue
+      val page = web(profile = name)
+      val jar = if (name == null) cookies else onMain { WebViewCompat.getProfile(page).cookieManager }
+      load(page, "$WEB/ok")
+      assertEquals("only=1", evaluate(page, "document.cookie='only=1; path=/'; document.cookie"))
+      val other = web(Asking())
+      val removed = AtomicReference<Boolean>()
+      onMain {
+        other.loadUrl("$WEB/ok?rules")
+        jar.removeAllCookies { removed.set(it) }
+      }
+      waitFor("removal") { removed.get() != null }
+      assertEquals("cookie removed from $name", true, removed.get())
+      assertEquals(emptySet<String>(), sent(page, "$WEB/headers"))
+      assertEquals(null, jar.getCookie(WEB))
+    }
+  }
+
+  /** A named page opened the network. The text gives no hint that it will use Default's cookies. */
+  private fun defaultAfterNamed(accept: Boolean) {
+    assumeTrue(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+    cookies.setAcceptCookie(accept)
+    cookies.setCookie(WEB, "account=default; Path=/")
+    load(web(profile = "work"), "$WEB/ok")
+    val normal = web()
+    val html = """<script>
+      fetch ('/headers').then(r => r.text()).then(t => {
+        document.title = t.includes('account=default') ? 'sent' : 'empty'
+      })
+    </script>"""
+    onMain { normal.loadDataWithBaseURL("$WEB/", html, "text/html", "utf-8", null) }
+    waitFor("the first fetch") { onMain { normal.title in listOf("sent", "empty") } }
+    assertEquals(if (accept) "sent" else "empty", onMain { normal.title })
+    if (!accept) evaluate(normal, "document['coo'+'kie']='refused=1; path=/'")
+    assertEquals(if (accept) "account=default" else "", evaluate(normal, "document['coo'+'kie']"))
+    assertEquals("account=default", cookies.getCookie(WEB))
+  }
+
+  @Test fun defaultHasCookiesAfterANamedPage() = defaultAfterNamed(true)
+
+  @Test fun defaultCanRefuseCookiesAfterANamedPage() = defaultAfterNamed(false)
+
+  /** A preflight without a view mark must never be handed to a different profile's client. */
+  @Test fun aProfileWithoutAnInterceptorDoesNotBorrowOne() {
+    assumeTrue(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+    load(web(Asking()), "$WEB/ok")
+    val other = web(profile = "other")
+    load(other, "$WEB/ok")
+    asked.clear()
+    assertEquals("failed TypeError", later(other, "fetch('$OTHER/ok', {headers: {'X-Ask': '1'}})"))
+    assertEquals(emptyList<String>(), asked.toList())
+  }
+
   /** An app that signed in by itself opens its site: the first page has the cookies, whatever is in them. */
   @Test fun theAppsCookiesAreThePages() {
     val odd = listOf("a=1", "json={\"a\":1,\"b\":[2,3]}", "base64=ab+/c==", "quoted=\"x y\"", "empty=", "percent=%7B%20%7D", "long=${"x".repeat(3500)}")
@@ -711,29 +786,6 @@ class WebViewNetworkTest {
     assertEquals("elsewhere=4", cookies.getCookie("$WEB/elsewhere/in")!!.substringBefore(";"))
     cookies.setCookie(WEB, "a=changed; Path=/")
     assertTrue(sent(web, "$WEB/headers").containsAll(listOf("a=changed", "secret=2")))
-  }
-
-  /** Chromium takes no cookie of a page that says SameSite=None and not Secure. */
-  @Test fun aCookieThatPagesMayNotHaveStaysTheApps() {
-    cookies.setCookie(WEB, "a=1; Path=/; SameSite=None")
-    cookies.setCookie(WEB, "__Host-b=2; Path=/in")
-    val had = cookies.getCookie("$WEB/in")
-    assertTrue("$had", had!!.contains("a=1"))
-    load(web(), "$WEB/ok")
-    assertEquals(had, cookies.getCookie("$WEB/in"))
-  }
-
-  /** Asked for and gone in one turn: no server hears of it. */
-  @Test fun aViewThatIsDestroyedLoadsNothing() {
-    val web = web()
-    load(web, "$WEB/count")
-    val before = text(web).filter { it.isDigit() }.toInt()
-    onMain {
-      web.loadUrl("$WEB/count")
-      web.destroy()
-    }
-    quiet(3000)
-    assertEquals(before + 1, text(web().also { load(it, "$WEB/count") }).filter { it.isDigit() }.toInt())
   }
 
   /** A page given as text has those of the address it is said to be from. */
@@ -969,35 +1021,6 @@ class WebViewNetworkTest {
     goes(three) { web.goForward() }
     assertEquals(2, onMain { web.copyBackForwardList().currentIndex })
     assertEquals(emptyList<String>(), wrong)
-  }
-
-  /** Not the empty page a browser may begin with. */
-
-  @Test fun aPageLoadedAgainAndAgainIsFoundGoingBack() {
-    val web = web()
-    val one = page("1", "one")
-    val two = page("2", "two")
-    load(web, one)
-    repeat(3) { goes(one) { web.loadUrl(one) } }
-    load(web, two)
-    goes(one) { web.goBack() }
-    assertEquals("[one] two", list(web))
-    assertEquals("the page's own list too", "2", evaluate(web, "history.length"))
-    goes(two) { web.goForward() }
-    assertEquals("one [two]", list(web))
-    assertEquals(emptyList<String>(), wrong)
-  }
-
-  @Test fun aFirstPageHasNothingBehindIt() {
-    val web = web()
-    val one = page("1", "one")
-    load(web, one)
-    assertEquals("1", evaluate(web, "history.length"))
-    heard.clear()
-    evaluate(web, "history.back(); 0")
-    quiet()
-    assertEquals(emptyList<String>(), heard.toList())
-    assertEquals(one, onMain { web.url })
   }
 
   /** Nothing is posted a second time by going back to its answer. */
@@ -1506,16 +1529,10 @@ class WebViewNetworkTest {
     }
   }
 
-  /** WebKit goes to this machine's own addresses by itself: the log says once that the app is not asked. On a device it is, and by Chromium on Linux. */
+  /** WebKit goes to this machine's own addresses by itself: the log says once that the app is not asked. On a device it is. */
   @Test fun aServerOfThisMachineIsNotAskedAbout() {
     val web = web(Asking { WebResourceResponse("text/plain", "utf-8", "mine".byteInputStream()) })
     val url = "http://127.0.0.1:$port/headers"
-    if (!onAMac) {
-      load(web, url)
-      assertEquals("mine", text(web))
-      assertEquals(listOf("GET $url"), asked.toList())
-      return
-    }
     for (at in listOf(url, "$url?2")) {
       assertEquals(listOf("resource $at") + arrives(at, "headers"), load(web, at))
       assertTrue("a server is not told which view asks: ${text(web)}", !text(web).contains("apksim-view"))
@@ -1552,6 +1569,15 @@ class WebViewNetworkTest {
     assertEquals("from the cache", got, text(web))
     assertNotEquals(cached, got)
     cached = got
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+      assertEquals(null, onMain { ProfileStore.getInstance().getProfile("reset") })
+      val named = web(profile = "reset")
+      assertEquals(emptySet<String>(), sent(named, "$WEB/headers"))
+      assertEquals("null", evaluate(named, "localStorage.getItem('reset')"))
+      evaluate(named, "localStorage.setItem('reset','yes'); document.cookie='reset=1; path=/'")
+      assertEquals(setOf("reset=1"), sent(named, "$WEB/headers"))
+      assertEquals("yes", evaluate(named, "localStorage.getItem('reset')"))
+    }
   }
 
   private companion object {

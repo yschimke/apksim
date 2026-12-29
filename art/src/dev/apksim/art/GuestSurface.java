@@ -21,7 +21,10 @@ final class GuestSurface {
   private boolean creating;
   final boolean watched; // a view shows it, so its producer goes at the display's rate
   private BufferedImage image;
-  private Consumer<BufferedImage> sink; // who takes the frames, when no view shows them
+  interface FrameSink { void accept(BufferedImage frame, long timestamp); }
+  private FrameSink sink;
+  enum ConsumerType { TEXTURE, IMAGE_READER }
+  private final ConsumerType consumer;
   private GuestCanvas locked;
   private BufferedImage back;
 
@@ -31,7 +34,13 @@ final class GuestSurface {
   }
 
   GuestSurface(Vm vm, int width, int height, Consumer<BufferedImage> sink, boolean watched) {
-    this(vm, watched);
+    this(vm, watched, null);
+    this.sink = (frame, time) -> sink.accept(frame);
+    follow(width, height);
+  }
+
+  GuestSurface(Vm vm, int width, int height, ConsumerType consumer, FrameSink sink) {
+    this(vm, false, consumer);
     this.sink = sink;
     follow(width, height);
   }
@@ -45,9 +54,10 @@ final class GuestSurface {
     valid = w > 0 && h > 0;
   }
 
-  GuestSurface(Vm vm) { this(vm, true); }
+  GuestSurface(Vm vm) { this(vm, true, null); }
 
-  private GuestSurface(Vm vm, boolean watched) {
+  private GuestSurface(Vm vm, boolean watched, ConsumerType consumer) {
+    this.consumer = consumer;
     this.vm = vm;
     this.watched = watched;
     holder = vm.allocate(HOLDER);
@@ -56,35 +66,52 @@ final class GuestSurface {
   }
 
   boolean valid() { return valid; }
+  boolean imageReader() { return consumer == ConsumerType.IMAGE_READER; }
   boolean painted() { return image != null; }
   int width() { return width; }
   int height() { return height; }
 
   /** A frame of premultiplied ARGB words. The caller keeps the array. */
-  synchronized void post(int[] argb, int w, int h, int stride) {
-    if (!valid || width != w || height != h) return; // resized while the frame was being drawn
+  void post(int[] argb, int w, int h, int stride) {
+    post(argb, w, h, stride, vm.framework.nowNanos());
+  }
+
+  synchronized void post(int[] argb, int w, int h, int stride, long timestamp) {
+    if (!valid) return;
+    boolean resized = width != w || height != h;
+    if (resized && consumer != ConsumerType.TEXTURE) return;
     if (stride < w || ((long) h - 1) * stride + w > argb.length)
       throw new IllegalArgumentException("Invalid Surface buffer");
-    if (image == null) image = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB_PRE);
-    for (int y = 0; y < h; y++) System.arraycopy(argb, y * stride, pixels(image), y * w, w);
-    posted();
+    // A SurfaceTexture's new default size applies to the next buffer. Deliver the old one at its drawn size.
+    BufferedImage frame = resized || image == null ? new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB_PRE) : image;
+    for (int y = 0; y < h; y++) System.arraycopy(argb, y * stride, pixels(frame), y * w, w);
+    if (!resized) image = frame;
+    posted(frame, timestamp);
   }
 
-  /** A frame of premultiplied RGBA bytes. The caller keeps the array. */
-  synchronized void post(byte[] rgba, int w, int h) {
-    if (!valid || width != w || height != h) return;
-    if (image == null) image = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB_PRE);
-    int[] out = ((java.awt.image.DataBufferInt) image.getRaster().getDataBuffer()).getData();
+  void post(byte[] rgba, int w, int h) { post(rgba, w, h, false, false); }
+
+  /** A native producer may choose its own buffer size. Keep the surface at the consumer's resolution
+   * so the next canvas can pick up these pixels. Drop a stale frame from a producer following a resize. */
+  synchronized void post(byte[] rgba, int w, int h, boolean fixed, boolean rgbx) {
+    boolean scale = width != w || height != h;
+    if (!valid || scale && !fixed) return;
+    if (image == null) image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE);
+    int[] out = pixels(image);
     var from = java.nio.ByteBuffer.wrap(rgba).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer();
-    for (int i = 0; i < out.length; i++) {
-      int p = from.get(i); // ABGR to ARGB
-      out[i] = p & 0xff00ff00 | (p & 255) << 16 | p >>> 16 & 255;
+    int opaque = rgbx ? 0xff000000 : 0;
+    for (int y = 0, i = 0; y < height; y++) {
+      int row = scale ? (int) ((long) y * h / height) * w : i;
+      for (int x = 0; x < width; x++) {
+        int p = from.get(scale ? row + (int) ((long) x * w / width) : i); // ABGR to ARGB
+        out[i++] = opaque | p & 0xff00ff00 | (p & 255) << 16 | p >>> 16 & 255;
+      }
     }
-    posted();
+    posted(image, vm.framework.nowNanos());
   }
 
-  private void posted() {
-    if (sink != null) sink.accept(image);
+  private void posted(BufferedImage frame, long timestamp) {
+    if (sink != null) sink.accept(frame, timestamp);
     else vm.framework.surfacePosted();
   }
 
@@ -105,7 +132,7 @@ final class GuestSurface {
   }
   private static int[] pixels(BufferedImage i) { return ((java.awt.image.DataBufferInt) i.getRaster().getDataBuffer()).getData(); }
 
-  private synchronized void unlock(Object canvas) {
+  synchronized void unlock(Object canvas, long timestamp) {
     if (locked == null || locked.peer != canvas)
       throw new Vm.Thrown(new IllegalArgumentException("canvas object must be the same instance that was previously returned by lockCanvas"));
     locked.close();
@@ -114,7 +141,7 @@ final class GuestSurface {
     if (!valid || drawn.getWidth() != width || drawn.getHeight() != height) return; // resized or gone while it was drawn on
     back = image;
     image = drawn;
-    posted();
+    posted(image, timestamp);
   }
 
   synchronized void draw(Graphics2D g, int w, int h) {
@@ -187,7 +214,7 @@ final class GuestSurface {
         if (canvas == null && self == surface) throw new Vm.Thrown(new IllegalStateException("Surface has already been released."));
         return canvas;
       }
-      case "unlockCanvasAndPost(Landroid/graphics/Canvas;)V" -> unlock(a[0]);
+      case "unlockCanvasAndPost(Landroid/graphics/Canvas;)V" -> unlock(a[0], vm.framework.nowNanos());
       // The app's say in the display's rate and its frame queue: this display keeps its own rate.
       case "setFrameRate(FI)V", "setFrameRate(FII)V", "clearFrameRate()V", "setProducerThrottlingEnabled(Z)V" -> {}
       case "setKeepScreenOn(Z)V", "setType(I)V" -> {} // the screen never sleeps, and a type has meant nothing since Android 3

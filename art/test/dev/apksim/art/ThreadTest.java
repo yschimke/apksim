@@ -294,7 +294,66 @@ public final class ThreadTest {
     }
   }
 
+  private static void timerFailure() throws Exception {
+    Vm vm = vm("fixture-d8-debug.dex");
+    try (var threads = vm.threads) {
+      Obj timer = vm.allocate("Ljava/util/Timer;");
+      Obj task = new Obj("Ljava/util/TimerTask;");
+      var worker = new CompletableFuture<Thread>();
+      task.data = new Dynamic.Target() {
+        public boolean matches(String key) { return key.equals("run()V"); }
+        public Object call(Vm guest, String key, Object[] words) {
+          worker.complete(Thread.currentThread());
+          throw new Vm.Thrown(new IllegalStateException("failed timer"));
+        }
+      };
+      vm.call(timer, "<init>", "()V");
+      vm.call(timer, "schedule", "(Ljava/util/TimerTask;Ljava/util/Date;)V", task, new java.util.Date(0));
+      Thread thread = worker.get(3, TimeUnit.SECONDS);
+      thread.join(3000);
+      expect(false, thread.isAlive());
+      try {
+        threads.checkFailure();
+        throw new AssertionError("lost a timer exception");
+      } catch (Vm.Thrown failure) {
+        expect("failed timer", ((IllegalStateException) failure.value).getMessage());
+      }
+    }
+  }
+
+  private static void timers() throws Exception {
+    Vm vm = vm("fixture-d8-debug.dex");
+    var started = new CountDownLatch(1);
+    var stopped = new CountDownLatch(1);
+    Obj timer = vm.allocate("Ljava/util/Timer;");
+    Obj task = new Obj("Ljava/util/TimerTask;");
+    task.data = new Dynamic.Target() {
+      public boolean matches(String key) { return key.equals("run()V"); }
+      public Object call(Vm guest, String key, Object[] words) {
+        started.countDown();
+        try { new CountDownLatch(1).await(); }
+        catch (InterruptedException expected) { stopped.countDown(); }
+        return null;
+      }
+    };
+    try (var threads = vm.threads) {
+      vm.call(timer, "<init>", "()V");
+      vm.call(timer, "schedule", "(Ljava/util/TimerTask;J)V", task, 0L);
+      expect(true, started.await(3, TimeUnit.SECONDS));
+      expect(true, threads.active());
+    }
+    expect(0L, stopped.getCount());
+    expect(false, vm.threads.active());
+    expect(false, vm.threads.enterTimer());
+    try {
+      ((java.util.Timer) timer.data).schedule(new java.util.TimerTask() { public void run() {} }, 60000);
+      throw new AssertionError("timer still accepts work after shutdown");
+    } catch (IllegalStateException expected) {}
+  }
+
   public static void main(String[] args) throws Exception {
+    timerFailure();
+    timers();
     constants();
     contend();
     localsAndInterrupts();

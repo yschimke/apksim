@@ -20,7 +20,7 @@ final class AwayCommands {
 
   /** {@code uiautomator dump}'s XML, for the shell in the default process: no command of a client's. */
   static final String UI_DUMP = "ui-dump";
-  private static final Set<String> READS = Set.of("nodes", "tap-text", "ui", "ui-tree", "viewtree", "windows", "insets", "a11y", "recreate", UI_DUMP);
+  private static final Set<String> READS = Set.of("nodes", "tap-text", "ui", "ui-tree", "viewtree", "windows", "insets", "a11y", "recreate", "clear-text", "replace64", UI_DUMP);
 
   /** Whether A is one that whoever has the views answers, once. {@code settle}, {@code wait} and {@code wait-tree} are too, over time (Host). */
   static boolean theirs(String[] a) {
@@ -53,7 +53,9 @@ final class AwayCommands {
 
   /** COMMAND's time is over and the other process, which is stuck, has not said so: what it still answers is dropped. */
   static void late(Control.Pending command) {
-    ASKED.values().removeIf(a -> a.command == command);
+    ASKED.forEach((number, a) -> {
+      if (a.command == command && ASKED.remove(number) != null) discard(number);
+    });
     command.fail("error: timed out: the process of the activity in front does not answer");
   }
 
@@ -62,17 +64,18 @@ final class AwayCommands {
 
   static void answered(int number, String reply, boolean failed) {
     Asked a = ASKED.remove(number);
-    Path file = FILES.remove(number), written = file == null ? null : beside(file, number);
+    Staged file = FILES.get(number);
     boolean outdated = a != null && (a.of.isFinishing() || !Host.stillInFront(a.of)) && !acts(a.command.args);
     if (file != null) {
       try {
-        if (a == null || outdated || failed) Files.deleteIfExists(written);
-        else if (Files.exists(written)) Files.move(written, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        if (a != null && !outdated && !failed && Files.exists(file.written)) Files.move(file.written, file.to, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
       } catch (IOException e) {
         reply = Answers.failed("error: " + e);
         failed = true;
       }
-      reply = reply.replace(written.toString(), file.toString());
+      discard(number);
+      FILES.remove(number);
+      reply = reply.replace(file.written.toString(), file.to.toString());
     }
     if (a == null) return;
     if (outdated) OUTDATED.add(a);
@@ -85,7 +88,7 @@ final class AwayCommands {
 
   /** Whether A does something: it is not done twice. */
   static boolean acts(String[] a) {
-    return a[0].equals("tap-text") || a[0].equals("recreate");
+    return Set.of("tap-text", "recreate", "clear-text", "replace64").contains(a[0]);
   }
 
   /** Every loop turn, with the stand-in in front, or null. A command whose process no longer has the screen is asked again, of the one that has. */
@@ -94,16 +97,30 @@ final class AwayCommands {
     List<Asked> left = new ArrayList<>(OUTDATED);
     OUTDATED.clear();
     ASKED.forEach((number, asked) -> {
-      if ((a == null || !a.process().equals(asked.of.process())) && ASKED.remove(number) != null) left.add(asked);
+      if ((a == null || !a.process().equals(asked.of.process())) && ASKED.remove(number) != null) {
+        discard(number);
+        left.add(asked);
+      }
     });
     for (Asked asked : left) asked.again.run();
   }
 
-  /** By number: the file a command is to write. Its process writes another, as it may do so once the command has been asked again elsewhere. */
-  private static final Map<Integer, Path> FILES = new ConcurrentHashMap<>();
+  /** The file a command is to write, and the one its process writes, as it may do so once the command has been asked again elsewhere: that one is in a folder of its own beside the first, so it is nobody else's. */
+  private record Staged(Path to, Path written) {}
 
-  private static Path beside(Path file, int number) {
-    return file.resolveSibling("." + file.getFileName() + "." + number);
+  /** By number, until the answer. */
+  private static final Map<Integer, Staged> FILES = new ConcurrentHashMap<>();
+
+  /** Removes what NUMBER's process wrote. One that still does so finds no folder. */
+  private static void discard(int number) {
+    Staged file = FILES.get(number);
+    if (file == null) return;
+    try {
+      Files.deleteIfExists(file.written);
+      Files.deleteIfExists(file.written.getParent());
+    } catch (IOException e) {
+      // that process is writing in it, and it goes with the answer
+    }
   }
 
   private static String[] there(String[] a, int number) {
@@ -114,8 +131,13 @@ final class AwayCommands {
       if (!tree || !c[i].equals("all") && !c[i].startsWith("since=")) {
         Path file = Storage.absolute(c[i]);
         if (file.getFileName() == null) continue;  // not one to write to, as that process says
-        FILES.put(number, file);
-        c[i] = beside(file, number).toString();
+        try {
+          Path folder = Files.createTempDirectory(file.toAbsolutePath().getParent(), "." + file.getFileName() + ".");
+          FILES.put(number, new Staged(file, folder.resolve(file.getFileName())));
+          c[i] = FILES.get(number).written.toString();
+        } catch (IOException e) {
+          // no folder to write in: that process says so
+        }
       }
     }
     return c;

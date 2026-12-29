@@ -569,6 +569,20 @@ final class FlightRecorder {
       args = without;
       redacted++;
     }
+    recordCommand(args);
+  }
+
+  /** Only after ACTION_SET_TEXT succeeds. Replay against focus, never the old process's UI id. */
+  static void editorCleared() {
+    if (!input) return;
+    synchronized (leftOut) {
+      typing = null;  // the replacement begins a separate password or paste run
+    }
+    lastInputWall = System.currentTimeMillis();
+    recordCommand(List.of("clear-text"));
+  }
+
+  private static void recordCommand(List<String> args) {
     long wall = System.currentTimeMillis();
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("t", SystemClock.uptimeMillis());
@@ -1275,7 +1289,8 @@ final class FlightRecorder {
     }
     try {
       Files.createDirectories(to.getParent());
-      Process p = new ProcessBuilder("cp", "-pR", from.toString(), to.toString()).redirectErrorStream(true)
+      // Beam allows only the system copy, even if another cp comes first on PATH.
+      Process p = new ProcessBuilder(BeamSandbox.ON ? "/bin/cp" : "cp", "-pR", from.toString(), to.toString()).redirectErrorStream(true)
           .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
       if (p.waitFor() == 0) return;
     } catch (IOException e) {

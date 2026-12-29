@@ -32,8 +32,6 @@ final class PageFiles {
   /** PageErrors has Android's words for these; webview.m passes them through WebKit as an error of this domain. */
   static final String DOMAIN = "apksim.file";
   static final int DENIED = 1, NOT_FOUND = 2, BROKEN = 3;
-  /** What came of a question to the app that it has left to the server. */
-  static final int NOT_THE_APPS = -1;
 
   private static final AtomicInteger threads = new AtomicInteger();
   static final ExecutorService pool = Executors.newCachedThreadPool(r -> {
@@ -73,7 +71,7 @@ final class PageFiles {
         System.err.println("[apksim] webview: " + url + ": " + e);
         failed = BROKEN;
       }
-      Mac.engine.taskEnd(key, failed);
+      Mac.nativeTaskEnd(key, failed);
     });
   }
 
@@ -85,18 +83,15 @@ final class PageFiles {
   private static boolean theApps(SimWebView v, long key, String url, String range, boolean main, boolean say) throws IOException {
     WebResourceResponse r = v.intercept(url, "GET", range.isEmpty() ? new java.util.HashMap<>() : new java.util.HashMap<>(java.util.Map.of("Range", range)), main, say);
     if (r == null) return false;
-    give(key, PageRequests.answer(r));
-    return true;
-  }
-
-  static void give(long key, PageProxy.Answer a) throws IOException {
+    PageProxy.Answer a = PageRequests.answer(r);
     java.util.List<String> headers = new java.util.ArrayList<>();
     a.headers().forEach((name, value) -> headers.addAll(java.util.List.of(name, value)));
     try (InputStream in = a.body()) {
-      if (!Mac.engine.taskAnswer(key, a.status(), headers.toArray(new String[0])) || in == null) return;
+      if (!Mac.nativeTaskAnswer(key, a.status(), headers.toArray(new String[0])) || in == null) return true;
       byte[] piece = new byte[65536];
-      for (int n; (n = in.read(piece)) >= 0; ) if (n > 0 && !Mac.engine.taskData(key, piece, n)) return;
+      for (int n; (n = in.read(piece)) >= 0; ) if (n > 0 && !Mac.nativeTaskData(key, piece, n)) return true;
     }
+    return true;
   }
 
   private record Found(InputStream in, String type, long length) {}
@@ -128,11 +123,11 @@ final class PageFiles {
         if (!part.group(2).isEmpty()) to = Math.min(to, Long.parseLong(part.group(2)));
         in.skipNBytes(from);
       }
-      if (!Mac.engine.taskResponse(key, type, some ? to - from + 1 : found.length(), some ? "bytes " + from + "-" + to + "/" + found.length() : null)) return 0;
+      if (!Mac.nativeTaskResponse(key, type, some ? to - from + 1 : found.length(), some ? "bytes " + from + "-" + to + "/" + found.length() : null)) return 0;
       byte[] piece = new byte[65536];
       long left = some ? to - from + 1 : Long.MAX_VALUE;
       for (int n; left > 0 && (n = in.read(piece, 0, (int) Math.min(left, piece.length))) >= 0; left -= n) {
-        if (n > 0 && !Mac.engine.taskData(key, piece, n)) return 0;  // the page wants no more of it
+        if (n > 0 && !Mac.nativeTaskData(key, piece, n)) return 0;  // the page wants no more of it
       }
     }
     return 0;

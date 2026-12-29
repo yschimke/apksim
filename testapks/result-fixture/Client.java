@@ -215,6 +215,7 @@ public class Client extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
       super.onActivityResult(request, result, data);
       add("activity", request, result, data);
+      if (request == 11) startActivityForResult(new Intent(this, Forward.class), 16);  // a test run has no 11
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -225,6 +226,20 @@ public class Client extends Activity {
       @Override public void onActivityResult(int request, int result, Intent data) {
         add("fragment", request, result, data);
       }
+    }
+  }
+
+  /** Hands on to another app's activity what it was started for: the answer is for who asked, though this one is gone by then. */
+  public static class Forward extends Activity {
+    @Override protected void onCreate(Bundle saved) {
+      super.onCreate(saved);
+      startActivity(new Intent(Outside.SCREEN).putExtra("later", 500).addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT));
+      finish();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+      super.onActivityResult(request, result, data);
+      Outside.add("forward", request, result, data);  // never
     }
   }
 

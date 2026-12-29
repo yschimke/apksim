@@ -339,7 +339,7 @@ final class PageInput {
   /** The page's own report ({@link PageScripts#WATCH}), in CSS pixels. */
   void scrolled(JSONObject m) {
     maxX = (int) Math.floor(m.optDouble("mx") * density);
-    maxY = Mac.gtk() && page.openHeight() && view.getHeight() > 0 && m.has("sh")
+    maxY = !dev.apksim.HostOs.MAC && page.openHeight() && view.getHeight() > 0 && m.has("sh")
         ? Math.max(0, (int) Math.floor(m.optDouble("sh") * density) - view.getHeight())
         : (int) Math.floor(m.optDouble("my") * density);
     if (telling || m.optInt("n") < orders) return;  // from before it was told where to be

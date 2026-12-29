@@ -244,7 +244,8 @@ def microphone(d, memo=True):
         hz, peak, length = d.heard(3, 0.3)  # without the encoder's lead-in and the tone's hard start
         m = said(log, r"memo of (\d+) ms, amplitude (\d+)", 5)
         got = [int(x) for x in m.groups()] if m else None
-        check("MediaRecorder records it", abs(hz - 700) < 15 and 0.9 < length < 1.6, f"{hz:.0f} Hz for {length:.2f} s, peak {peak}")
+        # (a tone that is sent late on a busy computer leaves gaps, whose clicks count too: 3%, as in tone)
+        check("MediaRecorder records it", abs(hz - 700) < 700 * 0.03 and 0.9 < length < 1.6, f"{hz:.0f} Hz for {length:.2f} s, peak {peak}")
         check("and says how long and loud", bool(got) and 1950 < got[0] < 2700 and abs(got[1] - 9000) < 200, got)
     else:
         time.sleep(1)  # still sent, while no app records

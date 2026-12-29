@@ -15,6 +15,40 @@ final class Binders {
   private static final String FACE = "Landroid/os/IInterface;", PARCEL = Parcels.TYPE, S = "Ljava/lang/String;", OBJ = "Ljava/lang/Object;",
       DEATH = "Landroid/os/IBinder$DeathRecipient;", HANDLER = Loopers.HANDLER;
   private static final int INTERFACE = '_' << 24 | 'N' << 16 | 'T' << 8 | 'F';
+  private static final int IMESSENGER_SEND = 1;
+
+  record CallingIdentity(int uid, int pid) {}
+  private static final ThreadLocal<CallingIdentity> CALLING = new ThreadLocal<>();
+
+  static CallingIdentity setCallingIdentity(int uid, int pid) {
+    CallingIdentity prev = CALLING.get();
+    CALLING.set(new CallingIdentity(uid, pid));
+    return prev;
+  }
+
+  static void restoreCallingIdentity(CallingIdentity prev) {
+    if (prev == null) CALLING.remove();
+    else CALLING.set(prev);
+  }
+
+  private static final class Caller {
+    final int uid;
+    boolean cleared;
+    Caller(int uid) { this.uid = uid; }
+  }
+  private static final ThreadLocal<Caller> CALLER = new ThreadLocal<>();
+
+  /** Runs {@code action} with {@code Binder.getCallingUid()} returning {@code uid}. */
+  static void runWithCallingUid(int uid, Runnable action) {
+    Caller prev = CALLER.get();
+    CALLER.set(new Caller(uid));
+    try {
+      action.run();
+    } finally {
+      if (prev == null) CALLER.remove();
+      else CALLER.set(prev);
+    }
+  }
 
   /** handler: the binder of a Messenger made from it. */
   private static final class Local {
@@ -57,6 +91,24 @@ final class Binders {
   private static Local local(Obj self) { return self.data instanceof Local l ? l : new Local(); }
 
   private static Object binder(Vm vm, String method, Obj self, Object[] a) {
+    if (vm.processes != null && self != null && self.data instanceof ArtBinders.Proxy proxy) {
+      return switch (method) {
+        case "queryLocalInterface(" + S + ")" + FACE -> null;
+        case "getInterfaceDescriptor()" + S -> proxy.descriptor();
+        case "transact(I" + PARCEL + PARCEL + "I)Z" -> {
+          Parcels data = a[1] == null ? new Parcels() : Parcels.of(a[1]);
+          Parcels reply = a[2] == null ? null : Parcels.of(a[2]);
+          boolean ok = proxy.transact((int) a[0], data, reply, (int) a[3]);
+          if (reply != null) reply.setPosition(0);
+          yield ok ? 1 : 0;
+        }
+        case "isBinderAlive()Z" -> proxy.isAlive() ? 1 : 0;
+        case "pingBinder()Z" -> proxy.ping() ? 1 : 0;
+        case "linkToDeath(" + DEATH + "I)V" -> { proxy.linkToDeath(a[0]); yield null; }
+        case "unlinkToDeath(" + DEATH + "I)Z" -> proxy.unlinkToDeath(a[0]) ? 1 : 0;
+        default -> Platform.MISSING;
+      };
+    }
     switch (method) {
       case "<init>()V", "<init>(" + S + ")V" -> {
         Local made = new Local();
@@ -73,7 +125,8 @@ final class Binders {
         return done;
       }
       case "onTransact(I" + PARCEL + PARCEL + "I)Z" -> {
-        ServicePlugins.Endpoint endpoint = local(self).external;
+        Local l = local(self);
+        ServicePlugins.Endpoint endpoint = l.external;
         if (endpoint != null) {
           ServicePlugins plugins = vm.framework.plugins;
           if (plugins == null) throw Platform.error(vm, "Landroid/os/DeadObjectException;", "plugin closed");
@@ -87,19 +140,53 @@ final class Binders {
             throw Platform.error(vm, "Landroid/os/RemoteException;", e.getMessage());
           }
         }
+        if ((int) a[0] == IMESSENGER_SEND && l.handler != null && a[1] instanceof Obj data) {
+          vm.call(data, "enforceInterface", "(" + S + ")V", "android.os.IMessenger");
+          if ((int) vm.call(data, "readInt", "()I") != 0) {
+            Obj msg = (Obj) Parcels.of(data).readPlatform(vm, Loopers.MESSAGE);
+            if (msg != null) vm.call(l.handler, "sendMessage", "(" + Loopers.MESSAGE + ")Z", msg);
+          }
+          return 1;
+        }
         if ((int) a[0] != INTERFACE) return 0;
         vm.call(a[2], "writeString", "(" + S + ")V", vm.call(self, "getInterfaceDescriptor", "()" + S));
         return 1;
       }
       case "isBinderAlive()Z", "pingBinder()Z" -> { return 1; }
-      case "linkToDeath(" + DEATH + "I)V" -> {} // a binder in the app's own process dies with it
+      // Local binders share the lifetime of their clients. Remote recipients are handled above.
+      case "linkToDeath(" + DEATH + "I)V" -> {}
       case "unlinkToDeath(" + DEATH + "I)Z" -> { return 1; }
-      case "getCallingUid()I" -> { return Processes.UID; }
-      case "getCallingPid()I" -> { return Processes.pid(); }
+      case "getCallingUid()I" -> {
+        Caller plugin = CALLER.get();
+        if (plugin != null) return plugin.cleared ? Processes.uid(vm) : plugin.uid;
+        CallingIdentity id = CALLING.get();
+        return id != null ? id.uid : Processes.uid(vm);
+      }
+      case "getCallingPid()I" -> {
+        CallingIdentity id = CALLING.get();
+        return id != null ? id.pid : Processes.pid();
+      }
       case "getCallingUserHandle()Landroid/os/UserHandle;" -> { return vm.callStatic("Landroid/os/Process;", "myUserHandle", "()Landroid/os/UserHandle;"); }
-      case "clearCallingIdentity()J" -> { return (long) Processes.UID << 32 | Processes.pid(); }
-      // Calls stay in the process, so the caller's identity is always the app's own.
-      case "restoreCallingIdentity(J)V", "restoreCallingWorkSource(J)V", "flushPendingCommands()V" -> {}
+      case "clearCallingIdentity()J" -> {
+        Caller plugin = CALLER.get();
+        if (plugin != null) {
+          int uid = plugin.cleared ? Processes.uid(vm) : plugin.uid;
+          plugin.cleared = true;
+          return (long) uid << 32 | (Processes.pid() & 0xffffffffL);
+        }
+        CallingIdentity cur = CALLING.get();
+        int u = cur != null ? cur.uid : Processes.uid(vm);
+        int p = cur != null ? cur.pid : Processes.pid();
+        CALLING.set(new CallingIdentity(Processes.uid(vm), Processes.pid()));
+        return ((long) u << 32) | (p & 0xffffffffL);
+      }
+      case "restoreCallingIdentity(J)V" -> {
+        long token = (long) a[0];
+        Caller plugin = CALLER.get();
+        if (plugin != null) plugin.cleared = (int) (token >>> 32) != plugin.uid;
+        else CALLING.set(new CallingIdentity((int) (token >>> 32), (int) token));
+      }
+      case "restoreCallingWorkSource(J)V", "flushPendingCommands()V" -> {}
       case "clearCallingWorkSource()J", "setCallingWorkSourceUid(I)J" -> { return -1L; }
       case "getCallingWorkSourceUid()I" -> { return -1; }
       case "getSuggestedMaxIpcSizeBytes()I" -> { return 64 * 1024; }
@@ -141,9 +228,27 @@ final class Binders {
       case "hashCode()I" -> { return System.identityHashCode(self.data); }
       case "describeContents()I" -> { return 0; }
       case "send(Landroid/os/Message;)V" -> {
-        Obj handler = self.data instanceof Obj binder ? local(binder).handler : null;
-        if (handler == null) throw new UnsupportedOperationException("Messenger to a binder of another kind");
-        vm.call(handler, "sendMessage", "(Landroid/os/Message;)Z", a[0]);
+        Obj binder = self.data instanceof Obj b ? b : null;
+        Obj handler = binder != null ? local(binder).handler : null;
+        if (handler != null) {
+          vm.call(handler, "sendMessage", "(Landroid/os/Message;)Z", a[0]);
+        } else if (binder != null) {
+          Obj data = (Obj) vm.callStatic(PARCEL, "obtain", "()" + PARCEL);
+          try {
+            vm.call(data, "writeInterfaceToken", "(" + S + ")V", "android.os.IMessenger");
+            if (a[0] != null) {
+              vm.call(data, "writeInt", "(I)V", 1);
+              Parcels.write(vm, Loopers.MESSAGE, (Obj) a[0], Parcels.of(data), 0);
+            } else {
+              vm.call(data, "writeInt", "(I)V", 0);
+            }
+            vm.call(binder, "transact", "(I" + PARCEL + PARCEL + "I)Z", IMESSENGER_SEND, data, null, 1);
+          } finally {
+            vm.call(data, "recycle", "()V");
+          }
+        } else {
+          throw new UnsupportedOperationException("Messenger to a binder of another kind");
+        }
       }
       default -> { return Platform.MISSING; }
     }

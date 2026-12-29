@@ -22,7 +22,7 @@ index by counting samples with earlier timestamps. MediaSamplesTest covers descr
 replacement, track properties and time selection even without an external decoder.
 
 Only when the host sets APKSIM_ART_FFMPEG to an absolute executable path can FrameReader decode
-H.264 or HEVC pictures. Before the first decode, the engine checks whether the executable accepts
+H.264, HEVC, VP8 or VP9 pictures. WebM samples get an IVF header. Before the first decode, the engine checks whether the executable accepts
 `-fps_mode passthrough` or the older `-vsync passthrough` with `-version`. These probes have no
 media input and time out after five seconds each. A decode failure never retries the guest data.
 The engine sends parameter sets and whole groups of samples in decoding order through
@@ -34,6 +34,21 @@ of total output, with a 15-second process timeout. The helper gets no guest file
 Use only a trusted binary and media. Set the variable when running scripts/art-automation-check.py
 with --compose-apks to require three additional AndroidX tests, including a rotated sequence across
 two key frames. The class also has two tests restricted to Robolectric by their own assumptions.
+
+ART MediaPlayer presents local video to a Surface on a Handler, using the extractor's presentation
+index and batches of at most eight frames scaled to fit within 640 by 640. VideoView uses this player.
+Prepare checks the first frame, including when no Surface is attached. Playback is silent and decoding
+can block the looper. Seeking selects the nearest picture without distinguishing sync modes.
+
+With the decoder configured, MediaCodecList exposes the two synchronous Surface decoders that
+MediaCodec can create by name or MIME type (AVC and HEVC). Encoded samples are bounded to
+2 MiB per input buffer and 512 pictures or 32 MiB per group. A key frame or EOS closes a group.
+Dequeue decodes batches in presentation order, pairing sorted timestamps with reordered pixels.
+A rendered buffer posts the caller's nanosecond timestamp to ImageReader or SurfaceTexture. The
+boolean overload uses the sample presentation time converted to nanoseconds.
+Flush drops outstanding buffers and queued pictures. No secure, async, encoder or raw output mode.
+Run MediaSamplesTest both with APKSIM_ART_FFMPEG unset and with a trusted FFmpeg path to check
+discovery, errors, playback pixels, seek and completion, extractor-to-codec output and buffer ownership.
 
 ## Video
 WebRTC (libwebrtc in the APK) works end to end: `bionic_net.c` translates sockets and emulates the netlink
@@ -84,6 +99,10 @@ fake camera): an app's ImageReader, or a SurfaceTexture, shown by a view (`Video
   device (with another the framework logs a warning at every post), so the `nativeRelease` that ends `unlockCanvasAndPost` is told from the Surface's (`POSTED`).
 - *Parcels*: the Surface of a SurfaceTexture is written as its handle and read as a new Surface of the same texture, so one sent to a service in the app stays
   valid (it was not, and a car app had nothing to draw its map on). An ImageReader's was right already.
+  After a taken window detaches, its Java wrappers refuse software and hardware locks before the fallback
+  Canvas or a cached HWUI context can draw. `SurfaceTarget.disconnectedWindow` also guards the software buffer
+  and HWUI raster allocations. Only a taken texture needs an attached view. A standalone texture can still
+  use its 1x1 default (native.md, issue 1144).
 - *Checks*: `SurfaceProducerTest` (every producer into a reader and a SurfaceTexture), `SurfaceCanvasTest`, `CameraTest`, and `scripts/native-gl-check.py` for
   the holder's canvases, as a test run has Robolectric's holder.
 - *Not done*: a producer never waits for a free buffer (an encoder's Surface excepted: "Encoders", *Room*); `ImageWriter`; YUV `HardwareBuffer`s; a hardware Bitmap is an immutable ARGB_8888 one.
@@ -263,10 +282,7 @@ Nothing is decoded while nobody could hear it: on Linux without a listener, or o
 are the clock they were, and a listener that comes later hears them from where they then are. In a test run neither has a sound
 (loading a SoundPool's does decode it, and the listener is called); `--audio off` likewise.
 
-`MediaPlayer.setPlaybackParams` changes the speed of the clock and the sound, and starts a prepared player, as a device's;
-one set before the player is prepared is kept for its start.
-`getPlaybackParams` (AudioTrack's too) and `getSyncParams` answered null, on which an app that sets a speed from them died. `setNextMediaPlayer` starts the next one at the
-end. `start` while playing no longer goes back to where the player last started.
+The speed of `MediaPlayer.setPlaybackParams` ("Playback speed" below) is that of the sound too. `setNextMediaPlayer` starts the next one at the end.
 
 A long blocking AudioTrack write reached a listener only once it had returned, which is when it has played: while someone listens
 it now goes in pieces of 20 ms.
@@ -277,6 +293,42 @@ format, and the pitch, length and level of what `audiowatch` gives are compared.
 Not done: FLAC, AMR, MIDI and Vorbis in a WebM (silent, with a line in the log); a speed changes the pitch too, whatever
 `PlaybackParams.setPitch` says; VolumeShaper, aux effects and equalizers; ToneGenerator; native audio (OpenSL ES, and AAudio
 but for `APKSIM_AAUDIO=1` on a Mac). A MediaPlayer's first sound in a process begins up to 0.2 s late, as its classes load.
+
+### Playback speed
+
+`getPlaybackParams` returned null and an app that read the speed crashed in `onPrepared` (issue 1633).
+`ShadowSimMediaPlayer` now returns a copy and merges just the fields set by `setPlaybackParams`. It counts the position
+at the requested speed and scales the wait for Robolectric's next playback event (`postEventDelayed`). Preparation
+and seek callbacks keep their own timing. Pitch and the audio modes are stored only: the sound's pitch follows the speed.
+
+`MediaPlayerParamsTest` follows the Android documentation, CTS's `MediaPlayerTest` and AOSP's native code on
+`main` (`mediaplayer.cpp`, `android_media_MediaPlayer.cpp`, `NuPlayer`, `NuPlayerDriver` and `NuPlayerRenderer`).
+It has run on apksim only.
+- Reading or writing params before `setDataSource` or after `reset` or `release` throws IllegalStateException.
+  Setting a playback field while stopped also throws. A stop keeps the position. Preparing again rewinds and
+  keeps the rate.
+  A reset forgets the params. Speed and pitch default to 1 and the fallback mode to `AUDIO_FALLBACK_MODE_FAIL`
+  (AOSP's `AUDIO_PLAYBACK_RATE_DEFAULT`).
+- Before preparation the player stores the params. Once prepared, a nonzero speed starts playback, even when
+  only pitch changed and the current speed is nonzero. Zero pauses. The speed reads 0 while paused or at the end.
+  `start()` resumes at the previous speed.
+- Nonzero speeds and pitches outside 0.01 to 20 throw IllegalArgumentException. A device's audio track can impose
+  tighter limits (speed / pitch of 0.1 to 6 in the default fallback mode, and its buffer size). The simulator
+  accepts 8 even when a device would refuse it.
+- Not modelled: on a player never started, a device starts and pauses at once to seek a movie, to seek a sound to 0
+  or to prepare again after a stop. The speed then reads 0 and sync settings are refused. Here the speed still reads
+  1 and they are kept.
+- `getSyncParams` also returned null. Before the first start the player keeps the sync fields (default tolerance
+  0.044) and the last call's optional frame rate hint. From the first start it reports defaults and rejects
+  changes with IllegalArgumentException for a non-default sync source and IllegalStateException otherwise.
+
+Two Robolectric timing fixes matter here. Calling `start()` again while playing used to rewind to the last start.
+Each turn of a loop scheduled the next end twice, so a 100 ms loop occupied the main thread after about twenty
+turns. Each event is now queued once. Another one that is overdue stays queued (`anOverdueEventStillRuns`).
+
+`AudioTrack.getPlaybackParams` had the same fault from another cause: Robolectric's shadow returned a field nothing
+had set, which the census cannot see. `ShadowSimAudioTrack` returns the same defaults and merges the same way
+(`PlaybackRates`). It keeps the values only: the sound still plays at normal speed, and no value or state throws.
 
 ### Reading and writing movies
 

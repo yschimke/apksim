@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks failure bundles (apksim --bundles, docs/plan.md phase 5) with the test app's FailureBundle*Test classes.
 
-Usage: bundle-check.py APP.apk TEST.apk [OUT] [--apksim CMD]
+Usage: bundle-check.py APP.apk TEST.apk [OUT] [--engine apksim|art] [--apksim CMD]
 
 Runs the tests that fail on purpose (-e failOnPurpose true) through instrument.py --bundles, then the one whose
 timeout the watchdog ends (-e failOnPurpose watchdog), and checks every bundle: the files its capture point writes,
@@ -43,6 +43,8 @@ def not_blank(png):
 
 def instrument(a, xml, bundles_dir, local, *extra):
     cmd = [sys.executable, os.path.join(ROOT, "scripts/instrument.py"), a.app, a.test, "--xml", xml, "--bundles", bundles_dir]
+    if a.engine != "apksim":
+        cmd += ["--engine", a.engine]
     if a.apksim:
         cmd += ["--apksim", a.apksim, "--bundles-local", local]
     r = subprocess.run(cmd + list(extra), capture_output=True, text=True)
@@ -57,6 +59,7 @@ def main():
     p.add_argument("out", nargs="?", default="work/bundle-check")
     p.add_argument("--apksim")
     p.add_argument("--local", help="with --apksim: the mounted folder here")
+    p.add_argument("--engine", choices=("apksim", "art"), default="apksim")
     a = p.parse_args()
     here = (lambda path: os.path.join(a.local, path)) if a.apksim else (lambda path: path)
     out = here(a.out)
@@ -210,13 +213,15 @@ def main():
     if not a.apksim:
         print("a run that only lists the suite writes no bundles, even with --bundles-on all:")
         listing = os.path.join(out, "listing")
-        subprocess.run([os.path.join(ROOT, "apksim"), "--instrument", a.test, "-e", "log", "true", "-e", "failOnPurpose", "true",
+        engine_args = ["--engine", a.engine, "--headless"] if a.engine != "apksim" else []
+        subprocess.run([os.path.join(ROOT, "apksim")] + engine_args + ["--instrument", a.test, "-e", "log", "true", "-e", "failOnPurpose", "true",
                         "--bundles", listing, "--bundles-on", "all", a.app], capture_output=True, text=True)
         check(not os.listdir(listing), "no bundles from -e log true")
 
     if not a.apksim:
         print("a passing run prints the same with and without --bundles:")
-        base = [os.path.join(ROOT, "apksim"), "--instrument", a.test, "-e", "class", PKG + "MainActivityTest"]
+        engine_args = ["--engine", a.engine, "--headless"] if a.engine != "apksim" else []
+        base = [os.path.join(ROOT, "apksim")] + engine_args + ["--instrument", a.test, "-e", "class", PKG + "MainActivityTest"]
         plain = subprocess.run(base + [a.app], capture_output=True, text=True).stdout
         with_b = subprocess.run(base + ["--bundles", os.path.join(out, "passing"), a.app], capture_output=True, text=True).stdout
         # (JVM log lines carry their own timestamps: the AOT cache's warnings after a rebuild, say)

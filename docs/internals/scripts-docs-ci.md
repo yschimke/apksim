@@ -4,6 +4,15 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Layout notes
+- `scripts/artemis-helper-check.py APP.apk` launches the Compose test app headless with `--adb auto`.
+  The Linux app leg passes `--serial SERIAL` on the existing adb session after `adb-check.py`. A generated
+  binary manifest exercises companion installation, authentication and replacement. Both runs mix
+  adb typing with helper edits and check that a non-modal dialog protects the editor below it. The standalone run
+  also checks password append refusal, sign-in HAR redaction against the local TLS fixture and a clear in
+  the input journal. The shared serial has no fixture mapping. After the last chart snapshot and helper cleanup,
+  restart the app and check for the Home counter. The next Perfetto check taps its button to capture a
+  `Host.render` slice. On the chart that tap drew nothing. A stand-in fails
+  cleanup commands to check the remaining restores, forward removal and shutdown of the owned child. See adb.md.
 - `scripts/check-temp-cleanup.py` (CI quick check) checks the EXIT traps in `check-train-status.sh`,
   `check-state-folders.sh`, `check-migrate-state.sh`, `check-sandbox-writes.sh`, `check-avd.sh` and
   `standby-folder-check.sh`. Keep `mktemp -d` in its own assignment under `set -e` and reject an empty
@@ -177,8 +186,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   guest file, worker, graphics and optional SQLite and Compose tests, then uses real APKs for control, authentication, screenshots, locale and failure cases.
   `testapks/platform-fixture` prints what platform classes answer (`expected.txt`) and the calls on its fragments (`parts.txt`, the
   default engine's log). `scripts/art-cycle-check.py` sends its `Cycle` activity home and back, ends its process and answers it, and swipes back in `Swipe`.
+  `scripts/art-processes-check.py [quick]` checks `--processes declared` on ART (app-processes.md). `art-check.py` runs it on Unix with SQLite (JDK 22+).
   `art-check.py` also runs `testapks/manifest-fixture` and `result-fixture` against what a device logs.
   `cjk-signs-font.py` rebuilds ART's `NotoSansCJK-Signs.ttf` (card suits, sun, telephone and others that a phone takes from its Chinese font) with fontTools.
+  With the sample's ARM64 EGL fixture and SQLite, `art-check.py` also checks the four quadrants of
+  NativeSurfaceActivity's software TextureView. The separate native EGL producer uses the software display.
   When the probe app is built (`./gradlew :probe:assembleDebug` in testapks/composeapp), `art-check.py` compares its answers with
   `device-probe-api37.tsv`, but for the lines of `device-probe-art-known.tsv`; without it the step says SKIPPED.
   The quick checks run both scripts. `--compare N` adds N pairs of alternating cold headless launches per APK,
@@ -214,7 +226,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `scripts/art-ready.py` is the readiness gate of the interpreter (docs/art-ready.md): each app of a set must draw what the
   default engine draws (`nodes` labels against a recording, and a picture with something on it), react to its script,
   survive two recreations and log nothing it lacks. `--record-reference` records the default engine on a Mac with its
-  state in `work/art-ready-home`. `--engine default` judges that engine by its own recording, which finds a script that
+  state in `work/ready-home`. The launcher protects `work/art-*` from writes, so using that prefix
+  for reference state prevents the default engine from announcing its control port. Resolve pinned
+  APK paths before launch because the asset loader rejects parent components. On macOS `--art-install DIR` runs the packaged ART launcher with
+  fresh state and uses its writable `screenshots/` directory for control output. `--engine default` judges that engine by its own recording, which finds a script that
   does not repeat. `scripts/art-ready-check.py` tests it against a stand-in engine that is blank, dead, stuck, logs a
   missing call and so on (in the Windows workflow, about a minute). `scripts/art-ready-dev.json` is the public set.
   The thresholds were set from 39 recorded apps: least ink 1.2%, least detail 0.9%, two different apps at most 0.58
@@ -257,6 +272,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `scripts/check-beam-restart-recordings.sh` (CI quick check, `BeamRestartRecordingsCheck`) drives a beam `Session`
   against a fake instance process in temp directories to verify undownloaded recordings survive app restarts before
   `beamCaches()` discards the old PID tree, symlinks are refused, and concurrent `copyOut` callers coordinate safely.
+- `scripts/check-host-links.sh` (CI quick check, `HostLinksCheck`) runs `HostLinks` on a plain JVM with a counter for the
+  time, as an ordinary instance and as a beamed one: which links are told, wait or are dropped, for how long, and what
+  the log says of each (never a path or a query). Also that Beam asks for no share menu or sign-in session (issue 1640).
 - `scripts/check-window-times.sh` (CI, `run-quick-checks.py`) checks the times those touches get (`WindowTimes`) on a
   simulated clock, with random gestures and stalls.
 - `scripts/`: `setup.sh` (one-time; fetches Temurin 24 with `fetch-jdk.sh` and the released test app with
@@ -377,7 +395,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Start flags to launcher arguments, FATAL lines, Wipe Data, uninstall's pid check; see "adb device"), `check-exit-statuses.sh` (`--timeout` 124, the ANR watchdog 11 and what must not trip it, docs/exit-statuses.md, and why a library did not load in the exit line of a later crash, which ci-smoke's app leg checks too; the
   docker part is in `ci-smoke.sh`'s exit section),
   `second-touch-check.sh` (manual: SDK 35 and build-tools 36, headless pointer order and ignored contacts),
-  `check-translator.sh` (runs `FrameTimerClockCheck.java` for busy and idle projections, EnumLookupCheck.java for sibling and installed enum lookup, then
+  `check-translator.sh` (runs `FrameTimerClockCheck.java` for busy and idle projections, EnumLookupCheck.java for sibling and installed enum lookup, `TimerClockCacheCheck.java` for a cached React Native timer whose renamed clock's DEX file changed, then
   translates and runs `testapks/translator-fixture`, the `monitors-*` ones again with line numbers and D8's debug one with `--coverage`'s counters, see "Instrumentation tests"),
   `native-uptime-check.sh` (manual, macOS with Android SDK 35 and build-tools 36, checks Android process
   start times against the native clock, an Application.onCreate deadline and recovery after a 750 ms main-thread stall with the switch off and on),
@@ -423,7 +441,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `external-binders-check.sh [APK] [APKSIM_ROOT]` (runs `selftest external-binders` and `dev.apksim.ExternalBindersIsolationTest` in one JVM under `SimRunner`: lazy allocation, synthetic package merge, multi-service & rebind tokens, and instrumentation teardown isolation; in `ci-smoke.sh` app leg),
   `fused-location-pilot-check.sh [APK] [TEST_APK]` (manual source-checkout check for `--experimental-gms-location` #1011; not in `ci-smoke.sh` since the Docker image does not stage `work/experimental/`: out-of-JAR check, disabled baseline, fine/coarse-only/date-line/revoked/cleared/fresh-launch fixes, and `FusedLocationInstrumentTest` under `--instrument`),
   `permission-request-check.py PORT` (runtime permission requests of a framework Fragment and of an activity on `apksim://permissions`: noticed, asked in order, answered once, and across `recreate`, `process-death` and `restart`; ci-smoke's app leg),
-  `mcp-check.py` (both MCP protocol eras, a test-app journey including a double tap, a stand-in that reveals a target between taps and counts settles, the agent controls across an app restart, process death with an unsaved draft and a saved back stack, errors and timeouts.
+  `mcp-check.py` (both MCP protocol eras, a test-app journey including a double tap and replacing a multiline note, viewport and focus checks, a stand-in that reveals a target between taps and counts settles, the agent controls across an app restart, process death with an unsaved draft and a saved back stack, errors and timeouts.
   `--bench` runs the server in process to count `Instance.cmd` calls without storing arguments.
   It measures each ComposeApp action and full screen read separately, docs/mcp.md),
   `webrtc-check.py PORT` (H.264 over a peer connection into the test app's `webrtc` module: frames decoded, the four
@@ -438,7 +456,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   outside the fixture and free of symlinks along its path. The check never clears earlier runs. It refuses links
   in the files it copies from the fixture. `flutter-run-output-check.py` exercises output handling with a fake
   build failure (CI quick check, no SDK or simulator).
-  `test-window-check.py` (Mac, by hand: `--window` with `--instrument` shows each test's screen, issue 881), `maestro.py`, `maestro-lifecycle.yaml`, `maestro-text.yaml`, `maestro-link.yaml`, `maestro-launch.yaml`, `maestro-screenshot.yaml` (with `maestro-screenshot-check.py`, by hand), `maestro-toast.yaml` (with `maestro-toast-check.py`, by hand: a shown toast reaches the UiAutomation listener, as Maestro's `assertVisible` on its text needs; CI: the `ci-smoke.sh` app leg's `screenreader on` / `toast` step), `maestro-restart.yaml` (with `maestro-restart-check.py`, by hand: an app that restarts its own process with an alarm and exits, and the flow goes on against the new process; `maestro-link-check.py` covers the proxy's side in CI) and `maestro-containers.yaml` (with `maestro-containers-check.py`, by hand: layouts with `importantForAccessibility=no` stay visible to Maestro) and `maestro-check.yaml` (local Maestro lifecycle, typing, links after stopApp, one activity after launchApp, screenshots and direct adb tests, see adb.md), `maestro-link-check.py` (CI quick check: how maestro.py starts the app, and maestro.py with the app stopped, against a stand-in worker, no Maestro or adb), `maestro-lazy-launch-check.py` (with `maestro-lazy-launch.yaml`, `-link.yaml`, `-nolaunch.yaml` and `-gesture.yaml`, by hand: a first frame once, the launcher activity not over an `openLink`, an app found by a flow that begins with a gesture, a spinner on the first screen), `maestro-launcher-check.py` (CI quick check: the arguments `apksim maestro` passes, `--startup-cache` only with the install's own AOT cache, against a fake python3), `maestro-classes-check.py` (CI quick check: a maestro run leaves the launcher's cache/classes unchanged, keeps its APK's own folder between runs and gives another APK none of its packs, against a stand-in launcher, with the split-folder, unwritable-state and 14-day pruning cases; `check-class-cache-hints.sh` (CI quick check) has the launcher's `-D` options with a fake JVM, `ClassCacheMaestroCheck`'s folders, and `ClassCacheSeedCheck` (a seed read by a real ClassCache changes no file or time, and a SIGTERM stop saves); `check-sandbox-writes.sh` has the sandbox's side, on a Mac), `adb-check.py` (the adb device as a tool's on-device server uses it, and `logcat -v long -v epoch` and `-B` as Android Studio and liblog read them, see "adb device"; `--update APK UISERVER_APK [SERIAL]`: `adb install` of another build of the running app, in ci-smoke's app leg, and without SERIAL, by hand, on cold, warm and `--adb emulator` launches of its own with what is refused, a build that crashes as it starts and a restart that fails), `perfetto-check.py` (Perfetto tracing: `--trace`/`--trace-samples`, control `trace start`/`stop`, `adb shell perfetto` and `atrace`, validating emitted `.perfetto-trace` protobuf packets, slices, counters and callstack samples; in `ci-smoke.sh` app leg), `adb-emu-check.py` (`--adb emulator`: listed as `emulator-N`, `adb emu ping|avd|status|kill`, a wrong console token refused, the exit line; Mac, by hand; issue 879), `avd-check.py` (`apksim avd`, issue 878: install's files, Android Studio's own sdklib and EmulatorCommandBuilder and adblib console run against the AVD through `avd-studio-probe.java`, Start's command lines run as Studio runs them, Stop by `adb emu kill` and by SIGTERM, a second AVD, FATAL lines, a stale lock, Studio's Wipe Data, uninstall; all in a scratch HOME and SDK clone with a private adb server, and it fails if the real SDK or `~/.android/avd` changed; Mac, by hand), `video-check.py` (recorded
+  `test-window-check.py` (Mac, by hand: `--window` with `--instrument` shows each test's screen, issue 881), `maestro.py`, `maestro-lifecycle.yaml`, `maestro-text.yaml`, `maestro-link.yaml`, `maestro-launch.yaml`, `maestro-screenshot.yaml` (with `maestro-screenshot-check.py`, by hand), `maestro-toast.yaml` (with `maestro-toast-check.py`, by hand: a shown toast reaches the UiAutomation listener, as Maestro's `assertVisible` on its text needs; CI: the `ci-smoke.sh` app leg's `screenreader on` / `toast` step), `maestro-restart.yaml` (with `maestro-restart-check.py`, by hand: an app that restarts its own process with an alarm and exits, and the flow goes on against the new process; `maestro-link-check.py` covers the proxy's side in CI) and `maestro-containers.yaml` (with `maestro-containers-check.py`, by hand: layouts with `importantForAccessibility=no` stay visible to Maestro) and `maestro-check.yaml` (local Maestro lifecycle, typing, links after stopApp, one activity after launchApp, screenshots and direct adb tests, see adb.md), `maestro-link-check.py` (CI quick check: how maestro.py starts the app, and maestro.py with the app stopped, against a stand-in worker, no Maestro or adb), `maestro-lazy-launch-check.py` (with `maestro-lazy-launch.yaml`, `-link.yaml`, `-nolaunch.yaml` and `-gesture.yaml`, by hand: a first frame once, the launcher activity not over an `openLink`, an app found by a flow that begins with a gesture, a spinner on the first screen), `check-maestro-driver.sh` (CI quick check: `MaestroDriver` binds the drivers of Maestro 2.13.0 and 2.14.0 on its own port and refuses unknown ones, no Maestro), `maestro-launcher-check.py` (CI quick check: the arguments `apksim maestro` passes, `--startup-cache` only with the install's own AOT cache, against a fake python3), `maestro-classes-check.py` (CI quick check: a maestro run leaves the launcher's cache/classes unchanged, keeps its APK's own folder between runs and gives another APK none of its packs, against a stand-in launcher, with the split-folder, unwritable-state and 14-day pruning cases; `check-class-cache-hints.sh` (CI quick check) has the launcher's `-D` options with a fake JVM, `ClassCacheMaestroCheck`'s folders, and `ClassCacheSeedCheck` (a seed read by a real ClassCache changes no file or time, and a SIGTERM stop saves); `check-sandbox-writes.sh` has the sandbox's side, on a Mac), `adb-check.py` (the adb device as a tool's on-device server uses it, and `logcat -v long -v epoch` and `-B` as Android Studio and liblog read them, see "adb device"; `--update APK UISERVER_APK [SERIAL]`: `adb install` of another build of the running app, in ci-smoke's app leg, and without SERIAL, by hand, on cold, warm and `--adb emulator` launches of its own with what is refused, a build that crashes as it starts and a restart that fails), `perfetto-check.py` (Perfetto tracing: `--trace`/`--trace-samples`, control `trace start`/`stop`, `adb shell perfetto` and `atrace`, validating emitted `.perfetto-trace` protobuf packets, slices, counters and callstack samples; in `ci-smoke.sh` app leg), `adb-emu-check.py` (`--adb emulator`: listed as `emulator-N`, `adb emu ping|avd|status|kill`, a wrong console token refused, the exit line; Mac, by hand; issue 879), `avd-check.py` (`apksim avd`, issue 878: install's files, Android Studio's own sdklib and EmulatorCommandBuilder and adblib console run against the AVD through `avd-studio-probe.java`, Start's command lines run as Studio runs them, Stop by `adb emu kill` and by SIGTERM, a second AVD, FATAL lines, a stale lock, Studio's Wipe Data, uninstall; all in a scratch HOME and SDK clone with a private adb server, and it fails if the real SDK or `~/.android/avd` changed; Mac, by hand), `video-check.py` (recorded
   video over `--control`: selftest on the H.264 fixture clip, `apksim://video`, no HEVC decoder listed; `--hevc` for an
   image built with it: the HEVC clip and the Settings clip; CI runs it in both Linux
   images from `ci-smoke.sh`), `multiapp-check.sh` (`apksim os`: two apps from the home screen, 120 fps in the window with the other in the background, gestures (home, recents, quick switch along the bar, Back from the edges, the drawer), predictive back, three-button navigation, the notification shade and quick settings, an icon moved on home, the weather line, cached icons, an app closed and reopened, a cross-app result that stays pending across a task switch and then arrives once, a service-only peer with no frames or feed until opened, the last activity releasing the watch and a fresh frame after reattaching, a smaller Recents preview including its Screenshot budget and full size on return, fresh frames after a gesture or card switch, the same PID and binding after repeated opens, cancellation on peer exit, cold provider and broadcast without UI, quit ends every app, SIGTERM ends one still starting, an HTTP request to the control port runs nothing; Mac only, by hand; `--parse-check` runs the nodes parsers on any host and is one of CI's quick checks; docs/multi-app.md), `os-headless-check.py` (`apksim os --headless`: the test app and the peer opened, left and closed through its control port, a result, Back, a service, a provider and a broadcast across them; `ci-smoke.sh`), `surfacewatch-check.sh` (the shared-surface feed through `native/surfaceclient.m` on the test app: 120 fps, release protocol, rings, late attach; Mac only, by hand; docs/shared-surfaces.md), `choreographer-check.sh` (CI's quick checks: `native/alooper.c` compiled as it is, with a simulated clock and a stand-in for its Java side (`choreographer-check.c`): the vsyncs a native thread's AChoreographer runs at on 60 to 240 Hz displays and under a cap, and that such a thread is attached to the JVM once), `native-pace-check.py [APK] [--port N] [--case NAME]...` (by hand, on a Mac, about 40 s, `apksim://nativepace`: descriptor callbacks on the main thread within 1 ms at the median, AChoreographer's interval and frame age there and on a thread of native code's own, 120 Hz reported, `--max-fps 60`, a viewer's display of 60 and 240 Hz, the screen left before its checks began, frames that throw under `-Dapksim.crashes=log`, an unbuffered touch request that outlived its gesture; not in `mac-native`, whose shared runner its limits are too tight for: kept to the efficiency cores it failed four checks, its callbacks 157 ms apart, so nothing in CI covers these; native.md `alooper.c`), `swipe-check.py` (a timed swipe flings, a held press does not scroll; `ci-smoke.sh`), `ui-inspect-check.py` (the `ui` inspection on `apksim://inspect`: tree, provenance, ids, `since`, hit test, details, names, recomposition counts, attributes; `--minified` on the R8 build type, where Compose is read from accessibility; `ci-smoke.sh`, both, and the minified leg also checks that the build's baseline profile is found, parsed and matched to its DEX file at its first launch), `timer-check.py` (app timers
@@ -451,7 +469,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `beam-forget-check.py` (CI quick check, synthetic saves and builds in a temporary home, no agent or app:
   filtered `forget --all --builds`, open saves, the agent lock and `beam sweep`),
   `beam-check.py` (`apksim beam` and
-  `serve --allow-beam` started and driven as a page would, docs/beam.md), `beam-parity.py` (the app in its window
+  `serve --allow-beam` started and driven as a page would, docs/beam.md; `beam-exec-probe.java` is its probe of what a
+  beamed app can start on the Mac, run by the launcher in the app's own sandbox profile), `beam-parity.py` (the app in its window
   against the same app beamed into Chrome, same input: new frames per display refresh, fps, CPU, latency),
   `beam-retention-check.py` (CI quick check, synthetic saves, builds and caches in a temporary home, no agent or
   app. Checks incomplete scans, expiry and cleanup after repair),
@@ -504,6 +523,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   folder without asking the launcher to forget IDs. Explicit saves go under the private state for the Mac sandbox,
   then to OUT. The crash launch gets its own empty state for the default save in `screenshots/` so even a crash
   from an earlier stage of the check cannot count.
+- The host's ABI in `attachBaseContext` (issue 1400): `check-device-abi.sh [APKSIM_ROOT]` (`dev.apksim.DeviceAbiCheck` in a test run and a running
+  instance, alone and under `--build` and `--prop`; ci-smoke's app leg).
+- System properties (issue 1627): `prop-check.py` (`--prop` and `setprop` at cold and warm launches and between the processes of a
+  maestro run, without Maestro; the Mac by hand, and ci-smoke's device leg) and `maestro-prop.yaml` (with `maestro-prop-check.py`, by
+  hand: `--prop` and a saved one at the first launch, a `setprop` kept by the next ones). `maestro-link-check.py` has the proxy's side.
 - `takeover-check.py` (ci-smoke serve leg, token, inspector and cutoff refusals, a saved session replayed into
   Trips and a live rename in all three network modes. It runs inside the second server's container with
   `--state /opt/apksim/work` to check cleanup, an APK mismatch, refused checkpoint sizes and journal commands.
@@ -564,6 +588,17 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `changed_files`, and `force_fresh`); a structure read before it was whole (`hold`, `early`); unlabeled bar buttons that
   made any two screens of an activity pass for one (`alike`); a stored path that stopped on an explored screen and had
   its transitions dropped (`reattach`, `cut_off`).
+  A `--base` walk sometimes had the scrolled test-app list as a new or gone screen (#1593). Such a walk sends real-time drags,
+  one move per loop turn. A stall during discovery's drag outlasted its `settle` (1.5 s, then 6 s since #1587), which answered
+  `error: ...: input queued`. The tree was read anyway, so the alias was the list half way (rows cut elsewhere, another id), and
+  the next replay of the same drag, seen where it ends (always the same offset: the points are fixed), matched no known screen.
+  `settle_drag` waits again while the answer says "input queued", up to `DRAG_MAX_S`. `settle_step` is that wait at every place
+  that scrolls. A drag given up leaves the screen `partly_explored` and `unlisted`, with a line in `incomplete`. `partly_explored` alone is
+  not enough for a comparison: there the time ran out on controls that were all listed (`appmap.untried` finds those), here the list
+  itself is short, and every control and route after the cut looked removed (or added, from a seed cut short), which made
+  `--diff-seed` call the screen `changed`. `ui_diff`, `appmap.route_changes` and `far_screens` leave out only what the short side
+  lacks; `unlisted()` in `crawl-replay-check.py` has both modes and both sides, `crawl-diff-seed-check.py` the two kinds of cut. `slow_drags` in `crawl-replay-check.py` has the case with no app. Not covered: a WebView still drawing its page
+  hides "input queued" in the answer (`Host.busy`), so a drag there is waited for 6 s as before.
   In a seed diff, `explore_seeded` keeps the view from another selected path when the screen's own path
   failed or was never selected. `unread_seed` marks copied text and `unread_controls` marks missing control
   reads separately. `SeedCompare` still checks available text and pixels before reporting `unknown`.
@@ -718,7 +753,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `xvfb-check.sh` (Linux, mounted as Xvfb only in the app leg's inspect container: one incomplete display
   number, then the real server's reply split before its newline. Check the diagnostic, stdout isolation and
   delivery of the newline, then the WebView callbacks and screenshot pixels as usual. The androidTest suites use Xvfb directly),
-  `webview-check.py` (on a Mac, or on Linux with a Chromium; not in CI: a page from memory and from an address in a WebView (`webview-fixture.py`: the servers, on this machine), its callbacks, script, bridge and pixels,
+  `jsengine-check.py` (on a Mac only, in `mac-native`: androidx.javascriptengine's scripts, runaway ones ended, a linked launch with the peer APK, no simulator sandbox class loaded on the home screen; webview.md "androidx.javascriptengine"),
+  `webview-check.py` (on a Mac only, not in CI: a page from memory and from an address in a WebView (`webview-fixture.py`: the servers, on this machine), its callbacks, script, bridge and pixels,
   cold and warm, its memory, where a page goes and what the app is asked and answers itself, loads that hang or replace each other,
   touches, scrolling, keys and typing in it by control commands, with the Mac's clipboard and
   secure keyboard entry left alone, that it reaches no listener without the INTERNET permission and only the proxy with `--no-network`, and that an app without a WebView loads nothing of it; webview.md),
@@ -761,7 +797,16 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `back-fixture-check.sh` (the same leg: `testapks/back-fixture`, an app not opted in with an AutoCompleteTextView's dropdown open: `back` and `key BACK` close the dropdown in onKeyPreIme and keep the activity, the second leaves it; an opted-in activity's back preview answers `target=activity`; the soft keyboard goes away on either key; host.md),
   `nativeactivity-check.py` (ci-smoke's app leg, and the Mac: `testapks/nativeactivity-fixture`'s no-DEX NativeActivity
   loads through the ELF loader, `ANativeActivity_onCreate` runs, callbacks arrive in order (including focus,
-  content-rect, configuration, low-memory and saved state across a recreate), and `--skip-library` reports
+  content-rect, configuration, low-memory and saved state across a recreate), the window callbacks run on the
+  main thread, the five activity helpers work, resize and redraw give the landscape dimensions and the pixels
+  change with them. Home retires a window even through a Java Surface round trip, a pending post or collection
+  with only the Java wrapper left. Its Canvas locks fail too. EGL14 delivers a green frame to a native window.
+  EGL14, EGL10 and native EGL report `EGL_BAD_SURFACE` once per late swap. Creating a window on the old
+  wrapper reports `EGL_BAD_NATIVE_WINDOW`. With both failures on one thread, only the newest error is returned.
+  The test also starts EGL from Java before a native parameter error and checks the green frame with a
+  red pbuffer bound for reading. After a worker destroys that pbuffer, EGL14 swaps blue with both bindings
+  intact. The reverse case uses a Java destroy and a native swap of yellow. The 43 checks include 13 EGL
+  checks skipped on a Mac without EGL. `--skip-library` reports
   `getDlError`'s message instead of null; native.md),
   `api-refs.py` (which framework classes, methods and fields apksim.jar uses that another level's android-all jar lacks,
   and which shadow methods stop binding there; docs/api-levels.md),
@@ -1216,12 +1261,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `package` when its `route-*` job finds a temporary repository label for that PR, head, job, run and attempt.
   Without a match within a minute the job uses GitHub. `scripts/check-fork-routing.py` runs each lookup with a
   stand-in for GitHub, including a late reservation and fallback. The guest hook checks the approval before checkout. The persistent hook still refuses all forks.
-  `mac-native` (by default on `macos-15`; after `build`, for its APKs; on pull requests only when `native/`,
-  the Java of the loader, `/proc`, file descriptors, `android.system.Os` or GLES (`gl/Gl`; `loader_re` in scripts/ci-changes.sh lists the classes), service plugins, the fixture libraries or their tests, MediaCodec's encoders, indexed video retrieval, `XmlSaxTest`
+  `mac-native` (by default on `macos-15`; after `build`, for its APKs; its later checks run after one that fails too; on pull requests only when `native/`,
+  the Java of the loader, `/proc`, file descriptors, `android.system.Os`, `JsSandbox` or GLES (`gl/Gl`; `loader_re` and `jsengine_re` in scripts/ci-changes.sh list the classes), service plugins, the fixture libraries or their tests, MediaCodec's encoders, indexed video retrieval, `XmlSaxTest`
   or the standalone engine and its tests (see “Cross-engine checks”) change, always on `main`; not required): `setup.sh --no-train`
   with no SDK in sight, as release.yml's `package` job builds, then `native-loader-check.sh` (with `NativeEglTest` and
   `GlesTest`'s multisample case on the runner's emulator's ANGLE, whose build it prints), `nativeactivity-check.py`,
-  `MediaCodecsTest` (media.md "Encoders"), `MediaFilesTest` (VideoToolbox batches, which Linux decodes one picture at a time)
+  `jsengine-check.py` (webview.md "androidx.javascriptengine"), `MediaCodecsTest` (media.md "Encoders"), `MediaFilesTest` (VideoToolbox batches, which Linux decodes one picture at a time)
   and `XmlSaxTest` (macOS's Expat). Its first runs here found
   the timerfd race native.md describes.
 
@@ -1666,9 +1711,23 @@ third changes the installation path and keeps the state folder. Both paths conta
 JDK catches accidental use of JAVA_HOME. The check also verifies the SQLite, service plugin, WebView and
 Maestro files in the package.
 
+scripts/art-sandbox-check.py (Mac, in `mac-native`) tries what ART's sandbox forbids from a shell with the launch's exact
+profile, from an app's JNI method and from a plugin, and each again with `--no-sandbox`, where it must succeed. It then
+checks native opt-in, offline ARM64 translation, outputs, slot isolation during saves and a read-only release with its
+class archive. With the Compose sample it checks SQLite and the offline WebView (logged-in session and WebKit library
+needed). The sample holds its WebView until the page finishes and JavaScript returns the screen dimensions.
+The Mac job also runs the ART variants of the worker, bundle, coverage and observer checks with the sample test APKs.
+The sandbox check runs a failure bundle's replay command with changed defaults and checks the original sandbox holds.
+On a Mac scripts/art-adb-install.py also uses the sandboxed launcher unless `--jar` names a jar.
+
 On the Mac job, build both engines before running scripts/art_plugin_check.py. It compiles
 two service examples once and checks the same JARs on both runtimes, including a failed install
-and a client reconnecting between tests. scripts/art-automation-check.py compares JUnit XML
+and a client reconnecting between tests. The portable probe also checks shared endpoint
+lifetime and Parcel arrays. The CI job `portable-clients` builds Android clients on Linux.
+On the Mac, `scripts/portable-pilot-check.py` runs the fusedloc,
+wearable and portable debug fixtures sequentially with networking disabled. See
+`examples/service-plugin/README.md` for offline builds and the client versions.
+scripts/art-automation-check.py compares JUnit XML
 test identities with the default engine for whole, isolated and sharded ART runs, then drives
 the offline MCP server over stdio. With --compose-apks pointing to the sample's outputs/apk
 directory, it also requires 26 named AndroidX tests to execute on both engines and pass in
@@ -1681,11 +1740,23 @@ require both HTTP clients to receive the recording, check airplane mode and hand
 For a trusted sample build, add --allow-native to --compose-apks DIR for four additional ART-only GLES
 tests. They check a triangle and JNI version query, a SurfaceTexture window, display lifetime and thread-local
 pbuffers. The check requires all four XML identities and rejects skips.
+`scripts/art-guest-check.py` runs the debug Compose instrumentation headless and offline.
+It checks every expected method and rejects missing, skipped, duplicate and unfinished tests.
+The provider check requires the second process to start. Add `--graphics` or `--descriptors`
+for the trusted sample's translated ARM64 code and `--webview` for local pages, guest cookies
+and provider APIs on a Mac with WebKit. The Mac package job adds `--art-install DIR`
+and runs all three groups with the bundled Java in an isolated home. Keep the test class
+names in `art_guest_re` in `scripts/ci-changes.sh` in sync. The descriptor group exercises shared Java and
+ARM64 file offsets, adopt, detach, duplication and resource cleanup in a single VM. The 27 cases include
+independent transfers, appended Parcels and discarded pipe writers. The desktop-only transfer needs Robolectric.
+`ParcelDescriptorTest` also checks that `Os.fcntlInt(F_SETFL, O_NONBLOCK)` follows a duplicated pipe end,
+with EAGAIN until its last writer closes, then EOF after any buffered data. A nonblocking writer can make a
+partial large write, but a write of at most 4096 bytes needs room for all of it.
 The standalone checks also exercise the media descriptor range, replay and traffic profiles. To verify
 signed instrumentation through an isolated adb server run scripts/art-adb-install.py with the Android SDK.
 The ART app and activity probe starts fresh with --permissions grant to match the reference
 capture. Keep emulator differences separate from the direct engine comparison.
 Run scripts/art-issues.py separately with --engine apksim
 and --engine art so a regression identifies its engine. scripts/art-check.py also runs ART's
-plugin checks on its own. APKSIM_TEST_ART_WEBVIEW=1 includes the native offline WebKit check
-on a Mac with work/runtime/libwebview.dylib.
+plugin checks on its own. BrowserProviderTest is portable. APKSIM_TEST_ART_WEBVIEW=1 adds
+the native offline WebViewTest on a Mac with work/runtime/libwebview.dylib.

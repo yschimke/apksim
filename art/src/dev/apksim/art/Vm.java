@@ -112,6 +112,11 @@ final class Vm {
   final Map<String, String[]> proxies = new ConcurrentHashMap<>();
   final Framework framework;
   InstrumentationApi instrumentation; // installed only for --instrument
+  TestBundles bundles; // installed only for --instrument --bundles
+  TestCoverage coverage; // installed only for --instrument --coverage
+  ArtProcesses processes; // non-null only for --processes declared or --process FILE
+  volatile long clockOffset;
+  long currentTimeMillis() { return System.currentTimeMillis() + clockOffset; }
   final GuestFiles storage;
   final Resources resources = new Resources(this);
   final Dynamic dynamic = new Dynamic();

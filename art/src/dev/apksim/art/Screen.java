@@ -45,6 +45,13 @@ final class Screen {
   boolean forgotten; // made again as after the end of the process
   boolean finishing, started, resumed, recreate;
 
+  private Obj token;
+  /** What the window manager knows the activity by. */
+  Obj token() {
+    if (token == null) { token = vm.allocate("Landroid/os/Binder;"); token.data = this; }
+    return token;
+  }
+
   /** Whether one of the activity's windows may take input. */
   void windowFocus(boolean value) {
     wantsFocus = value;
@@ -53,6 +60,7 @@ final class Screen {
 
   void finish() {
     if (finishing) return;
+    if (vm.bundles != null) vm.bundles.finishing(vm, this);
     resultData = Intents.copy(resultData);
     finishing = true;
     if (parent != null) parent.finish();
@@ -78,7 +86,9 @@ final class Screen {
       if (theme == 0 && fw.manifest.appInfo() != null) theme = fw.manifest.appInfo().theme();
     }
     Themes.set(activity, theme);
-    lifecycle = new Lifecycle(vm, activity, fw.applicationCallbacks);
+    // A helper launched from the test package has its own Application. The instrumentation
+    // monitor still sees it, but the target application's callbacks do not.
+    lifecycle = new Lifecycle(vm, activity, Launches.ofTest(fw, name()) ? java.util.List.of() : fw.applicationCallbacks);
     this.intent = launched = intent;
     activity.data = this;
     window = PhoneWindow.make(vm, activity, this, null);

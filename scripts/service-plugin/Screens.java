@@ -6,11 +6,13 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.os.Parcel;
 import android.provider.Settings;
 import dev.apksim.plugin.ActivityHandler;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.PluginContext;
 import dev.apksim.resultfixture.Ticket;
+import java.util.Base64;
 import java.util.List;
 
 /** Stands in for the activity that testapks/result-fixture's Outside starts. */
@@ -34,6 +36,12 @@ public final class Screens implements ApksimPlugin {
     context.addPackage(info, List.of());
     var known = new Intent().setComponent(new ComponentName(info.packageName, screen.name));
     if (context.application().getPackageManager().resolveActivity(known, 0) == null) throw new AssertionError("unknown activity");
+
+    // The app's activity that hands on, as `system deliver` takes it.
+    Parcel parcel = Parcel.obtain();
+    new Intent().setClassName(context.application(), "dev.apksim.resultfixture.Client$Forward").writeToParcel(parcel, 0);
+    System.err.println("forward intent " + Base64.getEncoder().encodeToString(parcel.marshall()));
+    parcel.recycle();
 
     // Throws, as these starts have no data, and the next one is asked.
     context.addActivity(intent -> intent.getData().getHost().equals("pay"), (from, intent, result) -> {

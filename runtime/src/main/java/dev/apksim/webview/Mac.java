@@ -1,6 +1,5 @@
 package dev.apksim.webview;
 
-import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -11,7 +10,6 @@ import dev.apksim.HostOs;
 import dev.apksim.ShadowSimCookieManager;
 import dev.apksim.ShadowSimCookieManager.Cookie;
 import dev.apksim.net.PageProxy;
-import java.lang.ref.Cleaner;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -24,10 +22,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * The pages of every WebView and what shows them: on a Mac libwebview (native/webview.m), the WKWebViews on the AppKit main
- * thread; on Linux the same library over WebKitGTK (native/linux/webview_linux.c), or {@link Chromium} where that is not there. Calls to either only queue work and return; what it reports comes back through
- * {@link Engine#next}, read by one thread (apksim-webview) that hands each event to where Android runs it: the app's main thread for the clients and evaluateJavascript's answers, a
- * bridge thread for @JavascriptInterface methods. Started with an app's first page.
+ * libwebview (native/webview.m): the WKWebViews, on the AppKit main thread. Calls here only queue work for that thread
+ * and return; what WebKit reports comes back through {@link #nativeNextEvent}, read by one thread (apksim-webview) that
+ * hands each event to where Android runs it: the app's main thread for the clients and evaluateJavascript's answers, a
+ * bridge thread for @JavascriptInterface methods. Loaded with an app's first page.
  */
 public final class Mac {
   private Mac() {}
@@ -35,13 +33,25 @@ public final class Mac {
   /** The version of the WebView package an app finds (InstallState), and pages in the user agent. */
   public static final String CHROMIUM = "130.0.6723.102";
 
-  static final int EV_STATE = 1, EV_STARTED = 2, EV_COMMITTED = 3, EV_FINISHED = 4, EV_ERROR = 5, EV_POLICY = 6, EV_BRIDGE = 7, EV_EVAL = 8,
-      EV_FRAME = 9, EV_SIZE = 10, EV_DIALOG = 11, EV_CRASHED = 12, EV_BLOCKED = 13, EV_STOPPED = 14, EV_INPUT = 15,
-      EV_PAGE = 16, EV_COPIED = 17, EV_SAME = 18, EV_TAKE_FOCUS = 19, EV_STILL = 20, EV_PLACE = 21, EV_RESOURCE = 22,
-      EV_HTTP_ERROR = 23, EV_FAILED_PART = 24, EV_DOWNLOAD = 25, EV_TASK = 26, EV_WEB_TASK = 27, EV_TASK_GONE = 28, EV_FETCH = 29,
-      EV_INTERCEPT = 30;
+  static final int EV_STATE = BrowserProvider.EV_STATE, EV_STARTED = BrowserProvider.EV_STARTED,
+      EV_COMMITTED = BrowserProvider.EV_COMMITTED, EV_FINISHED = BrowserProvider.EV_FINISHED,
+      EV_ERROR = BrowserProvider.EV_ERROR, EV_POLICY = BrowserProvider.EV_POLICY,
+      EV_BRIDGE = BrowserProvider.EV_BRIDGE, EV_EVAL = BrowserProvider.EV_EVAL,
+      EV_FRAME = BrowserProvider.EV_FRAME, EV_SIZE = BrowserProvider.EV_SIZE,
+      EV_DIALOG = BrowserProvider.EV_DIALOG, EV_CRASHED = BrowserProvider.EV_CRASHED,
+      EV_BLOCKED = BrowserProvider.EV_BLOCKED, EV_STOPPED = BrowserProvider.EV_STOPPED,
+      EV_INPUT = BrowserProvider.EV_INPUT, EV_PAGE = BrowserProvider.EV_PAGE,
+      EV_COPIED = BrowserProvider.EV_COPIED, EV_SAME = BrowserProvider.EV_SAME,
+      EV_TAKE_FOCUS = BrowserProvider.EV_TAKE_FOCUS, EV_STILL = BrowserProvider.EV_STILL,
+      EV_PLACE = BrowserProvider.EV_PLACE, EV_RESOURCE = BrowserProvider.EV_RESOURCE,
+      EV_HTTP_ERROR = BrowserProvider.EV_HTTP_ERROR, EV_FAILED_PART = BrowserProvider.EV_FAILED_PART,
+      EV_DOWNLOAD = BrowserProvider.EV_DOWNLOAD, EV_TASK = BrowserProvider.EV_TASK,
+      EV_WEB_TASK = BrowserProvider.EV_WEB_TASK, EV_TASK_GONE = BrowserProvider.EV_TASK_GONE,
+      EV_FETCH = BrowserProvider.EV_FETCH;
 
-  static final int GOES_MAIN = 1, GOES_REDIRECT = 2, GOES_GESTURE = 4, GOES_HISTORY = 8, GOES_NEW_WINDOW = 16, GOES_FILE = 32;
+  static final int GOES_MAIN = BrowserProvider.GOES_MAIN, GOES_REDIRECT = BrowserProvider.GOES_REDIRECT,
+      GOES_GESTURE = BrowserProvider.GOES_GESTURE, GOES_HISTORY = BrowserProvider.GOES_HISTORY,
+      GOES_NEW_WINDOW = BrowserProvider.GOES_NEW_WINDOW, GOES_FILE = BrowserProvider.GOES_FILE;
 
   /** apksim-test: and apksim-test-hang: load, pages that take their time (webview.m, TestPages). For webview-check.py. */
   static final boolean TEST_PAGES = Boolean.getBoolean("apksim.webview.testPages");
@@ -57,9 +67,7 @@ public final class Mac {
   private static boolean opening;
 
   private static Boolean available;
-  /** What shows the pages, once {@link #start} has found that something can. */
-  static Engine engine;
-  private static Cleaner cleaner;
+  private static BrowserProvider provider;
   private static HandlerThread bridge;
   /** Weak: an app that drops a WebView without destroy() must not keep its page (the Cleaner ends that). */
   private static final Map<Long, WeakReference<SimWebView>> views = new ConcurrentHashMap<>();
@@ -85,31 +93,6 @@ public final class Mac {
   static synchronized boolean start() {
     if (available != null) return available;
     available = false;
-    if (HostOs.MAC) return webkit() && begin();
-    java.io.File chromium = dev.apksim.ChromiumPath.find();
-    // One that the user names comes before WebKitGTK, one that happens to be there after it.
-    if (chromium == null || !dev.apksim.ChromiumPath.named()) {
-      if (Files.isRegularFile(HostOs.runtimeLib("libwebview")) && webkit()) {
-        gtk = true;
-        return begin();
-      }
-      if (chromium == null) return false;
-    }
-    engine = new Chromium(chromium);
-    return begin();
-  }
-
-  private static volatile boolean gtk;
-
-  /**
-   * Whether pages are WebKitGTK's: its way to the web is SOCKS5, it leaves the server's certificate to PageProxy, and what it
-   * posts is kept here, as it cannot say it itself.
-   */
-  static boolean gtk() {
-    return gtk;
-  }
-
-  private static boolean webkit() {
     try {
       System.load(HostOs.runtimeLib("libwebview").toString());
       String scratch = System.getenv("APKSIM_SCRATCH");
@@ -130,13 +113,7 @@ public final class Mac {
       System.err.println("[apksim] webview: no page can be shown: " + e);
       return false;
     }
-    engine = new WebKit();
-    return true;
-  }
-
-  private static boolean begin() {
-    cleaner = Cleaner.create(r -> daemon(r, "apksim-webview-cleaner"));
-    daemon(Mac::events, "apksim-webview").start();
+    provider = new NativeBrowser(HostOs.MAC ? "webkit-macos" : "webkit-linux", BRIDGE, Mac::end);
     return available = true;
   }
 
@@ -148,36 +125,26 @@ public final class Mac {
    * gets here has neither the proxy's threads nor its keys. What is asked of pages after this waits until they have it.
    */
   static synchronized void open(boolean internet) {
-    if (!internet && engine instanceof Chromium) {  // there is only what the app answers, and Chromium asks it without a proxy
-      shareCookies();
-      return;
-    }
-    boolean first = !opening;
+    if (opening) return;
     opening = true;
-    if (first) engine.opening();
-    shareCookies();  // after opening, before what is loaded next
-    if (!first) return;
+    nativeOpening();
     daemon(() -> {
       try {
-        PageProxy p = startProxy(internet);
-        p.leafKey();
+        PageProxy p = PageProxy.start(NO_NETWORK, !internet, Mac::nativeOnlyItsOwn);
+        byte[] key = p.leafKey().getEncoded();
         synchronized (Mac.class) {
           if (asking) p.ask(PageRequests::ask);
           proxy = p;
         }
-        engine.open(p, internet, null);
+        nativeOpen(null, p.port(), p.user(), p.password(), java.util.Arrays.copyOfRange(key, key.length - 65, key.length), !internet ? ASKED : NO_NETWORK ? MAPPED : WEB,
+            NO_NETWORK && internet ? PageProxy.answeredAddresses().toArray(String[]::new) : null);
       } catch (Exception | LinkageError e) {
-        engine.open(null, internet, String.valueOf(e));
+        nativeOpen(String.valueOf(e), 0, "", "", new byte[0], ASKED, null);
       }
     }, "apksim-webview-open").start();
   }
 
-  /** The process's one, from its first call on. WebKit goes to this Mac's own addresses without it, Chromium does not. */
-  static PageProxy startProxy(boolean internet) throws java.io.IOException {
-    return PageProxy.start(NO_NETWORK, !internet, engine::onlyItsOwn, engine instanceof Chromium);
-  }
-
-  /** Some view's client has a shouldInterceptRequest: until the next reset pages' requests are read (PageProxy.ask). Chromium says itself what they are. */
+  /** Some view's client has a shouldInterceptRequest: until the next reset pages' requests are read (PageProxy.ask). */
   private static boolean asking;
   /** Begins each view's mark on its requests (nativeMark), which only its own pages and PageProxy see. */
   private static final String MARK = Long.toHexString(new java.security.SecureRandom().nextLong()) + "-";
@@ -185,15 +152,15 @@ public final class Mac {
   private static final java.util.Set<Long> MARKED = java.util.concurrent.ConcurrentHashMap.newKeySet();  // views whose page has its mark
 
   static synchronized void ask(long id) {
-    if (MARKED.add(id)) engine.ask(id);
-    if (asking || engine instanceof Chromium) return;
+    if (MARKED.add(id)) nativeMark(id, MARK + id, ownAddresses());
+    if (asking) return;
     asking = true;
     if (proxy != null) proxy.ask(PageRequests::ask);
   }
 
   /** Whether this WebKit puts marks on requests: else the app is not asked about the web's. */
   static boolean marks() {
-    if (marks == null) marks = engine.asks();
+    if (marks == null) marks = nativeMarks();
     return marks;
   }
 
@@ -224,31 +191,69 @@ public final class Mac {
     return r == null ? null : r.get();
   }
 
-  static List<SimWebView> views() {
+  static List<SimWebView> views(long profile) {
     List<SimWebView> all = new ArrayList<>();
     for (WeakReference<SimWebView> r : views.values()) {
       SimWebView v = r.get();
-      if (v != null && !all.contains(v)) all.add(v);  // it has two pages while one is arriving
+      if (v != null && v.profileId() == profile && !all.contains(v)) all.add(v);  // it has two pages while one is arriving
     }
     return all;
   }
 
-  /** Before a page that may have cookies, which it can without a network too. */
-  static synchronized void shareCookies() {
-    left = true;
-    ShadowSimCookieManager.share(engine.cookies());
+  /** WebKit's cookies, for CookieManager, which has the same. */
+  private static final Cookies COOKIES = new Cookies(0);
+
+  private record Cookies(long profile) implements ShadowSimCookieManager.Pages {
+    @Override public boolean set(Cookie c) {
+      return send(false, c);
+    }
+
+    @Override public void delete(Cookie c) {
+      send(true, c);
+    }
+
+    @Override public void accept(boolean accept) {
+      nativeAcceptCookies(accept, profile);
+    }
+
+    @Override public void filled() {
+      nativeCookiesFilled(profile);
+    }
+
+    @Override public All all() {
+      String[] f = nativeCookies(COOKIES_MS, profile);
+      if (f == null) return null;
+      boolean lost = f.length % 8 == 1;
+      if (lost) {
+        System.err.println("[apksim] webview: WebKit's network process ended, and pages' cookies with it: they have those CookieManager saw last");
+      }
+      List<Cookie> all = new ArrayList<>();
+      for (int i = lost ? 1 : 0; i + 8 <= f.length; i += 8) {
+        String domain = f[i + 2];
+        boolean host = !domain.startsWith(".");
+        all.add(new Cookie(f[i], f[i + 1], (host ? domain : domain.substring(1)).toLowerCase(Locale.ROOT), host, f[i + 3], !f[i + 4].isEmpty(), !f[i + 5].isEmpty(),
+            f[i + 6], f[i + 7].isEmpty() ? Cookie.SESSION : Long.parseLong(f[i + 7])));
+      }
+      return new All(all, lost);
+    }
+
+    private boolean send(boolean gone, Cookie c) {
+      return nativeCookie(gone, c.name(), c.value(), c.hostOnly() ? c.domain() : "." + c.domain(), c.path(), c.secure(), c.httpOnly(), c.sameSite(),
+          c.expiresAt() == Cookie.SESSION ? 0 : c.expiresAt() / 1000.0, profile);
+    }
   }
 
   /** How long CookieManager waits for WebKit's cookies, which take under 1 ms, before it answers with those it saw last. */
-  static final int COOKIES_MS = 250;
+  private static final int COOKIES_MS = 250;
   private static java.util.concurrent.ExecutorService saver;
   /** Whether WebKit has cookies since the last reset. */
   private static boolean left;
 
   /** A web page has loaded: what it set is written down, by a thread that may wait for WebKit. */
-  static synchronized void saveCookies() {
+  static synchronized void saveCookies(WebProfile profile) {
     if (saver == null) saver = java.util.concurrent.Executors.newSingleThreadExecutor(r -> daemon(r, "apksim-webview-cookies"));
-    saver.execute(ShadowSimCookieManager::pageLoaded);
+    if (profile == null || profile.id == 0) saver.execute(ShadowSimCookieManager::pageLoaded);
+    else saver.execute(profile.cookies::flush);
   }
 
   /** Whether pages have the web by now, or will before what is asked of them next. */
@@ -262,16 +267,31 @@ public final class Mac {
     return t;
   }
 
-  /** A page for `v`: its id, and what ends it (once: from destroy(), or after the WebView was collected). */
-  record Page(long id, Cleaner.Cleanable end) {}
+  /** The listener looks up its view weakly. An abandoned view must release its native page. */
+  static BrowserProvider.Page create(SimWebView v, int width, int height, int openWidth, boolean openHeight,
+      float density, String userAgent, boolean dark, java.util.Set<String> handled, BrowserProvider.Page before) {
+    prepare(v.profile());
+    var spec = new BrowserProvider.PageSpec(width, height, openWidth, openHeight, density, userAgent, dark,
+        handled, before == null ? 0 : before.id(), v.profileId());
+    // A provider can report a creation failure before createPage returns an id.
+    // Give the listener its weak association before starting the native page.
+    var view = new WeakReference<>(v);
+    BrowserProvider.Page page = provider.createPage(spec, new Events(view));
+    views.put(page.id(), view);
+    return page;
+  }
 
-  /** `handled`: the schemes of the web whose requests are PageHandled's. `before`: the page this one takes the place of, which ends next, or null. */
-  static Page create(SimWebView v, Object webView, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark,
-      java.util.Set<String> handled, Page before) {
-    long id = ids.getAndIncrement();
-    views.put(id, new WeakReference<>(v));
-    engine.create(id, width, height, openWidth, openHeight, density, userAgent, dark, handled, before == null ? 0 : before.id());
-    return new Page(id, cleaner.register(webView, () -> end(id)));
+  /** Any page can use cookies, even a text whose script gives no hint that another profile has opened the web for it. */
+  private static synchronized void prepare(WebProfile profile) {
+    left = true;
+    if (profile == null || profile.id == 0) {
+      ShadowSimCookieManager.share(null, COOKIES);
+    } else if (!profile.prepared) {
+      long store = profile.id;
+      nativePrepareProfile(store);
+      profile.prepared = true;
+      ShadowSimCookieManager.share(profile.cookies, new Cookies(store));
+    }
   }
 
   private static void end(long id) {
@@ -281,7 +301,6 @@ public final class Mac {
     telling(id, false);
     evaluations.values().removeIf(e -> e.id() == id);  // unanswered, as on a device
     savedPosts.values().removeIf(sp -> sp.viewId() == id);
-    engine.destroy(id);
   }
 
   /** The page is gone, not its WebView: nothing will answer what was asked of it, so each gets the answer of a failed script. */
@@ -322,16 +341,16 @@ public final class Mac {
     return owes > 0 && owes < nanos;
   }
 
-  /** Whether a query of the screen has to wait for what a WebView's page shows ({@link PageTree#awaited}). Main thread. */
-  public static boolean treeAwaited(View webView) {
-    SimWebView v = of(webView);
-    return v != null && v.treeAwaited();
-  }
-
   /** Whether what is typed into a WebView goes to a password field; `unknown` when its page has not answered all input yet, or cannot tell. */
   public static boolean passwordFocused(View webView, boolean unknown) {
     SimWebView v = of(webView);
     return v != null && v.passwordFocused(unknown);
+  }
+
+  /** Whether a query of the screen has to wait for what a WebView's page shows ({@link PageTree#awaited}). Main thread. */
+  public static boolean treeAwaited(View webView) {
+    SimWebView v = of(webView);
+    return v != null && v.treeAwaited();
   }
 
   static long next() {
@@ -341,15 +360,18 @@ public final class Mac {
   /** A script page `id` has not answered yet. */
   private record Evaluation(long id, ValueCallback<String> callback) {}
 
-  static void evaluate(long id, String script, ValueCallback<String> callback) {
-    evaluate(id, script, false, callback);
+  static void evaluate(BrowserProvider.Page page, String script, ValueCallback<String> callback) {
+    evaluate(page, script, false, callback);
   }
 
   /** `watch`: in PageScripts.WATCH's world, by a script that changes nothing the page shows. */
-  static void evaluate(long id, String script, boolean watch, ValueCallback<String> callback) {
-    long key = 0;
-    if (callback != null) evaluations.put(key = ids.getAndIncrement(), new Evaluation(id, callback));
-    engine.evaluate(id, script, key, watch);
+  static void evaluate(BrowserProvider.Page page, String script, boolean watch, ValueCallback<String> callback) {
+    long id = page.id(), key = ids.getAndIncrement();
+    if (callback != null) evaluations.put(key, new Evaluation(id, callback));
+    page.evaluate(script, watch, callback == null ? null : json -> {
+      Evaluation ev = evaluations.remove(key);
+      if (ev != null && views.containsKey(id)) onMain(() -> ev.callback().onReceiveValue(json));
+    });
   }
 
   static void onMain(Runnable r) {
@@ -374,10 +396,10 @@ public final class Mac {
     }
     if (proxy != null) proxy.closeConnections();
     synchronized (Mac.class) {
-      if (!(engine instanceof Chromium) && proxy == null && !left) return;  // Chromium has a folder of its own from the first page on
+      if (proxy == null && !left) return;
       left = false;
     }
-    engine.reset();
+    nativeReset();
   }
 
   /** On the bridge thread: with a Looper, as Chromium's has, or a @JavascriptInterface method could show no Toast. */
@@ -394,258 +416,44 @@ public final class Mac {
     throw new IllegalStateException("the bridge thread has ended");
   }
 
-  private static void events() {
-    for (;;) {
-      Engine.Event e;
-      try {
-        e = engine.next();
-      } catch (InterruptedException x) {
-        return;
-      }
-      long id = e.view(), key = e.a();
-      String[] s = e.strings();
-      WeakReference<SimWebView> r = views.get(id);
-      SimWebView v = r == null ? null : r.get();
-      try {
-        switch (e.type()) {
-          case EV_FRAME -> {
-            try {
-              if (v != null) v.picture(id, (int) e.a(), (int) e.b(), e.c(), e.picture(), () -> engine.frameDone(id));
-            } finally {
-              e.picture().free();
-            }
-          }
-          case EV_EVAL -> {
-            Evaluation ev = evaluations.remove(key);
-            if (ev != null && views.containsKey(id)) onMain(() -> ev.callback().onReceiveValue(s[0]));
-          }
-          case EV_TASK -> PageFiles.start(v, key, s[0], s[1], e.b() != 0);
-          case EV_WEB_TASK -> PageHandled.start(v, id, key, s, e.b() != 0, e.c() != 0);
-          case EV_TASK_GONE -> PageHandled.gone(key);
-          case EV_FETCH -> PageHandled.file(v, id, s);
-          case EV_STILL -> {
-            if (v != null) v.still();
-          }
-          case EV_BRIDGE -> onBridge(() -> {
-            String result = null;
-            try {
-              if (v != null) result = v.bridge.call(s[0]);
-            } finally {
-              engine.answer(key, result);
-            }
-          });
-          case EV_INTERCEPT -> PageRequests.start(v, key, s, e.b() != 0);
-          case EV_POLICY -> {
-            if (gtk && s.length > 3) savePost(id, e.a(), s[0], s[3].isEmpty() ? new byte[0] : java.util.Base64.getDecoder().decode(s[3]));
-            if (v != null) onMain(() -> v.event(EV_POLICY, new long[] {EV_POLICY, id, e.a(), e.b(), e.c()}, s));
-          }
-          default -> {
-            if (v != null) onMain(() -> v.event(e.type(), new long[] {e.type(), id, e.a(), e.b(), e.c()}, s));
-          }
+  static void taskGone(long key) { PageHandled.gone(key); }
+
+  private record Events(WeakReference<SimWebView> view) implements BrowserProvider.Listener {
+    @Override public void onFrame(long id, int w, int h, long input, ByteBuffer pixels, Runnable done) {
+      SimWebView v = view.get();
+      if (v == null) done.run();
+      else v.picture(id, w, h, input, pixels, done);
+    }
+
+    @Override public void onEvent(long id, int type, long[] n, String[] s) {
+      long key = n[2];
+      SimWebView v = view.get();
+      switch (type) {
+        case EV_TASK -> PageFiles.start(v, key, s[0], s[1], n[3] != 0);
+        case EV_WEB_TASK -> PageHandled.start(v, id, key, s, n[3] != 0, n[4] != 0);
+        case EV_TASK_GONE -> PageHandled.gone(key);
+        case EV_FETCH -> PageHandled.file(v, id, s);
+        case EV_STILL -> {
+          if (v != null) v.still();
         }
-      } catch (Throwable t) {
-        System.err.println("[apksim] webview: event " + e.type() + ": " + t);
-      }
-    }
-  }
-
-  /** WebKit's cookies, for CookieManager, which has the same. */
-  private static final ShadowSimCookieManager.Pages COOKIES = new ShadowSimCookieManager.Pages() {
-    @Override public boolean set(Cookie c) {
-      return send(false, c);
-    }
-
-    @Override public void delete(Cookie c) {
-      send(true, c);
-    }
-
-    @Override public void accept(boolean accept) {
-      nativeAcceptCookies(accept);
-    }
-
-    @Override public void filled() {
-      nativeCookiesFilled();
-    }
-
-    @Override public All all() {
-      String[] f = nativeCookies(COOKIES_MS);
-      if (f == null) return null;
-      boolean lost = f.length % 8 == 1;
-      if (lost) {
-        System.err.println("[apksim] webview: WebKit's network process ended, and pages' cookies with it: they have those CookieManager saw last");
-      }
-      List<Cookie> all = new ArrayList<>();
-      for (int i = lost ? 1 : 0; i + 8 <= f.length; i += 8) {
-        String domain = f[i + 2];
-        boolean host = !domain.startsWith(".");
-        all.add(new Cookie(f[i], f[i + 1], (host ? domain : domain.substring(1)).toLowerCase(Locale.ROOT), host, f[i + 3], !f[i + 4].isEmpty(), !f[i + 5].isEmpty(),
-            f[i + 6], f[i + 7].isEmpty() ? Cookie.SESSION : Long.parseLong(f[i + 7])));
-      }
-      return new All(all, lost);
-    }
-
-    private boolean send(boolean gone, Cookie c) {
-      return nativeCookie(gone, c.name(), c.value(), c.hostOnly() ? c.domain() : "." + c.domain(), c.path(), c.secure(), c.httpOnly(), c.sameSite().equals("none") ? "" : c.sameSite(),
-          c.expiresAt() == Cookie.SESSION ? 0 : c.expiresAt() / 1000.0);
-    }
-  };
-
-  /** webview.m's pages. */
-  private static final class WebKit implements Engine {
-    @Override public Event next() {
-      Object[] e = nativeNextEvent();
-      long[] n = (long[]) e[0];
-      return new Event((int) n[0], n[1], n[2], n[3], n[4], (String[]) e[1], n[0] != EV_FRAME ? null : new Picture() {
-        @Override public Bitmap into(Bitmap spare) {
-          Bitmap b = spare != null ? spare : Bitmap.createBitmap((int) n[2], (int) n[3], Bitmap.Config.ARGB_8888);
-          b.copyPixelsFromBuffer((ByteBuffer) e[2]);
-          return b;
+        case EV_BRIDGE -> onBridge(() -> {
+          String result = null;
+          try {
+            if (v != null) result = v.bridge.call(s[0]);
+          } finally {
+            nativeAnswer(key, result);
+          }
+        });
+        case EV_POLICY -> {
+          if (!dev.apksim.HostOs.MAC && s.length > 3) {
+            savePost(id, n[2], s[0], s[3].isEmpty() ? new byte[0] : java.util.Base64.getDecoder().decode(s[3]));
+          }
+          if (v != null) onMain(() -> v.event(type, n, s));
         }
-
-        @Override public void free() {
-          nativeFree(n[5], n[6]);
+        default -> {
+          if (v != null) onMain(() -> v.event(type, n, s));
         }
-      });
-    }
-
-    @Override public void opening() {
-      nativeOpening();
-    }
-
-    @Override public void ask(long id) {
-      nativeMark(id, MARK + id, ownAddresses());
-    }
-
-    @Override public boolean asks() {
-      return nativeMarks();
-    }
-
-    @Override public void open(PageProxy p, boolean internet, String why) {
-      try {
-        if (why == null) {
-          byte[] key = p.leafKey().getEncoded();
-          nativeOpen(null, p.port(), p.user(), p.password(), java.util.Arrays.copyOfRange(key, key.length - 65, key.length), !internet ? ASKED : NO_NETWORK ? MAPPED : WEB,
-              NO_NETWORK && internet ? PageProxy.answeredAddresses().toArray(String[]::new) : null);
-          return;
-        }
-      } catch (java.io.IOException | RuntimeException e) {
-        why = String.valueOf(e);
       }
-      nativeOpen(why, 0, "", "", new byte[0], ASKED, null);
-    }
-
-    @Override public boolean onlyItsOwn(String host) {
-      return nativeOnlyItsOwn(host);
-    }
-
-    @Override public void reset() {
-      nativeReset();
-    }
-
-    @Override public ShadowSimCookieManager.Pages cookies() {
-      return COOKIES;
-    }
-
-    @Override public void frameDone(long id) {
-      nativeFrameDone(id);
-    }
-
-    @Override public void create(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark,
-        java.util.Set<String> handled, long before) {
-      nativeCreate(id, width, height, openWidth, openHeight, density, userAgent, dark, handled.toArray(new String[0]), before);
-    }
-
-    @Override public void destroy(long id) {
-      nativeDestroy(id);
-    }
-
-    @Override public void resize(long id, int width, int height, int openWidth, boolean openHeight, float density) {
-      nativeResize(id, width, height, openWidth, openHeight, density);
-    }
-
-    @Override public void shown(long id, boolean shown) {
-      nativeShown(id, shown);
-    }
-
-    @Override public void transparent(long id, boolean transparent) {
-      nativeTransparent(id, transparent);
-    }
-
-    @Override public void load(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
-        long form, long item, boolean anew, String[] headers, String encoding) {
-      nativeLoad(id, token, data, mime, base, userAgent, script, javaScript, dark, form, item, anew, headers, encoding);
-    }
-
-    @Override public void post(long id, long form, byte[] url, byte[] body) {
-      nativePost(id, form, url, body);
-    }
-
-    @Override public void clearHistory(long id) {
-      nativeClearHistory(id);
-    }
-
-    @Override public void stop(long id, long token, boolean say) {
-      nativeStop(id, token, say);
-    }
-
-    @Override public void decide(long id, long decision, boolean allow) {
-      nativeDecide(id, decision, allow);
-    }
-
-    @Override public void evaluate(long id, String script, long callback, boolean watch) {
-      nativeEvaluate(id, script, callback, watch);
-    }
-
-    @Override public void call(long id, long token, String script, boolean watch, boolean touch) {
-      nativeCall(id, token, script, watch, touch);
-    }
-
-    @Override public void tap(long id, long token, String script, float x, float y) {
-      nativeTap(id, token, script, x, y);
-    }
-
-    @Override public void text(long id, long token, int what, String text, int start, int length) {
-      nativeText(id, token, what, text, start, length);
-    }
-
-    @Override public void command(long id, long token, String name, String clip) {
-      nativeCommand(id, token, name, clip);
-    }
-
-    @Override public void key(long id, long token, boolean down, int code, String types, int modifiers, boolean repeat, String command, String clip) {
-      nativeKey(id, token, down, code, types, modifiers, repeat, command, clip);
-    }
-
-    @Override public void focus(long id, boolean focused) {
-      nativeFocus(id, focused);
-    }
-
-    @Override public void answer(long call, String result) {
-      nativeAnswer(call, result);
-    }
-
-    @Override public boolean taskResponse(long key, String type, long length, String part) {
-      return nativeTaskResponse(key, type, length, part);
-    }
-
-    @Override public boolean taskAnswer(long key, int status, String[] headers) {
-      return nativeTaskAnswer(key, status, headers);
-    }
-
-    @Override public byte[] taskBody(long key) {
-      return nativeTaskBody(key);
-    }
-
-    @Override public void taskRedirect(long key, int status, String[] headers, String to) {
-      nativeTaskRedirect(key, status, headers, to);
-    }
-
-    @Override public boolean taskData(long key, byte[] data, int length) {
-      return nativeTaskData(key, data, length);
-    }
-
-    @Override public void taskEnd(long key, int failed) {
-      nativeTaskEnd(key, failed);
     }
   }
 
@@ -665,31 +473,33 @@ public final class Mac {
   private static native boolean nativeOnlyItsOwn(String host);
 
   /** `domain` begins with a dot unless it is that host alone; `expires`: seconds since 1970, 0 for none. False: WebKit has no such cookie. */
-  private static native boolean nativeCookie(boolean gone, String name, String value, String domain, String path, boolean secure, boolean httpOnly, String sameSite, double expires);
+  private static native boolean nativeCookie(boolean gone, String name, String value, String domain, String path, boolean secure, boolean httpOnly, String sameSite, double expires, long profile);
 
-  private static native void nativeAcceptCookies(boolean accept);
+  private static native void nativeAcceptCookies(boolean accept, long profile);
 
-  private static native void nativeCookiesFilled();
+  private static native void nativeCookiesFilled(long profile);
 
   /** name, value, domain, path, "1" if secure, "1" if HttpOnly, SameSite, milliseconds since 1970 or "", of each; null before nativeCookiesFilled is through, or after `ms`; one more, first: the process that had those of before has ended. */
-  private static native String[] nativeCookies(int ms);
+  private static native String[] nativeCookies(int ms, long profile);
 
-  private static native Object[] nativeNextEvent();
+  static native Object[] nativeNextEvent();
 
-  private static native void nativeFree(long address, long length);
+  static native void nativeFree(long address, long length);
 
-  private static native void nativeFrameDone(long id);
+  static native void nativeFrameDone(long id);
+
+  private static native void nativePrepareProfile(long profile);
 
   /** openWidth: pixels to lay the page out for where its view is as wide as the page, else 0. openHeight: as high as it. */
-  private static native void nativeCreate(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark, String[] handled, long before);
+  static native void nativeCreate(long id, int width, int height, int openWidth, boolean openHeight, float density, String userAgent, boolean dark, String[] handled, long before, long profile);
 
-  private static native void nativeDestroy(long id);
+  static native void nativeDestroy(long id);
 
-  private static native void nativeResize(long id, int width, int height, int openWidth, boolean openHeight, float density);
+  static native void nativeResize(long id, int width, int height, int openWidth, boolean openHeight, float density);
 
-  private static native void nativeShown(long id, boolean shown);
+  static native void nativeShown(long id, boolean shown);
 
-  private static native void nativeTransparent(long id, boolean transparent);
+  static native void nativeTransparent(long id, boolean transparent);
 
   /**
    * base null: `data` is the address. data null: the page there is, from its server again. EV_PLACE with `token` follows if it was a
@@ -698,59 +508,59 @@ public final class Mac {
    * `anew`: the app takes the page there for gone, so this is no move in it. `headers`: names and values to ask for the address with, or null.
    * `encoding`: of a page that does not say its own.
    */
-  private static native void nativeLoad(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
+  static native void nativeLoad(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
       long form, long item, boolean anew, String[] headers, String encoding);
 
   /** What the app posts to `url` (UTF-8), kept as a page's form is, by a number of Java's: nativeLoad's `form`. */
-  private static native void nativePost(long id, long form, byte[] url, byte[] body);
+  static native void nativePost(long id, long form, byte[] url, byte[] body);
 
   /** WebKit's list is the page there is alone. */
-  private static native void nativeClearHistory(long id);
+  static native void nativeClearHistory(long id);
 
   /** EV_STOPPED with `token` follows. */
-  private static native void nativeStop(long id, long token, boolean say);
+  static native void nativeStop(long id, long token, boolean say);
 
   /** WebKit holds a navigation of the page's until this answers its EV_POLICY. Once is enough: a second answer, or one for a page that is gone, does nothing. */
-  private static native void nativeDecide(long id, long decision, boolean allow);
+  static native void nativeDecide(long id, long decision, boolean allow);
 
-  private static native void nativeEvaluate(long id, String script, long callback, boolean watch);
+  static native void nativeEvaluate(long id, String script, long callback, boolean watch);
 
   // Input. Each of these is done once the one before it has been, and answered with EV_INPUT and its token.
 
   /** `watch`: in PageScripts.WATCH's world, not the page's. `touch`: as if the user had touched the page, unless it has begun to scroll. */
-  private static native void nativeCall(long id, long token, String script, boolean watch, boolean touch);
+  static native void nativeCall(long id, long token, String script, boolean watch, boolean touch);
 
   /** Runs the script; a click at x, y (CSS pixels) if its answer has "click":true. */
-  private static native void nativeTap(long id, long token, String script, float x, float y);
+  static native void nativeTap(long id, long token, String script, float x, float y);
 
   /** what: 0 the text goes in, in place of a composed one; 1 it is the composed one, from `start` for `length`, or where that was (-1); 2 the composed one stays. */
-  private static native void nativeText(long id, long token, int what, String text, int start, int length);
+  static native void nativeText(long id, long token, int what, String text, int start, int length);
 
-  private static native void nativeCommand(long id, long token, String name, String clip);
+  static native void nativeCommand(long id, long token, String name, String clip);
 
   /** command: an AppKit selector after "@", a command of WebKit's after "!", or the text the key types. Answered "unhandled" when the page had no use for it. */
-  private static native void nativeKey(long id, long token, boolean down, int code, String types, int modifiers, boolean repeat, String command, String clip);
+  static native void nativeKey(long id, long token, boolean down, int code, String types, int modifiers, boolean repeat, String command, String clip);
 
-  private static native void nativeFocus(long id, boolean focused);
+  static native void nativeFocus(long id, boolean focused);
 
-  private static native void nativeAnswer(long call, String result);
+  static native void nativeAnswer(long call, String result);
 
   // What answers EV_TASK (PageFiles), in this order. False: the page does not want it any more. Data waits until WebKit has taken most of what came before.
 
   /** `length`: -1 where nobody knows. `part`: which of the file it is, as Content-Range has it, or null for all. */
-  private static native boolean nativeTaskResponse(long key, String type, long length, String part);
+  static native boolean nativeTaskResponse(long key, String type, long length, String part);
 
   /** The app's own answer. `headers`: names and values. */
-  private static native boolean nativeTaskAnswer(long key, int status, String[] headers);
+  static native boolean nativeTaskAnswer(long key, int status, String[] headers);
 
   /** What is sent with the request of an EV_WEB_TASK, or null. */
-  private static native byte[] nativeTaskBody(long key);
+  static native byte[] nativeTaskBody(long key);
 
   /** The server's answer leads elsewhere: another EV_WEB_TASK of this number follows, or EV_TASK_GONE. */
-  private static native void nativeTaskRedirect(long key, int status, String[] headers, String to);
+  static native void nativeTaskRedirect(long key, int status, String[] headers, String to);
 
-  private static native boolean nativeTaskData(long key, byte[] data, int length);
+  static native boolean nativeTaskData(long key, byte[] data, int length);
 
   /** `failed`: 0, one of PageFiles' reasons, or below 0 one of NSURLErrorDomain's. */
-  private static native void nativeTaskEnd(long key, int failed);
+  static native void nativeTaskEnd(long key, int failed);
 }

@@ -411,7 +411,9 @@ public class MainActivity extends Activity {
         return jobs.getPendingJob(8) == null;
       });
       getFileStreamPath("ended").delete();
-      activities(pkg);
+      if (getIntent().getBooleanExtra("activities_here", false)) {  // the ART engine: app-processes-check.sh
+        same("an activity of another process runs here", "5 -1 " + pkg, () -> answer(WebActivity.class, 5, "answer"));
+      } else activities(pkg);
       var apart = new android.os.PersistableBundle();
       apart.putString("text", "holds");
       ComponentName service = new ComponentName(this, RemoteJob.class);

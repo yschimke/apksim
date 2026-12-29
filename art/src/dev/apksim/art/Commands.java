@@ -6,6 +6,7 @@ import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.FileSystemException;
 import java.nio.file.Path;
 import java.util.*;
 
@@ -33,7 +34,8 @@ final class Commands {
       fw.keyboard(false);
       return;
     }
-    Screen s = fw.stack.element();
+    Screen s = fw.stack.peek();
+    if (s == null) return;
     Win top = fw.windows.top();
     if (top != null && top.focus instanceof Widget) {
       boolean used = top.root.dispatchKeyEventPreIme(Keys.make(vm, 0, 4, 0));
@@ -210,6 +212,10 @@ final class Commands {
       try (var file = Files.newOutputStream(path); var out = new javax.imageio.stream.MemoryCacheImageOutputStream(file)) {
         if (!javax.imageio.ImageIO.write(image, "png", out)) throw new IOException("No PNG writer");
       }
+    } catch (FileSystemException refused) {
+      if (!Boolean.getBoolean("apksim.sandbox")) throw refused;
+      throw new IOException("cannot write " + path.toAbsolutePath() + ". The sandbox takes a .png in an existing folder under /tmp or in "
+          + System.getProperty("apksim.state") + "/screenshots", refused);
     } finally { Scratch.done(image); }
   }
 
@@ -226,34 +232,139 @@ final class Commands {
   String command(String line) throws IOException {
     fw.tick();
     if (fw.finished()) return "error: no activity";
-    Screen s = fw.stack.element();
+    Screen s = fw.stack.peek();
     int space = line.indexOf(' ');
     String verb = space < 0 ? line : line.substring(0, space);
     String arg = space < 0 ? "" : line.substring(space + 1);
+    if (s == null) switch (verb) {
+      case "back", "backgesture", "key", "tap", "tap-text", "touch", "hover", "wheel", "swipe", "drag", "pinch",
+           "type", "type64", "keyboard", "ui", "nodes", "insets", "viewtree", "shot", "redraw", "recreate",
+           "home", "resume", "lock", "unlock", "process-death" -> { return "error: no activity"; }
+    }
     if (fw.behind.refuses(verb)) return "error: the app is behind the home screen (resume brings it back)";
     switch (verb) {
       case "home" -> fw.behind.leave(true);
       case "resume" -> fw.behind.back();
+      case "lock" -> fw.behind.lock();
+      case "unlock" -> fw.behind.back();
       case "process-death" -> { // every activity is made again from its saved state, and nothing it retained is kept
         boolean away = fw.behind.away;
         fw.behind.leave(true);
         for (Screen each : fw.stack) each.recreate = each.forgotten = true;
         if (!away) fw.behind.back();
       }
-      case "sensor" -> { return SensorControls.command(vm, arg); }
-      case "location" -> { return Locations.command(vm, arg); }
-      case "network" -> { return Connectivity.command(vm, arg); }
-      case "bluetooth" -> { return Bluetooth.command(vm, arg); }
+      case "sensor", "location", "network", "bluetooth" -> { return device(vm, verb, arg); }
+      case "push" -> { return Broadcasts.of(vm).push(arg); }
       case "ble" -> { return Bluetooth.ble(vm, arg); }
-      case "device", "rotate", "locale", "fontscale", "appearance" -> { return DisplayControls.command(fw, verb, arg); }
+      case "timezone" -> {
+        if (arg.isEmpty()) return TimeZone.getDefault().getID();
+        if (!java.util.Set.of(TimeZone.getAvailableIDs()).contains(arg.trim())) return "error: no time zone " + arg.trim();
+        TimeZone.setDefault(TimeZone.getTimeZone(arg.trim()));
+        if (vm.processes != null) vm.processes.deviceChanged("timezone", arg, "ok");
+        return "ok";
+      }
+      case "animscale" -> {
+        if (arg.isEmpty()) return Float.toString(fw.animScale);
+        try {
+          fw.animScale = Float.parseFloat(arg.trim());
+        } catch (NumberFormatException e) {
+          return "error: usage: animscale N";
+        }
+        if (vm.processes != null) vm.processes.deviceChanged("animscale", arg, "ok");
+        return "ok";
+      }
+      case "clock" -> {
+        if (arg.isEmpty()) return java.time.Instant.ofEpochMilli(vm.currentTimeMillis()).toString();
+        try {
+          long targetMs = java.time.Instant.parse(arg.trim()).toEpochMilli();
+          vm.clockOffset = targetMs - System.currentTimeMillis();
+        } catch (Exception e) {
+          return "error: usage: clock ISO-8601";
+        }
+        if (vm.processes != null) vm.processes.deviceChanged("clock", arg, "ok");
+        return "ok";
+      }
+      case "jobs" -> {
+        if (arg.startsWith("run ")) {
+          int id;
+          try { id = Integer.parseInt(arg.substring(4).trim()); }
+          catch (NumberFormatException e) { return "error: usage: jobs [run ID]"; }
+          String local = Jobs.of(vm).runNow(id);
+          if (local != null) return local;
+          if (vm.processes != null) {
+            for (var e : vm.processes.queryWork(new String[]{"jobs", "run", String.valueOf(id)}).entrySet()) {
+              if (e.getValue() != null && !e.getValue().isEmpty()) return "[" + e.getKey() + "] " + e.getValue();
+            }
+          }
+          return "error: no job " + id;
+        }
+        StringBuilder sb = new StringBuilder();
+        String own = Jobs.of(vm).describe();
+        if (!own.isEmpty()) sb.append(own);
+        if (vm.processes != null) {
+          for (var e : vm.processes.queryWork(new String[]{"jobs"}).entrySet()) {
+            if (e.getValue() == null || e.getValue().isEmpty()) continue;
+            for (String row : e.getValue().split("\n")) {
+              if (sb.length() > 0) sb.append("; ");
+              sb.append('[').append(e.getKey()).append("] ").append(row);
+            }
+          }
+        }
+        return sb.length() == 0 ? "none" : sb.toString().replace('\n', ';');
+      }
+      case "services" -> {
+        StringBuilder sb = new StringBuilder();
+        String own = Services.of(vm).describe();
+        if (!own.isEmpty()) sb.append(own);
+        if (vm.processes != null) {
+          for (var e : vm.processes.queryWork(new String[]{"services"}).entrySet()) {
+            if (e.getValue() == null || e.getValue().isEmpty()) continue;
+            for (String row : e.getValue().split("\n")) {
+              if (sb.length() > 0) sb.append("; ");
+              sb.append('[').append(e.getKey()).append("] ").append(row);
+            }
+          }
+        }
+        return sb.length() == 0 ? "none" : sb.toString().replace('\n', ';');
+      }
+      case "system" -> {
+        if (arg.startsWith("broadcast ")) {
+          byte[] raw = Base64.getDecoder().decode(arg.substring(10).trim());
+          int n = vm.processes != null ? vm.processes.peerBroadcast(raw) : 0;
+          return "ok " + n;
+        }
+        return "error: unsupported system command";
+      }
+      case "tabshell" -> {
+        if (!arg.startsWith("full ")) return "error: usage: tabshell full BASE64";
+        String shell = new String(Base64.getDecoder().decode(arg.substring(5).trim()), java.nio.charset.StandardCharsets.UTF_8).trim();
+        byte[] out;
+        int exit = 0;
+        try { out = new AdbShell(vm, null).run(shell); }
+        catch (IOException e) {
+          exit = 1;
+          out = (e.getMessage() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        return "ok " + exit + " " + Base64.getEncoder().encodeToString(out);
+      }
+      case "device", "rotate", "locale", "fontscale", "appearance" -> { return device(vm, verb, arg); }
       case "config" -> {
         return "mBounds=Rect(0, 0 - " + fw.width + ", " + fw.height + ") " + fw.dpi + "dpi "
             + vm.resources.locale().toLanguageTag() + " " + Configs.of(vm).description()
             + " fontScale=" + fw.fontScale + " night=" + (fw.context.nightMode == 2) + " rotation=" + fw.rotation;
       }
       case "display" -> {
-        return "width=" + fw.width + " height=" + fw.height + " densityDpi=" + fw.dpi + " refreshHz="
-            + Math.round(1e9 / FrameCallbacks.FRAME_NS);
+        return "width=" + fw.width + " height=" + fw.height + " densityDpi=" + fw.dpi + " refreshHz=" + fw.displayHz;
+      }
+      case "maxfps" -> {
+        if (!arg.isEmpty()) {
+          try {
+            int fps = Integer.parseInt(arg.trim());
+            if (fps < 1 || fps > 120) return "error: maxfps takes 1-120";
+            fw.setMaxFps(fps);
+          } catch (NumberFormatException e) { return "error: maxfps takes 1-120"; }
+        }
+        return "maxfps " + fw.maxFps;
       }
       case "frames" -> { return "frames=" + fw.frames() + " (guest UI frames)"; }
       case "fps" -> {
@@ -265,7 +376,7 @@ final class Commands {
         fpsFrames = fw.frames();
         return result;
       }
-      case "activity" -> { return s.name(); }
+      case "activity" -> { return s == null ? "none" : s.name(); }
       case "permission" -> { return fw.prompts.command(arg); }
       case "open" -> {
         if (arg.isBlank() || arg.matches(".*\\s.*") || new GuestUri(arg).scheme() == null) return "error: invalid URI";
@@ -363,5 +474,19 @@ final class Commands {
       default -> { return "error: not supported by the art engine: " + verb; }
     }
     return "ok";
+  }
+
+  /** Changes the device, here and in the app's other processes. */
+  static String device(Vm vm, String verb, String arg) {
+    String reply = switch (verb) {
+      case "sensor" -> SensorControls.command(vm, arg);
+      case "location" -> Locations.command(vm, arg);
+      case "network" -> Connectivity.command(vm, arg);
+      case "bluetooth" -> Bluetooth.command(vm, arg);
+      default -> DisplayControls.command(vm.framework, verb, arg);
+    };
+    // A process has a device and a rotation of its own only with activities, which run in the default one.
+    if (vm.processes != null && !reply.startsWith("error:") && !verb.matches("device|rotate")) vm.processes.deviceChanged(verb, arg, reply);
+    return reply;
   }
 }

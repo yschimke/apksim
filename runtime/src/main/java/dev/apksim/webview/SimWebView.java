@@ -21,19 +21,17 @@ import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
 import android.webkit.WebMessagePort;
 import android.webkit.WebResourceError;
-import android.webkit.JsDialogHelper;
-import android.webkit.JsPromptResult;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebViewProvider;
-import dev.apksim.HostOs;
 import dev.apksim.KnownGaps;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -66,9 +64,35 @@ import org.robolectric.util.ReflectionHelpers;
  * <p>Touches, the wheel and scrolling are {@link PageInput}'s; keys and the focused field {@link PageField}'s.
  *
  * <p>The public methods are those of WebViewProvider, its ViewDelegate and its ScrollDelegate that do something;
- * {@link #call} answers the others.
+ * {@link #invoke} answers the others.
  */
-final class SimWebView {
+final class SimWebView implements java.lang.reflect.InvocationHandler {
+  private WebProfile profile;
+  private boolean evaluated;
+
+  /** WebViewProviderBoundaryInterface. Reading the profile fixes the choice too, even before a page exists. */
+  java.lang.reflect.InvocationHandler boundary() {
+    return (self, method, args) -> {
+      if (destroyed) throw new IllegalStateException("WebView has been destroyed");
+      return switch (method.getName()) {
+        case "getProfile" -> {
+          if (profile == null) profile = WebProfile.get(WebProfile.DEFAULT, true);
+          yield profile;
+        }
+        case "setProfile" -> {
+          if (profile != null || evaluated || loads != 0 || page != null) throw new IllegalStateException("WebView already has a profile");
+          profile = WebProfile.get((String) args[0], true);
+          yield null;
+        }
+        default -> throw SupportLibGlue.missing(method.getName());
+      };
+    };
+  }
+
+  WebProfile profile() { return profile; }
+
+  long profileId() { return profile == null ? 0 : profile.id; }
+
   private static final WebViewClient NO_CLIENT = new WebViewClient();
 
   private final WebView webView;
@@ -85,10 +109,10 @@ final class SimWebView {
   private WebChromeClient chrome;
   private DownloadListener downloads;
 
-  private Mac.Page page;     // null: no WKWebView yet
+  private BrowserProvider.Page page;     // null: no WKWebView yet
   private Set<String> handled = Set.of();  // http, https: what it leaves to PageHandled, which only a new one changes
   /** Where the next page needs another WKWebView (`handles`), that one, until its page is there: the one before stays the page, as on a device. */
-  private Mac.Page arriving;
+  private BrowserProvider.Page arriving;
   private Set<String> arrivingHandled = Set.of();
   private boolean destroyed;
   private Runnable again;    // reload()
@@ -189,11 +213,12 @@ final class SimWebView {
     SimWebView v = new SimWebView(webView, view);
     return (WebViewProvider) Proxy.newProxyInstance(SimWebView.class.getClassLoader(),
         new Class<?>[] {WebViewProvider.class, WebViewProvider.ViewDelegate.class, WebViewProvider.ScrollDelegate.class},
-        (self, method, args) -> v.call(self, method, args == null ? new Object[0] : args));
+        v);
   }
 
   /** This class's method of that name, else the View's own behaviour (PrivateAccess.super_NAME), else an empty answer. */
-  private Object call(Object self, Method m, Object[] args) throws Throwable {
+  @Override public Object invoke(Object self, Method m, Object[] args) throws Throwable {
+    if (args == null) args = new Object[0];
     String name = m.getName();
     if (name.equals("getViewDelegate") || name.equals("getScrollDelegate")) return self;
     Method mine = MINE.computeIfAbsent(m, k -> {
@@ -244,7 +269,7 @@ final class SimWebView {
   // ---------------------------------------------------------------- the page
 
   /** The WKWebView, made when first needed; null, with the reason said, where there can be none. */
-  private Mac.Page page(String call) {
+  private BrowserProvider.Page page(String call) {
     if (destroyed) return null;
     if (page != null) return page;
     if (!Mac.start()) {
@@ -258,34 +283,34 @@ final class SimWebView {
     return page;
   }
 
-  private Mac.Page make(Set<String> handled, Mac.Page before) {
+  private BrowserProvider.Page make(Set<String> handled, BrowserProvider.Page before) {
     // Before its first layout a page is laid out for the display, not for a view of no size.
     android.util.DisplayMetrics dm = webView.getResources().getDisplayMetrics();
     int w = webView.getWidth(), h = webView.getHeight();
     if (w <= 0) w = dm.widthPixels;
     if (h <= 0) h = dm.heightPixels;
     readOpen();
-    Mac.Page made = Mac.create(this, webView, Math.min(w, MAX_SIDE), drawnHeight(w, h), openWidth, openHeight, density, settings.getUserAgentString(), dark(), handled, before);
-    if (Color.alpha(background) < 255) Mac.engine.transparent(made.id(), true);
+    BrowserProvider.Page made = Mac.create(this, Math.min(w, MAX_SIDE), drawnHeight(w, h), openWidth, openHeight, density, settings.getUserAgentString(), dark(), handled, before);
+    if (Color.alpha(background) < 255) made.transparent(true);
     return made;
   }
 
   /** What loads go to. */
-  private Mac.Page loader() {
+  private BrowserProvider.Page loader() {
     return arriving != null ? arriving : page;
   }
 
   /** The WKWebView goes, the WebView stays (destroy(), or a test run's reset). */
   void end() {
     dropArriving();
-    if (page != null) page.end().clean();
+    if (page != null) page.close();
     page = null;
     handled = Set.of();
     again = pageAgain = gone = null;
     form = pageForm = 0;
     pageAt = null;
     loading = undrawn = shown = started = committed = unfinished = false;
-    deciding = dialog = 0;  // webview.m answers what is open
+    deciding = 0;  // webview.m answers what is open
     coming = null;
     target = next = null;
     text = null;
@@ -310,20 +335,20 @@ final class SimWebView {
       unfinished = false;
       Mac.onMain(() -> finished(of));  // WebKit would say that the page there has ended
     }
-    if (coming != null) Mac.engine.stop(page.id(), -1, false);  // where it was going itself
+    if (coming != null) page.stop(-1, false);  // where it was going itself
     arriving = make(arrivingHandled = handles, page);
     // Only the page on screen may take pictures: both views would write to the same back bitmap.
   }
 
   /** Its page is there, and the one before goes. */
   private void arrive() {
-    Mac.Page was = page;
+    BrowserProvider.Page was = page;
     page = arriving;
     handled = arrivingHandled;
     arriving = null;
     Mac.answerAll(was.id());
-    was.end().clean();
-    if (shown) Mac.engine.shown(page.id(), true);
+    was.close();
+    if (shown) page.shown(true);
     history.forgetItems(false);
     forgetInput();
     focused = false;
@@ -335,7 +360,7 @@ final class SimWebView {
   private void dropArriving() {
     file = null;
     if (arriving == null) return;
-    arriving.end().clean();
+    arriving.close();
     arriving = null;
     undrawn = false;
   }
@@ -345,7 +370,7 @@ final class SimWebView {
    * goes to by itself, and back and forward to it, stay in the view there is: a sign-in elsewhere finds its way back.
    */
   private Set<String> handles(boolean text, boolean own, String to) {
-    if (!HostOs.MAC) return Set.of();  // on Linux localhost goes through PageProxy as well
+    if (!dev.apksim.HostOs.MAC) return Set.of();  // Linux SOCKS5 routes localhost through PageProxy directly
     String scheme = scheme(to);
     if (!text && asks() && internet() && !Mac.NO_NETWORK && PageHandled.itself(to)) {
       if (handled.contains(scheme)) return handled;
@@ -382,7 +407,7 @@ final class SimWebView {
     boolean now = seen && !paused;
     if (page == null || now == shown) return;
     shown = now;
-    Mac.engine.shown(page.id(), now);
+    page.shown(now);
     busy();
   }
 
@@ -393,10 +418,10 @@ final class SimWebView {
   private void busy() {
     if (page == null) return;
     boolean drawn = shown && webView.getWidth() > 0 && webView.getHeight() > 0;
-    long left = dialog == 0 && (!answers.isEmpty() || inputDrawn < inputDone && drawn) ? sentAt + LOST_NANOS - System.nanoTime() : 0;
+    long left = !answers.isEmpty() || inputDrawn < inputDone && drawn ? sentAt + LOST_NANOS - System.nanoTime() : 0;
     handler.removeCallbacks(lost);
     if (left > 0) handler.postDelayed(lost, left / 1_000_000 + 1);
-    Mac.busy(page.id(), dialog != 0 ? null : loading && (shown || !served) || undrawn && drawn ? "a WebView page is loading" : left > 0 ? "a WebView page has input" : null);
+    Mac.busy(page.id(), loading && (shown || !served) || undrawn && drawn ? "a WebView page is loading" : left > 0 ? "a WebView page has input" : null);
   }
 
   // ---------------------------------------------------------------- loading
@@ -474,7 +499,6 @@ final class SimWebView {
   /** The page's way to the web, before what may need it. */
   private void openWeb() {
     if (reaches()) Mac.open(internet());
-    else Mac.shareCookies();
     if (asks() && page != null) Mac.ask(page.id());
     if (asks() && arriving != null) Mac.ask(arriving.id());
   }
@@ -539,13 +563,6 @@ final class SimWebView {
     return answer;
   }
 
-  /** On any thread. */
-  void resource(String url) {
-    Mac.onMain(() -> {
-      if (client != null) client.onLoadResource(webView, url);
-    });
-  }
-
   private static final Pattern ADDRESS = Pattern.compile("(?i)\\b(?:https?|wss?):(?!//www\\.w3\\.org/)");
   private static final Pattern RELATIVE = Pattern.compile("(?i)\\b(?:src|srcset|poster)\\s*=|<link\\b|url\\(|@import|\\bfetch\\(|XMLHttpRequest|\\bimport\\(|\\bcookie\\b");
 
@@ -567,7 +584,7 @@ final class SimWebView {
     next = null;
     failed(to, anew, form, true);
     started = stopping = false;
-    if (page != null) Mac.engine.stop(page.id(), loads, false);
+    if (page != null) page.stop(loads, false);
   }
 
   /**
@@ -612,8 +629,8 @@ final class SimWebView {
     long form = 0;
     if (page("postUrl") != null) {
       form = ++posts;
-      if (Mac.gtk()) Mac.savePost(page.id(), form, to.trim(), copy);
-      Mac.engine.post(page.id(), form, url, copy);
+      if (!dev.apksim.HostOs.MAC) Mac.savePost(page.id(), form, to.trim(), copy);
+      page.post(form, url, copy);
     }
     load("postUrl", url, null, null, to.trim(), null, true, form);  // from here on it is a page's form
   }
@@ -663,7 +680,6 @@ final class SimWebView {
    */
   private void load(String call, byte[] data, String mime, String base, String shownUrl, String dataUrl, boolean needsWeb, long form, long item) {
     overtake();
-    dialog = 0;  // Chromium cancels it with this load
     Set<String> handles = handles(base != null, data == null || item != 0 || call.equals("window.open"), shownUrl);
     if (page == null) {
       handled = handles;
@@ -693,7 +709,7 @@ final class SimWebView {
     if (needsWeb || asks()) openWeb();  // where the app may answer, before the page is there: its requests say whose they are from then on
     if (Mac.proxy != null) {
       Mac.proxy.forgetFailures();
-      Mac.proxy.anew(written(base == null ? shownUrl : base));
+      Mac.proxy.anew(profileId(), written(base == null ? shownUrl : base));
     }
     touched = false;
     since = System.nanoTime();
@@ -708,9 +724,9 @@ final class SimWebView {
     opened = call.equals("window.open");
     served = base == null && (web(scheme(shownUrl)) || testPage(scheme(shownUrl)));
     busy();
-    if (Mac.gtk() && form != 0) Mac.armPost(loader().id(), form);
-    Mac.engine.load(loader().id(), loads, data, mime, base, settings.getUserAgentString(), script(), settings.getJavaScriptEnabled(), dark(), form, item, gone != null, sent,
-        settings.getDefaultTextEncodingName());
+    if (!dev.apksim.HostOs.MAC && form != 0) Mac.armPost(loader().id(), form);
+    loader().load(new BrowserProvider.LoadRequest(loads, data, mime, base, settings.getUserAgentString(), script(), settings.getJavaScriptEnabled(), dark(), form, item, gone != null, sent,
+        settings.getDefaultTextEncodingName()));
   }
 
   /** What runs in each document before its own scripts. */
@@ -757,7 +773,7 @@ final class SimWebView {
     overtake();
     if (page == null || !loading) return;
     stopping = true;
-    Mac.engine.stop(loader().id(), loads, coming != null);
+    loader().stop(loads, coming != null);
   }
 
   /** The app loads or stops from within shouldOverrideUrlLoading: the navigation it is being asked about ends first. */
@@ -768,7 +784,7 @@ final class SimWebView {
   private void decide(boolean allow) {
     long decision = deciding;
     deciding = 0;
-    Mac.engine.decide(decidingOf, decision, allow);
+    Mac.nativeDecide(decidingOf, decision, allow);
   }
 
   /** What a page goes to loads, or is refused. */
@@ -789,7 +805,7 @@ final class SimWebView {
     String scheme = scheme(to);
     if ((goes & Mac.GOES_FILE) != 0) {  // <a download> while the web was closed: the app is not asked about it
       if (web(scheme)) openWeb();
-      Mac.engine.decide(of, decision, true);  // where there is no web it is EV_BLOCKED next
+      Mac.nativeDecide(of, decision, true);  // where there is no web it is EV_BLOCKED next
       return;
     }
     deciding = decision;
@@ -840,8 +856,8 @@ final class SimWebView {
     boolean goesOn = loads(scheme) && !closed;
     if (goesOn && fetched(scheme)) openWeb();
     if (goesOn && main) {
-      if (redirect && Mac.gtk() && Mac.proxy != null) {
-        Mac.proxy.leads(new dev.apksim.net.PageProxy.Ask("GET", pageAt != null ? pageAt : "", Mac.mark(of, true), java.util.Map.of()), to);
+      if (redirect && !dev.apksim.HostOs.MAC && Mac.proxy != null) {
+        Mac.proxy.leads(new dev.apksim.net.PageProxy.Ask("GET", pageAt != null ? pageAt : "", Mac.mark(of, true), java.util.Map.of(), profileId()), to);
       }
       loading = undrawn = started = true;  // `settle` waits from here on
       coming = to;
@@ -866,17 +882,18 @@ final class SimWebView {
 
   public void evaluateJavaScript(String script, ValueCallback<String> callback) {
     if (script == null || destroyed) return;
+    evaluated = true;
     if (!settings.getJavaScriptEnabled() || page("evaluateJavascript") == null) {
       if (callback != null) Mac.onMain(() -> callback.onReceiveValue("null"));
       return;
     }
     if (needsWeb(script, coming != null ? coming : pageAt != null ? pageAt : "")) openWeb();
-    Mac.evaluate(page.id(), script, callback);
+    Mac.evaluate(page, script, callback);
   }
 
   public void insertVisualStateCallback(long requestId, WebView.VisualStateCallback callback) {
     if (page == null) Mac.onMain(() -> callback.onComplete(requestId));
-    else Mac.evaluate(page.id(), "0", r -> callback.onComplete(requestId));
+    else Mac.evaluate(page, "0", r -> callback.onComplete(requestId));
   }
 
   private static String scheme(String url) {
@@ -1077,7 +1094,7 @@ final class SimWebView {
         if (client != null) client.onPageCommitVisible(webView, s[0]);
       }
       case Mac.EV_FINISHED -> {
-        if (web(scheme(s[0]))) Mac.saveCookies();
+        if (web(scheme(s[0]))) Mac.saveCookies(profile);
         if (started && coming == null) loading = stopping = false;  // else the page is on its way elsewhere by now
         size((int) n[2], (int) n[3]);
         if (unfinished) {  // or the app has heard an error in its place (`refuse`)
@@ -1146,7 +1163,7 @@ final class SimWebView {
         } else {
           loading = undrawn = false;
           if (coming != null) failed(s[0], form != 0 ? sendsAgain(s[0], form) : () -> open(s[0]), form, comingAs == 0 && !opened);
-          PageErrors e = PageErrors.of(s[1].equals("net") ? s[2] : s[1], n[2], s[0], since);
+          PageErrors e = PageErrors.of(s[1], n[2], s[0], since);
           fail(s[0], e.code(), e.text(), true, form != 0 ? "POST" : "GET", false, false);
         }
         busy();
@@ -1155,7 +1172,7 @@ final class SimWebView {
       case Mac.EV_BLOCKED -> {
         String scheme = scheme(s[0]);
         boolean socket = scheme.equals("ws") || scheme.equals("wss");  // whose failure is the page's alone to hear, as on a device
-        if ((socket || web(scheme)) && !Mac.opened() && (Mac.engine instanceof Chromium ? internet() : reaches())) {  // nothing had said that the page would need it: it is there from now on
+        if ((socket || web(scheme)) && !Mac.opened() && reaches()) {  // nothing had said that the page would need it: it is there from now on
           once("a page asked for " + s[0] + " before it had a network, and nothing in its text had said that it would: that request failed, the next ones do not for this reason");
           openWeb();
         }
@@ -1165,7 +1182,7 @@ final class SimWebView {
         if (n[2] == 0) {
           boolean asks = asks();
           if (asks && Mac.marks() && PageRequests.asked(scheme(s[0]), s[0])) return;  // `intercept` says it, once the app has left it
-          if (asks && !(Mac.engine instanceof Chromium) && web(scheme(s[0]))) KnownGaps.used("webview-network", "WebViewClient.shouldInterceptRequest");
+          if (asks && web(scheme(s[0]))) KnownGaps.used("webview-network", "WebViewClient.shouldInterceptRequest");
           if (client != null) client.onLoadResource(webView, s[0]);
         } else if (!settings.getAllowUniversalAccessFromFileURLs()) {
           once("a script of a page from a file has read " + s[0] + ", which does not allow it (no Access-Control-Allow-Origin): a device refuses that without setAllowUniversalAccessFromFileURLs(true)");
@@ -1184,7 +1201,7 @@ final class SimWebView {
             new WebResourceResponse(true, s[2], s[3], (int) n[2], reason((int) n[2]), headers, null));  // the public one throws for a status like 999
       }
       case Mac.EV_DOWNLOAD -> {
-        if (web(scheme(s[0]))) Mac.saveCookies();
+        if (web(scheme(s[0]))) Mac.saveCookies(profile);
         if (n[3] == 0) downloads(s[0], s[1], s[2], n[2]);
         else file = () -> downloads(s[0], s[1], s[2], n[2]);
       }
@@ -1212,10 +1229,7 @@ final class SimWebView {
       case Mac.EV_COPIED -> webView.getContext().getSystemService(android.content.ClipboardManager.class)
           .setPrimaryClip(android.content.ClipData.newPlainText(null, s[0]));
       case Mac.EV_TAKE_FOCUS -> moveFocus(n[2] != 0 ? View.FOCUS_LEFT : View.FOCUS_RIGHT, n[2] != 0 ? View.FOCUS_UP : View.FOCUS_DOWN);
-      case Mac.EV_DIALOG -> {
-        if (n[2] == 0) KnownGaps.used("webview-dialogs", s[0] + "() in a page");
-        else asks(n[2], s[0], s[1], s[2], s[3]);
-      }
+      case Mac.EV_DIALOG -> KnownGaps.used("webview-dialogs", s[0] + "() in a page");
       case Mac.EV_CRASHED -> {
         System.err.println("[apksim] webview: " + (n[2] != 0 ? "no page can be shown: " + s[0] : "the page's process ended"));
         String was = url;
@@ -1322,32 +1336,17 @@ final class SimWebView {
    * A new picture's pixels, on the event thread: into the bitmap that is not on screen, shown from the main thread. The
    * next one may come after `done`: once this one is on screen, or it would be copied over it.
    */
-  void picture(long id, int w, int h, long input, Engine.Picture pixels, Runnable done) {
-    Bitmap spare;
+  void picture(long id, int w, int h, long input, ByteBuffer pixels, Runnable done) {
+    Bitmap target;
     synchronized (this) {
       if (destroyed) return;
-      spare = back;
-      back = null;
-      pictures++;
-    }
-    if (spare != null && (spare.getWidth() != w || spare.getHeight() != h)) {
-      spare.recycle();
-      spare = null;
-    }
-    Bitmap target = pixels.into(spare);  // not in the lock, which a draw of the main thread takes: a PNG takes a while
-    synchronized (this) {
-      if (destroyed) {
-        if (target != null) target.recycle();
-        if (spare != null && spare != target) spare.recycle();
-        return;
+      if (back == null || back.getWidth() != w || back.getHeight() != h) {
+        if (back != null) back.recycle();
+        back = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
       }
-      // An engine that decodes a picture gives a bitmap of its own; the spare one's pixels are not left to the collector.
-      if (target != null && spare != null && spare != target) spare.recycle();
-      back = target == null ? spare : target;
-    }
-    if (target == null) {  // the page's next look sends another
-      done.run();
-      return;
+      target = back;
+      target.copyPixelsFromBuffer(pixels);
+      pictures++;
     }
     Mac.onMain(() -> {
       if (page == null || page.id() != id) return;
@@ -1397,8 +1396,8 @@ final class SimWebView {
 
   public void setBackgroundColor(int color) {
     background = color;
-    if (page != null) Mac.engine.transparent(page.id(), Color.alpha(color) < 255);
-    if (arriving != null) Mac.engine.transparent(arriving.id(), Color.alpha(color) < 255);
+    if (page != null) page.transparent(Color.alpha(color) < 255);
+    if (arriving != null) arriving.transparent(Color.alpha(color) < 255);
     webView.invalidate();
   }
 
@@ -1426,8 +1425,8 @@ final class SimWebView {
     if (page == null) return;
     readOpen();
     undrawn = true;
-    for (Mac.Page p : arriving == null ? new Mac.Page[] {page} : new Mac.Page[] {page, arriving}) {
-      Mac.engine.resize(p.id(), Math.min(w, MAX_SIDE), drawnHeight(w, h), openWidth, openHeight, density);
+    for (BrowserProvider.Page p : arriving == null ? new BrowserProvider.Page[] {page} : new BrowserProvider.Page[] {page, arriving}) {
+      p.resize(Math.min(w, MAX_SIDE), drawnHeight(w, h), openWidth, openHeight, density);
     }
     updateShown();
     busy();
@@ -1500,47 +1499,6 @@ final class SimWebView {
     view.setMeasuredDimension(width, height);
   }
 
-  // ---------------------------------------------------------------- alert, confirm, prompt
-
-  private long dialog;  // the one that is open, 0: none. Its page's scripts wait, and with them everything asked of the page
-
-  /** As WebContentsClientAdapter: the app's WebChromeClient first, then the framework's own dialog; without either it is cancelled. */
-  private void asks(long call, String type, String message, String text, String of) {
-    dialog = call;
-    busy();
-    JsPromptResult result = new JsPromptResult(r -> {
-      if (dialog == call) dialog = 0;
-      Mac.engine.answer(call, !r.getResult() ? null : type.equals("prompt") ? java.util.Objects.requireNonNullElse(((JsPromptResult) r).getStringResult(), "") : "");
-      busy();
-    });
-    if (chrome == null) {
-      result.cancel();
-      return;
-    }
-    boolean taken = switch (type) {
-      case "alert" -> chrome.onJsAlert(webView, of, message, result);
-      case "confirm" -> chrome.onJsConfirm(webView, of, message, result);
-      default -> chrome.onJsPrompt(webView, of, message, text, result);
-    };
-    if (taken) return;
-    int kind = switch (type) {
-      case "alert" -> JsDialogHelper.ALERT;
-      case "confirm" -> JsDialogHelper.CONFIRM;
-      default -> JsDialogHelper.PROMPT;
-    };
-    android.content.Context activity = webView.getContext();
-    while (!(activity instanceof android.app.Activity) && activity instanceof android.content.ContextWrapper w) activity = w.getBaseContext();
-    try {
-      if (activity instanceof android.app.Activity) {
-        new JsDialogHelper(result, kind, text, message, of).showDialog(activity);
-        return;
-      }
-    } catch (android.view.WindowManager.BadTokenException e) {
-      // it is cancelled, as without an activity
-    }
-    result.cancel();
-  }
-
   // ---------------------------------------------------------------- input, on its way to the page
 
   static final int INSERT = 0, COMPOSE = 1, KEEP = 2;  // webview.m, nativeText
@@ -1598,21 +1556,21 @@ final class SimWebView {
 
   /** Runs a script beside the page's own. `then` gets the object it answers as JSON: an empty one if it fails. */
   void call(String script, boolean touch, java.util.function.Consumer<JSONObject> then) {
-    if (page != null) Mac.engine.call(page.id(), sent(r -> then.accept(json(r))), script, false, touch);
+    if (page != null) page.call(sent(r -> then.accept(json(r))), script, false, touch);
   }
 
   void callText(String script, java.util.function.Consumer<String> then) {
-    if (page != null) Mac.engine.call(page.id(), sent(then), script, false, false);
+    if (page != null) page.call(sent(then), script, false, false);
   }
 
   /** In the world of PageScripts.WATCH. */
   void watch(String script, java.util.function.Consumer<String> then) {
-    if (page != null) Mac.engine.call(page.id(), sent(then), script, true, false);
+    if (page != null) page.call(sent(then), script, true, false);
   }
 
   /** In that world, with user activation only for an accessibility click. */
   void act(String script, boolean click) {
-    if (page != null) Mac.engine.call(page.id(), sent(r -> {}), script, true, click);
+    if (page != null) page.call(sent(r -> {}), script, true, click);
   }
 
   /** In that world, and no input: nothing waits for it. */
@@ -1620,7 +1578,7 @@ final class SimWebView {
     if (page == null) return;
     long id = page.id();
     Mac.telling(id, true);
-    Mac.evaluate(id, script, true, r -> {
+    Mac.evaluate(page, script, true, r -> {
       Mac.telling(id, false);
       then.onReceiveValue(r);
     });
@@ -1637,20 +1595,20 @@ final class SimWebView {
 
   /** The end of a touch that may be a tap: a click there unless the page took the touch. */
   void tap(String script, float x, float y, java.util.function.Consumer<JSONObject> then) {
-    if (page != null) Mac.engine.tap(page.id(), sent(r -> then.accept(json(r))), script, x, y);
+    if (page != null) page.tap(sent(r -> then.accept(json(r))), script, x, y);
   }
 
   void text(int what, String text, int start, int length) {
-    if (page != null) Mac.engine.text(page.id(), sent(r -> {}), what, text, start, length);
+    if (page != null) page.text(sent(r -> {}), what, text, start, length);
   }
 
   /** One of WebKit's editing commands. `clip`: what a paste finds. */
   void command(String name, String clip) {
-    if (page != null) Mac.engine.command(page.id(), sent(r -> {}), name, clip);
+    if (page != null) page.command(sent(r -> {}), name, clip);
   }
 
   void key(boolean down, int code, String types, int modifiers, boolean repeat, String command, String clip, KeyEvent e) {
-    if (page != null) Mac.engine.key(page.id(), sent(r -> {
+    if (page != null) page.key(sent(r -> {
       if (r.equals("unhandled")) unhandled(e);
     }), down, code, types, modifiers, repeat, command, clip);
   }
@@ -1702,7 +1660,7 @@ final class SimWebView {
     boolean now = webView.hasFocus() && webView.hasWindowFocus();
     if (page == null || now == focused) return;
     focused = now;
-    Mac.engine.focus(page.id(), now);
+    page.focus(now);
   }
 
   public void onFocusChanged(boolean has, int direction, Rect from) {
@@ -1941,7 +1899,7 @@ final class SimWebView {
   public void clearHistory() {
     if (destroyed || !stopping && target != null && target != history.current()) return;
     history.clear();
-    if (page != null) Mac.engine.clearHistory(page.id());
+    if (page != null) page.clearHistory();
   }
 
   public WebBackForwardList copyBackForwardList() {

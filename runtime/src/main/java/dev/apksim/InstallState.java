@@ -36,6 +36,7 @@ final class InstallState {
     if (AppProcesses.on) {
       AppProcesses.grantPermissions(app);
       AppProcesses.slotTaken();
+      if (AppProcesses.other()) RemoteProviders.ownElsewhere(app, PickedFiles.info(app));  // picked in the default process
     }
     if (!TestActivities.testRun()) SavedData.restored(app);  // the device is all there, the app not yet started
     installProviders(app);

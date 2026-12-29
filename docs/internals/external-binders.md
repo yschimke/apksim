@@ -88,7 +88,9 @@ A plugin can also draw the app's tiles, Wear widgets and faces in the Watch Face
 classes stay from one test of a run to the next, and so does the Binder in that client. With a loader per test, the client called into a
 closed one, and a class that nothing had needed before was not found (`NoClassDefFoundError`). Such a plugin has one loader until the process
 ends, and `registerLasting` for its services, so a bind the reset cut off is made again. A service it registers for one test and not for the
-next is refused there (`ExternalBinders.notLasting`).
+next is refused there (`ExternalBinders.notLasting`). A portable declaration still reserves its component
+for duplicate checks when private or disabled. Only a successful registration keeps the service eligible
+for reconnection. `LastingEligibility` alternates both kinds of refusal with successful binds across tests.
 - Reset between tests as for any plugin: the instance, its registrations and packages, and `close`. Only its statics stay, and `close` has
   to reset them. A Binder the app kept belongs to the earlier instance, so state both need goes in a static.
 - It is a choice of the plugin's, and not the rule for all, so that the others start every test with fresh statics whatever `close` does.
@@ -97,12 +99,16 @@ next is refused there (`ExternalBinders.notLasting`).
 cancelled in a running app, and only recorded in a test run. `ServicePlugins.startActivity` takes such a start where Robolectric's
 Instrumentation gets it (`TestActivities`), because only there is it known which activity or fragment asked. The plugin's handler runs on the
 main thread after the call. Its answer goes to `onActivityResult`, or to the ActivityResult API over it.
-- A start that names or resolves to an activity of the app is never offered. A test run still records the start, and a blocking
+- A start that names or resolves to an activity of the app is never offered, nor one that another app takes, on the shared desktop or run by
+  the system (`Host.appStarts`: the app's own PackageManager may not see that app). A test run still records the start, and a blocking
   `ActivityMonitor` of the test, or Espresso's `intending`, comes first.
 - `startIntentSenderForResult` is answered too. Robolectric's `PendingIntent` does not say which activity sends it, so
   `ShadowSimActivity.sending` does. A `PendingIntent.send()` has nobody to answer.
 - Both intents go through a `Parcel`, as between two processes, so each side reads a library's `Parcelable` as its own copy of the class.
 - The handler and the answer wait until no activity is inside a lifecycle transition (`ActivityController.whenSettled`).
+- A start with `FLAG_ACTIVITY_FORWARD_RESULT` answers the activity that started the one handing on, in another app on the shared desktop too.
+  `Host` takes that request over (`ServicePlugins.forward`) before it ends the activity in between, whose finish would answer it as cancelled. A test run has no such requests.
+  A request that came from another app of the system (`system deliver`) is handed on the same way, by its token.
 - Permission requests, activity starts too, stay with `--permissions` and the dialog.
 - The answer finds the activity after a `recreate` or `process-death` too.
 - An answer after the plugins are closed is dropped, so a test hears nothing of the one before.
@@ -131,7 +137,8 @@ needed when a renderer takes every tile. `TileRenderers` holds them; without a p
   the requests for an update, which it passes on. `WearTiles` talks to the tile host through the same interface.
 - `widgetUpdates` is the service a widget's app binds to send new content. The app keeps it when the widget is off the screen, so it outlives the `Tile`.
   Without one the bind is refused, and Glance Wear (alpha25) throws in the app.
-- What a renderer throws when apksim calls it is in `tile`'s answer and in the tile's place on the screen, and the app goes on. What it throws in a
+- What a renderer throws when apksim calls it is in `tile`'s answer and in the tile's place on the screen, and the app goes on. After
+  `close` or `remove` it isn't called again, and what it throws there is only in the log. What it throws in a
   callback of its own ends the app, as anything on the main thread does.
 
 `scripts/renderer-plugin-check.sh` runs a small one, `scripts/renderer-plugin/Renderers.java`.
@@ -157,6 +164,29 @@ reconnect a Java client whose previous callback was still pending. Each test sta
 `scripts/art_plugin_check.py` and `ServicePluginTest` exercise the greeting, the independent Java
 probe and guest package discovery, unbind/rebind and Binder requests. The lasting-service/client
 pair runs five instrumented tests with four reconnects. A first install that deliberately
-fails in the four-method install suite must leave no service visible in the remaining three tests. The Android adapter covers basic
-package metadata, service intents and primitive parcels. Arbitrary framework API calls, signing
-metadata, full Intent extras and the bundled service pilots still need separate work.
+fails in the four-method install suite must leave no service visible in the remaining three tests. `PortableProbe` shares one endpoint across two
+clients and returns another for a third client. It checks typed extras and Parcel arrays, final
+unbind, rebind and one destruction per endpoint at teardown. The portable fixture also sends
+a nested Bundle with bytes and a boolean on an explicit bind, writes a long into a separate
+Parcel and reads both back from the test-only `PortableExtras` service. The plugin adapter uses
+the same field layout as `Parcels` for Message and Intent in both directions. `ServicePluginTest`
+checks their fields and the following word. The offline Messaging pilot also exercises a reply
+to the guest's Messenger through this path.
+
+`PortableRuntimeRegistry` and `PortableArtRegistry` translate the same `PortablePlugin` API.
+A portable plugin receives one registry for the duration of installation. ART closes
+registration even on failure. A disabled or private service reserves its component name
+without becoming available to clients. `scripts/art_plugin_check.py` checks both paths.
+`EndpointBindings` counts by endpoint identity per installation. Connections keep individual
+release callbacks, including when one ServiceConnection has several binds. The DEX side passes
+data through `ServicePlugins.GuestParcel` and maps callbacks back to guest binders. Synthetic
+packages expose service metadata, legacy signatures and SigningInfo. Separate plugins can add
+services to the same package. Generic Android framework classes and arbitrary Parcelable
+implementations remain outside the Java adapter.
+
+`scripts/build-portable-pilots.sh` builds separate opt-in descriptors against the standalone API.
+The ART launcher resolves the two experimental GMS switches relative to art.jar. The shell checks
+for the older Android-specific JARs only after dispatching ART. `scripts/portable-pilot-check.py`
+runs the offline clients on both engines. The Wearable pilot handles local messages and an empty
+peer list. The Measure pilot reports heart rate capability on watches only. No paired transport,
+cloud registration, exercise session or live measurement is supplied by those plugins.

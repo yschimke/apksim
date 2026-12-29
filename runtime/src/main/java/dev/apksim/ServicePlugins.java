@@ -31,12 +31,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.jar.JarFile;
 import org.robolectric.RuntimeEnvironment;
@@ -70,6 +73,9 @@ final class ServicePlugins {
   private static final Map<ActivityController<?>, ActivityController<?>> rebuilt = new WeakHashMap<>();
   /** By plugin id. */
   private static final Map<String, CommandHandler> commands = new ConcurrentHashMap<>();
+
+  /** Starts with FLAG_ACTIVITY_FORWARD_RESULT that wait for Host to hand over the request they answer ({@link #forward}). */
+  private static final Queue<Consumer<ActivityResults>> forwarding = new ConcurrentLinkedQueue<>();
 
   private ServicePlugins() {}
 
@@ -155,7 +161,7 @@ final class ServicePlugins {
         if (type.getClassLoader() != loader) throw new IllegalArgumentException("reserved plugin class");
         ApksimPlugin plugin = type.asSubclass(ApksimPlugin.class).getConstructor().newInstance();
         active.add(plugin);
-        Context context = new Context(spec.id, app, components, spec.lasting);
+        Context context = new Context(spec.id, app, components, spec.lasting, active);
         try {
           plugin.onInstall(context);
         } finally {
@@ -179,9 +185,11 @@ final class ServicePlugins {
    * Whether a plugin stands in for the activity that INTENT starts, which is then another app's. The plugin gets it after the call, and Host
    * never does. A test run records the start all the same, for the test to read. Without FROM there is nobody to answer, though Robolectric sends a PendingIntent with request code 0.
    */
-  static boolean startActivity(Activity from, String target, Intent intent, int requestCode) {
+  static boolean startActivity(android.content.Context who, Activity from, String target, Intent intent, int requestCode) {
     // Asking for permissions is an activity too, which --permissions and apksim's dialog answer (Permissions).
     if (activities.isEmpty() || "android.content.pm.action.REQUEST_PERMISSIONS".equals(intent.getAction())) return false;
+    boolean forward = (intent.getFlags() & Intent.FLAG_ACTIVITY_FORWARD_RESULT) != 0;
+    if (forward && requestCode >= 0) return false;  // which Android refuses
     Application app = RuntimeEnvironment.getApplication();
     ComponentName c = intent.getComponent();
     String owner = c != null ? c.getPackageName() : null;
@@ -189,7 +197,7 @@ final class ServicePlugins {
       ResolveInfo r = app.getPackageManager().resolveActivity(intent, 0);
       if (r != null && r.activityInfo != null) owner = r.activityInfo.packageName;
     }
-    if (app.getPackageName().equals(owner) || DesktopIpc.hasPackage(owner)) return false;
+    if (app.getPackageName().equals(owner) || Host.appStarts(who == null ? "" : who.getPackageName(), intent)) return false;
     for (Outside o : activities) {
       Intent started = received(intent, o.handler.getClass().getClassLoader());
       try {
@@ -200,22 +208,52 @@ final class ServicePlugins {
       }
       // The controller, as the activity may be recreated before the answer. A child of an ActivityGroup has none.
       ActivityController<?> asking = from == null ? null : TestActivities.controller(from);
-      new Handler(Looper.getMainLooper()).post(() -> ActivityController.whenSettled(() -> start(o, current(asking, from), started, (code, data) -> {
-        Activity a = current(asking, from);
-        if (a == null || requestCode < 0 || a.isDestroyed()) return;
-        Runnable dispatch = () -> shadowOf(a).internalCallDispatchActivityResult(target, requestCode, code, data);
-        if (DesktopIpc.active) DesktopIpc.withPackage(a.getPackageName(), dispatch);
-        else dispatch.run();
-      })));
+      if (forward && asking != null && !TestActivities.testRun()) {
+        // FROM asks for nothing itself. The answer goes to the activity that started it for a result, which FROM now owes nothing.
+        forwarding.add(results -> {
+          ActivityController<?> owing = current(asking);  // which may have been relaunched since, its request moved along
+          ActivityResults.Request r = results.takePending(owing);
+          Integer token = r == null ? results.handOn(owing) : null;
+          if (r != null) offer(o, r.record(), r.requester(), r.target(), started, r.code());
+          else if (token != null) offer(o, null, null, started, (code, data) -> results.answerHandedOn(token, code, data));
+          else offer(o, asking, from, target, started, requestCode);
+        });
+      } else {
+        offer(o, asking, from, target, started, requestCode);
+      }
       return true;
     }
     return false;
   }
 
+  /** Host has made the activities started this turn, and not yet ended those that finished: whose request a forwarded start answers is known. */
+  static void forward(ActivityResults results) {
+    for (Consumer<ActivityResults> f; (f = forwarding.poll()) != null; ) f.accept(results);
+  }
+
+  private static void offer(Outside o, ActivityController<?> asking, Activity from, String target, Intent started, int requestCode) {
+    offer(o, asking, from, started, (code, data) -> {
+      Activity a = current(asking, from);
+      if (a == null || requestCode < 0 || a.isDestroyed()) return;
+      Runnable dispatch = () -> shadowOf(a).internalCallDispatchActivityResult(target, requestCode, code, data);
+      if (DesktopIpc.active) DesktopIpc.withPackage(a.getPackageName(), dispatch);
+      else dispatch.run();
+    });
+  }
+
+  private static void offer(Outside o, ActivityController<?> asking, Activity from, Intent started, ActivityHandler.Result result) {
+    new Handler(Looper.getMainLooper()).post(() -> ActivityController.whenSettled(() -> start(o, current(asking, from), started, result)));
+  }
+
   /** The activity of ASKING as it is now, FROM itself when that has no controller. */
   private static Activity current(ActivityController<?> asking, Activity from) {
-    while (rebuilt.containsKey(asking)) asking = rebuilt.get(asking);
+    asking = current(asking);
     return asking == null ? from : (Activity) asking.get();
+  }
+
+  private static ActivityController<?> current(ActivityController<?> asking) {
+    while (rebuilt.containsKey(asking)) asking = rebuilt.get(asking);
+    return asking;
   }
 
   /** INTENT as another app gets it, its extras made anew by LOADER: the app and a plugin may each have a copy of a library's Parcelable. */
@@ -287,6 +325,7 @@ final class ServicePlugins {
   static synchronized void closeAll() {
     TileRenderers.clear();
     activities.clear();
+    forwarding.clear();
     rebuilt.clear();
     commands.clear();
     while (!active.isEmpty()) {
@@ -298,20 +337,23 @@ final class ServicePlugins {
     }
   }
 
-  private static final class Context implements PluginContext {
+  static final class Context implements PluginContext {
     private final String id;
     private final Application app;
     private final Set<ComponentName> components;
     private final Set<ComponentName> own = new HashSet<>();
     private final boolean lasting;
+    private final List<AutoCloseable> cleanup;
     private final Thread owner = Thread.currentThread();
     private boolean installing = true;
+    private PortableRuntimeRegistry portable;
 
-    Context(String id, Application app, Set<ComponentName> components, boolean lasting) {
+    Context(String id, Application app, Set<ComponentName> components, boolean lasting, List<AutoCloseable> cleanup) {
       this.id = id;
       this.app = app;
       this.components = components;
       this.lasting = lasting;
+      this.cleanup = cleanup;
     }
 
     @Override public Application application() { return app; }
@@ -326,9 +368,28 @@ final class ServicePlugins {
       return SystemApks.load(app, apk);
     }
 
-    private void checkInstall() {
+    void checkInstall() {
       if (Thread.currentThread() != owner || !installing) {
         throw new IllegalStateException("register only during onInstall");
+      }
+    }
+
+    boolean isLasting() { return lasting; }
+
+    void reserveService(ComponentName component) {
+      if (!components.add(Objects.requireNonNull(component))) {
+        throw new IllegalArgumentException("duplicate plugin service " + component);
+      }
+    }
+
+    // Ineligible services still reserve their component, but cannot resume a bind from the last test.
+    void registeredService(ComponentName component) {
+      if (lasting) own.add(component);
+    }
+
+    void trackCleanup(AutoCloseable resource) {
+      synchronized (ServicePlugins.class) {
+        cleanup.add(resource);
       }
     }
 
@@ -340,12 +401,10 @@ final class ServicePlugins {
 
     @Override public void addBoundService(ComponentName component, Predicate<Intent> matcher, BoundServiceHandler handler) {
       checkInstall();
-      if (!components.add(Objects.requireNonNull(component))) {
-        throw new IllegalArgumentException("duplicate plugin service " + component);
-      }
+      reserveService(component);
       if (lasting) {
-        own.add(component);
         ExternalBinders.registerLasting(component, matcher, handler::onBind);
+        registeredService(component);
       } else {
         ExternalBinders.register(component, matcher, handler::onBind);
       }
@@ -364,6 +423,12 @@ final class ServicePlugins {
     @Override public void addCommand(CommandHandler handler) {
       checkInstall();
       if (commands.putIfAbsent(id, Objects.requireNonNull(handler)) != null) throw new IllegalStateException("one command per plugin");
+    }
+
+    @Override public dev.apksim.plugin.PortablePlugin.Registry portable() {
+      checkInstall();
+      if (portable == null) portable = new PortableRuntimeRegistry(app, this);
+      return portable;
     }
   }
 }

@@ -336,6 +336,39 @@ def screenrecord(serial):
     if "Usage" not in adb(serial, "shell", "screenrecord", check=False):
         fail("screenrecord without a file did not print its usage")
 
+    # Rotation ends a movie, but the shell is still waiting for its time limit or cancellation.
+    path = "/sdcard/adb-rotate.avi"
+    adb(serial, "shell", "rm", path, check=False)
+    with subprocess.Popen([ADB, "-s", serial, "shell", "screenrecord", "--time-limit", "20", path],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as old:
+        try:
+            for _ in range(50):
+                if "adb-rotate.avi" in adb(serial, "shell", "ls", "/sdcard"):
+                    break
+                time.sleep(.1)
+            else:
+                fail("screenrecord did not start")
+            adb(serial, "shell", "apksim", "rotate", "right")
+            adb(serial, "shell", "apksim", "settle")
+            started = adb(serial, "shell", "apksim", "record", "start")
+            if not started.startswith("recording to "):
+                fail("rotation did not release the recorder: " + started)
+            try:
+                adb(serial, "shell", "pkill", "-f", "screenrecord")
+                output = old.communicate(timeout=5)[0]
+                if output or old.returncode:
+                    fail(f"screenrecord cancellation failed: {output!r}")
+            finally:
+                saved = adb(serial, "shell", "apksim", "record", "stop")
+            if not saved.startswith("saved "):
+                fail("the old shell stopped a newer control recording: " + saved)
+        finally:
+            if old.poll() is None:
+                old.terminate()
+            adb(serial, "shell", "apksim", "rotate", "portrait")
+            adb(serial, "shell", "apksim", "settle")
+            adb(serial, "shell", "rm", path, check=False)
+
 
 def first_dump(serial):
     """A dump of every window behind the home screen, the first thing in the process that reads one: with its nodes."""
@@ -456,6 +489,25 @@ def uiautomator_dump(serial):
     out = adb(serial, "shell", "uiautomator dump /sdcard/missing/dump.xml || echo fallback").strip()
     if not out.startswith("ERROR: could not write /sdcard/missing/dump.xml") or not out.endswith("fallback"):
         fail(f"uiautomator dump to a missing folder said {out!r}")
+    # Clipped scrolled-away views inside a clipChildren=false parent must not appear in uiautomator dump or emit inverted bounds.
+    adb(serial, "shell", "apksim", "open", "apksim://inspect?scrollClip=1")
+    adb(serial, "shell", "apksim", "settle")
+    clip_out = adb(serial, "exec-out", "uiautomator", "dump", "/dev/tty")
+    clip_xml, _, _ = clip_out.rpartition("UI hierchary dumped to: ")
+    clip_nodes = list(ET.fromstring(clip_xml).iter("node"))
+    clip_texts = {n.get("text") for n in clip_nodes}
+    if "Visible row" not in clip_texts or "Visible col" not in clip_texts:
+        fail(f"uiautomator dump on scrollClip missing visible items: {clip_texts}")
+    for hidden in ("Top clipped row", "Exact edge clipped row", "Bottom clipped row", "Left clipped col",
+                   "Right clipped col", "Offscreen compose row", "Off display node"):
+        if hidden in clip_texts:
+            fail(f"uiautomator dump on scrollClip kept clipped-out node {hidden!r}")
+    for n in clip_nodes:
+        m = re.fullmatch(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", n.get("bounds") or "")
+        if not m or int(m.group(1)) > int(m.group(3)) or int(m.group(2)) > int(m.group(4)):
+            fail(f"uiautomator dump on scrollClip emitted invalid bounds {n.get('bounds')!r} on {n.attrib}")
+    adb(serial, "shell", "apksim", "restart")
+    adb(serial, "shell", "apksim", "settle")
 
 
 def covered_windows(serial, port):

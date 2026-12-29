@@ -14,5 +14,6 @@
     <activity android:name=".Client$Cover" />
     <activity android:name=".Client$Waiting" />
     <activity android:name=".Client$Outside" />
+    <activity android:name=".Client$Forward" android:exported="true" />
   </application>
 </manifest>

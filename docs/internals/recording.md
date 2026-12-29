@@ -17,6 +17,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`beforeInput`, from `FlightRecorder.input`); a second after an input, as before, it landed in the middle of
   what the input started (issue 320: a dropped screen load, a player stuck after its first picture). It ends in
   `Host.arrange`, as every stack change does. `rec-check.py` checks when they come.
+  `Host.clearEditor` ends the current typing run and records only `clear-text` after ACTION_SET_TEXT
+  succeeds for `clear-text`, `replace64` or the helper. Replay uses the focused editor, since ids change
+  across processes. The replacement's events go through normal input recording at dispatch. The keys test
+  in `replay-check.py` checks ordering behind queued text, stale ids, invalid UTF-8, the journal and replay.
   `scripts/replay-adb.py BUNDLE -s SERIAL --yes` plays a bundle on a device over adb (the checkpoint's data, /sdcard
   and Settings put back, its display set, `input.jsonl` at its recorded offsets; the network is live; issue 192).
   Only `--dry-run` works without `--yes`. Check before calling adb, even without data.zip (installation,
@@ -43,7 +47,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`"secret": "s1"` on its events, `secretDelete` on a Delete within it); a save seals the values (X25519, HKDF, AES-GCM, JDK providers by name) to
   `~/.apksim-secrets/public.key` (the launcher's `-Dapksim.rec.seal`; not with `--no-autofill`) in `STATE/secrets/ID.sealed`; `ReplayPlan.passwords` opens them outside the sandbox
   (Keychain through `security`, the key on its stdin, or `APKSIM_SECRETS_KEY_FILE`) and prints them as its first line, which the launcher puts on descriptor 9 (`--replay-secrets 9`, a pipe,
-  cold launch; not a here-string, which bash 3.2 writes to the temp folder); `Replay` types the run's final text over its events, only into a password field, and `NetEngine.blanked` makes the request that is matched, logged and reported. `scripts/check-secrets.sh` (CI), `scripts/replay-check.py --secrets` (by hand); an unmatched request that differs only in query values names `--network-ignore-query NAME`, and
+  cold launch; not a here-string, which bash 3.2 writes to the temp folder; Java's own warnings go to standard error there (`-Xlog`), as one on standard output was taken for that first line and the launch ended in an empty `unknown option`: `replay-check.py`'s replay without `--control` runs with such a line, asked for with `JAVA_TOOL_OPTIONS`; what Java printed the one time CI failed so is not known); `Replay` types the run's final text over its events, only into a password field, and `NetEngine.blanked` makes the request that is matched, logged and reported. `scripts/check-secrets.sh` (CI), `scripts/replay-check.py --secrets` (by hand); an unmatched request that differs only in query values names `--network-ignore-query NAME`, and
   `apksim replay --loose` (`--network-loose`) answers it from the closest such entry, marked in the report.
   `scripts/bisect-rec.py BUNDLE BUILD...`: the first build whose replay diverges, an HTML report (`bisect-rec-check.py`).
   `bisect-rec-check.py APP.apk [OUT | --out-parent DIR]` used to clear OUT even for a missing APK. It checks

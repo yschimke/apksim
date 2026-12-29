@@ -10,6 +10,13 @@ import java.util.*;
 
 /** Headless JUnit 4 test bodies executed in the guest. Discovery reads metadata only, even for -e log true. */
 final class InstrumentationRun {
+  static void haltStuckTest(Vm guest) {
+    // halt skips shutdown hooks. Stop child writers and retire temporary files
+    // without waiting for a SQLite lock held by the stuck test.
+    try { guest.framework.database.shutdown(guest.processes); }
+    finally { Runtime.getRuntime().halt(1); }
+  }
+
   private static final String JUNIT = "Lorg/junit/", TEST = JUNIT + "Test;", IGNORE = JUNIT + "Ignore;";
   private static final String BEFORE = JUNIT + "Before;", AFTER = JUNIT + "After;";
   private static final String BEFORE_CLASS = JUNIT + "BeforeClass;", AFTER_CLASS = JUNIT + "AfterClass;";
@@ -20,6 +27,9 @@ final class InstrumentationRun {
   private record Method(String owner, String name, Map<String, Annotation> annotations, String reportClass) {
     Method(String owner, String name, Map<String, Annotation> annotations) { this(owner, name, annotations, null); }
     String reported(Suite suite) { return reportClass == null ? suite.name : reportClass; }
+    TestListeners.Test described(Suite suite) {
+      return new TestListeners.Test(reported(suite), name, annotations.isEmpty() ? null : baseName(name));
+    }
     void run(Vm vm, Object instance) {
       if (instance == null) vm.callStatic(owner, name, "()V");
       else vm.call(instance, name, "()V");
@@ -37,6 +47,8 @@ final class InstrumentationRun {
     Object activeResource;
 
     Suite(String type, String name) { this.type = type; this.name = name; }
+
+    boolean ignores(Method m) { return annotations.contains(IGNORE) || m.annotations.containsKey(IGNORE); }
 
     boolean shared() { return custom == null && (classRule || hooks.containsKey(BEFORE_CLASS) || hooks.containsKey(AFTER_CLASS)); }
 
@@ -272,29 +284,40 @@ final class InstrumentationRun {
     return suites;
   }
 
+  // Null flags keep the default single process. An empty list still requests declared processes.
+  record Options(TestBundles.Config bundles, Path coverage, Path testOutputs, boolean testWorker, boolean pooled,
+                 Vm[] activeVm, boolean offlineWebView, List<String> childFlags) {
+    Options(TestBundles.Config bundles, Path coverage, Path testOutputs, boolean testWorker, boolean pooled, Vm[] activeVm) {
+      this(bundles, coverage, testOutputs, testWorker, pooled, activeVm, false, null);
+    }
+    static final Options NONE = new Options(null, null, null, false, false, null);
+  }
+
   private final String id;
   private final int total;
+  private final PrintStream out;
   private int current, failures, executed;
   private String last;
 
-  private InstrumentationRun(String runner, List<Suite> suites) {
+  private InstrumentationRun(String runner, List<Suite> suites, PrintStream out) {
     id = runner.substring(runner.lastIndexOf('.') + 1);
     total = suites.stream().mapToInt(s -> s.methods.size()).sum();
+    this.out = out;
   }
 
   private void status(Suite suite, Method method, int code, String trace) {
     String className = method.reported(suite);
     String heading = code == 1 ? className.equals(last) ? "" : "\n" + className + ":" : ".";
     last = className;
-    synchronized (System.out) {
-      System.out.println("INSTRUMENTATION_STATUS: class=" + className);
-      System.out.println("INSTRUMENTATION_STATUS: current=" + current);
-      System.out.println("INSTRUMENTATION_STATUS: id=" + id);
-      System.out.println("INSTRUMENTATION_STATUS: numtests=" + total);
-      if (trace != null) System.out.println("INSTRUMENTATION_STATUS: stack=" + trace);
-      System.out.println("INSTRUMENTATION_STATUS: stream=" + (code == -2 ? "\nError in " + method.name + "(" + className + "):\n" + trace : heading));
-      System.out.println("INSTRUMENTATION_STATUS: test=" + method.name);
-      System.out.println("INSTRUMENTATION_STATUS_CODE: " + code);
+    synchronized (out) {
+      out.println("INSTRUMENTATION_STATUS: class=" + className);
+      out.println("INSTRUMENTATION_STATUS: current=" + current);
+      out.println("INSTRUMENTATION_STATUS: id=" + id);
+      out.println("INSTRUMENTATION_STATUS: numtests=" + total);
+      if (trace != null) out.println("INSTRUMENTATION_STATUS: stack=" + trace);
+      out.println("INSTRUMENTATION_STATUS: stream=" + (code == -2 ? "\nError in " + method.name + "(" + className + "):\n" + trace : heading));
+      out.println("INSTRUMENTATION_STATUS: test=" + method.name);
+      out.println("INSTRUMENTATION_STATUS_CODE: " + code);
     }
   }
 
@@ -315,121 +338,383 @@ final class InstrumentationRun {
 
   static int run(Path apk, Path testApk, Map<String, String> args, String locale, String device, String permissions,
       Connectivity.Profile profile, boolean allowNative, boolean translateArm, List<Path> plugins, Main.Environment environment) throws Exception {
-    long start = System.nanoTime();
+    return run(apk, testApk, args, locale, device, permissions, profile, allowNative, translateArm, plugins, environment, Options.NONE);
+  }
+
+  private record WorkerUnit(String nonce, String number, Map<String, String> args) {}
+
+  private static List<String> nullSeparated(byte[] body) {
+    List<String> out = new ArrayList<>();
+    int start = 0;
+    for (int i = 0; i < body.length; i++) {
+      if (body[i] == 0) {
+        out.add(new String(body, start, i - start, java.nio.charset.StandardCharsets.UTF_8));
+        start = i + 1;
+      }
+    }
+    return out;
+  }
+
+  private static WorkerUnit readUnit(InputStream in) {
+    try {
+      StringBuilder line = new StringBuilder();
+      for (int b; (b = in.read()) != '\n'; ) {
+        if (b < 0 || line.length() > 200) return null;
+        line.append((char) b);
+      }
+      String[] head = line.toString().split(" ");
+      int length = head.length == 4 && head[0].equals("UNIT") ? Integer.parseInt(head[3]) : -1;
+      if (length < 0 || length > (64 << 20)) return null;
+      byte[] body = in.readNBytes(length);
+      if (body.length < length) return null;
+      List<String> pairs = nullSeparated(body);
+      Map<String, String> map = new LinkedHashMap<>();
+      for (int i = 0; i + 1 < pairs.size(); i += 2) map.put(pairs.get(i), pairs.get(i + 1));
+      return new WorkerUnit(head[1], head[2], map);
+    } catch (IOException | NumberFormatException e) {
+      return null;
+    }
+  }
+
+  private static long cpuMillis() {
+    return ProcessHandle.current().info().totalCpuDuration().map(java.time.Duration::toMillis).orElse(-1L);
+  }
+
+  private static String expectedOf(Method m) {
+    Annotation ann = m.annotations.get(TEST);
+    if (ann != null && ann.values().get("expected") instanceof Vm.Type exp
+        && !exp.descriptor().equals(JUNIT + "Test$None;")) return exp.descriptor();
+    return null;
+  }
+
+  static int run(Path apk, Path testApk, Map<String, String> args, String locale, String device, String permissions,
+      Connectivity.Profile profile, boolean allowNative, boolean translateArm, List<Path> plugins, Main.Environment environment,
+      Options options) throws Exception {
     Apk archive = Apk.read(apk), tests = Apk.read(testApk);
     ArtManifest manifest = archive.manifest();
+    // Child VMs don't contribute coverage or report replay misses to the runner.
+    if (options.childFlags != null && manifest.hasSecondaryProcesses() &&
+        (options.coverage != null || environment.replay() != null))
+      throw new IllegalArgumentException("ART multi-process instrumentation cannot combine --processes declared with --coverage or --network replay");
     String runner = tests.manifest().instrumentation();
     if (runner == null) throw new IllegalArgumentException(testApk.getFileName() + " has no <instrumentation>");
     if (!manifest.packageName().equals(tests.manifest().instrumentationTarget()))
       throw new IllegalArgumentException(testApk.getFileName() + " targets " + tests.manifest().instrumentationTarget() + ", not " + manifest.packageName());
     var files = new ArrayList<>(archive.files());
     files.addAll(tests.files());
+
+    PrintStream out = System.out;
+    InputStream protocolIn = null;
+    if (options.pooled || options.testWorker) {
+      protocolIn = new BufferedInputStream(System.in);
+      System.setIn(InputStream.nullInputStream());
+      System.err.println("[apksim] pool: ready");
+      System.err.flush();
+    }
+
+    if (options.pooled) {
+      byte[] body = protocolIn.readAllBytes();
+      List<String> pairs = nullSeparated(body);
+      if (pairs.isEmpty()) return 0;
+      Map<String, String> merged = new LinkedHashMap<>(args);
+      for (int i = 0; i + 1 < pairs.size(); i += 2) merged.put(pairs.get(i), pairs.get(i + 1));
+      args = merged;
+    }
+
+    if (options.testWorker) {
+      TestCoverage coverage = options.coverage == null ? null
+          : new TestCoverage(options.coverage, manifest.packageName(), apk, testApk, archive.files(), tests.files());
+      TestBundles bundles = options.bundles == null ? null : new TestBundles(options.bundles);
+      int totalFailures = 0, brokenListeners = 0;
+      try (ServicePlugins manager = plugins.isEmpty() ? null : ServicePlugins.open(null, plugins)) {
+        long fromCpu = cpuMillis();
+        WorkerUnit unit;
+        while ((unit = readUnit(protocolIn)) != null) {
+          Map<String, String> unitArgs = new LinkedHashMap<>(args);
+          unitArgs.putAll(unit.args);
+          boolean list = Boolean.parseBoolean(unitArgs.get("log"));
+          Outcome result = runOnce(apk, testApk, archive, tests, manifest, runner, files, unitArgs, locale, device,
+              permissions, profile, allowNative, translateArm, manager, environment, options,
+              list ? null : bundles, list ? null : coverage, out, false);
+          totalFailures += result.failures;
+          brokenListeners += result.brokenListeners;
+          long toCpu = cpuMillis();
+          synchronized (out) {
+            out.print("\nAPKSIM_UNIT: " + unit.nonce + " " + unit.number + " " + fromCpu + " " + toCpu + "\n");
+            out.flush();
+          }
+          fromCpu = toCpu;
+        }
+      } finally {
+        if (coverage != null) coverage.write();
+      }
+      // UNIT ends each request. EOF retires the process, which workers.py checks separately.
+      finish(out, brokenListeners);
+      return totalFailures == 0 && brokenListeners == 0 ? 0 : 1;
+    }
+
+    boolean list = Boolean.parseBoolean(args.get("log"));
+    TestCoverage coverage = options.coverage == null || list ? null
+        : new TestCoverage(options.coverage, manifest.packageName(), apk, testApk, archive.files(), tests.files());
+    TestBundles bundles = options.bundles == null || list ? null : new TestBundles(options.bundles);
+    Outcome result;
+    try (ServicePlugins manager = plugins.isEmpty() || list ? null : ServicePlugins.open(null, plugins)) {
+      result = runOnce(apk, testApk, archive, tests, manifest, runner, files, args, locale, device, permissions,
+          profile, allowNative, translateArm, manager, environment, options, bundles, coverage, out, true);
+    } finally {
+      if (coverage != null) coverage.write();
+    }
+    return result.failures == 0 && result.brokenListeners == 0 ? 0 : 1;
+  }
+
+  private record Outcome(int failures, int brokenListeners) {}
+
+  /** Assertion failures still complete an instrumentation. A broken runner cancels it,
+   * including when the caller sees only stdout (am instrument) or the worker's last frame. */
+  private static void finish(PrintStream out, int broken) {
+    if (broken != 0) out.println("INSTRUMENTATION_RESULT: shortMsg=" + broken + " runner or listener failure(s)");
+    out.println("INSTRUMENTATION_CODE: " + (broken == 0 ? -1 : 0));
+    out.flush();
+  }
+
+  // A failed last listener may be the primary exception from try-with-resources.
+  // Never turn a simultaneous failure to drain the guest into a recoverable test result.
+  static void checkTeardown(Throwable failure) throws IOException {
+    for (Throwable close : failure.getSuppressed()) {
+      if (close instanceof IOException)
+        throw new IOException("cannot reuse ART worker after guest shutdown failed", failure);
+    }
+  }
+
+  private static void finishCallbacks(Vm guest, TestListeners listeners, Runnable callbacks) {
+    try {
+      InstrumentationApi.test(guest, callbacks);
+    } finally {
+      // JUnit already has this test's outcome. Drain new misses before a shared guest starts its next test.
+      String missed = HarReplay.takeUnmatched(guest);
+      if (missed != null) {
+        listeners.failures++;
+        System.err.println("[apksim] listener failed during network replay: " + missed);
+      }
+    }
+  }
+
+  private static Outcome runOnce(Path apk, Path testApk, Apk archive, Apk tests, ArtManifest manifest, String runner,
+      List<DexFile> files, Map<String, String> args, String locale, String device, String permissions,
+      Connectivity.Profile profile, boolean allowNative, boolean translateArm, ServicePlugins manager,
+      Main.Environment environment, Options options, TestBundles bundles, TestCoverage coverage,
+      PrintStream out, boolean emitFooter) throws Exception {
+    long start = System.nanoTime();
     Vm scanner = new Vm(files, manifest.packageName());
     List<Suite> suites;
     try (Database databases = scanner.framework.database; GuestThreads threads = scanner.threads) {
       environment.initialize(scanner, profile);
       scanner.framework.manifest = manifest;
-      scanner.instrumentation = new InstrumentationApi(scanner, testApk, locale, tests.manifest(), args);
+      scanner.instrumentation = new InstrumentationApi(scanner, testApk, locale, tests.manifest(), args, options.testOutputs);
       suites = discover(scanner, tests, args);
     }
-    InstrumentationRun report = new InstrumentationRun(runner, suites);
+    InstrumentationRun report = new InstrumentationRun(runner, suites, out);
     boolean list = Boolean.parseBoolean(args.get("log"));
     boolean listIgnored = Boolean.parseBoolean(args.get("apksimListIgnored"));
     System.err.printf("[apksim] instrumentation %s: %d tests%n", runner, report.total);
-    try (ServicePlugins manager = plugins.isEmpty() || list ? null : ServicePlugins.open(null, plugins)) {
-      for (Suite suite : suites) {
-        // Each method normally gets a fresh guest, including its app data. Class fixtures need shared static state.
-        List<Method> runnable = suite.methods.stream().filter(m -> !suite.annotations.contains(IGNORE) && !m.annotations.containsKey(IGNORE)).toList();
-        Vm vm = null;
-        String setupFailure = null;
-        for (Method method : suite.methods) {
-          report.current++;
-          report.status(suite, method, 1, null);
-          if (list || !runnable.contains(method)) {
-            report.status(suite, method, (!list || listIgnored) && !runnable.contains(method) ? -3 : 0, null);
-            continue;
+    // Listeners live in a guest, and an ignored test starts none: the next guest's hear of it, or the last one's.
+    List<TestListeners.Test> unheard = new ArrayList<>(), trailing = new ArrayList<>();
+    Method lastRun = null;
+    for (Suite suite : suites) for (Method m : suite.methods) {
+      if (suite.ignores(m)) trailing.add(m.described(suite));
+      else { lastRun = m; trailing.clear(); }
+    }
+    Method end = lastRun;
+    int brokenListeners = 0;
+    for (Suite suite : suites) {
+      // Each method normally gets a fresh guest, including its app data. Class fixtures need shared static state.
+      List<Method> runnable = suite.methods.stream().filter(m -> !suite.ignores(m)).toList();
+      Vm vm = null;
+      TestListeners listeners = null;
+      String setupFailure = null;
+      for (Method method : suite.methods) {
+        report.current++;
+        report.status(suite, method, 1, null);
+        if (list || !runnable.contains(method)) {
+          if (listeners == null) unheard.add(method.described(suite));
+          else {
+            TestListeners told = listeners;
+            finishCallbacks(vm, told, () -> told.ignored(method.described(suite)));
           }
-          if (setupFailure != null) {
-            report.failures++;
-            report.status(suite, method, -2, setupFailure);
-            continue;
+          report.status(suite, method, (!list || listIgnored) && !runnable.contains(method) ? -3 : 0, null);
+          continue;
+        }
+        if (setupFailure != null) {
+          report.failures++;
+          report.status(suite, method, -2, setupFailure);
+          continue;
+        }
+        report.executed++;
+        boolean first = vm == null, last = !suite.shared() || runnable.get(runnable.size() - 1) == method;
+        if (first) vm = new Vm(files, manifest.packageName());
+        Vm guest = vm;
+        if (options.activeVm != null) options.activeVm[0] = guest;
+        guest.bundles = bundles;
+        guest.coverage = coverage;
+        int code = 0;
+        boolean ready = !first, classStarted = !first;
+        String trace = null;
+        Throwable failure = null;
+        TestListeners.Test described = method.described(suite);
+        boolean started = false;
+        if (bundles != null) {
+          bundles.testStarted(method.reported(suite), method.name, method.owner, baseName(method.name), expectedOf(method));
+        }
+        try {
+          if (suite.error != null) throw new UnsupportedOperationException(suite.error);
+          if (first) {
+            vm.offlineWebView = options.offlineWebView;
+            environment.initialize(vm, profile);
+            vm.instrumentation = new InstrumentationApi(vm, testApk, locale, tests.manifest(), args, options.testOutputs);
+            vm.resources.configure(apk, locale);
+            Locale.setDefault(vm.resources.locale());
+            Framework app = vm.framework;
+            app.manifest = manifest;
+            // A hub lives exactly as long as this guest, including any class fixtures. Keep
+            // discovery process-free and give each child only the target APK, never the tests.
+            if (options.childFlags != null && manifest.hasSecondaryProcesses())
+              vm.processes = ArtProcesses.createHub(vm, apk, options.childFlags);
+            Resources resources = vm.resources;
+            manifest.resources = id -> {
+              var value = resources.resolve(id, 0);
+              return value == null ? 0 : value.data();
+            };
+            app.device(device);
+            app.prompts.policy(permissions);
+            environment.apply(vm);
+            if (manager != null) manager.attach(vm);
+            if (allowNative) vm.natives.enable(apk, translateArm);
+            vm.instrumentation.start(vm, runner, manifest.application());
+            for (String b : environment.broadcasts()) Broadcasts.sendShell(vm, b);
+            InstrumentationApi.idle(vm);
+            TestListeners[] made = new TestListeners[1];
+            InstrumentationApi.test(guest, () -> made[0] = TestListeners.create(guest));
+            listeners = made[0];
+            if (listeners != null) {
+              TestListeners told = listeners;
+              InstrumentationApi.test(guest, () -> {
+                told.runStarted(runner, suite.shared() ? suite.methods.stream().map(m -> m.described(suite)).toList() : List.of(described));
+                unheard.forEach(told::ignored);
+              });
+              unheard.clear();
+            }
+            if (suite.shared()) {
+              InstrumentationApi.test(guest, () -> suite.startClass(guest));
+              classStarted = true;
+              InstrumentationApi.test(guest, () -> suite.before(guest, null));
+            }
+            ready = true;
           }
-          report.executed++;
-          boolean first = vm == null, last = !suite.shared() || runnable.get(runnable.size() - 1) == method;
-          if (first) vm = new Vm(files, manifest.packageName());
-          Vm guest = vm;
-          int code = 0;
-          boolean ready = !first, classStarted = !first;
-          String trace = null;
-          try {
-            if (suite.error != null) throw new UnsupportedOperationException(suite.error);
-            if (first) {
-              environment.initialize(vm, profile);
-              vm.instrumentation = new InstrumentationApi(vm, testApk, locale, tests.manifest(), args);
-              vm.resources.configure(apk, locale);
-              Locale.setDefault(vm.resources.locale());
-              Framework app = vm.framework;
-              app.manifest = manifest;
-              Resources resources = vm.resources;
-              manifest.resources = id -> {
-                var value = resources.resolve(id, 0);
-                return value == null ? 0 : value.data();
-              };
-              app.device(device);
-              app.prompts.policy(permissions);
-              environment.apply(vm);
-              if (manager != null) manager.attach(vm);
-              if (allowNative) vm.natives.enable(apk, translateArm);
-              vm.instrumentation.start(vm, runner, manifest.application());
-              InstrumentationApi.idle(vm);
-              if (suite.shared()) {
-                InstrumentationApi.test(guest, () -> suite.startClass(guest));
-                classStarted = true;
-                InstrumentationApi.test(guest, () -> suite.before(guest, null));
+          if (listeners != null) {
+            TestListeners told = listeners;
+            started = true;
+            InstrumentationApi.test(guest, () -> told.started(described));
+          }
+          InstrumentationApi.test(guest, () -> suite.test(guest, method));
+        } catch (GuestJUnit.Ignored ignored) {
+          code = -3;
+        } catch (RuntimeException | AssertionError e) {
+          boolean assumption = e instanceof InstrumentationApi.Assumption || e instanceof Vm.Thrown t &&
+              vm.isInstance(t.value, "Lorg/junit/internal/AssumptionViolatedException;");
+          code = assumption ? -4 : -2;
+          trace = trace(vm, e);
+          if (!assumption) {
+            if (e instanceof Vm.Thrown t && vm.isInstance(t.value, "Lorg/junit/runners/model/TestTimedOutException;")) {
+              String stuck = guest.threads.stuckTimeoutThread();
+              if (stuck != null) {
+                if (bundles != null) bundles.watchdog(guest, stuck);
+                System.err.print(stuck);
+                System.err.flush();
+                out.flush();
+                haltStuckTest(guest);
               }
-              ready = true;
             }
-            InstrumentationApi.test(guest, () -> suite.test(guest, method));
-          } catch (GuestJUnit.Ignored ignored) {
-            code = -3;
-            report.executed--;
-          } catch (RuntimeException | AssertionError e) {
-            code = e instanceof InstrumentationApi.Assumption || e instanceof Vm.Thrown t &&
-                vm.isInstance(t.value, "Lorg/junit/internal/AssumptionViolatedException;") ? -4 : -2;
-            trace = trace(vm, e);
-            if (!ready && suite.shared()) {
-              setupFailure = trace;
-              last = true;
-            }
-          } finally {
+            if (bundles != null) bundles.listenerFailure(guest, e);
+          }
+          failure = e;
+          if (!ready && suite.shared()) {
+            setupFailure = trace;
+            last = true;
+          }
+        } finally {
+          // Teardown can still fail or leave an unmatched request. Settle the outcome while the
+          // guest can still deliver testFailure before testFinished and JUnit's final Result.
+          try (Database databases = last ? guest.framework.database : null;
+               GuestThreads threads = last ? guest.threads : null;
+               java.io.Closeable processes = last && guest.processes != null ? guest.processes::finishGuest : null) {
             if (last) {
-              try (Database databases = vm.framework.database; GuestThreads threads = vm.threads) {
+              try {
                 if (classStarted) InstrumentationApi.test(guest, () -> suite.finishClass(guest));
                 threads.checkFailure();
               } catch (RuntimeException | AssertionError e) {
+                if (code != -2) failure = e;
                 code = -2;
-                trace = (trace == null ? "" : trace) + trace(vm, e);
-              } finally {
-                if (manager != null) manager.reset();
-                vm = null;
+                trace = (trace == null ? "" : trace) + trace(guest, e);
+                if (bundles != null) bundles.listenerFailure(guest, e);
               }
             }
-          }
-          String missed = HarReplay.takeUnmatched(guest);
-          if (missed != null) {
-            if (code == -3) report.executed++;
+            String missed = HarReplay.takeUnmatched(guest);
+            if (missed != null) {
+              if (code != -2) {
+                failure = new AssertionError(missed);
+                if (bundles != null) bundles.listenerFailure(guest, failure);
+              }
+              code = -2;
+              trace = (trace == null ? "" : trace + "\n") + missed;
+            }
+            if (listeners != null) {
+              TestListeners told = listeners;
+              Throwable cause = failure;
+              boolean ignored = code == -3, assumption = code == -4, finish = started, close = last;
+              finishCallbacks(guest, told, () -> {
+                if (ignored) told.ignored(described);
+                else {
+                  if (cause != null) told.failed(described, cause, assumption);
+                  if (finish) told.finished(described);
+                }
+                if (close) {
+                  if (method == end) trailing.forEach(told::ignored);
+                  told.runFinished();
+                }
+              });
+            }
+          } catch (RuntimeException | AssertionError e) {
+            if (last && guest.processes != null) checkTeardown(e);
             code = -2;
-            trace = (trace == null ? "" : trace + "\n") + missed;
+            trace = (trace == null ? "" : trace) + trace(guest, e);
+            if (bundles != null) bundles.listenerFailure(guest, e);
+          } finally {
+            if (last) {
+              if (options.activeVm != null && options.activeVm[0] == guest) options.activeVm[0] = null;
+              if (guest.offlineWebView) dev.apksim.webview.Mac.reset();
+              if (manager != null) manager.reset();
+              vm = null;
+              if (listeners != null) brokenListeners += listeners.failures;
+              listeners = null;
+            }
           }
-          if (code == -2) report.failures++;
-          report.status(suite, method, code, trace);
+          if (code == -3) report.executed--;
+          if (bundles != null) bundles.testFinished(guest, code == 0, code == -2);
         }
+        if (code == -2) report.failures++;
+        report.status(suite, method, code, trace);
       }
     }
-    System.out.println("INSTRUMENTATION_RESULT: stream=\n\nTime: " + (System.nanoTime() - start) / 1_000_000_000.0);
-    if (report.failures == 0) System.out.println("\nOK (" + report.executed + (report.executed == 1 ? " test)" : " tests)"));
-    else System.out.println("\nFAILURES!!!\nTests run: " + report.executed + ",  Failures: " + report.failures);
-    System.out.println("INSTRUMENTATION_CODE: -1");
-    return report.failures == 0 ? 0 : 1;
+    if (emitFooter) {
+      synchronized (out) {
+        out.println("INSTRUMENTATION_RESULT: stream=\n\nTime: " + (System.nanoTime() - start) / 1_000_000_000.0);
+        if (report.failures == 0 && brokenListeners == 0) out.println("\nOK (" + report.executed + (report.executed == 1 ? " test)" : " tests)"));
+        else out.println("\nFAILURES!!!\nTests run: " + report.executed + ",  Failures: " + report.failures
+            + (brokenListeners == 0 ? "" : ",  Runner or listener failures: " + brokenListeners));
+        finish(out, brokenListeners);
+      }
+    }
+    if (brokenListeners > 0) System.err.println("[apksim] " + brokenListeners + " runner or listener failure(s): the run fails");
+    return new Outcome(report.failures, brokenListeners);
   }
 }

@@ -5,7 +5,8 @@
 # NativeLogTest (liblog's lines in logcat), the loader tests again with --move-shared-data, --skip-library and
 # -Dapksim.nativeFallthrough=true, which they need for the rest, two of them in French, three in beam's sandbox, NativeEglTest and some of GlesTest (which
 # need a GLES library on this Mac), the cache of ANGLE's shaders (gl-cache-check.sh), and native code that overflows its stack
-# (native-overflow-check.sh); first the stubs (native-stubs-check.py). Between the runs every test must have run: one
+# (native-overflow-check.sh); first the stubs (native-stubs-check.py)
+# and /proc/self/maps after private writes and in signal handlers (native-maps-check.c). Between the runs every test must have run: one
 # that is skipped in all of them fails the check, but for NativeEglTest's with no GLES library. The Linux image runs
 # the same classes in ci.yml's `suites` leg, on Linux's shim; this is ci.yml's `mac-native` job.
 #   scripts/native-loader-check.sh [APP.apk TEST.apk]   (default: the test app's debug build and its androidTest APK)
@@ -33,6 +34,9 @@ clang -O2 -Wall -Werror "$ROOT/testapks/loader-fixture/dnsfallback.c" -lresolv -
 echo "== tmpfile and thread signal masks"
 clang -O2 "$ROOT/scripts/native-tmpfile-check.c" -o "$OUT/tmpfile-check"
 APKSIM_TMPFILE_DIR="$OUT" DYLD_INSERT_LIBRARIES="$ROOT/work/runtime/libdevicepaths.dylib" "$OUT/tmpfile-check" || fail=1
+echo "== /proc/self/maps after private writes and in signal handlers"
+( source "$ROOT/scripts/jdk.sh"; clang -O2 -Wall -Werror -Wno-unused-function -I"$JDK/include" -I"$JDK/include/darwin" "$ROOT/scripts/native-maps-check.c" -o "$OUT/maps-check" ) &&
+  mkdir "$OUT/maps" && "$OUT/maps-check" "$OUT/maps" || fail=1
 echo "== path errors"
 clang -O2 "$ROOT/testapks/loader-fixture/patherrno.c" -o "$OUT/patherrno"
 mkdir "$OUT/patherrno-dir"
@@ -70,6 +74,7 @@ clang -O2 "$ROOT/testapks/loader-fixture/ioerrno.c" -o "$OUT/ioerrno"
 # android.system.Os on files, memory, descriptors and environment: a Mac's error numbers, flags and structs in Linux's (Libc, OsFiles, OsMemory, OsEnv).
 OS=dev.apksim.composeapp
 run os "$OS.OsFilesTest,$OS.OsMemoryTest,$OS.OsDescriptorsTest,$OS.OsEnvTest"
+run properties "$OS.LogTagTest#setpropReachesNativeCode"  # bionic_common.c's, as SysProps.java sets them
 APKSIM_DEVICE_PATHS=0 run fstat "$OS.OsFilesTest#fstatTellsOfTheOpenFile"  # without devicepaths.c's /proc
 run statvfs "$OS.OsFilesTest#statvfsTellsOfTheFileSystem" -- --jvm -Dapksim.beamSandbox=true  # as StatFs hides the disk
 # Native EGL and windows, on ANGLE (dev.apksim.gl.Gl.libraryDir's folders).
@@ -101,6 +106,15 @@ never = {name(c) for c in cases} - ran - {
     "NativeLoaderTest.timerCreateAndFcntlSetownExDeliverToMainThread",  # Linux only: tests Linux timer_create(SIGEV_THREAD_ID) and fcntl(F_SETOWN_EX) TID swap
     "NativeLoaderTest.rawSyscallDispatcherIsReentrantAcrossSignals",  # Linux only: tests Linux arm64 raw_linux_svc reentrancy across signals
     "NativeLoaderTest.sharedPiFutexesMatchAcrossAliasedMappings",  # Linux only: macOS futex_pi keys by virtual address
+    "NativeLoaderTest.aForkedChildHasNoSignalsOfItsParents",  # Linux only: a fork takes a library's name from /proc/self/maps on macOS
+    # Linux only: the numbers of threads that the image swaps, and what macOS has not (fork's child, ptrace, shared PI futexes, a thread's CPU clock)
+    "NativeLoaderTest.aForkedChildReachesItsParentsMainThread",
+    "NativeLoaderTest.aPiFutexIsHeldAcrossProcesses",
+    "NativeLoaderTest.aRequeuedWaiterHasThePiFutex",
+    "NativeLoaderTest.aPiFutexOutlivesItsOwners",
+    "NativeLoaderTest.procCallsOfOnesOwnFindTheMainThread",
+    "NativeLoaderTest.aThreadsCpuClockIsMadeFromItsNumber",
+    "NativeLoaderTest.aHandlersRawCallKeepsTheSignalStack",
 }
 if not sys.argv[2]:
     never = {n for n in never if not n.startswith("NativeEglTest.")}

@@ -6,7 +6,6 @@ import android.os.Build;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.webkit.IWebViewUpdateService;
-import android.webkit.JsResult;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewFactoryProvider;
@@ -39,10 +38,6 @@ public final class WebViewShadows {
       return userAgent(context);
     }
   }
-
-  /** In place of Robolectric's two, whose confirm() and cancel() tell nobody: here the framework's own code runs. */
-  @Implements(JsResult.class)
-  public static class ShadowSimJsResult {}
 
   /** In place of Robolectric's ShadowWebView, which answers every method itself: here WebView's own code runs. */
   @Implements(WebView.class)
@@ -81,6 +76,13 @@ public final class WebViewShadows {
     return ShadowStandInWebViewFactory.PROVIDER;
   }
 
+  private static WebProfile.Locations locations;
+
+  private static synchronized WebProfile.Locations locations() {
+    if (locations == null) locations = new WebProfile.Locations();
+    return locations;
+  }
+
   /** Makes the WebViews, if [pages]; the rest (cookies, storage, statics) goes on being Robolectric's, or an empty answer. */
   private static WebViewFactoryProvider factory(boolean pages) {
     WebViewFactoryProvider empty = ReflectionHelpers.createDeepProxy(WebViewFactoryProvider.class);
@@ -88,6 +90,7 @@ public final class WebViewShadows {
         new Class<?>[] {WebViewFactoryProvider.class}, (self, method, args) -> switch (method.getName()) {
           case "createWebView" -> pages ? SimWebView.provider((WebView) args[0], (WebView.PrivateAccess) args[1]) : method.invoke(empty, args);
           case "getWebViewClassLoader" -> SupportLibGlue.LOADER;
+          case "getGeolocationPermissions" -> locations();
           case "getServiceWorkerController" -> SimServiceWorkers.get();
           case "getTracingController" -> SimTracing.get();
           default -> method.invoke(empty, args);
@@ -96,6 +99,8 @@ public final class WebViewShadows {
 
   /** What an app set for the whole process goes with its test (SimRunner's resetState). */
   public static void reset() {
+    locations = null;
+    WebProfile.reset();
     SimServiceWorkers.reset();
     SimTracing.reset();
   }

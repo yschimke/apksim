@@ -50,6 +50,7 @@ final class ControlCheck {
       expect("log: `key " + k + "` types nothing and is shown", logged("key " + k).equals("key " + k));
     }
     expect("log: typed text is a length", logged("type a b").equals("type (3 characters)") && logged("type64 YWI=").equals("type64 (4 Base64 characters)")
+        && logged("checked replace64 YWI= v3").equals("checked replace64 (4 Base64 characters)")
         && logged("autofill fill a=b").equals("autofill fill (3 characters)") && logged("devpush p.k abc").equals("devpush p.k (3 characters)")
         && logged("system deliver p.k a=b").equals("system deliver p.k (3 characters)")
         && logged("plugin some.id a b").equals("plugin some.id (3 characters)") && logged("plugin some.id").equals("plugin some.id")

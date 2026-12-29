@@ -181,7 +181,6 @@ android.media.MediaDrm	setPropertyString(Ljava/lang/String;Ljava/lang/String;)V
 android.media.MediaExtractor	getSampleCryptoInfo(Landroid/media/MediaCodec$CryptoInfo;)Z
 android.media.MediaMetadataRetriever	getThumbnailImageAtIndex(ILandroid/media/MediaMetadataRetriever$BitmapParams;II)Landroid/graphics/Bitmap;
 android.media.MediaPlayer	native_pullBatteryData(Landroid/os/Parcel;)I
-android.media.MediaPlayer	setSyncParams(Landroid/media/SyncParams;)V
 android.media.ToneGenerator	getAudioSessionId()I
 android.media.ToneGenerator	release()V
 android.media.ToneGenerator	stopTone()V

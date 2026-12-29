@@ -166,7 +166,7 @@ final class AppProcesses {
     return RuntimeEnvironment.getApplication();
   }
 
-  private static String defaultName() {
+  static String defaultName() {
     String p = app().getApplicationInfo().processName;
     return p != null ? p : app().getPackageName();
   }
@@ -317,13 +317,14 @@ final class AppProcesses {
    */
   private static final Set<String> SHARED = Set.of("device", "fold", "deviceKind", "deviceProfile", "skinShape", "skin", "cutout",
       "skinsDir", "skinsShared", "appearance", "locale", "timezone", "fontScale", "permissions", "serial", "features",
-      "skipLibraries", "statusBar", "navBar", "bluetooth", "wifi", "cellular", "wifiSignal", "animScale", "nativeFallthrough", "logcat", "classCache",
+      "skipLibraries", "bluetooth", "wifi", "cellular", "wifiSignal", "animScale", "nativeFallthrough", "logcat", "classCache",
       "baselineProfile", "compatTable", "providerFailures", "networkProfile", "networkHost", "networkTrust", "debugInfo",
       "crashes", "vpn", "network", "networkMatch", "networkUnmatched", "networkIgnoreQuery", "networkIgnoreHeader", "networkLoose",
       "networkReplayTiming", "networkReplayMark", "networkRedact", "audio", "mute", "virtualAudio", "aaudio", "video", "camera", "mic",
       "cameraSizes", "location", "sensors", "ble", "biometricsEnrolled", "biometricsAutoMatch", "moveSharedData",
-      "firstInstallTime", "systemLimits", "experimental.gmsLocation", "wear.sdkInt",
-      "wear.dynamicColor", "gles", "gles.dir", "gles.sdk", "gles.installed");
+      "firstInstallTime", "systemLimits", "anrTimeout", "noAutofill", "statusBar", "navBar", "maxFps", "windowExtensions", "touchMode", "webview", "experimental.gmsLocation", "wear.sdkInt",
+      "wear.dynamicColor", "gles", "gles.dir", "gles.sdk", "gles.installed",
+      "snapshot", "noGpu", "gpuBitmaps", "cpuLayerEffects", "agslCpu", "caretBlink", "realViewAnimations", "uiVectorAnimations");  // what is drawn, and how
   private static final List<String> SHARED_GROUPS = List.of("apksim.build.", "apksim.setting.", "apksim.ble.", "apksim.sysfs.");
 
   private static void start(Other o) throws IOException {
@@ -354,6 +355,10 @@ final class AppProcesses {
         cmd.add("--jvm");
         cmd.add("-D" + k + "=" + System.getProperty(k));
       }
+    }
+    for (Map.Entry<String, String> e : SysProps.all().entrySet()) {  // as they are now, setprop's too
+      cmd.add("--prop");
+      cmd.add(e.getKey() + "=" + e.getValue());
     }
     cmd.add(System.getProperty("apksim.apk"));
     ProcessBuilder b = new ProcessBuilder(cmd).redirectErrorStream(true)

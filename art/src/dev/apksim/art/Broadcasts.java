@@ -15,7 +15,7 @@ import java.util.Set;
 
 /**
  * Broadcasts inside the one app: receivers registered in code and in the manifest, ordered and sticky ones. Nothing
- * reaches another app, and the only system broadcast is the state of a battery that is full and not charging.
+ * reaches another app, and the only system broadcast is the state of a full battery on mains, as BatteryManager and Jobs have it.
  */
 final class Broadcasts {
   static final String TYPE = "Landroid/content/BroadcastReceiver;", RESULT = "Landroid/content/BroadcastReceiver$PendingResult;";
@@ -34,9 +34,25 @@ final class Broadcasts {
     Pending(boolean ordered, boolean sticky) { this.ordered = ordered; this.sticky = sticky; }
   }
 
+  private record HostReceiver(String action, java.util.function.Consumer<Obj> listener) {}
+
   private final Vm vm;
   private final List<Registration> receivers = new ArrayList<>();
+  private List<HostReceiver> hostReceivers;
   private final Map<String, Obj> sticky = new LinkedHashMap<>();
+
+  AutoCloseable registerHost(String action, java.util.function.Consumer<Obj> listener) {
+    HostReceiver entry = new HostReceiver(action, listener);
+    synchronized (this) {
+      if (hostReceivers == null) hostReceivers = new ArrayList<>();
+      hostReceivers.add(entry);
+    }
+    return () -> {
+      synchronized (this) {
+        if (hostReceivers != null) hostReceivers.remove(entry);
+      }
+    };
+  }
 
   private Broadcasts(Vm vm) {
     this.vm = vm;
@@ -44,7 +60,7 @@ final class Broadcasts {
     battery.action = "android.intent.action.BATTERY_CHANGED";
     battery.flags = 0x60000000;
     Map<String, Object> extras = battery.extras().values;
-    extras.putAll(Map.of("status", 3, "health", 2, "present", true, "level", 100, "scale", 100, "plugged", 0,
+    extras.putAll(Map.of("status", 5, "health", 2, "present", true, "level", 100, "scale", 100, "plugged", 1,
         "voltage", 4300, "temperature", 250, "technology", "Li-ion", "battery_low", false));
     extras.putAll(Map.of("icon-small", 0x0108058a, "android.os.extra.CYCLE_COUNT", 1, "android.os.extra.CHARGING_STATUS", 1));
     sticky.put(battery.action, Intents.peer(battery));
@@ -184,6 +200,28 @@ final class Broadcasts {
     if (pending.next != null) pending.next.run();
   }
 
+  /** Resolve a real manifest receiver. The guest library decides how to forward the message. */
+  String push(String text) {
+    Intents i = new Intents();
+    i.action = "com.google.android.c2dm.intent.RECEIVE";
+    i.packageName = vm.framework.context.pkg;
+    i.extras = new Extras();
+    try {
+      i.extras.values.putAll(dev.apksim.net.PushPayload.parse(text));
+    } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
+      return "error: " + e.getMessage();
+    }
+    i.extras.values.put("google.message_id", "apksim-" + System.nanoTime());
+    i.extras.values.put("google.sent_time", System.currentTimeMillis());
+    i.extras.values.put("from", "apksim");
+    Obj peer = Intents.peer(i);
+    var targets = Packages.resolve(vm, peer, Kind.RECEIVER, 0);
+    if (targets.isEmpty()) return "error: the app has no FCM receiver (" + i.action + ")";
+    i.component = new Component(i.packageName, targets.get(0).info().name());
+    send(peer, null, false, null, null, null);
+    return "pushed through " + i.component.name();
+  }
+
   /** Every receiver gets its own copy. An ordered broadcast waits for each before the next, highest priority first. */
   void send(Obj sent, String permission, boolean ordered, Pending result, Obj last, Object scheduler) {
     Obj peer = Intents.copy(sent);
@@ -191,6 +229,23 @@ final class Broadcasts {
     if (intent.action != null && isProtected(intent.action))
       throw new Vm.Thrown(new SecurityException("Permission Denial: not allowed to send broadcast " + intent.action + " from uid=10000"));
     if (permission != null && vm.framework.context.permission(permission) != 0) return;
+    List<HostReceiver> matchedHost = null;
+    synchronized (this) {
+      if (hostReceivers != null) {
+        for (HostReceiver hr : hostReceivers) {
+          if (hr.action.equals(intent.action)) {
+            if (matchedHost == null) matchedHost = new ArrayList<>(1);
+            matchedHost.add(hr);
+          }
+        }
+      }
+    }
+    if (matchedHost != null) {
+      for (HostReceiver hr : matchedHost) {
+        Obj copy = Intents.copy(peer);
+        vm.framework.loopers.postMain(() -> hr.listener.accept(copy));
+      }
+    }
     List<Target> targets = new ArrayList<>();
     String pkg = vm.framework.context.pkg;
     if (intent.component == null && (intent.packageName == null || intent.packageName.equals(pkg))) {
@@ -204,14 +259,74 @@ final class Broadcasts {
       }
     }
     // Since API 26 the manifest's receivers only hear broadcasts that name the app.
+    String currentProcess = vm.processes != null ? Processes.name(vm) : null;
     if (intent.component != null || intent.packageName != null || vm.framework.manifest != null && vm.framework.manifest.targetSdk() < 26)
-      for (var found : Packages.resolve(vm, peer, Kind.RECEIVER, 0))
+      for (var found : Packages.resolve(vm, peer, Kind.RECEIVER, 0)) {
+        if (currentProcess != null && !found.info().process().equals(currentProcess)) continue;
         targets.add(new Target(vm.framework.app instanceof Obj app ? app : null, null, found.info(), null, found.filter() == null ? 0 : found.filter().priority));
+      }
     if (ordered) targets.sort(Comparator.comparingInt(t -> -t.priority));
     if (ordered) {
       if (last != null) targets.add(new Target(vm.framework.app instanceof Obj app ? app : null, last, null, scheduler, 0));
       chain(targets, 0, peer, result);
     } else for (Target t : targets) Tasks.post(vm, t.handler, () -> run(t, Intents.copy(peer), new Pending(false, false)));
+    if (vm.processes != null) vm.processes.broadcast(peer, permission, false);
+  }
+
+  /** Delivers a broadcast originating from another process or shell/peer to this process's receivers. */
+  void receiveRemote(Obj sent, String permission, boolean shell, int senderUid, String senderPkg, boolean manifestOnly) {
+    if (permission != null && vm.framework.context.permission(permission) != 0) return;
+    Obj peer = Intents.copy(sent);
+    Intents intent = Intents.of(peer);
+    List<Target> targets = new ArrayList<>();
+    String pkg = vm.framework.context.pkg;
+    if (!manifestOnly && intent.component == null && (intent.packageName == null || intent.packageName.equals(pkg))) {
+      Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+      synchronized (this) {
+        for (Registration r : receivers) {
+          if (r.permission != null && vm.framework.context.permission(r.permission) != 0) continue;
+          if (matches(vm, r.filter, intent) && (r.receiver == null || seen.add(r.receiver)))
+            targets.add(new Target(r.context, r.receiver, null, r.handler, r.filter.priority));
+        }
+      }
+    }
+    String currentProcess = Processes.name(vm);
+    boolean explicit = intent.component != null || intent.packageName != null;
+    if (explicit || shell || vm.framework.targetSdk() < 26) {
+      for (var found : Packages.resolve(vm, peer, Kind.RECEIVER, 0)) {
+        if (!found.info().process().equals(currentProcess)) continue;
+        String reqPerm = found.info().attribute("permission");
+        if (reqPerm != null && !manifestOnly && vm.framework.context.permission(reqPerm) != 0) continue;
+        targets.add(new Target(vm.framework.app instanceof Obj app ? app : null, null, found.info(), null, found.filter() == null ? 0 : found.filter().priority));
+      }
+    }
+    for (Target t : targets) Tasks.post(vm, t.handler, () -> run(t, Intents.copy(peer), new Pending(false, false)));
+  }
+
+  /** Sends a launch {@code --broadcast ACTION[;es|ez|ei|el|ef:KEY=VALUE]...} across all processes as shell. */
+  static void sendShell(Vm vm, String spec) {
+    String[] parts = spec.split(";");
+    Intents intent = new Intents();
+    intent.action = parts[0];
+    for (int i = 1; i < parts.length; i++) {
+      int colon = parts[i].indexOf(':');
+      int eq = parts[i].indexOf('=', colon + 1);
+      if (colon < 0 || eq < 0) continue;
+      String kind = parts[i].substring(0, colon);
+      String key = parts[i].substring(colon + 1, eq);
+      String val = parts[i].substring(eq + 1);
+      switch (kind) {
+        case "es" -> intent.extras().values.put(key, val);
+        case "ez" -> intent.extras().values.put(key, Boolean.valueOf(val));
+        case "ei" -> intent.extras().values.put(key, Integer.valueOf(val));
+        case "el" -> intent.extras().values.put(key, Long.valueOf(val));
+        case "ef" -> intent.extras().values.put(key, Float.valueOf(val));
+      }
+    }
+    Obj peer = Intents.peer(intent);
+    Broadcasts all = of(vm);
+    all.receiveRemote(peer, null, true, Processes.uid(vm), vm.framework.context.pkg, false);
+    if (vm.processes != null) vm.processes.broadcast(peer, null, true);
   }
 
   private void run(Target target, Obj intent, Pending pending) {

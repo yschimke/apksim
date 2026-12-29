@@ -48,7 +48,7 @@ last call, then what reached the screen per display vsync, GPU fallbacks by reas
 `audio [on|mute]` (sound or silence now, open AudioTracks included; off is launch only) and `video [on|blank]` (next codec),
 `maxfps [N]` (frame rate cap, 1-120; see media.md "Per-instance costs"), `animscale N` (animation speed, any time),
 `vsync [PERIOD_US SHIFT_US|off]` (pace to a viewer's display: see `Host`).
-`tap-text TEXT` (a tap at the centre of the first element showing or described by TEXT, whatever the letters' case: `tapped X,Y` or `not found: TEXT`; the whole text or
+`tap-text TEXT` (a tap at the centre of the first on-screen element showing or described by TEXT, skipping offscreen/clipped-out nodes, whatever the letters' case: `tapped X,Y` or `not found: TEXT`; the whole text or
 description first, wherever it is on the screen, then a whole line of one (a Flutter bottom tab is "Send", line break, "Tab 2 of 3"), then a field's hint, which
 is all an empty Flutter field has; never a part of a line: `Nodes.centreOf`, `ui-inspect-check.py` on `apksim://labels`) and
 `autofill [on|off|fill FIELDS]` (`Autofill`: the saved sign-in's state, or a sign-in handed over as URL-encoded
@@ -63,7 +63,7 @@ In a shared JVM desktop, `activity` and `stack` report the focused app. On the s
 Each stack lists its top first. `windows` includes stopped activities from all stacks.
 
 Input commands (`tap`, `swipe`, `type`, `key`, `back`...) are answered once queued, and Host's loop dispatches them on its next turns.
-A command that starts an activity (`open`, `system activate`, `system deliver`, `notifications open|action|reply|ongoing`) runs and is answered after the input queued before it, and what that input posted (Back on the root activity only posts the way to the home screen: an `open` read in the turn that dispatched it was started behind that screen), at most 20 s later (then it runs anyway, with a log line); every other command, and other clients' reads, run at once, a gesture or a long `type` going on or not, and `restart` drops what is queued, answering such an `open` with an error. Before (issue 1178) an `open` read in the same loop turn as a `back` just answered covered the screen it was for, and Back was lost.
+A command that starts an activity (`open`, `system activate`, `system deliver`, `notifications open|action|reply|ongoing`) runs and is answered after the input queued before it, and what that input posted (Back on the root activity only posts the way to the home screen: an `open` read in the turn that dispatched it was started behind that screen), at most 20 s later (then it runs anyway, with a log line). `clear-text` and `replace64` wait behind earlier input in the same queue and fail if it takes more than 20 s. Other clients' reads still run at once. `restart` drops queued input and fails waiting commands and active replacements. Before (issue 1178) an `open` read in the same loop turn as a `back` just answered covered the screen it was for, and Back was lost.
 Back, keys and text sent before a new activity's window has its first layout wait for it (`Host.windowTakes`), 5 s at most, as a device's input dispatcher does; with no window to wait for they are dropped, and the log says so (`[apksim] no window takes keys: dropped ...`). Behind the home or lock screen they are dropped silently, and touches do not wait. `scripts/input-order-check.py`.
 For screenshot tests (docs/snapshots.md): `settle [MAX_MS] [QUIET_MS] [HORIZON_MS]` (answers once nothing is queued,
 dirty or wanting a frame (a vsync requested for HORIZON_MS with no frame drawn, as an open Compose Popup's position polling does, is ignored and the answer says so: issue 612, `Host.busy`) and no main-thread message is due within HORIZON_MS (not counting a caret blink or AndroidX ProfileInstaller's delayed startup write), for QUIET_MS of real time with no frame
@@ -96,7 +96,7 @@ which view takes it), `skin [NAME|off]` (`Skinning`: a stored skin around the sc
 tab, or in canvas mode, it only hides the window),
 `animscale 10|1|0|toggle`, `memory [moderate|low|critical]`, `home`/`resume`, `lock`/`unlock` (a click on the window
 also returns), `open URL` (deep link into the app, `DeviceControls.link`: the activity a browser's intent (VIEW, BROWSABLE) resolves to, else, for a filter with DEFAULT but not BROWSABLE, the plain VIEW of `am start -a VIEW -d URL` (issue 1046: links kept for test automation or other apps answered "no activity in PKG handles URL"); `restart URL` resolves the same way; `adb-check.py` compares both with `am start`, with and without `-p`, on the test app's `apksim-qa://` links. A redirect from the Mac's sign-in session needs BROWSABLE, as from a browser; `am start -c android.intent.category.BROWSABLE` asks for one), `clipboard [set TEXT]`, `record start [file.mov|file.mp4]|stop|toggle` (Mac
-window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to the stop time, so the file lasts as long as the recording), `reveal`, `pinch CX CY FROM TO [ms]` (two fingers), `rotate left|right|portrait|landscape`,
+window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to the stop time, so the file lasts as long as the recording), `reveal` (the screenshots folder in the Finder; an error in Beam), `pinch CX CY FROM TO [ms]` (two fingers), `rotate left|right|portrait|landscape`,
 `zoom actual|fit|in|out` (window size only), `permission [allow|deny|grant NAME|revoke NAME|reset|policy [ask|grant|deny]]` (`policy`: `--permissions`, changed for the requests from now on; what the app holds stays),
 `notifications [open N|KEY|last|clear|watch|shell|actions N|action KEY N|reply N TEXT|ongoing [N]|dismiss KEY]` (`Notifications`; for the system
 shell, `apksim os`: `watch` prints `[apksim] system: notifications` at each change to what is shown, `shell` answers
@@ -255,6 +255,10 @@ only to a registered binder). Checked with the owner's app: its messaging servic
 `getRunningAppProcesses` and `getMyMemoryState` (`ShadowSimActivityManager`) no longer say the app is in front (a foreground service does not count), so the client then shows a notification
 message itself, as on a device; in front, the app's service is told of it. A test run has no `push`.
 The commands of Google's services (`google`, `billing`, `map`, `cast` ...) come with android-simulator's Play services plugin (plugins.md).
+ART's `Broadcasts.push` parses the payload with `PushPayload`, sets the sender, ID and timestamp and
+resolves a manifest receiver. The app's own receiver handles delivery. The portable cloud messaging
+plugin answers Messenger acknowledgements offline. The fixture checks both simple and JSON data
+messages in the foreground, without obtaining a token.
 `ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
 find and talk to (apksim answers their IBluetoothScan/IBluetoothGatt binders), in running instances and test runs
@@ -605,7 +609,17 @@ A sub-command nobody knows is a `usage: ` answer in `permission`, `notifications
 `memory`, `logcat` and `debug layout`, which took it for a status question or for their default, and `location` refuses
 a point outside -90 to 90 and -180 to 180.
 `nodes tree [all]` (every accessibility node with depth, class, id and flags, records split by U+001E: what `scripts/crawl.py`
-hashes and taps),
+hashes and taps). `F` means input focus and `S` selected. The crawler ignores both for its return signature.
+`ui-tree mcp [SELECTOR]` returns JSON [activity, width, height, records] directly from the same walk, without
+truncation checks. A record has depth, role, resource id or Compose test tag, flags, bounds, text, description, hint,
+UI id and, for a match, the selector result. Password text stays empty. `clear-text [UI_ID]` writes through
+ACTION_SET_TEXT only on the unique visible, enabled, focused editor and checks its id if supplied.
+The host View must own keyboard focus in the window receiving keys before any edit, including a helper edit.
+`replace64 BASE64 [UI_ID]` validates UTF-8 before clearing, then dispatches characters and Enter for LF.
+Host keeps its events behind a single queue marker. Before each it checks the focused editor's host View
+and virtual id and the key window's focus. A change drops only the remaining replacement and fails the
+command. Success comes after the last dispatch. Both commands count as writes under a control lease.
+
 *Views that say nothing until asked* (`LateTrees`; a WebView's page: webview.md, "The tree"): Flutter builds its semantics tree only while AccessibilityManager is enabled, so `nodes` had one empty view
 until `screenreader on`. A command that reads the tree (`LateTrees.reads`) first looks for a shown view whose class, not the framework's, overrides
 `getAccessibilityNodeProvider` (R8 renames FlutterView, not that) and answers null: accessibility is then enabled, without a service or touch
@@ -626,6 +640,21 @@ that list the keys they know, as `mcp.py` did, add these two). Resource-name loo
 non-zero type byte) so dynamic non-resource view ids (`View.generateViewId()`, React Native Fabric view tags, `0`, `-1`,
 small negative ints) do not reach `CppAssetManager2.FindEntry` and spam stderr with `Invalid ID 0x...`
 (`scripts/check-resource-ids.sh`, `ui-inspect-check.py`).
+Accessibility screen bounds (`Nodes`, `Selector`, `UiDump`, `A11yAudit`, `Journey`, `ScreenReader`, `ScreenReaderTree`,
+`Autofill`, `InspectCompose`) read through `Nodes.boundsInScreen` (`Nodes.normalizeBounds`), which collapses inverted
+rectangles (`left > right` or `top > bottom`, produced when `View.mapRectFromViewToWindowCoords` clamps a view scrolled
+completely past an ancestor's edge) to `[0,0,0,0]`. `Nodes.Node.onScreen` (`Nodes.isBoundsOnScreen`, `Nodes.hostClip`)
+treats empty bounds, bounds wholly outside the display, and virtual nodes outside their clipping ancestors (respecting
+`clipChildren=false` wrappers and explicit `clipBounds`) as offscreen (`offscreen` in `nodes` and `ui find`, omitted
+from `visible=true`, `nodes tree`'s `v` flag, `a11y`, `ScreenReader`, `Journey`, and `tap-text`). `UiDump` and
+`ShadowSimUiAutomation.ShadowSimInteractionClient` (across `findAccessibilityNodeInfoByAccessibilityId`,
+`findAccessibilityNodeInfosByText`, `findAccessibilityNodeInfosByViewId`, `findFocus`, and `focusSearch`) apply the
+inverted-bound collapse and empty/off-display visibility check without `Nodes`'s virtual-host ancestor clip: `UiDump`
+omits invisible, WebView `AccessibilityNodeInfo.offscreen`, empty, and off-display children, while
+`ShadowSimInteractionClient` marks empty or off-display nodes invisible except for WebView nodes carrying
+`AccessibilityNodeInfo.offscreen` (kept visible so UiAutomation can scroll them into view, webview.md)
+(`scripts/check-clipped-bounds.sh`, `apksim://inspect?scrollClip=1` in `ui-inspect-check.py`, `adb-check.py`, and
+`UiAutomatorTest`).
 `ui find SELECTOR [limit=N]` (`Selector`, issue 836): the accessibility nodes of the windows `nodes` reads that meet every
 `KEY=VALUE` word, as `{"count":N,"nodes":[...]}`, the first N (20) in `nodes` order, each with its `ui tree` id (as
 `nodes tree ids`), `bounds`, `text`/`desc`/`hint`/`resId`/`testTag` when set, `role`, `actions`, `clickable`, `enabled`,
@@ -649,8 +678,10 @@ is told from a slow app. A value is a selector key, so `text=VALUE` is `present`
 (`text=Page 2 present 5000`). Append `present` to match a label ending in a literal `absent` or `present`.
 A word like `x=value` starts another key and cannot continue a label. `visible=true` filters before the result limit.
 Between frames the host sleeps until the next check or timeout and may still trim idle memory. A node
-scrolled away counts as there by default (`ui find` lists it, `offscreen`). MCP adds `visible=true` to both
-`ui find` and `wait until` so a clipped node neither satisfies a presence check nor appears in a read. A second `wait until` replaces the first (`error:
+scrolled away counts as there by default (`ui find` lists it, `offscreen`). The default runtime uses `Nodes.walkMcp` for `ui-tree mcp`,
+`wait until --mcp` and focused-editor checks, including untargeted clear. It intersects display and scroll
+ancestors before testing for more than four pixels on both axes. The serialized tree keeps ancestors so
+`parse_tree` can recover ownership. Ordinary selector and crawler walks keep their own visibility rules. A second `wait until` replaces the first (`error:
 replaced`). Not in `--instrument` runs (no Host loop). `drive.py`/`ctl.py` sleep for `wait MS` only. `ci-smoke.sh`:
 beside a spinning ProgressBar, a node after 1.5 s and a label going away (`apksim://faults?load=MS`), a timeout.
 `ctl.py apps|container PKG|erase PKG` lists, locates and deletes app data (erase refuses while an instance holds it),
@@ -660,7 +691,7 @@ Before probing any slot lock, erase checks the package syntax and exact director
 check) uses temporary slots and holds a lock across processes in checkout, installed and `APKSIM_HOME` layouts.
 `scripts/ctl.py list` / `ctl.py [@PID|@PORT|@APKNAME] CMD [ARGS] [';' CMD...]` finds running instances by themselves
 (each writes `work/tmp/<pid>/control.port`, and `launch.info` with APK, device and launch owner); `--control auto` takes a free port.
-`ctl.py` (for a chain of commands) and `drive.py` print the length instead of the text of `type`, `type64`, `autofill fill`,
+`ctl.py` (for a chain of commands) and `drive.py` print the length instead of the text of `type`, `type64`, `replace64`, `autofill fill`,
 `devpush` (not its package), `plugin` (not its ID), the last word (the extras) of `system deliver|result|bind|broadcast`, a `key` that types, `clipboard set` and `auth`: the instance's
 own log line (`CommandLog`) hides the same ones. A `key` that types (`CommandLog.typingKey`: letters, digits, symbols, Space, the number pad,
 Shift and Alt; the flight recorder's rule for a password field too) is `key (1 characters)`, its modifiers left out, since a password also comes a key at a
@@ -844,6 +875,16 @@ Locations enables simulated providers only when the caller supplies a location. 
 Settings and the feature list, issues fresh guest Location objects through the kit, and
 checks permissions on read and delivery. A route generation invalidates callbacks from
 a prior route. LocationTest uses a controlled clock to check movement and cancellation.
+
+## ART device service discovery
+
+The ART service table in `answers.txt` distinguishes a manager with no devices from a missing manager.
+Apps can enumerate serial ports, virtual companion devices and carrier network groups. None are attached.
+`DeviceListeners` tracks serial and VCN registrations per guest. VCN reports the initial
+`VCN_STATUS_CODE_NOT_CONFIGURED` on the supplied executor. No app has carrier privileges or an
+authorized VPN profile. The guest never reads host ports or changes host network settings.
+`FrameworkCompatibilityTest` checks typed and named lookup, duplicate registration, callbacks and
+rejected changes. The app and activity device probe checks enumeration against API 37.
 
 ## ART sensors and location
 

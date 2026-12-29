@@ -17,7 +17,8 @@ public final class ArtManifest implements Axml.Visitor {
   public String instrumentationTarget() { return instrumentationTarget; }
   private int versionCode, versionCodeMajor;
   private int minSdk = 1, targetSdk = 1, compileSdk;
-  private int best = Integer.MIN_VALUE;
+  private long best = Long.MIN_VALUE;
+  private int declaredPriority;
   // The platform's Theme.Dialog, Holo, DeviceDefault and Material dialog styles (including Light).
   private static final Set<String> DIALOG_THEMES = Set.of("@0x103000b", "@0x103006f", "@0x1030073",
       "@0x103012e", "@0x1030132", "@0x1030225", "@0x1030239");
@@ -85,7 +86,7 @@ public final class ArtManifest implements Axml.Visitor {
     }
     public String process() {
       String own = attribute("process");
-      if (own == null) return kind == Kind.APPLICATION || appInfo == null ? pkg : appInfo.process();
+      if (own == null || own.isEmpty()) return kind == Kind.APPLICATION || appInfo == null ? pkg : appInfo.process();
       return own.startsWith(":") ? pkg + own : own;
     }
     public int launchMode() { return number("launchMode", 0); }
@@ -98,14 +99,25 @@ public final class ArtManifest implements Axml.Visitor {
     public List<ArtFilter> filters() { return filters; }
   }
 
-  public ArtManifest(byte[] bytes) {
+  public ArtManifest(byte[] bytes) { this(bytes, id -> 0); }
+
+  public ArtManifest(byte[] bytes, java.util.function.IntUnaryOperator defaults) {
+    resources = defaults;
     for (Kind kind : Kind.values()) components.put(kind, new LinkedHashMap<>());
     Axml.parse(bytes, Integer.MAX_VALUE, false, this);
+    // Explicit launches can name activities and aliases with no launcher filter. Keep their enabled
+    // defaults until the device is configured, without holding the parser's resource table or ZipFile.
+    Map<Integer, Integer> enabled = new HashMap<>();
+    for (Info activity : components(Kind.ACTIVITY)) {
+      int id = activity.reference("enabled");
+      if (id != 0) enabled.computeIfAbsent(id, defaults::applyAsInt);
+    }
+    resources = id -> enabled.getOrDefault(id, 0);
     if (pkg == null || pkg.isBlank()) throw new IllegalArgumentException("missing manifest package");
   }
 
   /** Reads a boolean or integer resource. A manifest may name one for most attributes. */
-  public java.util.function.IntUnaryOperator resources = id -> 0;
+  public java.util.function.IntUnaryOperator resources;
 
   private int integer(String value) {
     if (value == null) return 0;
@@ -203,7 +215,8 @@ public final class ArtManifest implements Axml.Visitor {
       }
       case "intent-filter", "intent" -> {
         filter = new ArtFilter();
-        filter.priority = Math.min(0, integer(attrs.get("android:priority"))); // an app may not raise itself
+        declaredPriority = integer(attrs.get("android:priority"));
+        filter.priority = Math.min(0, declaredPriority); // an app may not raise itself against other packages
         filter.autoVerify = "true".equals(attrs.get("android:autoVerify"));
       }
       case "action" -> { if (filter != null && name != null) ArtFilter.add(filter.actions, name); }
@@ -237,9 +250,11 @@ public final class ArtManifest implements Axml.Visitor {
           current.filters.add(filter);
           boolean home = filter.actions.contains("android.intent.action.MAIN")
               && (filter.categories.contains("android.intent.category.LAUNCHER") || filter.categories.contains("android.intent.category.LEANBACK_LAUNCHER"));
-          if (home && current.kind == Kind.ACTIVITY && current.enabled() && (launcher == null || filter.priority > best)) {
+          // Within this one APK use AppInfo's order, including priorities from the default resources.
+          long rank = declaredPriority * 2L + (filter.categories.contains("android.intent.category.DEFAULT") ? 1 : 0);
+          if (home && current.kind == Kind.ACTIVITY && current.enabled() && rank > best) {
             launcher = current.name;
-            best = filter.priority;
+            best = rank;
           }
         }
         filter = null;
@@ -304,6 +319,17 @@ public final class ArtManifest implements Axml.Visitor {
   }
   public String launcherName() { return launcher; }
   public String application() { return application == null ? null : descriptor(application); }
+
+  /** Whether any declared component targets a process other than the application's default process. */
+  public boolean hasSecondaryProcesses() {
+    String def = appInfo == null ? pkg : appInfo.process();
+    for (Kind k : new Kind[]{Kind.SERVICE, Kind.PROVIDER, Kind.RECEIVER, Kind.ACTIVITY}) {
+      for (Info info : components(k)) {
+        if (!info.process().equals(def)) return true;
+      }
+    }
+    return false;
+  }
 
   /** The enabled component a launch option names, by full name, .Name or a suffix that only one of them has. */
   public String activityName(String requested) {

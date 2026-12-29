@@ -31,6 +31,78 @@ public final class Nodes {
     return pkg != 0 && pkg != 0xff && (id & 0x00ff0000) != 0;
   }
 
+  /**
+   * Screen bounds of {@code info} with any inverted clip collapsed to the empty rect {@code [0,0,0,0]}.
+   * {@link View#mapRectFromViewToWindowCoords} clamps {@code left}/{@code top} up to 0 and
+   * {@code right}/{@code bottom} down to each ancestor's size independently, so a child scrolled or laid out past an
+   * ancestor's edge reports {@code left > right} or {@code top > bottom} (for example {@code [35,176,787,62]}).
+   * Non-inverted empty rects (such as a 0x0 view at x,y) keep their position.
+   */
+  public static Rect boundsInScreen(AccessibilityNodeInfo info, Rect out) {
+    info.getBoundsInScreen(out);
+    return normalizeBounds(out);
+  }
+
+  /** Collapses an inverted rectangle ({@code left > right} or {@code top > bottom}) to {@code [0,0,0,0]}. */
+  public static Rect normalizeBounds(Rect r) {
+    if (r.left > r.right || r.top > r.bottom) r.setEmpty();
+    return r;
+  }
+
+  /**
+   * Whether {@code bounds} (already normalized via {@link #normalizeBounds}) has positive area intersecting
+   * {@code [0, 0, displayW, displayH]} and, when {@code hostClip} is non-null (a virtual node's host view clipped to
+   * its ancestors), intersects {@code hostClip}.
+   */
+  public static boolean isBoundsOnScreen(Rect bounds, int displayW, int displayH, Rect hostClip) {
+    if (bounds.isEmpty()) return false;
+    if (bounds.right <= 0 || bounds.bottom <= 0 || bounds.left >= displayW || bounds.top >= displayH) return false;
+    if (hostClip != null && (hostClip.isEmpty() || !Rect.intersects(bounds, hostClip))) return false;
+    return true;
+  }
+
+  /**
+   * Screen-space clip rectangle imposed on a virtual node's {@code host} view by clipping ancestors (any ancestor
+   * {@link android.view.ViewGroup} with {@link android.view.ViewGroup#getClipChildren()} true, or any view in the
+   * chain with explicit {@link View#getClipBounds()}). Returns {@code null} when nothing in the chain clips, so
+   * virtual content (such as Compose) drawn outside a {@code clipChildren=false} zero-height wrapper stays on screen.
+   */
+  static Rect hostClip(View host) {
+    Rect clip = clipBoundsOnScreen(host);
+    android.view.ViewParent parent = host.getParent();
+    while (parent instanceof View v) {
+      boolean clips = !(v instanceof android.view.ViewGroup g) || g.getClipChildren();
+      Rect r = null;
+      if (clips) {
+        r = new Rect();
+        v.getBoundsOnScreen(r, false);
+      }
+      Rect cb = clipBoundsOnScreen(v);
+      if (cb != null) {
+        if (r == null) r = cb;
+        else if (!r.intersect(cb)) r.setEmpty();
+      }
+      if (r != null) {
+        if (clip == null) clip = r;
+        else if (!clip.intersect(r)) {
+          clip.setEmpty();
+          return clip;
+        }
+        if (clip.isEmpty()) return clip;
+      }
+      parent = v.getParent();
+    }
+    return clip;
+  }
+
+  private static Rect clipBoundsOnScreen(View v) {
+    Rect cb = v.getClipBounds();
+    if (cb == null) return null;
+    int[] at = new int[2];
+    v.getLocationOnScreen(at);
+    return new Rect(at[0] + cb.left, at[1] + cb.top, at[0] + cb.right, at[1] + cb.bottom);
+  }
+
   private static final String TEST_TAG = "androidx.compose.ui.semantics.testTag";
 
   /** One node and how to act on it. */
@@ -46,9 +118,25 @@ public final class Nodes {
       if (Device.headset()) dev.apksim.xr.XrScene.toScreen(host.getRootView(), info);  // a panel in the room
     }
 
-    /** A WebView keeps scrolled-away elements visible to accessibility and marks them offscreen separately. */
+    /**
+     * Whether the node has visible area on the screen. A WebView keeps scrolled-away elements visible to accessibility
+     * and marks them offscreen separately; a View inside a {@code clipChildren=false} parent can stay
+     * {@code isVisibleToUser} even after {@code mapRectFromViewToWindowCoords} clips its bounds empty/inverted, and a
+     * virtual node (such as Compose inside a scrolled Android ScrollView) can report unclipped bounds wholly outside
+     * the display or its clipping ancestors. On a device AccessibilityInteractionController rejects empty/off-display
+     * nodes against the interactive region.
+     */
     boolean onScreen() {
-      return info.isVisibleToUser() && !info.getExtras().getBoolean("AccessibilityNodeInfo.offscreen");
+      return onScreen(boundsInScreen(info, new Rect()));
+    }
+
+    /** Same as {@link #onScreen()}, reusing already-normalized screen bounds {@code r}. */
+    boolean onScreen(Rect r) {
+      if (!info.isVisibleToUser() || info.getExtras().getBoolean("AccessibilityNodeInfo.offscreen")) return false;
+      android.graphics.Point display = AccessibleWindows.displaySize(host);
+      Rect clip = virtualId != AccessibilityNodeProvider.HOST_VIEW_ID && host.isAttachedToWindow()
+          ? hostClip(host) : null;
+      return isBoundsOnScreen(r, display.x, display.y, clip);
     }
 
     String text() {
@@ -235,8 +323,8 @@ public final class Nodes {
           : hits[1] == null && (hasLine(n.text(), want) || hasLine(n.description(), want)) ? 1
           : hits[2] == null && named(n.hint()).equals(want) ? 2 : -1;
       if (rank < 0) return;
-      n.info.getBoundsInScreen(r);
-      if (r.width() > 0 && r.height() > 0) hits[rank] = new int[] {r.centerX(), r.centerY()};
+      boundsInScreen(n.info, r);
+      if (n.onScreen(r)) hits[rank] = new int[] {r.centerX(), r.centerY()};
     });
     return hits[0] != null ? hits[0] : hits[1] != null ? hits[1] : hits[2];
   }
@@ -269,11 +357,11 @@ public final class Nodes {
       boolean useful = !n.text().isEmpty() || !n.hint().isEmpty() || !n.description().isEmpty() || i.isEditable()
           || i.isClickable();
       if (!useful) continue;
-      i.getBoundsInScreen(r);
+      boundsInScreen(i, r);
       b.append('[').append(r.left).append(',').append(r.top).append(',').append(r.right).append(',').append(r.bottom).append("] ");
       if (i.isEditable()) b.append(i.isPassword() ? "password-field " : "field ");
       if (i.isClickable()) b.append("clickable ");
-      if (!n.onScreen()) b.append("offscreen ");  // in the tree, not on screen (a list item scrolled away)
+      if (!n.onScreen(r)) b.append("offscreen ");  // in the tree, not on screen (a list item scrolled away)
       if (!n.text().isEmpty()) b.append("text=\"").append(i.isPassword() ? "•••" : quote(n.text())).append("\" ");
       if (!n.hint().isEmpty()) b.append("hint=\"").append(quote(n.hint())).append("\" ");
       if (!n.description().isEmpty()) b.append("desc=\"").append(quote(n.description())).append("\" ");
@@ -291,7 +379,7 @@ public final class Nodes {
    * `nodes tree`: every node, with its depth, class, view id name, state flags and bounds, whether or not it has
    * anything to say (scripts/crawl.py hashes the structure and finds what to tap). Records are separated by \u001e,
    * fields by a tab: depth, class, id, flags (c clickable, l long-clickable, e editable, k checkable, K checked,
-   * s scrollable, f focusable, p password, d disabled, v visible to the user, t text cut off: TextTruncation), l,t,r,b, text, description, hint
+   * s scrollable, f focusable, F focused, S selected, p password, d disabled, v visible to the user, t text cut off: TextTruncation), l,t,r,b, text, description, hint
    * (tabs and line breaks in them become spaces). With [ids] (`nodes tree ids`) a ninth field: the node's id in
    * `ui tree` (Inspect), where the node is there as `a11y`: v12 for a view's own node, c345 for a node Compose publishes
    * (its layout node's semantics id), v12:7 for another provider's virtual node 7 under view v12.
@@ -310,18 +398,8 @@ public final class Nodes {
     TextTruncation.Cache cut = checkTruncation ? new TextTruncation.Cache() : null;
     walkDepth(roots, (n, depth) -> {
       AccessibilityNodeInfo i = n.info;
-      i.getBoundsInScreen(r);
-      StringBuilder f = new StringBuilder();
-      if (i.isClickable()) f.append('c');
-      if (i.isLongClickable()) f.append('l');
-      if (i.isEditable()) f.append('e');
-      if (i.isCheckable()) f.append('k');
-      if (i.isChecked()) f.append('K');
-      if (i.isScrollable()) f.append('s');
-      if (i.isFocusable()) f.append('f');
-      if (i.isPassword()) f.append('p');
-      if (!i.isEnabled()) f.append('d');
-      if (n.onScreen()) f.append('v');
+      boundsInScreen(i, r);
+      StringBuilder f = flags(n, r);
       if (cut != null && !n.text().isEmpty() && cut.cutOff(n)) f.append('t');
       b.append(depth).append('\t').append(flat(String.valueOf(i.getClassName()))).append('\t')
           .append(i.getViewIdResourceName() == null ? "" : flat(i.getViewIdResourceName())).append('\t').append(f).append('\t')
@@ -332,6 +410,73 @@ public final class Nodes {
       b.append('\u001e');
     });
     return b.toString();
+  }
+
+  private static StringBuilder flags(Node n) {
+    return flags(n, boundsInScreen(n.info, new Rect()));
+  }
+
+  private static StringBuilder flags(Node n, Rect r) {
+    AccessibilityNodeInfo i = n.info;
+    StringBuilder f = new StringBuilder();
+    if (i.isClickable()) f.append('c');
+    if (i.isLongClickable()) f.append('l');
+    if (i.isEditable()) f.append('e');
+    if (i.isCheckable()) f.append('k');
+    if (i.isChecked()) f.append('K');
+    if (i.isScrollable()) f.append('s');
+    if (i.isFocusable()) f.append('f');
+    if (i.isFocused()) f.append('F');
+    if (i.isSelected()) f.append('S');
+    if (i.isPassword()) f.append('p');
+    if (!i.isEnabled()) f.append('d');
+    if (n.onScreen(r)) f.append('v');
+    return f;
+  }
+
+  interface McpVisitor {
+    void visit(Node n, int depth, Rect bounds);
+  }
+
+  /** MCP reads, waits and destructive editor actions must agree on the usable part of a node.
+   * Keep scroll ancestors even if accessibility marks the container itself invisible. */
+  static void walkMcp(List<View> roots, int w, int h, boolean keepAncestors, McpVisitor visitor) {
+    record Clip(int depth, Rect bounds) {}
+    java.util.ArrayDeque<Clip> clips = new java.util.ArrayDeque<>();
+    clips.push(new Clip(-1, new Rect(0, 0, w, h)));
+    walkDepth(roots, (n, depth) -> {
+      while (clips.peek().depth >= depth) clips.pop();
+      Rect r = boundsInScreen(n.info, new Rect());
+      Rect clip = clips.peek().bounds;
+      if (clip.isEmpty() || r.isEmpty() || !r.intersect(clip)) r.setEmpty();
+      if (n.info.isScrollable()) clips.push(new Clip(depth, r));
+      // The serialized depth walk needs invisible ancestors too, or their children can join a previous sibling.
+      if (keepAncestors || r.width() > 4 && r.height() > 4 && n.onScreen()) visitor.visit(n, depth, r);
+    });
+  }
+
+  /** A lossless fast tree for MCP: tabs and newlines in editable text survive the one-line reply.
+   * For a selector include its normal match data, so even a folded child has its ancestors for clipping. */
+  static String mcp(List<View> roots, String activity, int w, int h, Selector selector) {
+    JsonOut j = new JsonOut(4096).arr().str(activity).num(w).num(h).arr();
+    walkMcp(roots, w, h, true, (n, depth, r) -> {
+      String id = n.info.getViewIdResourceName();
+      j.arr().num(depth).str(n.role()).str(id == null || id.isEmpty() ? n.testTag() : id).str(flags(n))
+          .arr().num(r.left).num(r.top).num(r.right).num(r.bottom).endArr()
+          .str(n.info.isPassword() ? "" : n.text()).str(n.description()).str(n.hint()).str(n.uiId());
+      if (selector != null && selector.matches(n)) j.raw(Selector.json(n));
+      j.endArr();
+    });
+    return j.endArr().endArr().b.toString();
+  }
+
+  /** Never clear a different editor if focus moved between resolving the target and dispatch. */
+  static Node focusedEditor(List<View> roots, int w, int h, String id) {
+    List<Node> found = new ArrayList<>();
+    walkMcp(roots, w, h, false, (n, depth, bounds) -> {
+      if (n.info.isEditable() && n.info.isEnabled() && n.info.isFocused()) found.add(n);
+    });
+    return found.size() == 1 && (id == null || id.equals(found.get(0).uiId())) ? found.get(0) : null;
   }
 
   private static String flat(String s) {

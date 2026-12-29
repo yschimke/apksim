@@ -65,6 +65,7 @@ final class DeviceControls {
   private LocationSim location;
   private final long createdNanos = System.nanoTime();
   private String recording;
+  private String recordingOwner;  // unique to one adb screenrecord invocation, null for a control or menu movie
   private ClipboardManager clipboard;
   private long clipboardSeen = -1;
   private String clipboardLast;
@@ -110,7 +111,6 @@ final class DeviceControls {
   private static final int TAG_STATUS_BAR = 40;
   private static final int TAG_NAV_BAR = 41;
   private static final int TAG_LAYOUT_BOUNDS = 28;
-  private boolean layoutBounds;
   private static final int TAG_SHOW_TAPS = 58;
   private static final int TAG_BIOMETRICS_ENROLLED = 25;
   private static final int TAG_APPEARANCE = 8;
@@ -518,16 +518,12 @@ final class DeviceControls {
     String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
     boolean web = scheme.equals("http") || scheme.equals("https");
     if (!web && !scheme.equals("mailto")) return false;
-    boolean window = HostOs.MAC && !SimWindow.isHeadless();
+    boolean window = HostOs.MAC && !SimWindow.isHeadless() && !BeamSandbox.ON;
     Uri redirect = web ? signInRedirect(uri) : null;
     if (redirect != null && window && signIn(uri, redirect)) return true;
-    // No window to open a browser from (apksim serve), or a sign-in this Mac cannot wait for: the tab watching this
-    // instance shows the link, and its user pastes the final address back as `open URL` (HostLinks).
-    if (web && (!window || redirect != null) && HostLinks.offer(uri.toString(), redirect == null ? null : redirect.toString())) {
-      System.err.println("[apksim] link handed to the watching tab: " + uri.getScheme() + "://" + uri.getAuthority()
-          + (redirect != null ? " (a sign-in, back to " + redirect.getScheme() + "://)" : ""));
-      return true;
-    }
+    // The tab handles links for serve and Beam (even with a hidden or detached window), and sign-ins the Mac
+    // cannot wait for. Its user can paste the final address back as `open URL` (HostLinks).
+    if (web && (!window || redirect != null) && HostLinks.handOver(uri.normalizeScheme().toString(), redirect == null ? null : redirect.toString())) return true;
     if (!window) return false;
     if (redirect != null) {
       System.err.println("[apksim] sign-in redirect to " + redirect.getScheme() + "://" + (redirect.getAuthority() == null ? "" : redirect.getAuthority())
@@ -919,12 +915,16 @@ final class DeviceControls {
             if (avi && err == null) for (android.view.View root : rootViews()) root.invalidate();
             if (err != null) return Answers.failed(err);
             recording = path;
+            recordingOwner = a.length > 3 ? a[3] : null;
             SimWindow.setMenuState(TAG_RECORD, true);
             return "recording to " + path;
           }
+          // Compare and stop in this same main-thread turn, including on cancellation and disconnect.
+          if (op.equals("stop") && a.length > 2 && !a[2].equals(recordingOwner)) return Answers.failed("not recording");
           long ms = MjpegRecorder.recording() ? MjpegRecorder.stop() : SimWindow.recordStop();
           String path = recording;
           recording = null;
+          recordingOwner = null;
           SimWindow.setMenuState(TAG_RECORD, false);
           if (ms < 0) return Answers.failed("not recording");
           java.nio.file.Path pp = path == null ? null : java.nio.file.Path.of(path);
@@ -1148,6 +1148,7 @@ final class DeviceControls {
       }
       case "reveal" -> {
         // reveal: shows the screenshots and recordings folder in the Finder.
+        if (BeamSandbox.ON) return Answers.failed("error: reveal is unavailable in Beam");
         try {
           new ProcessBuilder("/usr/bin/open", mediaDir().toString()).start();
           return "ok";
@@ -1178,10 +1179,9 @@ final class DeviceControls {
         if (a.length >= 2 && a[1].equals("taps")) return showTaps(a.length > 2 ? a[2] : null);
         // debug layout on|off: Developer options' "Show layout bounds" (views and Compose).
         if (a.length < 3 || !a[1].equals("layout") || !a[2].matches("on|off|toggle")) return Answers.failed("usage: debug layout|rtl on|off|toggle, debug taps [on|off|toggle]");
-        boolean on = a[2].equals("toggle") ? !layoutBounds : a[2].equals("on");
-        layoutBounds = on;
-        SimWindow.setMenuState(TAG_LAYOUT_BOUNDS, on);
-        org.robolectric.shadows.ShadowSystemProperties.override("debug.layout", String.valueOf(on));
+        boolean on = a[2].equals("toggle") ? !layoutBounds() : a[2].equals("on");
+        SysProps.set("debug.layout", String.valueOf(on));
+        showLayoutBounds();
         int compose = 0;
         int missed = 0;
         for (android.view.View root : rootViews()) {
@@ -1862,6 +1862,16 @@ final class DeviceControls {
     SimWindow.setMenuState(TAG_CELLULAR, Radios.cellular);
   }
 
+  /** Whether new windows show layout bounds: debug.layout as Android reads it for views ("1" and "true"), whoever set it. */
+  private static boolean layoutBounds() {
+    return android.sysprop.DisplayProperties.debug_layout().orElse(false);
+  }
+
+  /** Debug > Show Layout Bounds' check mark. */
+  static void showLayoutBounds() {
+    SimWindow.setMenuState(TAG_LAYOUT_BOUNDS, layoutBounds());
+  }
+
   /** The window's title: the APK and the device it runs on, with the display's size while it is being resized. */
   void showTitle() {
     Device d = Device.current();
@@ -1876,6 +1886,7 @@ final class DeviceControls {
     SimWindow.setMenuState(TAG_STATUS_BAR, SystemBars.statusBar(d));
     SimWindow.setMenuState(TAG_NAV_BAR, SystemBars.navBar(d));
     SimWindow.setMenuState(TAG_SLOW_ANIMATIONS, ValueAnimator.getDurationScale() > 1f);  // --anim-scale 10
+    showLayoutBounds();  // --prop debug.layout=true, or one kept from the process before
     showRadios();
     String skin = Skinning.name();
     SimWindow.setMenuState(SimWindow.TAG_SKIN_FIRST, skin == null);

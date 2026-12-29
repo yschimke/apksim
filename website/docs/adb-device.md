@@ -39,7 +39,7 @@ tools work against it.
 - **Tiles, watch faces and complications:** on a watch started with `--launcher`, from a source checkout with `scripts/build-tile-host.sh`, `am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation` with
     `version`, `add-tile`, `remove-tile`, `set-watchface`, `unset-watchface`, `set-complication` or `unset-complication`, and `DEBUG_SYSUI` with `show-tile` or `show-watchface`. They take a watch's
     extras and answer `result=1`, or `result=2` (failed) or `result=3` (an extra is missing) with the reason. Without `--launcher` the answer is `result=0`.
-- **Packages and settings:** `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `pm set-app-links` and `pm get-app-links` (and `set-app-links-user-selection`, `set-app-links-allowed`, `reset-app-links`; nothing is verified against `assetlinks.json`), `pm install` and `adb install` of another build of the running app (below) or of an instrumentation-only APK (with `-g` the app's runtime permissions are granted), `wm size|density`, `settings get|put`, `cmd uimode night`, `getprop`, `setprop` (reaches `android.os.SystemProperties` as well as `getprop`, and is kept across `adb install -r`, `am force-stop`, and `--instrument` test resets, though not across an app restarting its own process or secondary `--processes declared` JVMs).
+- **Packages and settings:** `pm list packages|features|instrumentation`, `pm path|grant|revoke`, `pm set-app-links` and `pm get-app-links` (and `set-app-links-user-selection`, `set-app-links-allowed`, `reset-app-links`; nothing is verified against `assetlinks.json`), `pm install` and `adb install` of another build of the running app (below) or of an instrumentation-only APK (with `-g` the app's runtime permissions are granted), `wm size|density`, `settings get|put`, `cmd uimode night`, `getprop`, `setprop` (reaches `android.os.SystemProperties`, `getprop` and the app's native code, and is kept across `adb install -r`, `am force-stop`, `--instrument` test resets and the launches of an `apksim maestro` run, though not across an app restarting its own process; a secondary `--processes declared` JVM gets the values set before it started; to set one before the app first starts, launch with [`--prop NAME=VALUE`](devices-and-launch-options.md)).
 - **Content providers:** `content query|insert|update|delete|call|read|gettype --uri URI` with `--projection`, `--where`, `--sort` and `--bind`. As on a device, a provider that is not exported refuses it.
 - **Bluetooth:** `svc bluetooth enable|disable`, `cmd bluetooth_manager enable|disable|wait-for-state:STATE_ON`, `settings put global bluetooth_on 0|1`, `dumpsys bluetooth_manager`; the app gets `ACTION_STATE_CHANGED` as on a device.
 - **`dumpsys`:** `activity activities|top` (the stack's `ActivityRecord`s and their states, `mResumedActivity`), `window windows` (`Window #N` with `mFrame`, `mCurrentFocus`), `package PKG` (version, SDK levels, permissions and whether they are granted), `alarm`, `jobscheduler` (what the app scheduled) and `notification` (`NotificationRecord`s with their titles and texts), in the layout a device prints, so scripts that grep a device's dump work here. Only what the simulator holds is in them; `dumpsys -l` lists the services.
@@ -161,12 +161,37 @@ those files back into place. A partially deleted AVD can look like a Wipe Data r
 Checked with Android Studio 2026.2.2: Start and Stop clicked in its Device Manager, and Studio's own classes run
 against the AVD (`scripts/avd-check.py`).
 
+## ARTEMIS accessibility helper
+
+With the default runtime, start the APK with `--headless --adb auto` and connect adb to the printed port.
+Point the [ARTEMIS](https://github.com/google/artemis) helper backend at that serial. Its installer can send
+the helper APK and enable its entry in secure settings. apksim reads its manifest and serves the v2 HTTP calls
+directly over `adb forward tcp:0 tcp:18888`. It runs no code from the helper APK and opens no extra listener.
+
+Dumps describe only the active accessibility window. When Home or Lock hides the app, snapshots return
+that screen's XML with `has_screenshot: false` and omit the image. Send the request header and body within
+ten seconds of opening the forward stream.
+
+Only `/ping` works without the session token. The helper supports XML and JSON dumps, a combined XML and
+JPEG snapshot, taps, double taps, long presses, swipes, typing and clearing the focused editor, setting the
+clipboard, Back and Home. Appending to password fields and opening Recents, notifications or quick settings
+return failure. The phone has no system UI for those panels. Reinstalling or removing the helper invalidates
+the token. The adb device itself still trusts every connected adb client.
+
+Helper edits wait for earlier adb input. If another window has keyboard focus, the helper leaves the
+editor underneath unchanged and reports failure.
+
+The flight recorder logs a successful helper clear as `clear-text`. Helper typing uses accessibility
+and produces no keystrokes to replay. Password replacements use the same request redaction as autofill
+when the recorder saves a HAR.
+
 ## Maestro
 
 Use `apksim maestro` for flows that stop the app, launch it cold or clear its data. Put `adb` and the Maestro CLI
 on PATH. This integration was tested on macOS and in the Linux image (arm64) with Maestro 2.2.0. It depends on that
 version's Android driver. Its typing (`inputText`, `eraseText`, `pressKey`), `stopApp`, `openLink` and `clearState` were also
-run with Maestro 2.13.0 on macOS; other versions have not been tried. Install grpcio in a virtual environment, then
+run with Maestro 2.13.0 and 2.14.0 on macOS; other versions have not been tried, and one whose driver starts its server
+in another way is refused with "Unsupported Maestro driver". Install grpcio in a virtual environment, then
 run the flow with the APK it targets. In a container, use [an image built on
 apksim's](linux-docker.md#maestro-in-docker).
 
@@ -212,8 +237,13 @@ takes the network offline, and disable ends airplane mode and gives back the con
   (`assertVisible`, a screenshot) that finds the process gone in the restart is asked once of the new one; a tap, text input or
   other input whose call is lost fails, as whether it was done is not known. Up to three restarts within 60 s are started again; a fourth is a loop: the run says so and
   the app stays stopped until the next `launchApp` or `openLink`. `stopApp` and `clearState` start the count again.
+- With the default engine, system properties last for the whole run. A value set with `adb shell setprop` is there at the next `launchApp`, after
+  `stopApp` and `clearState` too. To set one before the app first starts, put `--prop` before the APK, once for each:
+  `apksim maestro --prop debug.myapp.api=http://127.0.0.1:8080/ app.apk flow.yaml`. One saved with `apksim config` works as well. Use the `adb -s localhost:PORT` command printed at startup to reach the same device throughout the flow. While the
+  app is stopped, a plain `setprop NAME VALUE` works, but not for a `ro.` name.
 - `clearState` or `launchApp` with `clearState: true` also clears the package's private data and its external
-  data and media folders. Shared files and device settings survive within the run.
+  data and media folders. Shared files and `settings put` values survive within the run. Unlike on a device, night mode, the font and
+  animation scale, `wm size`, Wi-Fi, mobile data, airplane mode and Bluetooth go back to the launch options at each new process.
 - `setAirplaneMode` turns the network off or on as `network offline` does; turning it off gives back the network conditions it replaced.
 - `hideKeyboard` closes the on-screen keyboard: the runner starts the app with a soft keyboard, so Back closes it and does not leave the screen.
 - A file picker that a flow opens shows the matching photos and files from the device's Pictures, DCIM or Download folders, newest first. A flow taps one to pick it, or presses Back to cancel.

@@ -82,9 +82,9 @@ def dex_refs(d, stubs, surfaces, defaults):
             owners[i] = stubs[name]
         t = name.lstrip("[")
         if not t.startswith(("Landroid/hardware/", "Landroid/bluetooth/", "Landroid/webkit/", "Landroidx/webkit/",
-                             "Landroidx/biometric/", "Landroidx/core/hardware/fingerprint/", "Landroidx/camera/",
-                             "Landroidx/sqlite/driver/bundled/", "Lcom/google/android/gms/", "Lorg/chromium/net/",
-                             "Lio/ktor/client/engine/cio/")):
+                             "Landroidx/javascriptengine/", "Landroidx/biometric/", "Landroidx/core/hardware/fingerprint/",
+                             "Landroidx/camera/", "Landroidx/sqlite/driver/bundled/", "Lcom/google/android/gms/",
+                             "Lorg/chromium/net/", "Lio/ktor/client/engine/cio/")):
             continue
         if t.startswith("Lorg/chromium/net/"):
             surfaces.add("cronet")
@@ -114,7 +114,7 @@ def dex_refs(d, stubs, surfaces, defaults):
             defaults.add(names[owner][1:-1].replace("/", ".") + "." + signature)
 
 
-RULES = {k: audit.RULES_C[k] for k in ("play-services", "webview", "camera", "camera-legacy", "ble", "biometrics")}
+RULES = {k: audit.RULES_C[k] for k in ("play-services", "webview", "javascriptengine", "camera", "camera-legacy", "ble", "biometrics")}
 NOTES = {
     "cronet": "Native Cronet traffic bypasses network recording and replay.",
     "ktor-cio": "Ktor CIO uses NIO sockets outside the network tap.",
@@ -420,10 +420,9 @@ def scan(path, abi=ABI):
                 1,
                 "native-activity",
                 ("An enabled launcher activity" if launcher else "An enabled activity")
-                + " that is, or extends, android.app.NativeActivity has partial non-graphics lifecycle support: "
-                "surface and input-queue callbacks are not dispatched (no ANativeWindow or AInputQueue is handed "
-                "to the activity), AConfiguration_* and the ANativeActivity_* helpers are missing, and Vulkan is "
-                "unsupported; library/import failures are reported separately.",
+                + " that is, or extends, android.app.NativeActivity has partial support: lifecycle, ANativeWindow "
+                "surface callbacks and ANativeActivity_* helpers work, while input-queue callbacks (AInputQueue), "
+                "AConfiguration_* and Vulkan are unsupported; library/import failures are reported separately.",
             )
         ignored = declared(manifest)
         if ignored:

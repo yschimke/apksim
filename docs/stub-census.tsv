@@ -2096,7 +2096,7 @@ android.media.MediaPlayer	setLooping	(Z)V	shadowed-by dev.apksim.video.ShadowSim
 android.media.MediaPlayer	setNextMediaPlayer	(Landroid/media/MediaPlayer;)V	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
 android.media.MediaPlayer	setParameter	(ILandroid/os/Parcel;)Z	unshadowed	internal
 android.media.MediaPlayer	setPlaybackParams	(Landroid/media/PlaybackParams;)V	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
-android.media.MediaPlayer	setSyncParams	(Landroid/media/SyncParams;)V	unshadowed	public
+android.media.MediaPlayer	setSyncParams	(Landroid/media/SyncParams;)V	shadowed-by dev.apksim.video.ShadowSimMediaPlayer	public
 android.media.MediaRecorder	_prepare	()V	unshadowed	internal
 android.media.MediaRecorder	_setNextOutputFile	(Ljava/io/FileDescriptor;)V	unshadowed	internal
 android.media.MediaRecorder	_setOutputFile	(Ljava/io/FileDescriptor;)V	unshadowed	internal
@@ -5937,7 +5937,7 @@ dalvik.system.VMRuntime	startHeapTaskProcessor	()V	unshadowed	public
 dalvik.system.VMRuntime	stopHeapTaskProcessor	()V	unshadowed	public
 dalvik.system.VMRuntime	trimHeap	()V	unshadowed	public
 dalvik.system.VMRuntime	updateProcessState	(I)V	unshadowed	public
-dalvik.system.VMRuntime	vmInstructionSet	()Ljava/lang/String;	unshadowed	public
+dalvik.system.VMRuntime	vmInstructionSet	()Ljava/lang/String;	shadowed-by dev.apksim.NativeMemory$ShadowNativeCountingVMRuntime	public
 dalvik.system.VMRuntime	vmLibrary	()Ljava/lang/String;	unshadowed	public
 dalvik.system.VMRuntime	vmVersion	()Ljava/lang/String;	unshadowed	public
 dalvik.system.VMStack	fillStackTraceElements	(Ljava/lang/Thread;[Ljava/lang/StackTraceElement;)I	unshadowed	public

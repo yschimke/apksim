@@ -66,7 +66,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   /** A surface: for a window, the pbuffer it has now. */
   private static MemorySegment ptr(EGLSurface s) {
-    return s == null ? MemorySegment.NULL : MemorySegment.ofAddress(EglWindow.pbuffer(s.getNativeHandle()));
+    return s == null ? MemorySegment.NULL : MemorySegment.ofAddress(Gl.windowBuffer(EglWindow.pbuffer(s.getNativeHandle())));
   }
 
   private static long addr(Object p) {
@@ -80,7 +80,7 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
   @Implementation
   protected static int eglGetError() {
     if (!on()) return ShadowEGL14.eglGetError();
-    return (int) Gl.call("eglGetError", "I");
+    return Gl.eglGetError();
   }
 
   @Implementation
@@ -454,6 +454,10 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
     int h = 512;
     SurfaceTarget target = targetOf(win);
     int[] size = EglWindow.size(target);
+    if (target != null && target.disconnectedWindow()) {
+      Gl.eglError(EGL14.EGL_BAD_NATIVE_WINDOW);
+      return EGL14.EGL_NO_SURFACE;
+    }
     if (size != null) {
       w = size[0];
       h = size[1];
@@ -476,8 +480,13 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface) {
+    boolean real = on();
+    if (real && dpy != null && surface != null) {
+      int result = Gl.destroyWindow(dpy.getNativeHandle(), surface.getNativeHandle());
+      if (result >= 0) return result != 0;
+    }
     if (surface != null) EglWindow.close(surface.getNativeHandle());
-    if (!on()) return true;
+    if (!real) return true;
     return ok(Gl.call("eglDestroySurface", "IPP", ptr(dpy), ptr(surface)));
   }
 
@@ -509,7 +518,8 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
   @Implementation
   protected static EGLSurface eglGetCurrentSurface(int readdraw) {
     if (!on()) return null;
-    return handle(EGLSurface.class, EglWindow.handle(addr(Gl.call("eglGetCurrentSurface", "PI", readdraw))));
+    long buffer = addr(Gl.call("eglGetCurrentSurface", "PI", readdraw));
+    return handle(EGLSurface.class, EglWindow.handle(Gl.windowHandle(buffer)));
   }
 
   @Implementation
@@ -520,11 +530,21 @@ public class ShadowSimEGL14 extends ShadowEGL14 {
 
   @Implementation
   protected static boolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
-    long buffer = surface == null ? 0 : EglWindow.beforeSwap(surface.getNativeHandle());
-    if (!on()) return ShadowEGL14.eglSwapBuffers(dpy, surface);
-    boolean swapped = ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), Gl.address(buffer)));
-    if (swapped && surface != null) EglWindow.swapped(surface.getNativeHandle());
-    return swapped;
+    long handle = surface == null ? 0 : surface.getNativeHandle();
+    boolean real = on();
+    if (real && handle != 0) {
+      int result = Gl.swapWindow(dpy == null ? 0 : dpy.getNativeHandle(), handle);
+      if (result >= 0) return result != 0;
+    }
+    long buffer = EglWindow.beforeSwap(handle);
+    if (!real) return ShadowEGL14.eglSwapBuffers(dpy, surface);
+    // A disconnected window maps to EGL_NO_SURFACE. Let EGL set and clear the thread's EGL_BAD_SURFACE
+    // normally, including if the queue disappeared during the driver's swap.
+    if (!ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), Gl.address(buffer)))) return false;
+    if (handle != 0 && EglWindow.swapped(handle) == 0) {
+      return ok(Gl.call("eglSwapBuffers", "IPP", ptr(dpy), MemorySegment.NULL));
+    }
+    return true;
   }
 
   @Implementation

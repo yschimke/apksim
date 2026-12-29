@@ -67,9 +67,6 @@ class WebViewNavigationTest {
 
   private fun needsSlowPages() = assumeTrue("no -e webviewSlow true", argument("webviewSlow"))
 
-  /** apksim's pages are Chromium's, not WebKit's: not on a Mac. */
-  private val chromium = runCatching { !Class.forName("dev.apksim.HostOs", false, WebView::class.java.classLoader).getField("MAC").getBoolean(null) }.getOrDefault(false)
-
   @After fun destroy() = onMain { for (v in views) v.destroy() }
 
   private fun <T> onMain(block: () -> T): T {
@@ -229,8 +226,7 @@ class WebViewNavigationTest {
       onMain { load(web) }
       waitFor(what) { heard.any { it.startsWith("finished") } }
       heard.clear()
-      // Chromium: a page at a data: address goes to a place in it only through the browser, a moment later.
-      if (!(chromium && what == "loadData")) assertEquals(what, "[\"#x\",\"\",\"#y\"]", evaluate(web,
+      assertEquals(what, "[\"#x\",\"\",\"#y\"]", evaluate(web,
         "[(a.click(), location.hash), (b.click(), location.hash), (location.hash = 'y', location.hash)]"))
       quiet(700)  // `expect:` in webview.m gives a page up after 0.5 s
       assertEquals(what, emptyList<String>(), heard)
@@ -407,7 +403,7 @@ class WebViewNavigationTest {
       "stops while the app is asked" to (go(TWO) to "window.stop()" to listOf("asked $TWO", "finished $TWO")),
       "goes elsewhere while the app is asked" to (go(TWO) to go("about:blank") to listOf("asked $TWO", "asked about:blank") + blank),
       "goes nowhere while the app is asked" to (go(TWO) to go("myapp://x") to listOf("asked $TWO", "asked myapp://x", "finished $TWO")),
-      "goes to a data: address, as neither browser lets it" to (go(ONE) to null to listOf("asked $ONE", "finished $ONE")),
+      "goes to a data: address, as WebKit lets none" to (go(ONE) to null to listOf("asked $ONE", "finished $ONE")),
       "takes a frame away while the app is asked" to
         ("var f = document.createElement('iframe'); f.src = 'data:text/html,x'; document.body.append(f); 0" to "f.remove()" to listOf("asked data:text/html,x part")))
     override = { view, request ->
@@ -417,8 +413,7 @@ class WebViewNavigationTest {
       }
       request.url.scheme == "myapp"
     }
-    // Chromium drops the one to a data: address without a word.
-    for ((what, change) in changes.filter { !(chromium && "data: address" in it.first) }) for (i in 1..3) {
+    for ((what, change) in changes) for (i in 1..3) {
       val (scripts, hears) = change
       load(web, start)
       // A late picture of the initial page could otherwise settle a cancelled navigation.
@@ -507,11 +502,9 @@ class WebViewNavigationTest {
       waitFor("the end of $i") { heard.contains("finished $ONE") }
       quiet(30)
       val title = evaluate(web, "document.title").trim('"')
-      val one = evaluate(web, "location.protocol") == "\"data:\""  // it may have been stopped before its title
-      if (one) there++
-      assertEquals("$i: $heard", if (one) ONE else "about:blank", onMain { web.url })
-      if (!one || title == "One") assertEquals("$i: $heard", title, onMain { web.title })
-      assertEquals("$i: $heard", if (one) 1 else 0, heard.count { it == "started $ONE" })
+      if (title == "One") there++
+      assertEquals("$i: $heard", listOf(if (title == "One") ONE else "about:blank", title), onMain { listOf(web.url, web.title) })
+      assertEquals("$i: $heard", if (title == "One") 1 else 0, heard.count { it == "started $ONE" })
     }
     println("stopped too late $there times of 80")
   }
@@ -725,6 +718,46 @@ class WebViewNavigationTest {
     assertTrue("none waited for a load that was gone: the slowest took ${slow.takeLast(5)} ms", slow.last() < 1900)
   }
 
+  /** The app loads as an earlier load of its own is about to be there: that one's end must not make this one the page's. */
+  @Test fun aLoadAsAnotherEndsIsStillTheAppsOwn() {
+    val web = web()
+    for (i in 1..300) {
+      val base = "https://site${i % 7}.invalid/again$i"
+      heard.clear()
+      onMain {
+        web.put("<p>first</p>", base)
+        web.loadUrl("about:blank")
+      }
+      Thread.sleep(8L + i % 24)
+      onMain { web.put("<p>$i</p>", base) }
+      waitFor("page $i") { heard.contains("finished $base") }
+      assertEquals("page $i: $heard", emptyList<String>(), heard.filter { it.startsWith("asked") })
+    }
+  }
+
+  /** A page that reloads itself after the app loaded or reloaded it is the page's own navigation, and asked about. */
+  @Test fun aPagesOwnReloadOfWhatTheAppLoadedIsAsked() {
+    val web = web()
+    onMain { web.settings.allowFileAccess = true }
+    val file = "file:///android_asset/web/next.html"
+    onMain { web.loadUrl(file) }
+    waitFor("the file") { heard.contains("finished $file") }
+    heard.clear()
+    evaluate(web, "location.reload(); 0")
+    waitFor("the file again") { heard.contains("finished $file") }
+    assertEquals("$heard", listOf("asked $file"), heard.filter { it.startsWith("asked") })
+
+    load(web, start)
+    evaluate(web, "history.pushState(null, '', 'b.html'); 0")
+    heard.clear()
+    val pushed = BASE.replace("page.html", "b.html")
+    onMain { web.reload() }
+    waitFor("the reload") { heard.any { it.startsWith("finished") } }
+    heard.clear()
+    evaluate(web, "location.href = '$BASE'; 0")
+    waitFor("the page's own navigation from $pushed") { heard.any { it.startsWith("asked") } }
+  }
+
   // ---------------------------------------------------------------- pages that take their time
 
   private fun onScreen(block: (WebView) -> Unit) {
@@ -931,7 +964,7 @@ class WebViewNavigationTest {
       load(web, start)
       heard.clear()
       override = { _, _ -> busy(600); answer }
-      evaluate(web, "setTimeout(() => new Image().src = '${if (chromium) "https://apksim-test.invalid/" else "$TEST://"}crash', 100); ${go(TWO)}")
+      evaluate(web, "setTimeout(() => new Image().src = '$TEST://crash', 100); ${go(TWO)}")
       waitFor("the failure") { heard.any { it.startsWith("finished") } }
       quiet()
       assertEquals(listOf("asked $TWO", "started about:blank", "error about:blank net::ERR_FAILED main", "finished about:blank"), heard)

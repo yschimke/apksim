@@ -16,10 +16,11 @@ Omit the name or use `defaults` to select the defaults. An empty name is an erro
 
 Files live in `~/.config/apksim/` (`$XDG_CONFIG_HOME`, or `$APKSIM_CONFIG_DIR`): `defaults.conf` and `configs/NAME.conf`.
 A file is plain text, one `--option value` or `--flag` per line (`#` lines and blank lines are skipped; the value is the
-rest of the line, spaces included). `--config` also takes a path to a file. A saved file is read, never run.
+rest of the line, spaces inside it included; `apksim config` refuses a value that begins or ends with one). `--config` also takes a path to a file. A saved file is read, never run.
 
 Order: defaults, then each `--config`, then the command line. The saved options go in front, so an option typed on the
-command line wins over them. Repeatable options (`--feature`, `--setting`, `--peer`...) add to the saved ones.
+command line wins over them. Repeatable options (`--feature`, `--setting`, `--prop`, `--peer`...) add to the saved ones.
+Of two `--prop` options for one name the last wins, so `--prop NAME=` on the command line takes a saved one away.
 Save `--engine` and ART's `--ez KEY true|false` only in a named configuration. The default file applies to both engines.
 `--config`, `--no-defaults`, `--plugin`, `--allow-native`, `--translate-arm64`, `--webview` and `-e KEY VALUE` cannot be saved.
 Serve, beam and

@@ -6,16 +6,21 @@ import java.util.concurrent.TimeUnit;
 
 /** Entry point of the optional standalone interpreter. Native APK libraries require explicit consent. */
 public final class Main {
-  private Path apk, token, shot, testApk;
-  private String slots, location;
+  private Path apk, token, shot, testApk, bundlesDir, coverageDir, testOutputs;
+  private boolean bundlesAll, testWorker, pooled;
+  private int bundlesMax = 50;
+  private final java.util.List<java.util.regex.Pattern> bundlesRedact = new java.util.ArrayList<>();
+  private java.util.List<String> reproArgs = java.util.List.of();
+  private String slots, location, clockSpec, timezone;
   private Path recording;
-  private boolean bluetooth = true;
+  private boolean bluetooth = true, declaredProcesses, noActivity, child;
   private final java.util.List<String> peripherals = new java.util.ArrayList<>();
   private final java.util.List<String> sensors = new java.util.ArrayList<>();
-  private boolean fresh, soft, offlineWebView;
+  private final java.util.List<String> broadcasts = new java.util.ArrayList<>();
+  private boolean fresh, soft, offlineWebView, noRelaunch, listening;
   private Connectivity.Profile profile = Connectivity.Profile.ONLINE;
   private int nightMode = 1;
-  private float fontScale = 1;
+  private float fontScale = 1, animScale = 1;
   private final java.util.List<String> dataFiles = new java.util.ArrayList<>(), sdcardFiles = new java.util.ArrayList<>();
   private int adbPort = -1;
   private final java.util.List<Path> plugins = new java.util.ArrayList<>();
@@ -23,7 +28,7 @@ public final class Main {
   private final java.util.Map<String, Boolean> launchFlags = new java.util.HashMap<>();
   private String permissions = "ask";
   private String activity, device = "phone", locale = "en-US";
-  private int port = -1, timeout;
+  private int port = -1, timeout, maxFps = 120;
   private final Vm[] running = new Vm[1];
   private boolean once, headless, quit, allowNative, translateArm, noNetwork;
 
@@ -34,31 +39,57 @@ public final class Main {
   }
 
   private void parse(String[] args) {
+    // The launcher has expanded defaults. Replaying them a second time could change the test or turn an
+    // ignored, saved --no-sandbox into an explicit opt-out. Keep option values verbatim, even lookalikes.
+    var replayArgs = new java.util.ArrayList<String>();
+    replayArgs.addAll(java.util.List.of("--no-defaults", "--engine", "art"));
     String engine = "art";
     for (int i = 0; i < args.length; i++) {
+      int first = i;
       String arg = args[i];
       if (arg.equals("--headless")) headless = true;
+      else if (arg.equals("--experimental-gms-location") || arg.equals("--experimental-gms-wearable")) {
+        String pilot = arg.endsWith("location") ? "fused" : "wearable";
+        try {
+          Path jar = Path.of(Main.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+          plugins.add(jar.resolveSibling("experimental").resolve("portable-" + pilot + ".jar"));
+        } catch (java.net.URISyntaxException e) {
+          throw new IllegalArgumentException("cannot locate portable pilot", e);
+        }
+      }
       else if (arg.equals("--exit-after-first-frame")) once = true;
       else if (arg.equals("--translate-arm64")) translateArm = true;
       else if (arg.equals("--allow-native")) allowNative = true;
       else if (arg.equals("--no-network")) noNetwork = true;
       else if (arg.equals("--soft-keyboard")) soft = true;
       else if (arg.equals("--fresh")) fresh = true;
-      else if (arg.equals("--no-autofill")) {
+      else if (arg.equals("--test-worker")) testWorker = true;
+      else if (arg.equals("--pooled")) pooled = true;
+      else if (arg.equals("--no-activity")) noActivity = true;
+      else if (arg.equals("--no-relaunch-on-exit")) noRelaunch = true;
+      else if (arg.equals("--no-defaults")) {
+        // Handled by launcher or no-op in standalone ART.
+      } else if (arg.equals("--no-autofill")) {
         // ART has no host autofill.
+      } else if (arg.equals("--no-sandbox")) {
+        if (Boolean.getBoolean("apksim.sandbox")) continue;
       } else if (!arg.startsWith("-")) {
         if (i != args.length - 1) throw new IllegalArgumentException("put options before the single APK");
-        apk = Path.of(arg);
+        apk = Path.of(arg).toAbsolutePath(); // java.io ignores user.dir, which the Mac sandbox needs
       } else {
         if (++i == args.length) throw new IllegalArgumentException("missing value for " + arg);
         String value = args[i];
         switch (arg) {
           case "--engine" -> engine = value;
           case "--jvm" -> {
-            // instrument.py needs to distinguish runner results from a test's own sendStatus.
-            if (!value.equals("-Dapksim.runnerStatusOnly=true"))
+            // instrument.py needs to distinguish runner results from a test's own sendStatus, and coverage may name packages.
+            if (value.equals("-Dapksim.runnerStatusOnly=true")) {
+              System.setProperty("apksim.runnerStatusOnly", "true");
+            } else if (value.startsWith("-Dapksim.deps.packages=")) {
+              System.setProperty("apksim.deps.packages", value.substring("-Dapksim.deps.packages=".length()));
+            } else {
               throw new IllegalArgumentException("ART does not support arbitrary --jvm options");
-            System.setProperty("apksim.runnerStatusOnly", "true");
+            }
           }
           case "--ez" -> {
             if (value.isEmpty() || ++i == args.length ||
@@ -73,12 +104,28 @@ public final class Main {
             if (!value.equals("offline")) throw new IllegalArgumentException("--webview takes offline");
             offlineWebView = true;
           }
-          case "--plugin" -> plugins.add(Path.of(value));
+          case "--plugin" -> plugins.add(Path.of(value).toAbsolutePath());
           case "--adb" -> adbPort = value.equals("auto") ? 0 : number(value, 65535);
           case "--instrument" -> {
             if (testApk != null) throw new IllegalArgumentException("expected just one --instrument TEST.apk");
-            testApk = Path.of(value);
+            testApk = Path.of(value).toAbsolutePath();
           }
+          case "--bundles" -> bundlesDir = Path.of(value).toAbsolutePath();
+          case "--bundles-on" -> bundlesAll = switch (value) {
+            case "failed" -> false;
+            case "all" -> true;
+            default -> throw new IllegalArgumentException("--bundles-on takes failed or all");
+          };
+          case "--bundles-max" -> {
+            bundlesMax = Integer.parseInt(value);
+            if (bundlesMax < 0) throw new IllegalArgumentException("--bundles-max needs a nonnegative count");
+          }
+          case "--bundles-redact" -> {
+            try { bundlesRedact.add(java.util.regex.Pattern.compile(value)); }
+            catch (java.util.regex.PatternSyntaxException e) { throw new IllegalArgumentException("--bundles-redact: " + e.getMessage()); }
+          }
+          case "--coverage" -> coverageDir = Path.of(value).toAbsolutePath();
+          case "--test-outputs" -> testOutputs = Path.of(value).toAbsolutePath();
           case "-e" -> {
             if (value.isBlank() || ++i == args.length) throw new IllegalArgumentException("expected -e KEY VALUE");
             arguments.put(value, args[i]);
@@ -101,7 +148,7 @@ public final class Main {
           case "--network" -> {
             if (!value.equals("replay") || ++i == args.length || recording != null)
               throw new IllegalArgumentException("ART supports one --network replay FILE");
-            recording = Path.of(args[i]);
+            recording = Path.of(args[i]).toAbsolutePath();
           }
           case "--network-profile" -> profile = Connectivity.Profile.parse(value);
           case "--sensor" -> {
@@ -109,15 +156,43 @@ public final class Main {
             sensors.add(value.replace('=', ' ').replace(':', ' '));
           }
           case "--locale" -> locale = value;
+          case "--timezone" -> timezone = value;
+          case "--clock" -> clockSpec = value;
+          case "--anim-scale" -> animScale = Float.parseFloat(value);
+          case "--broadcast" -> broadcasts.add(value);
+          case "--processes" -> {
+            if (!value.equals("one") && !value.equals("declared"))
+              throw new IllegalArgumentException("--processes takes one or declared");
+            declaredProcesses = value.equals("declared");
+          }
+          case "--process" -> {
+            if (!value.equals("-")) throw new IllegalArgumentException("ART child processes read their settings from stdin");
+            child = true;
+            noActivity = true;
+            headless = true;
+          }
           case "--device" -> device = value;
           case "--control" -> port = value.equals("auto") ? 0 : number(value, 65535);
-          case "--control-token-file" -> token = Path.of(value);
+          case "--control-token-file" -> token = Path.of(value).toAbsolutePath();
           case "--timeout" -> timeout = number(value, 2592000);
-          case "--shot" -> shot = Path.of(value);
+          case "--max-fps" -> maxFps = number(value, 120);
+          case "--shot" -> shot = Path.of(value).toAbsolutePath();
           default -> throw new IllegalArgumentException(arg + ": not supported by the art engine");
         }
       }
+      // Keep or discard the whole parsed option, never an option-shaped value in isolation.
+      if (switch (arg) {
+        case "--engine", "--no-defaults", "--test-worker", "--pooled", "--coverage",
+             "--bundles", "--bundles-on", "--bundles-max", "--bundles-redact" -> true;
+        case "-e" -> switch (args[first + 1]) {
+          case "class", "notClass", "package", "notPackage", "numShards", "shardIndex", "log" -> true;
+          default -> false;
+        };
+        default -> false;
+      }) continue;
+      for (int j = first; j <= i; j++) replayArgs.add(args[j]);
     }
+    reproArgs = java.util.List.copyOf(replayArgs);
     if (!engine.equals("art")) throw new IllegalArgumentException("expected --engine art");
     if (translateArm && !allowNative) throw new IllegalArgumentException("--translate-arm64 requires --allow-native");
     if (noNetwork) profile = Connectivity.Profile.BLOCKED;
@@ -127,10 +202,16 @@ public final class Main {
       throw new IllegalArgumentException("--allow-native grants host access and cannot enforce --no-network");
     if (apk == null || !Files.isRegularFile(apk)) throw new IllegalArgumentException("expected a local APK, got " + apk);
     if (!arguments.isEmpty() && testApk == null) throw new IllegalArgumentException("-e needs --instrument TEST.apk");
-    if (testApk != null && offlineWebView)
-      throw new IllegalArgumentException("--webview offline is unavailable in ART instrumentation");
+    if ((bundlesDir != null || coverageDir != null || testOutputs != null || testWorker || pooled) && testApk == null)
+      throw new IllegalArgumentException("--bundles, --coverage, --test-outputs, --test-worker and --pooled need --instrument TEST.apk");
+    if (testWorker && pooled) throw new IllegalArgumentException("--test-worker and --pooled cannot be combined");
+    if (noActivity && (activity != null || !launchFlags.isEmpty() || shot != null || once || testApk != null))
+      throw new IllegalArgumentException("--no-activity cannot be combined with --activity, --ez, --shot, --exit-after-first-frame or --instrument");
+    if (noActivity) headless = true;
     if (testApk != null && slots != null)
       throw new IllegalArgumentException("ART test instances use isolated data, without persistent slots");
+    if (testApk != null && child)
+      throw new IllegalArgumentException("a child process cannot run --instrument");
     if (testApk != null && (!Files.isRegularFile(testApk) || port >= 0 || adbPort >= 0 || shot != null ||
         activity != null || once || !launchFlags.isEmpty()))
       throw new IllegalArgumentException("--instrument needs a local test APK and cannot be combined with interactive or first-frame options");
@@ -141,13 +222,17 @@ public final class Main {
   /** The same initial display and private files for a launch or for each fresh instrumentation VM. */
   record Environment(boolean soft, int nightMode, float fontScale, String location, java.util.List<String> sensors,
                      java.util.List<String> data, java.util.List<String> sdcard, boolean bluetooth,
-                     java.util.List<String> peripherals, HarReplay replay) {
+                     java.util.List<String> peripherals, HarReplay replay, String clock, String timezone,
+                     float animScale, java.util.List<String> broadcasts, int maxFps) {
     Environment(boolean soft, int nightMode, float fontScale, String location, java.util.List<String> sensors,
                 java.util.List<String> data, java.util.List<String> sdcard) {
-      this(soft, nightMode, fontScale, location, sensors, data, sdcard, true, java.util.List.of(), null);
+      this(soft, nightMode, fontScale, location, sensors, data, sdcard, true, java.util.List.of(), null, null, null, 1, java.util.List.of(), 120);
     }
 
     void initialize(Vm vm, Connectivity.Profile profile) {
+      if (clock != null) vm.clockOffset = java.time.Instant.parse(clock).toEpochMilli() - System.currentTimeMillis();
+      if (timezone != null) java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(timezone));
+      vm.framework.setMaxFps(maxFps);
       profile.initialize(vm);
       HarReplay.install(vm, replay);
       Bluetooth.initial(vm, bluetooth);
@@ -158,12 +243,13 @@ public final class Main {
     }
 
     void apply(Vm vm) throws IOException {
-      if (location != null && (!location.contains(",") || !Locations.command(vm, location).equals("ok")))
+      if (location != null && (!location.contains(",") || !Commands.device(vm, "location", location).equals("ok")))
         throw new IllegalArgumentException("--location takes LAT,LNG");
       for (String sensor : sensors) {
-        String reply = SensorControls.command(vm, sensor);
+        String reply = Commands.device(vm, "sensor", sensor);
         if (reply.startsWith("error:")) throw new IllegalArgumentException("--sensor " + reply);
       }
+      vm.framework.animScale = animScale;
       vm.framework.soft = soft;
       vm.framework.context.nightMode = nightMode;
       vm.framework.fontScale = fontScale;
@@ -175,6 +261,12 @@ public final class Main {
     Main main = new Main();
     Vm[] running = main.running;
     try {
+      // Registered first, so removed after everything in it.
+      if (Boolean.getBoolean("apksim.sandbox")) new File(System.getProperty("java.io.tmpdir")).deleteOnExit();
+      // Even invalid options must release the directory. Children inherit the launcher's PID.
+      String binderDir = System.getProperty("apksim.art.binderDir");
+      if (binderDir != null && Long.getLong("apksim.art.binderOwner", -1L) == ProcessHandle.current().pid())
+        new File(binderDir).deleteOnExit();
       main.parse(args);
       if (main.headless || main.testApk != null) System.setProperty("java.awt.headless", "true");
       main.run();
@@ -183,6 +275,9 @@ public final class Main {
 
   /** Says why the app or the engine ended, and exits. */
   private static void die(Vm vm, Throwable t) {
+    if (vm != null && vm.processes != null) {
+      try { vm.processes.close(); } catch (Throwable ignored) {}
+    }
     if (t instanceof Vm.Thrown e) {
       System.err.println("[apksim] art: app exception: " + e.getMessage());
       if (vm != null) try { vm.stack.print(vm, e.value, new PrintWriter(System.err)); }
@@ -209,7 +304,12 @@ public final class Main {
         try { TimeUnit.SECONDS.sleep(timeout); }
         catch (InterruptedException e) { return; }
         System.err.println("[apksim] art: --timeout " + timeout);
-        if (running[0] != null) running[0].threads.dump(System.err);
+        Vm current = running[0];
+        if (current != null) {
+          if (current.bundles != null) current.bundles.watchdog(current, "timed out after " + timeout + " s");
+          current.threads.dump(System.err);
+          if (current.processes != null) try { current.processes.close(); } catch (Throwable ignored) {}
+        }
         System.exit(124);
       }, "apksim-art-timeout");
       watchdog.setDaemon(true);
@@ -217,16 +317,62 @@ public final class Main {
     }
     System.err.println("[apksim] experimental art engine: local DEX interpreter, trusted APKs only");
     Environment environment = new Environment(soft, nightMode, fontScale, location, sensors, dataFiles, sdcardFiles,
-        bluetooth, peripherals, recording == null ? null : HarReplay.load(recording));
+        bluetooth, peripherals, recording == null ? null : HarReplay.load(recording), clockSpec, timezone, animScale, broadcasts, maxFps);
     if (testApk != null) {
-      System.exit(InstrumentationRun.run(apk, testApk, arguments, locale, device, permissions, profile, allowNative, translateArm, plugins, environment));
+      if (offlineWebView) dev.apksim.webview.Mac.require();
+      TestBundles.Config bundleConfig = bundlesDir == null ? null
+          : new TestBundles.Config(bundlesDir, bundlesAll, bundlesMax, java.util.List.copyOf(bundlesRedact), reproArgs);
+      var options = new InstrumentationRun.Options(bundleConfig, coverageDir, testOutputs, testWorker, pooled, running, offlineWebView,
+          declaredProcesses ? childBaseFlags() : null);
+      System.exit(InstrumentationRun.run(apk, testApk, arguments, locale, device, permissions, profile, allowNative, translateArm, plugins, environment, options));
       return;
     }
     Apk archive = Apk.read(apk);
+    // Keep the watchdog and the control socket across guest restarts. A new guest gets
+    // its own classes, threads and Application. No host arguments come from the guest.
+    try (Control control = new Control(port, token); AppRestarts restarts = new AppRestarts()) {
+      for (;;) {
+        try {
+          launch(archive, start, environment, control, restarts);
+          return;
+        } catch (AppRestarts.Restart restart) {
+          if (restart.getSuppressed().length != 0) throw restart; // closing or saving failed
+          control.restarted();
+          start = System.currentTimeMillis();
+          activity = null;
+          noActivity = false;
+          launchFlags.clear();
+          dataFiles.clear();
+          sdcardFiles.clear();
+          broadcasts.clear();
+          System.err.println("[apksim] restart: launching the app again in a fresh ART guest");
+        }
+      }
+    }
+  }
+
+  private void launch(Apk archive, long start, Environment environment, Control control, AppRestarts restarts) throws Exception {
     var manifest = archive.manifest();
-    String target = "L" + manifest.activityName(activity).replace('.', '/') + ";";
+    String target = noActivity ? null : "L" + manifest.activityName(activity).replace('.', '/') + ";";
     Vm vm = new Vm(archive.files(), manifest.packageName());
+    vm.framework.manifest = manifest;
     running[0] = vm;
+    if (child) {
+      vm.processes = ArtProcesses.createChild(vm, apk);
+      ArtProcesses.Told t = vm.processes.told();
+      locale = t.locale();
+      nightMode = t.nightMode();
+      fontScale = t.fontScale();
+      animScale = t.animScale();
+      if (!noNetwork && t.networkProfile() != null && !t.networkProfile().isEmpty()) {
+        try { profile = Connectivity.Profile.parse(t.networkProfile()); }
+        catch (IllegalArgumentException ignored) {}
+      }
+      environment = new Environment(soft, nightMode, fontScale, location, sensors, java.util.List.of(), java.util.List.of(),
+          bluetooth, peripherals, recording == null ? null : HarReplay.load(recording), clockSpec, timezone, animScale, broadcasts, maxFps);
+    } else {
+      if (declaredProcesses && manifest.hasSecondaryProcesses()) vm.processes = ArtProcesses.createHub(vm, apk, childBaseFlags());
+    }
     if (offlineWebView) {
       dev.apksim.webview.Mac.require();
       vm.offlineWebView = true;
@@ -244,8 +390,8 @@ public final class Main {
     // Threads the library starts for the app (Timer, executors) report like the app's own.
     Thread.setDefaultUncaughtExceptionHandler(threads(vm));
     Framework app = vm.framework;
-    app.manifest = manifest;
-    app.prompts.policy(permissions);
+    app.noActivity = noActivity;
+    if (!child) app.prompts.policy(permissions);
     app.prompts.hasControl = port >= 0 || adbPort >= 0;
     app.prompts.showDialogs = !headless || !app.prompts.hasControl || permissions.equals("screen");
     manifest.resources = id -> {
@@ -254,49 +400,65 @@ public final class Main {
     };
     app.device(device);
     try (Database databases = app.database;
-         DataSlot data = slots == null ? null : DataSlot.open(vm, slots, fresh);
-         GuestThreads threads = vm.threads; Control control = new Control(port, token);
-         ServicePlugins installed = plugins.isEmpty() ? null : ServicePlugins.open(vm, plugins)) {
+         AutoCloseable data = restarts.enter(vm, child ? null : slots, fresh,
+             !noRelaunch && !once && !allowNative && !offlineWebView && plugins.isEmpty()
+                 && vm.processes == null && adbPort < 0 && recording == null);
+         GuestThreads threads = vm.threads;
+         ServicePlugins installed = plugins.isEmpty() ? null : ServicePlugins.open(vm, plugins);
+         ArtProcesses others = vm.processes) { // they end before the data slot is saved
       // Share the control wait with guest loopers. A full queue already guarantees a wakeup.
       Control.Request wake = new Control.Request(null);
       vm.wakeup = () -> { if (!control.requests.contains(wake)) control.requests.offer(wake); };
       if (allowNative) {
         vm.natives.enable(apk, translateArm);
         if (!vm.natives.translates())
-          System.err.println("[apksim] --allow-native: APK native code has unrestricted access to this host");
+          System.err.println("[apksim] --allow-native: APK native code has " +
+              (Boolean.getBoolean("apksim.sandbox") ? "this account's access to the host, inside the sandbox" : "unrestricted access to this host"));
       }
       environment.apply(vm);
       app.application(manifest.application());
-      app.launch(target, launchFlags);
+      AppRestarts.check(vm);
+      if (!noActivity) app.launch(target, launchFlags);
+      AppRestarts.check(vm);
+      for (String b : broadcasts) {
+        Broadcasts.sendShell(vm, b);
+        AppRestarts.check(vm);
+      }
       threads.checkFailure();
       if (app.finished()) return;
-      control.listen(apk, device);
+      if (!listening) {
+        control.listen(apk, device);
+        listening = true;
+      }
       try (AdbServer adb = AdbServer.listen(adbPort, vm, control);
            Display window = headless || java.awt.GraphicsEnvironment.isHeadless() ? null :
           new Display(manifest.packageName(), control.requests)) {
-        // The app can hold its first frame back until it has something to show.
-        long hold = System.currentTimeMillis() + 15_000;
-        while (app.held && !app.finished() && System.currentTimeMillis() < hold) {
+        if (!noActivity) {
+          // The app can hold its first frame back until it has something to show.
+          long hold = System.currentTimeMillis() + 15_000;
+          while (app.held && !app.finished() && System.currentTimeMillis() < hold) {
+            threads.checkFailure();
+            app.turn();
+            Thread.sleep(Math.min(app.nextDelay(), 4));
+          }
+          if (app.finished()) return;
+          if (app.held) System.err.println("[apksim] art: a pre-draw listener still holds the first frame after 15 s");
+          if (window == null && shot == null) Scratch.done(app.render()); // time an actual rasterized first frame
+          if (window != null) {
+            window.show(app.render());
+            System.err.println("[apksim] window-open " + (System.currentTimeMillis() - start) + " ms");
+          }
+          if (shot != null) {
+            String answer = app.command("shot " + shot.toAbsolutePath());
+            if (answer.startsWith("error:")) throw new IOException(answer);
+          }
+          // Surface callbacks can fail on a guest worker while the UI thread draws.
+          // An exit-after-first-frame launch never enters the normal failure check below.
+          AppRestarts.check(vm);
           threads.checkFailure();
-          app.turn();
-          Thread.sleep(Math.min(app.nextDelay(), 4));
+          System.err.println("[apksim] first-frame " + (System.currentTimeMillis() - start) + " ms");
+          if (once) return;
         }
-        if (app.finished()) return;
-        if (app.held) System.err.println("[apksim] art: a pre-draw listener still holds the first frame after 15 s");
-        if (window == null && shot == null) Scratch.done(app.render()); // time an actual rasterized first frame
-        if (window != null) {
-          window.show(app.render());
-          System.err.println("[apksim] window-open " + (System.currentTimeMillis() - start) + " ms");
-        }
-        if (shot != null) {
-          String answer = app.command("shot " + shot.toAbsolutePath());
-          if (answer.startsWith("error:")) throw new IOException(answer);
-        }
-        // Surface callbacks can fail on a guest worker while the UI thread draws.
-        // An exit-after-first-frame launch never enters the normal failure check below.
-        threads.checkFailure();
-        System.err.println("[apksim] first-frame " + (System.currentTimeMillis() - start) + " ms");
-        if (once) return;
         int shown = app.frames();
         IdleTrim trim = new IdleTrim(new IdleTrim.Heap() {
           @Override public long used() { return Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory(); }
@@ -313,16 +475,19 @@ public final class Main {
             trim.drawn();
             shown = app.frames();
           }
-          long wait = app.nextDelay();
-          wait = trim.poll(wait);
+          long waitNs = app.nextDelayNanos();
+          long waitMs = (waitNs + 999_999L) / 1_000_000L;
+          long trimMs = trim.poll(waitMs);
+          if (trimMs < waitMs) waitNs = trimMs * 1_000_000L;
           if (!settling.isEmpty()) {
             settling.removeIf(pending -> pending.done(app));
-            if (!settling.isEmpty()) wait = Math.min(wait, 8);
+            if (!settling.isEmpty()) waitNs = Math.min(waitNs, 8_000_000L);
           }
+          AppRestarts.check(vm);
           Control.Request r = held;
-          if (held == null) r = control.requests.poll(wait, TimeUnit.MILLISECONDS);
-          else Thread.sleep(Math.min(wait, 5)); // the commands behind it wait too
-          if (r == null || r == wake) continue;
+          if (held == null) r = control.poll(waitNs);
+          else Thread.sleep(Math.min(Math.max(1L, waitNs / 1_000_000L), 5L)); // the commands behind it wait too
+          if (r == null) continue;
           String line = r.line();
           if (r.window() && app.behind.away) line = "resume"; // a click on the home screen's place
           boolean checked = line.startsWith("checked ");
@@ -339,11 +504,13 @@ public final class Main {
             }
           } else try { result = answer(vm, line); }
           catch (IOException | InvalidPathException e) { result = "error: " + e.getMessage(); }
+          AppRestarts.check(vm);
           r.answer().complete((checked ? (result.startsWith("error:") ? "failed " : "ok ") : "") + result);
           if (quit || app.finished()) r.sent().await(1, TimeUnit.SECONDS);
         }
       }
     } finally {
+      if (offlineWebView) dev.apksim.webview.Mac.reset();
       if (Boolean.getBoolean("apksim.art.exitStats"))
         System.err.println("[apksim] exit-stats " + answer(vm, "stats"));
     }
@@ -370,5 +537,19 @@ public final class Main {
     if (line.equals("screencap -p")) return AdbShell.capture(vm.framework);
     if (line.startsWith("am start -n ")) return AdbShell.start(vm.framework, line.substring(12));
     return vm.framework.command(line);
+  }
+
+  private java.util.List<String> childBaseFlags() {
+    java.util.List<String> flags = new java.util.ArrayList<>();
+    if (noNetwork) flags.add("--no-network");
+    if (offlineWebView) { flags.add("--webview"); flags.add("offline"); }
+    flags.add("--max-fps");
+    flags.add(Integer.toString(maxFps));
+    if (allowNative) flags.add("--allow-native");
+    if (translateArm) flags.add("--translate-arm64");
+    if (!bluetooth) { flags.add("--bluetooth"); flags.add("off"); }
+    for (String p : peripherals) { flags.add("--ble"); flags.add(p); }
+    if (recording != null) { flags.add("--network"); flags.add("replay"); flags.add(recording.toAbsolutePath().toString()); }
+    return flags;
   }
 }

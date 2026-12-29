@@ -202,6 +202,7 @@ public final class AwayActivity extends Activity {
     told = state;
     TOLD.remove(process);
     int number = state == 1 ? pause : 0;
+    if (isFinishing()) tell(AwayActivities.FINISH, d -> {});  // first: its onPause and onStop may ask whether it is
     tell(AwayActivities.STATE, d -> {
       d.writeInt(state);
       d.writeInt(number);
@@ -271,6 +272,18 @@ public final class AwayActivity extends Activity {
       Thread.currentThread().interrupt();
     }
     pausing = null;
+  }
+
+  /** Whether its window has the focus, as the other process was last told. */
+  private boolean focused = true;
+
+  /** A window of this process can take the focus from it and leave it resumed: a chooser of apksim's, an overlay of the app's. */
+  @Override
+  public void onWindowFocusChanged(boolean has) {
+    super.onWindowFocusChanged(has);
+    if (has == focused) return;
+    focused = has;
+    tell(AwayActivities.FOCUS, d -> d.writeIntArray(new int[] {has ? 1 : 0}));
   }
 
   /** The other process has done the pause NUMBER. On a binder thread. */
@@ -374,6 +387,7 @@ public final class AwayActivity extends Activity {
   /** From the other process: the activity has finished. Main thread. */
   void finished(int code, Intent data) {
     over = true;
+    if (isFinishing()) return;  // the default process ended it, not itself
     setResult(code, data);
     finish();
   }

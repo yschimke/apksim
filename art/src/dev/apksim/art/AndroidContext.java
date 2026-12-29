@@ -221,6 +221,17 @@ final class AndroidContext {
     });
   }
 
+  /** Materialize in-memory preferences only when the guest actually restarts. */
+  synchronized void savePreferences() throws java.io.IOException {
+    synchronized (preferences) {
+      for (var entry : preferences.entrySet()) {
+        PreferenceFile file = (PreferenceFile) entry.getValue().data;
+        if (file.path == null && !PreferenceFiles.save(vm.storage, PreferenceFiles.path(pkg, entry.getKey()), file.values))
+          throw new java.io.IOException("could not save guest preferences for restart");
+      }
+    }
+  }
+
   private int commit(Edit edit) {
     PreferenceFile file = (PreferenceFile) edit.preferences.data;
     int saved = 1;
@@ -436,7 +447,6 @@ final class AndroidContext {
         if ((int) a[0] < 30) throw new Vm.Thrown(new IllegalArgumentException("Invalid extension ID"));
         return 0; // No Mainline extension modules installed.
       }
-      case "Landroid/animation/ValueAnimator;.getDurationScale()F" -> { return Float.floatToIntBits(1f); }
       case ACCESSIBILITY + ".interrupt()V", ACCESSIBILITY + ".sendAccessibilityEvent(Landroid/view/accessibility/AccessibilityEvent;)V" -> {
         if (!LateTrees.of(vm).on()) throw new Vm.Thrown(new IllegalStateException("Accessibility off. Did you forget to check that?"));
         return null; // no service listens: commands read the tree instead

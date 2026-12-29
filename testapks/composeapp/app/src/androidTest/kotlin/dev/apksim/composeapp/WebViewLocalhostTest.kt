@@ -11,6 +11,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -181,6 +183,8 @@ class WebViewLocalhostTest {
         else -> text("", status = 404, reason = "Not Found")
       }
     }
+    // The localhost scheme handler builds its own requests. They must carry this view's profile too.
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) onMain { WebViewCompat.setProfile(web, "local") }
     for (scheme in listOf("https", "http")) {
       val at = "$scheme://localhost"
       loads(web, "$at/")
@@ -237,8 +241,7 @@ class WebViewLocalhostTest {
     }
     for (at in listOf("https://localhost", "http://localhost")) {
       loads(web, "$at/")
-      val width = if (evaluate(web, NO_HEVC) == "true") 0 else 640  // of its sound, which is all that Chromium on Linux has of it
-      assertEquals("there $width", later(web, "new Promise(k => { const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; v.onerror = () => k('error'); " +
+      assertEquals("there 640", later(web, "new Promise(k => { const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; v.onerror = () => k('error'); " +
         "v.onseeked = () => k('there ' + v.videoWidth); v.onloadeddata = () => { v.currentTime = v.duration / 2 }; v.src = '/clip.mp4'; document.body.append(v) })"))
     }
   }

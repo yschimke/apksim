@@ -37,41 +37,44 @@ final class PageReader {
 
   /** Where redirects have led: a device does not ask about those. And what the app left to a server that then was not there. */
   static final class Memory {
-    private final Map<String, Long> led = new LinkedHashMap<>(), left = new LinkedHashMap<>();
+    private record Key(long profile, String view, String url) {}
+    private final Map<Key, Long> led = new LinkedHashMap<>(), left = new LinkedHashMap<>();
 
-    private static synchronized void put(Map<String, Long> in, String key) {
+    private static void put(Map<Key, Long> in, Key key) {
       in.remove(key);
       in.put(key, System.nanoTime());
       if (in.size() > 200) in.remove(in.keySet().iterator().next());
     }
 
     synchronized void leads(PageProxy.Ask from, String to) {
-      put(led, key(from.view(), to));
+      put(led, key(from, to));
     }
 
     synchronized boolean ledTo(PageProxy.Ask a) {
-      Long at = led.remove(key(a.view(), a.url()));
+      Long at = led.remove(key(a, a.url()));
       return at != null && System.nanoTime() - at < NOT_AGAIN;
     }
 
     synchronized void failed(PageProxy.Ask a) {
-      put(left, key(a.view(), a.url()));
+      put(left, key(a, a.url()));
     }
 
     synchronized boolean justLeft(PageProxy.Ask a) {
-      Long at = left.remove(key(a.view(), a.url()));
+      Long at = left.remove(key(a, a.url()));
       return at != null && System.nanoTime() - at < PageProxy.sameFailureMs * 1_000_000L;
     }
 
     /** The app asks for `url` itself: it is asked about that, wherever a redirect was about to lead. */
-    synchronized void anew(String url) {
-      led.keySet().removeIf(k -> k.endsWith(" " + plain(url)));
-      left.clear();
+    synchronized void anew(long profile, String url) {
+      String address = plain(url);
+      led.keySet().removeIf(k -> k.profile == profile && k.url.equals(address));
+      left.keySet().removeIf(k -> k.profile == profile);
     }
 
-    private static String key(String view, String url) {
+    private static Key key(PageProxy.Ask ask, String url) {
+      String view = ask.view();
       int dot = view == null ? -1 : view.lastIndexOf('.');  // after it: whether it is the page itself
-      return (dot < 0 ? view : view.substring(0, dot)) + " " + plain(url);
+      return new Key(ask.profile(), dot < 0 ? view : view.substring(0, dot), plain(url));
     }
 
     private static String plain(String url) {
@@ -226,7 +229,7 @@ final class PageReader {
     if (body == -1) body = 0;
     PageProxy.Ask ask = null;
     if (!socket) {
-      ask = new PageProxy.Ask(p[0], origin + p[1], view, headers(head));
+      ask = new PageProxy.Ask(p[0], origin + p[1], view, headers(head), c.profile);
       boolean askHere = proxy.asks(way.host(), way.tls()) || (c.socks && way.host().equals("localhost"));
       PageProxy.Asker asker = askHere ? proxy.asker() : null;
       boolean again = proxy.memory.justLeft(ask);  // WebKit's own second try

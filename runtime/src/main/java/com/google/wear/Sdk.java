@@ -126,7 +126,7 @@ public final class Sdk {
       return (T) new RemoteInteractionsManager(context);
     }
     if (managerClass == ComplicationsManager.class) {
-      return (T) ComplicationsManager.INSTANCE;
+      return (T) new ComplicationsManager();
     }
     if (managerClass == TilesManager.class) {
       return (T) TilesManager.INSTANCE;

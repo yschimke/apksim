@@ -1,6 +1,6 @@
 package org.robolectric.android.controller;
 
-// apksim's copy of Robolectric 4.18.1's ActivityController, ahead of it on the class path. Seven changes:
+// apksim's copy of Robolectric 4.18.1's ActivityController, ahead of it on the class path. Eight changes:
 // 1. In configurationChange: no System.gc() after the old activity is destroyed. It is a full stop-the-world collection
 //    inside every rotation, appearance, locale or font-scale change that recreates an activity (any in the stack, shown
 //    or not): ~60 ms on the test app's heap, 180-250 ms with 500 MB live, with every thread stopped, where a device
@@ -22,6 +22,8 @@ package org.robolectric.android.controller;
 //    one that returned from onCreate early crashed in onPostCreate on a field it had not set.
 // 6. windowFocusChanged leaves the focus with a dialog the activity showed before its own window was there.
 // 7. An activity that was started on another display is made again there (stayOn): it moved to the default display.
+// 8. stop and configurationChange stop the window of an activity that draws it itself (dev.apksim.video.TakenSurface), as
+//    a device does before onStop: the app hears there that its surface goes. Any other window has none and is kept.
 
 import static android.os.Build.VERSION_CODES.N_MR1;
 import static android.os.Build.VERSION_CODES.O_MR1;
@@ -416,7 +418,7 @@ public class ActivityController<T extends Activity>
           if (RuntimeEnvironment.getApiLevel() <= O_MR1) {
             activityReflector.performStop(true);
           } else {
-            activityReflector.performStop(true, "stop()");
+            activityReflector.performStop(keepsWindow(), "stop()");
           }
           currentState = LifecycleState.STOPPED;
         });
@@ -433,6 +435,12 @@ public class ActivityController<T extends Activity>
           currentState = LifecycleState.DESTROYED;
         });
     return this;
+  }
+
+  /** apksim: whether a stop leaves the activity's window started (performStop's preserveWindow; change 6). */
+  private boolean keepsWindow() {
+    return component.getWindow() == null
+        || dev.apksim.video.TakenSurface.of(component.getWindow().peekDecorView()) == null;
   }
 
   /** apksim: whether a recreating configuration change collects, as Robolectric does: no (see the top of the file). */
@@ -673,7 +681,7 @@ public class ActivityController<T extends Activity>
               // API from N to O_MR1(both including)
               this.activityReflector.performStop(true);
             } else {
-              this.activityReflector.performStop(true, "configurationChange");
+              this.activityReflector.performStop(keepsWindow(), "configurationChange");
               this.activityReflector.performSaveInstanceState(outState);
             }
 

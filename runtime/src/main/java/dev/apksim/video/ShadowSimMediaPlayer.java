@@ -8,7 +8,6 @@ import android.media.MediaPlayer;
 import android.media.PlaybackParams;
 import android.media.SyncParams;
 import android.net.Uri;
-import android.os.SystemClock;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -39,6 +38,9 @@ import org.robolectric.util.ReflectionHelpers;
  * first one's duration). A local file that cannot be opened throws FileNotFoundException, as a device does. A source
  * whose length nothing here can read (a file of another kind) gets a placeholder length in a running instance; in
  * a test run it stays Robolectric's error, since a test that forgot addMediaInfo() should hear of it.
+ *
+ * <p>setPlaybackParams' speed moves the position and the completion; which states and values it takes, and the
+ * defaults, are AOSP's (libmedia's MediaPlayer, NuPlayer and its Renderer; issue 1633).
  */
 @Implements(MediaPlayer.class)
 public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
@@ -53,11 +55,16 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   private Thread download;
   private MediaInfo preparedInfo;
   private MediaSound sound;
-  /** Set by {@link #setPlaybackParams}; null for the source as it is. */
-  private volatile PlaybackParams params;
-  private long started;  // uptimeMillis() at the last doStart, for a speed other than 1
-  private Runnable end;
   private MediaPlayer following;
+
+  /** A private snapshot. During a pause its speed is the one to resume at. */
+  private volatile PlaybackParams rate = PlaybackRates.defaults();
+  /** NuPlayer's mPaused: getPlaybackParams' speed reads 0. */
+  private boolean paused;
+  private SyncParams sync = defaultSync();
+  private float syncFrameRate = -1;
+  /** Started since the source was set: a device's player has its Renderer, which supports no sync settings. */
+  private boolean rendering;
 
   /** A source's duration, -1 when it cannot be read. */
   private interface Probe {
@@ -125,7 +132,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     @Override public boolean looping() { return isLoopingRaw(); }
     @Override public float left() { return left; }
     @Override public float right() { return right; }
-    @Override public float speed() { return ShadowSimMediaPlayer.this.speed(); }
+    @Override public float speed() { return rate.getSpeed(); }
     @Override public int stream() {
       // setAudioStreamType() is kept apart from setAudioAttributes() by Robolectric.
       return getAudioAttributes() == null && getTheAudioStreamType() > 0 ? getTheAudioStreamType() : SoundOut.streamOf(getAudioAttributes());
@@ -154,118 +161,20 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     right = rightVolume;
   }
 
-  private float speed() {
-    PlaybackParams p = params;
-    return p == null ? 1 : p.getSpeed();
-  }
-
-  // Robolectric's clock runs at the speed of time. At another, its position is moved on by the difference, and the end,
-  // which it would come to too late or too soon, is this class's.
-  @Override
-  public int getCurrentPositionRaw() {
-    int at = super.getCurrentPositionRaw();
-    float speed = speed();
-    return speed == 1 || !isReallyPlaying() ? at : (int) (at + (SystemClock.uptimeMillis() - started) * (speed - 1));
-  }
-
+  // Its position is at the speed set (below).
   @Override
   public void doStart() {
-    dropEnd();
-    started = SystemClock.uptimeMillis();  // before Robolectric asks for the position, to plan the end
     super.doStart();
-    int at = getCurrentPositionRaw();
-    float speed = speed();
-    if (speed != 1) {
-      // The end Robolectric has planned, and not a seek that is still to come.
-      Object planned = ReflectionHelpers.getField(this, "nextPlaybackEvent");
-      if (planned != null) getHandler().removeMessages(MEDIA_EVENT, planned);
-      end = () -> {
-        end = null;
-        if (loops) {
-          setCurrentPosition(0);
-          doStart();
-        } else {
-          setCurrentPosition(getDurationRaw());
-          started = SystemClock.uptimeMillis();
-          doStop();
-          setCurrentPosition(getDurationRaw());  // Robolectric's clock ran until here, and added its time
-          invokeCompletionListener();
-        }
-      };
-      getHandler().postDelayed(end, Math.max(0, (long) ((getDurationRaw() - at) / speed)));
-    }
-    if (sound != null) sound.play(at);
+    if (sound != null) sound.play(getCurrentPositionRaw());
   }
 
   @Override
   public void doStop() {
-    dropEnd();
     if (sound != null && isReallyPlaying()) {
       if (getCurrentPositionRaw() >= getDurationRaw()) sound.finish();
       else sound.pause();
     }
     super.doStop();
-  }
-
-  private void dropEnd() {
-    if (end != null) getHandler().removeCallbacks(end);
-    end = null;
-  }
-
-  /** A player already started goes on; Robolectric's would go back to where it started. */
-  @Implementation
-  @Override
-  protected void start() {
-    if (getState() == State.STARTED && isReallyPlaying()) return;
-    super.start();
-  }
-
-  @Implementation
-  protected PlaybackParams getPlaybackParams() {
-    PlaybackParams p = params;
-    return new PlaybackParams().allowDefaults().setSpeed(p == null ? 1 : p.getSpeed()).setPitch(p == null ? 1 : p.getPitch());
-  }
-
-  /**
-   * As on a device, a speed above 0 also starts a player that is prepared, and 0 pauses it; before that it is only kept. The pitch follows the speed
-   * here rather than what [p] asks for.
-   */
-  @Implementation
-  protected void setPlaybackParams(PlaybackParams p) {
-    float speed, pitch;
-    PlaybackParams all = getPlaybackParams();
-    try {
-      speed = p.getSpeed();
-    } catch (IllegalStateException unset) {
-      speed = all.getSpeed();
-    }
-    try {
-      pitch = p.getPitch();
-    } catch (IllegalStateException unset) {
-      pitch = all.getPitch();
-    }
-    if (speed < 0 || pitch < 0) throw new IllegalArgumentException("speed " + speed + ", pitch " + pitch);
-    State state = getState();
-    if (state == State.INITIALIZED || state == State.PREPARING) {
-      if (speed > 0) params = new PlaybackParams().allowDefaults().setSpeed(speed).setPitch(pitch);
-      return;
-    }
-    if (!isPrepared()) throw new IllegalStateException("setPlaybackParams in state " + state);
-    if (speed == 0) {
-      if (isReallyPlaying()) _pause();
-      return;
-    }
-    boolean playing = isReallyPlaying();
-    if (playing) super.doStop();  // the place reached at the speed until now; the sound goes on
-    params = new PlaybackParams().allowDefaults().setSpeed(speed).setPitch(pitch);
-    if (playing) doStart();
-    else start();
-  }
-
-  /** Robolectric has none, and the null an app then gets is no answer a device gives. */
-  @Implementation
-  protected SyncParams getSyncParams() {
-    return new SyncParams().allowDefaults();
   }
 
   @Implementation
@@ -280,6 +189,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
 
   @Override
   public void invokeCompletionListener() {
+    paused = true;
     MediaPlayer next = following;
     following = null;
     if (next != null && getState() != State.ERROR) {
@@ -443,6 +353,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   @Implementation
   @Override
   protected void prepare() {
+    rewindStopped();
     if (remote != null) {
       try {
         loaded(fetch(remote));
@@ -461,6 +372,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   @Implementation
   @Override
   protected void prepareAsync() {
+    rewindStopped();
     Input source = remote;
     if (source == null) {
       super.prepareAsync();
@@ -505,9 +417,9 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   @Override
   protected void _reset() {
     cancelDownload();
+    forgetParams();
     super._reset();
     silence();
-    params = null;
     following = null;
     loops = false;
     left = right = 1;
@@ -518,9 +430,158 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   @Override
   protected void _release() {
     cancelDownload();
+    forgetParams();
     super._release();
     silence();
     following = null;
+  }
+
+  /** AVSyncSettings' defaults. */
+  private static SyncParams defaultSync() {
+    return new SyncParams().setSyncSource(SyncParams.SYNC_SOURCE_DEFAULT)
+        .setAudioAdjustMode(SyncParams.AUDIO_ADJUST_MODE_DEFAULT).setTolerance(0.044f);
+  }
+
+  private static PlaybackParams withSpeed(PlaybackParams p, float speed) {
+    return PlaybackRates.merge(p, new PlaybackParams().setSpeed(speed));
+  }
+
+  private void forgetParams() {
+    rate = PlaybackRates.defaults();
+    sync = defaultSync();
+    syncFrameRate = -1;
+    paused = rendering = false;
+  }
+
+  /** The native player exists from setDataSource to reset or release, in the error state too. */
+  private void requireSource() {
+    if (getState() == State.IDLE || getState() == State.END) throw new IllegalStateException();
+  }
+
+  @Implementation
+  protected PlaybackParams getPlaybackParams() {
+    requireSource();
+    return withSpeed(rate, paused ? 0 : rate.getSpeed());
+  }
+
+  @Implementation
+  protected void setPlaybackParams(PlaybackParams params) {
+    PlaybackParams next = PlaybackRates.merge(getPlaybackParams(), params);
+    if (PlaybackRates.fields(params) == 0) return;
+    float speed = next.getSpeed(), pitch = next.getPitch();
+    if (getState() == State.STOPPED) throw new IllegalStateException();
+    if ((speed != 0 && speed < 0.01f) || speed > 20 || pitch < 0.01f || pitch > 20) {
+      // NuPlayer's limits. A device's audio track has narrower ones while sound plays (media.md); nothing opens one here.
+      throw new IllegalArgumentException("speed " + speed + ", pitch " + pitch);
+    }
+    if (speed == 0) {
+      rate = withSpeed(next, rate.getSpeed());
+      if (getState() == State.STARTED) _pause();
+      paused = true;
+      return;
+    }
+    if (isReallyPlaying() && speed != rate.getSpeed()) {
+      // Anchor at the position reached at the old speed before scheduling the rest at the new one.
+      setCurrentPosition(getCurrentPositionRaw());
+      rate = next;
+      doStart();
+    } else {
+      rate = next;
+    }
+    switch (getState()) {
+      case PREPARED, PAUSED, PLAYBACK_COMPLETED -> start();
+      default -> {}
+    }
+  }
+
+  @Implementation
+  protected SyncParams getSyncParams() {
+    requireSource();
+    int source = sync.getSyncSource(), adjust = sync.getAudioAdjustMode();
+    float tolerance = sync.getTolerance();
+    if (source < 0 || source > SyncParams.SYNC_SOURCE_VSYNC || adjust < 0
+        || adjust > SyncParams.AUDIO_ADJUST_MODE_RESAMPLE || tolerance < 0 || tolerance >= 1) {
+      throw new IllegalStateException();  // checked here on a device, not when they are set
+    }
+    SyncParams p = new SyncParams().setSyncSource(source).setAudioAdjustMode(adjust).setTolerance(tolerance);
+    return syncFrameRate >= 0 ? p.setFrameRate(syncFrameRate) : p;
+  }
+
+  /** Kept until playback starts; from then on a device supports no change, and reads the defaults. */
+  @Implementation
+  protected void setSyncParams(SyncParams params) {
+    requireSource();
+    int set = ReflectionHelpers.getField(params, "mSet");  // the fields the caller set: the others' getters throw
+    if (set == 0) return;
+    int source = (set & 1) != 0 ? params.getSyncSource() : sync.getSyncSource();
+    if (rendering) {
+      if (source != SyncParams.SYNC_SOURCE_DEFAULT) throw new IllegalArgumentException();
+      throw new IllegalStateException();
+    }
+    sync = new SyncParams().setSyncSource(source)
+        .setAudioAdjustMode((set & 2) != 0 ? params.getAudioAdjustMode() : sync.getAudioAdjustMode())
+        .setTolerance((set & 4) != 0 ? params.getTolerance() : sync.getTolerance());
+    syncFrameRate = (set & 8) != 0 ? params.getFrameRate() : -1;
+  }
+
+  /** Nothing when started already, as on a device: Robolectric's would play again from where it last started. */
+  @Implementation
+  @Override
+  protected void start() {
+    if (getState() == State.STARTED) return;
+    super.start();
+    if (getState() != State.STARTED) return;
+    paused = false;
+    if (!rendering) {
+      rendering = true;
+      sync = defaultSync();
+      syncFrameRate = -1;
+    }
+  }
+
+  @Implementation
+  @Override
+  protected void _pause() {
+    super._pause();
+    if (getState() == State.PAUSED) paused = true;
+  }
+
+  @Implementation
+  @Override
+  protected void _stop() {
+    if (getState() == State.STARTED) paused = true;
+    super._stop();
+  }
+
+  /** A stopped player keeps its position until it is prepared again, which seeks to the start. */
+  private void rewindStopped() {
+    if (getState() == State.STOPPED) setCurrentPosition(0);
+  }
+
+  /** Use the same start time and offset as Robolectric so a seek, pause or loop moves both clocks together. */
+  @Override
+  public int getCurrentPositionRaw() {
+    double speed = rate.getSpeed();
+    if (speed == 1 || !isReallyPlaying()) return super.getCurrentPositionRaw();
+    int from = ReflectionHelpers.getField(this, "startOffset");
+    long started = ReflectionHelpers.getField(this, "startTime");
+    // The fraction keeps an event's own position from rounding to the millisecond before it, where it would run again.
+    double played = (android.os.SystemClock.uptimeMillis() - started) * speed + 1e-6;
+    return (int) Math.max(from, Math.min(getMediaInfo().duration, from + played));
+  }
+
+  /**
+   * Robolectric's playback events (its RunList, a List) are due by the position: the wait is that much shorter or
+   * longer at another speed. An event is queued once: Robolectric's handler queues the next one again after doStart()
+   * did, so a looping sound's completions doubled at every turn. Another event still in the queue is due and stays.
+   */
+  @Override
+  public void postEventDelayed(MediaEvent e, long delay) {
+    if (e instanceof List<?>) {
+      getHandler().removeMessages(MEDIA_EVENT, e);
+      delay = (long) Math.ceil(delay / (double) rate.getSpeed());
+    }
+    super.postEventDelayed(e, delay);
   }
 
   @Implementation

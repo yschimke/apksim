@@ -461,8 +461,7 @@ final class ScreenReader {
     for (int i = 0; i < with.length; i++) {
       if (with[i] != i) continue;
       Nodes.Node n = tree.nodes.get(i);
-      Rect r = new Rect();
-      n.info.getBoundsInScreen(r);
+      Rect r = Nodes.boundsInScreen(n.info, new Rect());
       if (r.width() <= 0 || r.height() <= 0) continue;
       List<String> inner = new ArrayList<>();  // the labels below it that are no stops of their own
       String innerRole = "";
@@ -582,8 +581,7 @@ final class ScreenReader {
       outlineHost = null;
       outlineDrawable = null;
       if (n == null || !outline) return;
-      Rect screen = new Rect();
-      n.info.getBoundsInScreen(screen);
+      Rect screen = Nodes.boundsInScreen(n.info, new Rect());
       View root = n.host.getRootView();
       int[] at = Host.screenPosition(root);
       Rect local = new Rect(screen);

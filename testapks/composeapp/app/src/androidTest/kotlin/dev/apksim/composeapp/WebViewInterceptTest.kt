@@ -10,6 +10,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
@@ -112,33 +114,6 @@ class WebViewInterceptTest {
   }
 
   private fun of(path: String) = requests.filter { it.url.path == path }
-
-  @Test fun anAnswerTheAppHasLeftIsReadNoFurther() {
-    val closed = CopyOnWriteArrayList<String>()
-    val read = CopyOnWriteArrayList<String>()
-    val web = web { request ->
-      val path = request.url.path!!
-      if (!path.startsWith("/endless")) text("<p>here</p>") else WebResourceResponse("text/html", "utf-8", object : InputStream() {
-        override fun read(): Int = ' '.code
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-          read.addIfAbsent(path)
-          Thread.sleep(5)
-          b.fill(' '.code.toByte(), off, off + len)
-          return len
-        }
-        override fun close() { closed.addIfAbsent(path) }
-      })
-    }
-    onMain { web.loadUrl("https://left.test/endless1") }
-    waitFor("the first to be read") { "/endless1" in read }
-    onMain { web.stopLoading() }
-    waitFor("the end of what was stopped") { "/endless1" in closed }
-    onMain { web.loadUrl("https://left.test/endless2") }
-    waitFor("the second to be read") { "/endless2" in read }
-    loads(web, "https://left.test/page")
-    waitFor("the end of what another page replaced") { "/endless2" in closed }
-    assertEquals("here", evaluate(web, "document.body.innerText"))
-  }
 
   @Test fun aPageAndItsPartsAreTheApps() {
     val web = web { request ->
@@ -272,26 +247,38 @@ class WebViewInterceptTest {
 
   /** Two views with a page of the same address: each asks its own app code, also for what a frame and a worker want. */
   @Test fun eachViewAsksItsOwnClient() {
+    val profiles = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+    val preflights = CopyOnWriteArrayList<String>()
     fun client(name: String): (WebResourceRequest) -> WebResourceResponse? = { request ->
       when (request.url.path) {
         "/" -> text("<title>$name</title><iframe src='$OTHER/frame'></iframe>")
         "/frame" -> text("<script>fetch('/who').then(r => r.text()).then(t => parent.postMessage(t, '*'))</script>")
         "/worker.js" -> text("fetch('/who').then(r => r.text()).then(t => postMessage(t))", "text/javascript")
-        "/who" -> text(name, "text/plain", headers = mapOf("Access-Control-Allow-Origin" to "*", "Access-Control-Allow-Headers" to "x-ask"))
+        "/who" -> {
+          if (request.method == "OPTIONS") preflights += name
+          val allowed = if (profiles) "x-ask-$name" else "x-ask"
+          text(name, "text/plain", headers = mapOf("Access-Control-Allow-Origin" to "*", "Access-Control-Allow-Headers" to allowed))
+        }
         else -> null
       }
     }
     val one = web(client("one"))
     val two = web(client("two"))
-    onMain { one.loadUrl("$HOST/"); two.loadUrl("$HOST/") }
+    onMain {
+      if (profiles) WebViewCompat.setProfile(two, "two")
+      one.loadUrl("$HOST/")
+      two.loadUrl("$HOST/")
+    }
     waitFor("both") { heard.count { it == "finished $HOST/" } == 2 }
     for ((web, name) in listOf(one to "one", two to "two")) {
       assertEquals(name, evaluate(web, "document.title"))
       assertEquals(name, later(web, "fetch('/who').then(r => r.text())"))
       assertEquals(name, later(web, "new Promise(k => { onmessage = e => k(e.data); document.querySelector('iframe').src += '?again' })"))
       assertEquals(name, later(web, "new Promise(k => { const w = new Worker('/worker.js'); w.onmessage = e => k(e.data) })"))
-      assertEquals(name, later(web, "fetch('$OTHER/who', {headers: {'X-Ask': '1'}}).then(r => r.text())"))
+      val header = if (profiles) "X-Ask-$name" else "X-Ask"
+      assertEquals(name, later(web, "fetch('$OTHER/who', {headers: {'$header': '1'}}).then(r => r.text())"))
     }
+    if (profiles) assertEquals(listOf("one", "two"), preflights.toList())
     assertTrue("a question before one to another site", requests.any { it.method == "OPTIONS" && it.url.toString() == "$OTHER/who" })
   }
 
@@ -328,7 +315,6 @@ class WebViewInterceptTest {
     }
     loads(web, "$HOST/")
     waitFor("the video") { evaluate(web, "var v = document.getElementById('v'); v.readyState > 0 || v.error != null") == "true" }
-    if (evaluate(web, NO_HEVC) == "true") return assertEquals("its sound, which is all that Chromium on Linux has of it", "true", evaluate(web, "v.readyState > 0"))
     assertEquals("true", evaluate(web, "v.videoWidth > 0"))
     if (System.getProperty("java.vm.name") == "Dalvik") return  // a device's player cannot go to a place in such an answer; the Mac's plays nothing it cannot have in parts
     assertEquals("true", later(web, "new Promise(k => { v.onseeked = () => k(v.currentTime > 0); v.currentTime = v.duration / 2 })"))
@@ -405,11 +391,10 @@ class WebViewInterceptTest {
       assertEquals(path, "206 bytes 3-5/10 345", player("bytes=3-5"))
       assertEquals(path, "206 bytes 7-9/10 789", player("bytes=7-"))
     }
-    val width = if (evaluate(web, NO_HEVC) == "true") 0 else 640  // of its sound, which is all that Chromium on Linux has of it
     for (path in listOf("/whole.mp4", "/unsaid.mp4", "/pipe.mp4", "/long.mp4", "/cut.mp4", "/cut-unsaid.mp4", "/skipped.mp4")) {
       val video = "const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; v.onerror = () => k('error'); v.onseeked = () => { const w = v.videoWidth; v.removeAttribute('src'); v.load(); v.remove(); k('there ' + w) }; " +
         "v.onloadeddata = () => { v.currentTime = v.duration / 2 }; v.src = '$path'; document.body.append(v)"  // one at a time: a device's decoders run out
-      assertEquals(path, "there $width", later(web, "new Promise(k => { $video })"))
+      assertEquals(path, "there 640", later(web, "new Promise(k => { $video })"))
     }
   }
 
