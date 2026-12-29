@@ -15,7 +15,7 @@ import java.util.Random;
 /**
  * scripts/check-media-probe.sh: {@link MediaProbe} on synthetic files of known durations (none 1000 ms, the fallback),
  * a non-MP3 that holds MP3-like bytes, and {@link ShadowSimMediaPlayer}'s descriptor probe on an interrupted thread,
- * which must leave the app's descriptor open and the flag set; {@link OggOpus} and {@link WebM} on files put together piece by piece.
+ * which must leave the app's descriptor open and the flag set; {@link OggOpus} and {@link WebM} on files put together piece by piece; {@link Vorbis} on the sound fixture's file.
  * Exits 1 on any failure.
  */
 public final class MediaProbeCheck {
@@ -33,11 +33,131 @@ public final class MediaProbeCheck {
     opusPages();
     webm();
     interruptedProbe();
+    vorbisTransform();
+    vorbisSound();
+    decoded();
     if (failures > 0) {
       System.out.println(failures + " media probe check(s) failed");
       System.exit(1);
     }
     System.out.println("media probe checks passed");
+  }
+
+  /** {@link Vorbis}'s fast transform against the sum that defines it. */
+  private static void vorbisTransform() {
+    double worst = 0;
+    for (int n = 64; n <= 2048; n *= 2) {
+      float[] x = new float[n / 2];
+      Random random = new Random(n);
+      for (int i = 0; i < x.length; i++) x[i] = random.nextFloat() - 0.5f;
+      float[] fast = new Vorbis.Mdct(n).inverse(x);
+      for (int i = 0; i < n; i += 7) {
+        double sum = 0;
+        for (int k = 0; k < n / 2; k++) sum += x[k] * Math.cos(Math.PI / (2 * n) * (2 * i + 1 + n / 2) * (2 * k + 1));
+        worst = Math.max(worst, Math.abs(sum - fast[i]));
+      }
+    }
+    check("the inverse MDCT is as defined", worst < 1e-3, "off by " + worst);
+  }
+
+  /** The sound fixture's Ogg Vorbis: 3 s of 700 Hz, the same samples after a seek. */
+  private static void vorbisSound() throws Exception {
+    byte[] file = java.nio.file.Files.readAllBytes(java.nio.file.Path.of("testapks/sound-fixture/res/raw/vorbis.ogg"));
+    SoundReader r = SoundReader.open(source(file));
+    java.nio.ShortBuffer all = java.nio.ShortBuffer.allocate(44100 * 2 * 4);
+    for (short[] pcm; (pcm = r.next()) != null; ) all.put(pcm);
+    int frames = all.position() / 2, rises = 0;
+    for (int i = 1; i < frames; i++) if (all.get(i * 2 - 2) < 0 && all.get(i * 2) >= 0) rises++;
+    check("ogg vorbis: 3 s at 700 Hz", frames == 3 * 44100 && Math.abs(rises - 2100) <= 1, frames + " samples, " + rises + " waves");
+    r.seek(1234);
+    short[] pcm = r.next();
+    boolean same = pcm != null;
+    for (int i = 0; same && i < pcm.length; i++) same = pcm[i] == all.get(1234 * 44100 / 1000 * 2 + i);
+    check("ogg vorbis: a seek goes to the sample", same, "");
+  }
+
+  /** What {@link SoundReader} makes of a codec's packets, where this computer has the decoders. */
+  private static void decoded() throws Exception {
+    if (!SimAudio.opusAvailable()) {
+      System.out.println("skip decoded sound: no decoders in work/runtime");
+      return;
+    }
+    java.nio.file.Path dir = java.nio.file.Path.of("testapks/sound-fixture");
+    seeks("mp3 at 8 kbit/s", java.nio.file.Files.readAllBytes(dir.resolve("files/low.mp3")), 1500, 3 * 22050, 300);
+    seeks("opus in an mp4", java.nio.file.Files.readAllBytes(dir.resolve("files/opus.mp4")), 510, 48000, 2000);
+    seeks("aac that begins 0.6 s in", java.nio.file.Files.readAllBytes(dir.resolve("res/raw/late.m4a")), 300, 71481, 300);
+    byte[] ogg = java.nio.file.Files.readAllBytes(dir.resolve("res/raw/opus.opus"));
+    short[] loud = all(SoundReader.open(source(ogg)));
+    byte[] quiet = ogg.clone();
+    int head = 28;  // the first page's only packet
+    quiet[head + 16] = 0;
+    quiet[head + 17] = -6;
+    double ratio = peak(all(SoundReader.open(source(quiet)))) / (double) peak(loud);
+    check("an opus header's gain of -6 dB", Math.abs(ratio - 0.501) < 0.01, ratio);
+
+    Mp4 packets = OggOpus.read(source(ogg));
+    byte[] laced = opusWebm(packets, 4, 80);
+    int ms = 100 * 20 - 6;
+    check("a webm of no stated length", Math.abs(MediaProbe.durationMs(source(laced)) - ms) <= 1, MediaProbe.durationMs(source(laced)));
+    seeks("opus laced in a webm", laced, 150, 100 * 960 - 312, 300);
+    int samples = all(SoundReader.open(source(opusWebm(packets, 1, 50)))).length;
+    check("holes of 30 ms add up", Math.abs(samples - (99 * 2400 + 960 - 312)) < 2400, samples + " samples of " + (99 * 2400 + 960 - 312));
+  }
+
+  /** A WebM of 100 packets of 20 ms, [lace] in a block, a block every [every] ms. */
+  private static byte[] opusWebm(Mp4 from, int lace, int every) throws Exception {
+    Mp4.Track t = from.tracks.get(0);
+    ByteArrayOutputStream f = new ByteArrayOutputStream();
+    f.writeBytes(element(0x1a45dfa3, element(0x4282, ascii("webm"))));
+    f.writeBytes(HexFormat.of().parseHex("1853806701ffffffffffffff"));
+    f.writeBytes(element(0x1654ae6b, element(0xae, element(0xd7, new byte[] {1}), element(0x86, ascii("A_OPUS")), element(0x63a2, t.csd.get(0)),
+        element(0xe1, element(0xb5, ByteBuffer.allocate(8).putDouble(48000).array()), element(0x9f, new byte[] {1})))));
+    f.writeBytes(HexFormat.of().parseHex("1f43b67501ffffffffffffff"));
+    f.writeBytes(element(0xe7, new byte[] {0}));
+    for (int i = 0; i + lace <= 100; i += lace) {
+      byte[][] of = new byte[lace][];
+      ByteArrayOutputStream sizes = new ByteArrayOutputStream();
+      sizes.write(lace - 1);
+      for (int k = 0; k < lace; k++) {
+        of[k] = from.sample(t, i + k);
+        if (k == lace - 1) break;
+        for (int n = of[k].length; ; n -= 255) {
+          sizes.write(Math.min(n, 255));
+          if (n < 255) break;
+        }
+      }
+      ByteArrayOutputStream frames = new ByteArrayOutputStream();
+      if (lace > 1) frames.writeBytes(sizes.toByteArray());
+      for (byte[] one : of) frames.writeBytes(one);
+      f.writeBytes(element(0xa3, block(1, i / lace * every, lace > 1 ? 0x82 : 0x80, frames.toByteArray())));
+    }
+    return f.toByteArray();
+  }
+
+  /** The length of a sound, and that a seek goes to the sample it would have come to. */
+  private static void seeks(String name, byte[] file, int ms, int samples, int near) throws Exception {
+    SoundReader r = SoundReader.open(source(file));
+    short[] whole = all(r);
+    int frames = whole.length / r.channels;
+    check(name + ": its length", Math.abs(frames - samples) <= 1, frames + " samples of " + samples);
+    r.seek(ms);
+    short[] rest = all(r);
+    int at = (int) ((long) ms * r.rate / 1000) * r.channels, worst = 0;
+    for (int i = 0; i < rest.length && at + i < whole.length; i++) worst = Math.max(worst, Math.abs(rest[i] - whole[at + i]));
+    check(name + ": a seek goes to the sample", Math.abs(rest.length - (whole.length - at)) <= r.channels && worst < near, rest.length + " samples of " + (whole.length - at) + ", off by " + worst);
+    r.close();
+  }
+
+  private static short[] all(SoundReader r) throws Exception {
+    java.nio.ShortBuffer b = java.nio.ShortBuffer.allocate(1 << 20);
+    for (short[] pcm; (pcm = r.next()) != null; ) b.put(pcm);
+    return java.util.Arrays.copyOf(b.array(), b.position());
+  }
+
+  private static int peak(short[] pcm) {
+    int peak = 0;
+    for (short s : pcm) peak = Math.max(peak, Math.abs(s));
+    return peak;
   }
 
   private static void expect(String name, byte[] file, int ms) {
@@ -159,6 +279,16 @@ public final class MediaProbeCheck {
     check("its length", sound.durationUs == 1_234_000 && video.durationUs == 1_234_000, sound.durationUs);
     check("its pictures", video.width == 320 && video.height == 240 && video.count == 2 && java.util.Arrays.equals(frames[11], m.sample(video, 0)) && java.util.Arrays.equals(frames[12], m.sample(video, 1)), video.count);
     check("which are key frames", video.sync[0] && !video.sync[1], video.sync[0] + " " + video.sync[1]);
+    long[] furthest = {0};
+    int clusters = java.util.HexFormat.of().formatHex(file).indexOf("1f43b675") / 2;
+    MediaProbe.Source counted = new MediaProbe.Source() {
+      @Override public long length() { return file.length; }
+      @Override public int read(long pos, byte[] b, int off, int len) throws java.io.IOException {
+        furthest[0] = Math.max(furthest[0], pos);
+        return source(file).read(pos, b, off, len);
+      }
+    };
+    check("its length without reading its sound", MediaProbe.durationMs(counted) == 1234 && furthest[0] <= clusters, furthest[0] + " of " + file.length);
     Mp4.Track cut = WebM.read(source(java.util.Arrays.copyOf(file, file.length - 400))).tracks.get(0);
     check("cut short in a block", cut.count == 4, cut.count);
     // What a small file may ask for: 256 empty frames in 8 bytes, for a few tracks at once; and tracks of 2 bytes each.

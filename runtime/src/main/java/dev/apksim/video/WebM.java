@@ -53,11 +53,17 @@ final class WebM {
 
   /** The file's tracks, or null when it has none this class knows. */
   static Mp4 read(MediaProbe.Source file) throws IOException {
-    Mp4.Track[] tracks = new WebM(file).tracks();
+    Mp4.Track[] tracks = new WebM(file).tracks(false);
     return tracks.length == 0 ? null : Mp4.of(file, tracks);
   }
 
-  private Mp4.Track[] tracks() throws IOException {
+  /** As {@link #read}, but without the samples of a file that says its length before them: a player asks on the app's main thread. */
+  static Mp4 header(MediaProbe.Source file) throws IOException {
+    Mp4.Track[] tracks = new WebM(file).tracks(true);
+    return tracks.length == 0 ? null : Mp4.of(file, tracks);
+  }
+
+  private Mp4.Track[] tracks(boolean header) throws IOException {
     long end = file.length();
     double duration = 0;
     Entry e = new Entry();  // what a file that is not one says of a track before any begins goes nowhere
@@ -71,6 +77,7 @@ final class WebM {
       long size = vint(h, idBytes, n);
       if (width == 0) break;
       p += idBytes + width;
+      if (id == MASTER_CLUSTER && header && duration > 0 && !entries.isEmpty()) break;
       switch (id) {
         case MASTER_SEGMENT, MASTER_INFO, MASTER_TRACKS, MASTER_CLUSTER, MASTER_VIDEO, MASTER_AUDIO -> {
           continue;
