@@ -211,8 +211,9 @@ final class ServicePlugins {
       if (forward && asking != null && !TestActivities.testRun()) {
         // FROM asks for nothing itself. The answer goes to the activity that started it for a result, which FROM now owes nothing.
         forwarding.add(results -> {
-          ActivityResults.Request r = results.takePending(asking);
-          Integer token = r == null ? results.handOn(asking) : null;
+          ActivityController<?> owing = current(asking);  // which may have been relaunched since, its request moved along
+          ActivityResults.Request r = results.takePending(owing);
+          Integer token = r == null ? results.handOn(owing) : null;
           if (r != null) offer(o, r.record(), r.requester(), r.target(), started, r.code());
           else if (token != null) offer(o, null, null, started, (code, data) -> results.answerHandedOn(token, code, data));
           else offer(o, asking, from, target, started, requestCode);
@@ -246,8 +247,13 @@ final class ServicePlugins {
 
   /** The activity of ASKING as it is now, FROM itself when that has no controller. */
   private static Activity current(ActivityController<?> asking, Activity from) {
-    while (rebuilt.containsKey(asking)) asking = rebuilt.get(asking);
+    asking = current(asking);
     return asking == null ? from : (Activity) asking.get();
+  }
+
+  private static ActivityController<?> current(ActivityController<?> asking) {
+    while (rebuilt.containsKey(asking)) asking = rebuilt.get(asking);
+    return asking;
   }
 
   /** INTENT as another app gets it, its extras made anew by LOADER: the app and a plugin may each have a copy of a library's Parcelable. */
