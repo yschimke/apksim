@@ -281,31 +281,6 @@ static const char *descriptors(void) {
   if (last != 599) FAIL("a full descriptor was closed: the last signal pending is %d", last);
   for (int tries = 0; open_descriptors() > open; tries++, usleep(10000)) if (tries == 1000) FAIL("a full descriptor was closed: %d more are open", open_descriptors() - open);
 
-  // A forked child starts with none pending. SIGUSR1 is not the descriptor's, so it waits outside.
-  if (raise(SIGUSR1) || waiting(SIGUSR1) != 1) FAIL("raise(SIGUSR1)");
-  int status;
-  pid_t child = fork();
-  if (!child) _exit(waiting(SIGUSR1));
-  if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status)) FAIL("fork: errno %d", errno);
-  sigset64_t user = set_of(SIGUSR1, 0);
-  if (WEXITSTATUS(status) || sigtimedwait64(&user, NULL, &at_once) != SIGUSR1) FAIL("a signal pending before a fork: %d in the child, or gone here", WEXITSTATUS(status));
-
-  // Nor does a thread of the parent's wait in it, which would come before the child's own descriptor.
-  taken = sent_all = 0;
-  pthread_t waits;
-  if (pthread_create(&waits, NULL, take_alarm, NULL)) FAIL("pthread_create");
-  usleep(100000);  // until it waits
-  child = fork();
-  if (!child) {
-    struct pollfd own = {signalfd64(-1, &alarm, 0), POLLIN, 0};
-    _exit(kill(getpid(), SIGALRM) || poll(&own, 1, 0) != 1);
-  }
-  if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status)) FAIL("fork: errno %d", errno);
-  while (!taken) pthread_kill(waits, SIGALRM), usleep(10000);
-  sent_all = 1;
-  if (pthread_join(waits, NULL)) FAIL("pthread_join");
-  if (WEXITSTATUS(status)) FAIL("in a forked child, a signal waits for a thread of its parent's");
-
   // One that was closed takes nothing, and leaves no descriptor behind.
   close(signalfd64(-1, &both, 0));
   if (raise(first) || poll(&p, 1, 0) != 1 || read(fd, i, sizeof i) != sizeof i[0]) FAIL("a signal after another descriptor of it was closed");
@@ -413,6 +388,38 @@ static const char *process(void) {
   return NULL;
 }
 const char *check_process_signals(void) { return on_a_thread(process); }
+
+static const char *forked(void) {
+  sigset64_t alarm = set_of(SIGALRM, 0), all;
+  sigfillset64(&all);
+  pthread_sigmask64(SIG_SETMASK, &all, NULL);
+  // A forked child starts with none pending.
+  if (raise(SIGUSR1) || waiting(SIGUSR1) != 1) FAIL("raise(SIGUSR1)");
+  int status;
+  pid_t child = fork();
+  if (!child) _exit(waiting(SIGUSR1));
+  if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status)) FAIL("fork: errno %d", errno);
+  sigset64_t user = set_of(SIGUSR1, 0);
+  if (WEXITSTATUS(status) || sigtimedwait64(&user, NULL, &at_once) != SIGUSR1) FAIL("a signal pending before a fork: %d in the child, or gone here", WEXITSTATUS(status));
+
+  // Nor does a thread of the parent's wait in it, which would come before the child's own descriptor.
+  taken = sent_all = 0;
+  pthread_t waits;
+  if (pthread_create(&waits, NULL, take_alarm, NULL)) FAIL("pthread_create");
+  usleep(100000);  // until it waits
+  child = fork();
+  if (!child) {
+    struct pollfd own = {signalfd64(-1, &alarm, 0), POLLIN, 0};
+    _exit(kill(getpid(), SIGALRM) || poll(&own, 1, 0) != 1);
+  }
+  if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status)) FAIL("fork: errno %d", errno);
+  while (!taken) pthread_kill(waits, SIGALRM), usleep(10000);
+  sent_all = 1;
+  if (pthread_join(waits, NULL)) FAIL("pthread_join");
+  if (WEXITSTATUS(status)) FAIL("in a forked child, a signal waits for a thread of its parent's");
+  return NULL;
+}
+const char *check_forked_signals(void) { return on_a_thread(forked); }
 
 // Everything blocked on the calling thread, or its mask as it was: whether the JVM's own signals still reach it.
 const char *check_block_all(int block) {
