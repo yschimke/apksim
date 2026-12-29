@@ -46,7 +46,12 @@ final class Mp4 {
     long[] pts = {};
     boolean[] sync = {};
 
-    private long editEmpty, editStart;  // movie ticks before the media starts; media ticks skipped
+    /** A sound's lead-in that its edit list leaves out, which is still among its samples and their times. */
+    long leadUs;
+    /** Where a sound track's file says that it ends, in the time of [pts], or 0: its last packet may hold more. */
+    long endUs;
+
+    private long editEmpty, editStart, editLength;  // movie ticks before the media starts; media ticks skipped; movie ticks played, if one edit
     private long fragmentTicks;
     private int defDuration, defSize, defFlags;
 
@@ -365,6 +370,7 @@ final class Mp4 {
                 t.editEmpty += dur;
               } else {
                 t.editStart = start;
+                if (i == n - 1) t.editLength = dur;
                 break;
               }
             }
@@ -383,7 +389,7 @@ final class Mp4 {
         boolean v1 = b[x.from] == 1;
         t.timescale = Math.max(1, be(b, x.from + (v1 ? 20 : 12), 4));
         long d = v1 ? be(b, x.from + 24, 8) : be(b, x.from + 16, 4);
-        if (d > 0 && d != 0xffffffffL) t.durationUs = us(d, t.timescale);
+        if (d > 0 && d != 0xffffffffL) t.durationUs = t.endUs = us(d, t.timescale);
         int lang = (int) be(b, x.from + (v1 ? 32 : 20), 2);
         if (lang >= 0x400 && lang != 0x7fff) {
           t.language = "" + (char) (0x60 + (lang >> 10 & 31)) + (char) (0x60 + (lang >> 5 & 31)) + (char) (0x60 + (lang & 31));
@@ -659,6 +665,15 @@ final class Mp4 {
   private void finish(Track t) {
     long empty = us(t.editEmpty, movieScale);
     long start = t.audio() ? 0 : t.editStart;
+    if (t.audio()) t.leadUs = us(t.editStart, t.timescale);
+    if (t.fragmentTicks > 0) {
+      t.endUs = 0;  // what the header says is of the samples before the fragments, if any
+    } else if (t.audio() && t.editLength > 0) {
+      // In the movie's coarser ticks: a length that is shorter by less than two is the same.
+      long played = t.leadUs + us(t.editLength, movieScale);
+      if (t.endUs == 0 || played < t.endUs - us(2, movieScale)) t.endUs = played;
+    }
+    if (t.endUs > 0) t.endUs += empty;
     for (int i = 0; i < t.count; i++) {
       long ticks = t.pts[i] - start;
       t.pts[i] = empty + (ticks < 0 ? -us(-ticks, t.timescale) : us(ticks, t.timescale));
