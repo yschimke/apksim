@@ -136,6 +136,7 @@ needed when a renderer takes every tile. `TileRenderers` holds them; without a p
 
 `scripts/renderer-plugin-check.sh` runs a small one, `scripts/renderer-plugin/Renderers.java`.
 Not done: a renderer in the app's other processes. A plugin's code shares the JDK's, Android's and the API's classes only, so it brings its own AndroidX.
+The standalone interpreter shows no tiles, and refuses `addTileRenderer` with an `UnsupportedOperationException`.
 
 ### Service plugins in the standalone DEX interpreter
 
