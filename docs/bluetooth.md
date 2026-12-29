@@ -19,7 +19,7 @@ test starts with nothing paired.
 | `bluetooth connect ADDR [profiles=a2dp,hfp] [battery=N] [uuids=UUID,...] [class=HEX] [name=NAME]` | The device is paired and connects. Without `profiles=` it is a headset with both; `profiles=none` is a device without audio. `name=` comes last, as a name has spaces. A device connecting again needs only its address. |
 | `bluetooth pair ADDR [...]` | The device is paired and does not connect. Everything but `battery=` as above. |
 | `bluetooth disconnect ADDR` | The device goes, as when it is switched off. It stays paired, its battery level is unknown again, and its serial sockets end. |
-| `bluetooth battery ADDR N` | Its battery level changes. |
+| `bluetooth battery ADDR N` | The battery level of a connected device changes. |
 | `bluetooth forget ADDR` | Its pairing is removed. |
 | `bluetooth devices` | The paired devices, one after another: `1 device; 00:11:22:33:44:55 "Swim Buds" connected (a2dp hfp), battery 70`. |
 | `bluetooth off` | Every device disconnects before the adapter is off. |

@@ -269,6 +269,7 @@ class ClassicBluetoothTest {
   fun nothingIsPairedAtATestsStart() {
     assertTrue(adapter.bondedDevices.isEmpty())
     assertEquals("ok (paired)", bluetooth("pair $buds uuids=1101"))
+    assertTrue(bluetooth("battery $buds 50").contains("not connected"))
     assertEquals(BluetoothProfile.STATE_DISCONNECTED, adapter.getProfileConnectionState(BluetoothProfile.A2DP))
     bluetooth("connect $buds")
     assertTrue(bluetooth("devices").startsWith("1 device; $buds"))
