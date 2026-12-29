@@ -1813,7 +1813,8 @@ if [[ "$OS" == Darwin && -z "${NO_SANDBOX:-}" && ( -n "${APKSIM_BEAM_SANDBOX:-}"
     # /dev/ttysN) would let a site's app read what the visitor types there and write into it.
     # Signals only to itself. No pasteboard (the Mac's clipboard, even through native code or reflection past
     # SimWindow's own check).
-    # Only the JVM (also for restart), its launcher environment, the JDK's child helper and the cache copy may
+    # Only the JVM (also for restart), its launcher environment, the JDK's child helper, the cache copy and the engine of
+    # androidx.javascriptengine (which keeps this sandbox, native/jsengine.c) may
     # execute. The agent starts standbys from outside this sandbox. Resolve APKSIM_JAVA even when it names a link.
     RS="$(cd "$STATE" && pwd -P)"; RR="$(cd "$ROOT" && pwd -P)"; RL="$(cd "$LIBDIR" && pwd -P)"
     RJAVA="$(/bin/realpath "$(command -v "$JAVA")")"
@@ -1866,7 +1867,8 @@ ${BEAM_LB_RULES}(deny network-outbound (remote unix-socket))
 (deny mach-lookup (global-name-regex #\"^dev[.]apksim[.]canvas[.]\"))
 (deny mach-lookup (global-name \"com.apple.pasteboard.1\"))
 (deny process-exec*)
-(allow process-exec* (literal \"/usr/bin/env\") (literal \"/bin/cp\") (literal \"$RJAVA\") (literal \"$RJ/lib/jspawnhelper\"))
+(allow process-exec* (literal \"/usr/bin/env\") (literal \"/bin/cp\") (literal \"$RJAVA\") (literal \"$RJ/lib/jspawnhelper\")
+  (literal \"${RL%/lib}/apksim-jsengine\"))
 (deny lsopen)
 (deny appleevent-send)
 (deny job-creation)
