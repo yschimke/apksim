@@ -4,8 +4,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * An output for sound that no AudioTrack of the app's carries, MediaPlayer's ({@link MediaSound}):
- * 16-bit stereo to the Mac's default output, or to a clock where there is no sound device
+ * An output for sound that no AudioTrack of the app's carries, MediaPlayer's ({@link MediaSound}) and SoundPool's
+ * ({@link ShadowSimSoundPool}): 16-bit stereo to the Mac's default output, or to a clock where there is no sound device
  * ({@link VirtualOut}), and to whoever listens ({@link AudioTap}), as {@link ShadowSimAudioTrack} does. It keeps little
  * ahead, so a pause is heard at once. One thread writes.
  *
