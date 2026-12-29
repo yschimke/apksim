@@ -97,5 +97,5 @@ Omit `--engine art` to use that JAR with the default runtime after building it. 
 `work/art-plugin.jar` beside `work/art.jar` when deploying ART. It supplies the host adapter
 only on launches with plugins. Do not bundle either API or adapter classes in the plugin.
 Plugins are trusted host code. Android-specific plugins may need APIs outside the adapter's
-package, intent and Binder subset. Run `python3 scripts/art_plugin_check.py` with both
+package, intent and Binder subset, and `addActivity` and `addCommand` are refused there. Run `python3 scripts/art_plugin_check.py` with both
 runtimes built to check binding, transactions, teardown, reconnection and failed installs.

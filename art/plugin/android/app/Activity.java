@@ -1,4 +1,6 @@
 package android.app;
 
-/** Named by hooks that the adapter refuses ({@code addActivity}); no plugin gets one here. */
-public abstract class Activity extends android.content.Context {}
+import android.content.Context;
+
+/** Named by ActivityHandler. The adapter refuses addActivity, so no plugin gets one here. */
+public abstract class Activity extends Context {}

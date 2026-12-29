@@ -18,8 +18,10 @@ import dev.apksim.art.ServicePlugins.Binding;
 import dev.apksim.art.ServicePlugins.Name;
 import dev.apksim.art.ServicePlugins.Request;
 import dev.apksim.art.ServicePlugins.Service;
+import dev.apksim.plugin.ActivityHandler;
 import dev.apksim.plugin.ApksimPlugin;
 import dev.apksim.plugin.BoundServiceHandler;
+import dev.apksim.plugin.CommandHandler;
 import dev.apksim.plugin.PluginContext;
 import dev.apksim.plugin.TileRenderer;
 import java.io.IOException;
@@ -201,6 +203,14 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
         }
       }
       for (Call c : reconnect) bindClient(c.intent, c.executor, c.client);
+    }
+
+    @Override public void addActivity(Predicate<Intent> matcher, ActivityHandler handler) {
+      throw new UnsupportedOperationException("addActivity needs the default engine");
+    }
+
+    @Override public void addCommand(CommandHandler handler) {
+      throw new UnsupportedOperationException("addCommand needs the default engine");
     }
 
     @Override public void addTileRenderer(TileRenderer renderer) {
