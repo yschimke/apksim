@@ -688,8 +688,7 @@ public final class XrScene {
   /** A node's bounds, from its place on its panel to that on the screen. */
   public static void toScreen(View root, AccessibilityNodeInfo info) {
     if (!spatial()) return;
-    Rect r = new Rect();
-    info.getBoundsInScreen(r);
+    Rect r = dev.apksim.Nodes.boundsInScreen(info, new Rect());
     toScreen(root, r);
     info.setBoundsInScreen(r);
   }
