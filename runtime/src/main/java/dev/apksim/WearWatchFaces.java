@@ -121,7 +121,9 @@ final class WearWatchFaces {
 
   static String command(Application app, Consumer<Face> start, String[] a) {
     String sub = a.length > 1 ? a[1] : "status";
-    if (current == null) current = WearHome.live();  // one shown elsewhere has gone
+    // On the watch's own screens the picked face is meant, also when an activity's behind them was made again since. Elsewhere
+    // it is when the one that was shown there has gone.
+    if (current == null || WearHome.front() && WearHome.picked() != null) current = WearHome.live();
     switch (sub) {
       case "list" -> {
         List<ServiceInfo> faces = faces(app);
@@ -161,7 +163,9 @@ final class WearWatchFaces {
           return Answers.failed("error: no tile host at " + WearTiles.hostApk()
               + ": watch faces need a source checkout of apksim, where scripts/build-tile-host.sh builds it");
         }
-        start.accept(new Face(face, format, name));
+        Face asked = new Face(face, format, name);
+        if (format != null) WearHome.installed(asked);
+        start.accept(asked);
         return "ok " + name;
       }
       case "status" -> {
@@ -341,6 +345,18 @@ final class WearWatchFaces {
     throw new IllegalArgumentException("another build of " + name + ", which is the app that runs: start apksim with this one");
   }
 
+  /** The copy named APK or, once {@link #dropOlder} has deleted it, that of the build of its package that was installed after it. */
+  private static Path installed(String apk) {
+    Path copy = copies().resolve(apk);
+    if (Files.exists(copy)) return copy;
+    try (var all = Files.newDirectoryStream(copies(), apk.substring(0, apk.lastIndexOf('-') + 1) + "*")) {
+      for (Path p : all) return p;
+    } catch (IOException e) {
+      System.err.println("[apksim] no copy of the watch face: " + e);
+    }
+    return copy;
+  }
+
   /** Makes the package manager know the face's APK, which has resources and no code: its package. */
   private static String install(Application app, Path apk) {
     PackageInfo info = null;
@@ -512,7 +528,7 @@ final class WearWatchFaces {
       screen.accept(view);
       if (face.apk() != null) {
         try {
-          name = format = install(app, copies().resolve(face.apk()));
+          name = format = install(app, installed(face.apk()));
         } catch (IllegalArgumentException e) {
           fail(e.getMessage());
           return;

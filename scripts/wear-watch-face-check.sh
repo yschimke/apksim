@@ -103,6 +103,24 @@ says() {
   exit 1
 }
 
+# Built again with another colour, and with the size and the time of the file before.
+rebuild() {
+  python3 - "$out/format.apk" <<'PY'
+import os, struct, sys, zipfile, zlib
+apk = sys.argv[1]
+was = os.stat(apk)
+old = zipfile.ZipFile(apk).read("resources.arsc")  # stored, not compressed
+new = old.replace(struct.pack("<I", 0xFF00FFFF), struct.pack("<I", 0xFFFF8000))
+data = open(apk, "rb").read()
+crc = [struct.pack("<I", zlib.crc32(x)) for x in (old, new)]
+if new == old or data.count(old) != 1 or crc[0] not in data: sys.exit("the bar's colour is not where it was in " + apk)
+open(apk, "wb").write(data.replace(old, new).replace(*crc))
+os.utime(apk, ns=(was.st_atime_ns, was.st_mtime_ns))
+now = os.stat(apk)
+assert (was.st_size, was.st_mtime_ns) == (now.st_size, now.st_mtime_ns)
+PY
+}
+
 rm -f "$out/control.log"
 if [[ -n "${WEAR_HOME:-}" ]]; then
   hold='drag 227 60 227 61 900'
@@ -185,11 +203,26 @@ if [[ -n "${WEAR_HOME:-}" ]]; then
   expect 'the clock there too' 'launcher -> face' back 'wait 500' launcher
   looks clock-again 000000 000000
   expect 'and no face' 'watchface -> no watch face' watchface
+  # An activity's face that is made again behind the watch's own screens is not the one that the commands are for.
+  expect 'the face once more' '-> ok' 'watchface show PlainFace'
+  expect 'one in an activity' 'FaceActivity=resumed' lock 'watchface show PlainFace' 'wait 1000' stack
+  expect 'made again behind the app list' 'FaceActivity=stopped' home 'wait 500' 'launcher apps' 'fontscale 1.2' 'wait 1000' stack
+  expect 'taking the picked one away' 'watchface -> no watch face' 'watchface remove' 'wait 500' watchface
+  expect 'the clock once more' 'launcher -> face' 'launcher face' 'wait 500' launcher
+  looks clock-behind 000000 000000
+  expect 'the one in the activity' 'FaceActivity=stopped' stack
   # One without code, which the list of faces does not have: it stays the watch's behind the app list.
   expect 'a face without code' '-> ok dev.apksim.formatface' "watchface show $shots/format.apk"
   looks format 000040 00FFFF
   expect 'its name' 'watchface -> dev.apksim.formatface shown' 'launcher apps' 'wait 300' 'launcher face' watchface
   looks format-again 000040 00FFFF
+  # Another build, shown over the lock screen, is the one that is installed: the watch's own face is of it too, also when it is made again.
+  rebuild
+  expect 'another build of it' '-> ok dev.apksim.formatface' lock "watchface show $shots/format.apk" unlock 'wait 1000'
+  expect 'home' '-> ok' home
+  looks format-rebuilt 000040 FF8000
+  expect 'another font size' '-> ok' 'fontscale 1.1'
+  looks format-remade 000040 FF8000
   drive quit >/dev/null
   echo "The fixture's watch face was picked on the watch, covered, and taken away"
   exit 0
@@ -369,21 +402,7 @@ expect 'a checkpoint' 'checkpoint #' 'rec on input' 'rec checkpoint now' 'wait 1
 expect 'a recording' '-> saving' "rec save 1 $shots/face.apkrec"
 until_it 'the recording' ' KB in ' 'rec status'
 expect 'no more of it' '-> ' 'rec off'
-# Built again with another colour, and with the size and the time of the file before.
-python3 - "$out/format.apk" <<'PY'
-import os, struct, sys, zipfile, zlib
-apk = sys.argv[1]
-was = os.stat(apk)
-old = zipfile.ZipFile(apk).read("resources.arsc")  # stored, not compressed
-new = old.replace(struct.pack("<I", 0xFF00FFFF), struct.pack("<I", 0xFFFF8000))
-data = open(apk, "rb").read()
-crc = [struct.pack("<I", zlib.crc32(x)) for x in (old, new)]
-if new == old or data.count(old) != 1 or crc[0] not in data: sys.exit("the bar's colour is not where it was in " + apk)
-open(apk, "wb").write(data.replace(old, new).replace(*crc))
-os.utime(apk, ns=(was.st_atime_ns, was.st_mtime_ns))
-now = os.stat(apk)
-assert (was.st_size, was.st_mtime_ns) == (now.st_size, now.st_mtime_ns)
-PY
+rebuild
 expect 'the same file, other contents' '-> ok dev.apksim.formatface' "watchface show $shots/format.apk"
 looks format-rebuilt 000040 FF8000
 expect 'the other face' '-> ok' 'watchface show .PlainFace'
