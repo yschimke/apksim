@@ -425,6 +425,12 @@ final class SystemBroadcasts {
       super.setStreamMinVolume(min);
     }
 
+    @Implementation
+    @Override
+    protected boolean isBluetoothA2dpOn() {
+      return super.isBluetoothA2dpOn() || ClassicBluetooth.media() != null;
+    }
+
     /** The output's rate and buffer, which audio engines size theirs by: AudioSystem's natives have neither here. */
     @Implementation
     protected String getProperty(String key) {

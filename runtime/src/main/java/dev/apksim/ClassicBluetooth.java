@@ -15,6 +15,8 @@ import android.media.MediaRouter;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.ParcelUuid;
 import android.text.TextUtils;
@@ -47,7 +49,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
  * comes from the computer. The adapter going off disconnects every device; they stay paired. Its serial sockets are
  * {@link Rfcomm}. BLE peripherals are something else ({@link dev.apksim.ble.Ble}).
  *
- * <p>Nothing here runs, and no class but this one's map is asked, until a command connects a device. All state is
+ * <p>Until a command pairs a device there is only the empty map, which each start clears and the lists of outputs ask. All state is
  * guarded by the class; broadcasts and callbacks go out without the lock.
  */
 public final class ClassicBluetooth {
@@ -66,7 +68,7 @@ public final class ClassicBluetooth {
   private static final String BASE_UUID = "-0000-1000-8000-00805f9b34fb";
 
   private static final String USAGE = "usage: bluetooth connect ADDR [profiles=a2dp,hfp|none] [battery=N] [uuids=UUID,...] [class=HEX] [name=NAME]"
-      + " | disconnect ADDR | forget ADDR | battery ADDR N | devices | rfcomm [send ADDR[#SOCKET] HEX | close ADDR[#SOCKET]]";
+      + " | pair ADDR [profiles=] [uuids=] [class=] [name=] | disconnect ADDR | forget ADDR | battery ADDR N | devices | rfcomm [send ADDR[#SOCKET] HEX | close ADDR[#SOCKET]]";
 
   private static final class Remote {
     final String address;
@@ -75,6 +77,8 @@ public final class ClassicBluetooth {
     int deviceClass;
     final Set<UUID> uuids = new LinkedHashSet<>();
     boolean connected;
+    /** What it connects with when it is not told. */
+    Set<Integer> supported = Set.of();
     /** Those connected now. */
     final Set<Integer> profiles = new LinkedHashSet<>();
     AudioDeviceInfo media, call;
@@ -88,9 +92,28 @@ public final class ClassicBluetooth {
   private static int nextAudioId = 100;  // the built-in ports have the numbers below
 
   /** At the application's (a test's) start: nothing is paired. */
-  static synchronized void reset() {
-    remotes.clear();
+  static void reset(Application app) {
+    boolean headphones;
+    synchronized (ClassicBluetooth.class) {
+      headphones = media() != null;
+      remotes.clear();
+    }
     Rfcomm.reset();
+    if (headphones) route(app);  // MediaRouter's statics outlive a test
+  }
+
+  /** The commands that make another process of the app know of the same devices (ProcessDevice). */
+  static synchronized List<String[]> states() {
+    List<String[]> l = new ArrayList<>();
+    for (Remote r : remotes.values()) {
+      List<String> c = new ArrayList<>(List.of("bluetooth", r.connected ? "connect" : "pair", r.address,
+          "profiles=" + (r.supported.isEmpty() ? "none" : names(r.supported).replace(' ', ',')), "class=" + Integer.toHexString(r.deviceClass)));
+      if (!r.uuids.isEmpty()) c.add("uuids=" + String.join(",", r.uuids.stream().map(UUID::toString).toList()));
+      if (r.battery >= 0) c.add("battery=" + r.battery);
+      c.addAll(List.of(("name=" + r.name).split(" ")));
+      l.add(c.toArray(String[]::new));
+    }
+    return l;
   }
 
   // ---------------------------------------------------------------- the command
@@ -104,10 +127,10 @@ public final class ClassicBluetooth {
       case "rfcomm" -> {
         return Rfcomm.command(a);
       }
-      case "connect", "disconnect", "forget", "battery" -> {
+      case "connect", "pair", "disconnect", "forget", "battery" -> {
         String address = a.length > 2 ? a[2].toUpperCase(Locale.ROOT) : "";
         if (!BluetoothAdapter.checkBluetoothAddress(address)) return Answers.failed(USAGE);
-        if (a[1].equals("connect")) return connect(app, address, a);
+        if (a[1].matches("connect|pair")) return connect(app, address, a);
         Remote r = remote(address);
         if (r == null) return Answers.failed("error: no device " + address + " is paired (bluetooth connect)");
         if (a[1].equals("disconnect")) {
@@ -164,8 +187,10 @@ public final class ClassicBluetooth {
   // ---------------------------------------------------------------- connecting
 
   private static String connect(Application app, String address, String[] a) {
-    if (!BluetoothAdapter.getDefaultAdapter().isEnabled()) return Answers.failed("error: Bluetooth is off (bluetooth on)");
-    Set<Integer> profiles = new LinkedHashSet<>(List.of(BluetoothProfile.A2DP, BluetoothProfile.HEADSET));
+    boolean link = a[1].equals("connect");
+    if (link && !BluetoothAdapter.getDefaultAdapter().isEnabled()) return Answers.failed("error: Bluetooth is off (bluetooth on)");
+    Remote before = remote(address);
+    Set<Integer> profiles = new LinkedHashSet<>(before != null ? before.supported : List.of(BluetoothProfile.A2DP, BluetoothProfile.HEADSET));
     Set<UUID> uuids = new LinkedHashSet<>();
     String name = null;
     int battery = -1, deviceClass = -1;
@@ -185,7 +210,7 @@ public final class ClassicBluetooth {
               default -> throw new IllegalArgumentException("profiles are a2dp and hfp, not " + p);
             });
           }
-        } else if (a[i].startsWith("battery=")) {
+        } else if (link && a[i].startsWith("battery=")) {
           battery = level(value);
           if (battery < 0) throw new IllegalArgumentException("the battery is 0 to 100");
         } else if (a[i].startsWith("uuids=")) {
@@ -214,8 +239,9 @@ public final class ClassicBluetooth {
       r.uuids.addAll(uuids);
       if (deviceClass >= 0) r.deviceClass = deviceClass;
       if (r.deviceClass == 0) r.deviceClass = profiles.isEmpty() ? UNCATEGORIZED : HEADPHONES;
-      fresh = !r.connected;
-      r.connected = true;
+      r.supported = new LinkedHashSet<>(profiles);
+      fresh = link && !r.connected;
+      if (link) r.connected = true;
       profiles.removeAll(r.profiles);
     }
     ShadowBluetoothDevice s = Shadow.extract(device);
@@ -223,13 +249,15 @@ public final class ClassicBluetooth {
     s.setType(BluetoothDevice.DEVICE_TYPE_CLASSIC);
     s.setBluetoothClass(ReflectionHelpers.callConstructor(BluetoothClass.class, ClassParameter.from(int.class, r.deviceClass)));
     s.setUuids(r.uuids.stream().map(ParcelUuid::new).toArray(ParcelUuid[]::new));
-    s.setConnected(true);
+    if (fresh) s.setBatteryLevel(BluetoothDevice.BATTERY_LEVEL_UNKNOWN);
+    if (link) s.setConnected(true);
     s.setBondState(BluetoothDevice.BOND_BONDED);
     if (!known) {
       send(app, new Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
           .putExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_BONDED)
           .putExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.BOND_BONDING), device);
     }
+    if (!link) return "ok (paired)";
     if (fresh) send(app, new Intent(BluetoothDevice.ACTION_ACL_CONNECTED).putExtra(BluetoothDevice.EXTRA_TRANSPORT, BluetoothDevice.TRANSPORT_BREDR), device);
     if (first && !profiles.isEmpty()) adapterState(app, device, BluetoothAdapter.STATE_DISCONNECTED, BluetoothAdapter.STATE_CONNECTING);
     for (int p : profiles) {
@@ -263,8 +291,10 @@ public final class ClassicBluetooth {
     BluetoothDevice device = device(r.address);
     Set<Integer> profiles;
     AudioDeviceInfo media, call;
+    boolean playing;
     synchronized (ClassicBluetooth.class) {
       if (!r.connected) return;
+      playing = r.media != null && r.media == media();
       r.connected = false;
       profiles = new LinkedHashSet<>(r.profiles);
       media = r.media;
@@ -274,7 +304,7 @@ public final class ClassicBluetooth {
     }
     Rfcomm.gone(r.address);
     if (media != null) {
-      app.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+      if (playing) app.sendBroadcast(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY));  // not when media stays on another's
       SystemBroadcasts.ShadowSimAudioManager.outputs(false, media);
     }
     if (call != null) SystemBroadcasts.ShadowSimAudioManager.outputs(false, call);
@@ -287,6 +317,7 @@ public final class ClassicBluetooth {
       adapterState(app, device, BluetoothAdapter.STATE_DISCONNECTING, BluetoothAdapter.STATE_DISCONNECTED);
     }
     if (media != null) route(app);
+    battery(app, r, BluetoothDevice.BATTERY_LEVEL_UNKNOWN);
     ShadowBluetoothDevice s = Shadow.extract(device);
     s.setConnected(false);
     send(app, new Intent(BluetoothDevice.ACTION_ACL_DISCONNECTED).putExtra(BluetoothDevice.EXTRA_TRANSPORT, BluetoothDevice.TRANSPORT_BREDR), device);
@@ -351,6 +382,10 @@ public final class ClassicBluetooth {
    * shows too; or none. AudioService says so with an AudioRoutesInfo, whose only constructor with a name is from a Parcel.
    */
   private static void route(Application app) {
+    if (Looper.myLooper() != Looper.getMainLooper()) {  // removeBond() and disable() can be called on any; the callbacks are the main one's
+      new Handler(Looper.getMainLooper()).post(() -> route(app));
+      return;
+    }
     AudioDeviceInfo to = media();
     MediaRouter router = app.getSystemService(MediaRouter.class);
     Object routes = ReflectionHelpers.getStaticField(MediaRouter.class, "sStatic");

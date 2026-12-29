@@ -47,7 +47,7 @@ public final class Bluetooth {
 
   /** At the application's (a test's) start: the launch's state (lazy unless --bluetooth/--ble is set). */
   static void beforeApplicationOnCreate(Application app) {
-    ClassicBluetooth.reset();
+    ClassicBluetooth.reset(app);
     SystemBroadcasts.ShadowSimAudioManager.forgetCallbacks();
     boolean explicit = System.getProperty("apksim.bluetooth") != null || System.getProperty("apksim.ble") != null;
     if (explicit || TestActivities.testRun()) {
@@ -129,7 +129,7 @@ public final class Bluetooth {
     return app.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH);
   }
 
-  private static final String USAGE = "usage: bluetooth [on|off|toggle | devices | connect ADDR ... | disconnect ADDR | forget ADDR | battery ADDR N | rfcomm ...]";
+  private static final String USAGE = "usage: bluetooth [on|off|toggle | devices | connect|pair ADDR ... | disconnect ADDR | forget ADDR | battery ADDR N | rfcomm ...]";
 
   /**
    * bluetooth [on|off|toggle]: the state, or a switch to another; or what ClassicBluetooth's paired devices do. Main thread
@@ -140,7 +140,7 @@ public final class Bluetooth {
     Application app = RuntimeEnvironment.getApplication();
     String op = a.length > 1 ? a[1] : "";
     if (op.isEmpty()) return status(app);
-    boolean devices = op.matches("devices|connect|disconnect|forget|battery|rfcomm");
+    boolean devices = op.matches("devices|connect|pair|disconnect|forget|battery|rfcomm");
     if (!devices && !op.matches("on|enable|1|off|disable|0|toggle")) return Answers.failed(USAGE);
     if (!supported(app)) return Answers.failed("error: the device has no Bluetooth (android.hardware.bluetooth is off)");
     if (devices) return ClassicBluetooth.command(app, a);
