@@ -41,14 +41,17 @@ public class Parts extends Activity implements LoaderManager.LoaderCallbacks<Str
   @Override protected void onResume() {
     super.onResume();
     if (steps.isEmpty()) plan();
-    handler.postDelayed(this::next, 300);
+    // Back from another activity soon enough, the step after the one that started it is still to come: two would run at once.
+    handler.removeCallbacks(next);
+    handler.postDelayed(next, 300);
   }
+  private final Runnable next = this::next;
   private void next() {
     if (isFinishing() || !steps.isEmpty() && !hasWindowFocus() && !dialogOpen()) return;
     Runnable r = steps.poll();
     if (r == null) return;
     r.run();
-    handler.postDelayed(this::next, 200);
+    handler.postDelayed(next, 200);
   }
   private boolean dialogOpen() { return getFragmentManager().findFragmentByTag("ask") != null; }
   private void step(String name, Runnable r) { steps.add(() -> { log("- " + name); r.run(); }); }
