@@ -25,7 +25,7 @@ import org.objectweb.asm.Type;
 public final class HiddenApis {
   private HiddenApis() {}
 
-  /** A private field of ART's MethodHandle, which nothing but this library's kind of code names. */
+  /** Nothing but this library's kind of code names this field. */
   static final String MARK = DexFile.ART_MEMBER;
 
   private static final String CLASS = "Ljava/lang/Class;";
