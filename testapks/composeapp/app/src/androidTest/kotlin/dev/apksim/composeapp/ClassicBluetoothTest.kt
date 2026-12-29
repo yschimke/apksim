@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothSocket
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -67,6 +68,17 @@ class ClassicBluetoothTest {
   fun setUp() {
     assumeTrue(Build.FINGERPRINT == "robolectric" && Build.VERSION.SDK_INT >= 31)
     instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.BLUETOOTH_CONNECT)
+    // Whatever the test before left connected (nothingIsPairedAtATestsStart does).
+    assertEquals("0 devices", bluetooth("devices"))
+    assertFalse(selectedRoute() == "Left")
+  }
+
+  private fun selectedRoute(): String {
+    var name = ""
+    instrumentation.runOnMainSync {
+      name = context.getSystemService(MediaRouter::class.java).getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO).name.toString()
+    }
+    return name
   }
 
   private fun broadcasts(vararg actions: String): Pair<MutableList<String>, BroadcastReceiver> {
@@ -99,6 +111,9 @@ class ClassicBluetoothTest {
     waitFor("the profile's proxy") { got.get() != null }
     return got.get()
   }
+
+  /** Hidden in the SDK. */
+  private fun batteryLevel(device: BluetoothDevice) = BluetoothDevice::class.java.getMethod("getBatteryLevel").invoke(device)
 
   @Test
   fun headphonesConnectAndDisconnectWithADevicesBroadcasts() {
@@ -136,6 +151,7 @@ class ClassicBluetoothTest {
       assertEquals("Swim Buds Pro", device.name)
       assertEquals(BluetoothDevice.BOND_BONDED, device.bondState)
       assertEquals(BluetoothDevice.DEVICE_TYPE_CLASSIC, device.type)
+      assertEquals(70, batteryLevel(device))
       assertEquals(0x418, device.bluetoothClass.deviceClass)
       assertEquals(listOf(device), a2dp.connectedDevices)
       assertEquals(listOf(device), headset.getDevicesMatchingConnectionStates(intArrayOf(BluetoothProfile.STATE_CONNECTED)))
@@ -153,6 +169,7 @@ class ClassicBluetoothTest {
       assertEquals("adapter.CONNECTION_STATE_CHANGED=0", seen[seen.size - 2])
       assertEquals(emptyList<BluetoothDevice>(), a2dp.connectedDevices)
       assertEquals("still paired", setOf(device), adapter.bondedDevices)
+      assertEquals("unknown", -1, batteryLevel(device))
     } finally {
       context.unregisterReceiver(receiver)
     }
@@ -184,23 +201,18 @@ class ClassicBluetoothTest {
       if (Build.VERSION.SDK_INT >= 33) {
         assertEquals("Buds", audio.getAudioDevicesForAttributes(media).single().productName.toString())
       }
+      @Suppress("DEPRECATION") assertTrue(audio.isBluetoothA2dpOn)
       assertTrue(audio.availableCommunicationDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO })
       assertFalse(audio.availableCommunicationDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP })
       val sco = audio.availableCommunicationDevices.first { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
       assertTrue(audio.setCommunicationDevice(sco))
-      instrumentation.runOnMainSync {
-        val router = context.getSystemService(MediaRouter::class.java)
-        assertEquals("Buds", router.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO).name.toString())
-      }
+      assertEquals("Buds", selectedRoute())
 
       bluetooth("off")
       waitFor("the callback") { events == listOf("+Buds", "-Buds") }
       assertEquals(before, types())
       assertFalse(audio.communicationDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
-      instrumentation.runOnMainSync {
-        val router = context.getSystemService(MediaRouter::class.java)
-        assertFalse(router.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO).name.toString() == "Buds")
-      }
+      assertFalse(selectedRoute() == "Buds")
       assertTrue(bluetooth("connect $buds").contains("Bluetooth is off"))
     } finally {
       other.unregisterAudioDeviceCallback(callback)
@@ -243,16 +255,27 @@ class ClassicBluetoothTest {
     socket.close()
     assertFalse(socket.isConnected)
     assertEquals("0 sockets", bluetooth("rfcomm"))
+
+    // It connects again as what it was, a scale, and the reflection fallback of serial apps reaches its serial port.
+    bluetooth("connect $buds")
+    assertTrue(bluetooth("devices").contains("\"Scale\" connected (no profile)"))
+    val byChannel = BluetoothDevice::class.java.getMethod("createRfcommSocket", Int::class.java).invoke(device, 1) as BluetoothSocket
+    byChannel.connect()
+    assertTrue(bluetooth("rfcomm").contains("$buds $serial"))
+    byChannel.close()
   }
 
   @Test
   fun nothingIsPairedAtATestsStart() {
-    assertEquals("0 devices", bluetooth("devices"))
     assertTrue(adapter.bondedDevices.isEmpty())
+    assertEquals("ok (paired)", bluetooth("pair $buds uuids=1101"))
+    assertEquals(BluetoothProfile.STATE_DISCONNECTED, adapter.getProfileConnectionState(BluetoothProfile.A2DP))
     bluetooth("connect $buds")
     assertTrue(bluetooth("devices").startsWith("1 device; $buds"))
     assertEquals("ok (forgotten)", bluetooth("forget $buds"))
     assertTrue(adapter.bondedDevices.isEmpty())
     assertEquals(BluetoothDevice.BOND_NONE, adapter.getRemoteDevice(buds).bondState)
+    bluetooth("connect $buds name=Left")  // for the next test's setUp
+    assertEquals("Left", selectedRoute())
   }
 }

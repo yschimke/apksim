@@ -218,6 +218,9 @@ public final class Rfcomm {
 
   // ---------------------------------------------------------------- the app's side
 
+  /** The serial port service, which createRfcommSocket(channel) is taken to mean. */
+  public static final UUID SERIAL_PORT = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb");
+
   /** A new socket for each call, as a device makes one; Robolectric has one for all devices, which no longer connects once closed. */
   public static BluetoothSocket socket(BluetoothDevice device, UUID uuid) {
     BluetoothSocket socket = Shadow.newInstanceOf(BluetoothSocket.class);
@@ -247,12 +250,12 @@ public final class Rfcomm {
       if (closed) throw new IOException("socket closed");
       if (link != null) throw new IOException("already connected");
       String address = device.getAddress();
-      if (!ClassicBluetooth.offers(address, uuid)) {
-        tell("refused " + address + " " + uuid);
-        throw new IOException("read failed, socket might closed or timeout, read ret: -1");
-      }
       Link l;
-      synchronized (links) {
+      synchronized (links) {  // with the check: a device that goes meanwhile finds the link, or there is none
+        if (!ClassicBluetooth.offers(address, uuid)) {
+          tell("refused " + address + " " + uuid);
+          throw new IOException("read failed, socket might closed or timeout, read ret: -1");
+        }
         l = new Link(nextId++, address, uuid);
         links.put(l.id, l);
         link = l;

@@ -259,13 +259,13 @@ The commands of Google's services (`google`, `billing`, `map`, `cast` ...) come 
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
 find and talk to (apksim answers their IBluetoothScan/IBluetoothGatt binders), in running instances and test runs
 (`BleTest`; `scripts/ble-check.py` drives `apksim://ble`).
-`bluetooth connect ADDR [profiles=a2dp,hfp|none] [battery=N] [uuids=UUID,...] [class=HEX] [name=NAME]`, `disconnect ADDR`,
+`bluetooth connect ADDR [profiles=a2dp,hfp|none] [battery=N] [uuids=UUID,...] [class=HEX] [name=NAME]`, `pair ADDR ...`, `disconnect ADDR`,
 `battery ADDR N`, `forget ADDR`, `devices` (`ClassicBluetooth`, docs/bluetooth.md): headphones and other classic devices.
 One map is the only record: the profile proxies (`ShadowSimBluetoothA2dp`, `ShadowSimBluetoothHeadset`, a new one for each
 `getProfileProxy`, given on the main thread), `getBondedDevices`, `getProfileConnectionState` and AudioManager's lists read it, and
-nothing of it runs before the first `connect`. The order of broadcasts is that of the simulator android-simulator had before,
+without a device there is only an empty map, cleared at each start. The order of broadcasts is that of the simulator android-simulator had before,
 written from AOSP's Bluetooth stack; not compared with a phone. The adapter going off disconnects all, before STATE_OFF.
-Each test starts with none (`ClassicBluetoothTest`).
+Each test starts with none (`ClassicBluetoothTest`). A process of the app that starts later gets each device's present state (`states`), not the commands.
 `bluetooth rfcomm [send ADDR[#SOCKET] HEX | close ADDR[#SOCKET]]` and `rfcommwatch`, a connection of its own (`Rfcomm`): RFCOMM
 sockets, whose streams are apksim's (`ShadowSimBluetoothSocket`), without the framework's LocalSocket behind them. Robolectric's
 pipes end when the thread that wrote last does, so an app that writes from a short thread lost its socket. The end of

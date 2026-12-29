@@ -16,8 +16,9 @@ test starts with nothing paired.
 
 | Command | What happens |
 | --- | --- |
-| `bluetooth connect ADDR [profiles=a2dp,hfp] [battery=N] [uuids=UUID,...] [class=HEX] [name=NAME]` | The device is paired and connects. Without `profiles=` it is a headset with both; `profiles=none` is a device without audio. `name=` comes last, as a name has spaces. |
-| `bluetooth disconnect ADDR` | The device goes, as when it is switched off. It stays paired. |
+| `bluetooth connect ADDR [profiles=a2dp,hfp] [battery=N] [uuids=UUID,...] [class=HEX] [name=NAME]` | The device is paired and connects. Without `profiles=` it is a headset with both; `profiles=none` is a device without audio. `name=` comes last, as a name has spaces. A device connecting again needs only its address. |
+| `bluetooth pair ADDR [...]` | The device is paired and does not connect. Everything but `battery=` as above. |
+| `bluetooth disconnect ADDR` | The device goes, as when it is switched off. It stays paired, its battery level is unknown again, and its serial sockets end. |
 | `bluetooth battery ADDR N` | Its battery level changes. |
 | `bluetooth forget ADDR` | Its pairing is removed. |
 | `bluetooth devices` | The paired devices, one after another: `1 device; 00:11:22:33:44:55 "Swim Buds" connected (a2dp hfp), battery 70`. |
@@ -26,20 +27,22 @@ test starts with nothing paired.
 ## What the app sees
 
 - **Broadcasts**, in a device's order: `ACL_CONNECTED`, then the steps of each profile and of the adapter
-  (`CONNECTION_STATE_CHANGED`). When it goes, `AUDIO_BECOMING_NOISY` comes first, which a media app pauses on, and
+  (`CONNECTION_STATE_CHANGED`). When it goes, `AUDIO_BECOMING_NOISY` comes first, which a media app pauses on (not when media stays on
+  other headphones), and
   `ACL_DISCONNECTED` last. An app that targets Android 12 or later gets those about a device only with `BLUETOOTH_CONNECT`.
 - **The device**: `getBondedDevices`, its name, class, service UUIDs and battery level.
 - **Profiles**: `getProfileProxy` for `A2DP` and `HEADSET` gives a proxy that lists the connected devices;
   `getProfileConnectionState` follows.
 - **Audio**: `AudioManager.getDevices` has a `TYPE_BLUETOOTH_A2DP` and a `TYPE_BLUETOOTH_SCO` output, an
   `AudioDeviceCallback` hears of them, media is routed to the headphones (`getAudioDevicesForAttributes`), a call can be sent to
-  the headset (`setCommunicationDevice`), and `MediaRouter` has the headphones' route. The sound still comes from the computer.
+  the headset (`setCommunicationDevice`), `isBluetoothA2dpOn` is true, and `MediaRouter` has the headphones' route. The sound still comes from the computer.
 
 ## Serial sockets
 
-`createRfcommSocketToServiceRecord`, and the insecure one, connect when the device is connected and has the service among its
+`createRfcommSocketToServiceRecord`, the insecure one and `createUsingSocketSettings` connect when the device is connected and has the service among its
 `uuids=` (four digits are enough for a standard one: `1101` is the serial port). Otherwise `connect()` throws the
-`IOException` of a device that does not answer. The test plays the device:
+`IOException` of a device that does not answer. The hidden `createRfcommSocket(channel)`, which some apps fall back to, is taken
+to mean the serial port, whatever the channel. The test plays the device:
 
 | Command | What happens |
 | --- | --- |
@@ -55,8 +58,9 @@ After the end of the link a read throws, or returns -1 for an app that targets A
 
 ## Not done
 
-- Discovery (`startDiscovery` finds nothing), and pairing a device from the app: a device is paired by `bluetooth connect`.
-- `BluetoothServerSocket`: nothing connects to the app. L2CAP channels.
+- Discovery (`startDiscovery` finds nothing), and pairing a device from the app: a device is paired by `bluetooth pair` or `connect`.
+- `BluetoothServerSocket`: nothing connects to the app. L2CAP channels, and the hidden `createScoSocket`.
+- `rfcomm` and `rfcommwatch` reach the sockets of the app's main process. Its other processes know the devices too.
 - The microphone of a headset as an audio input, `startBluetoothSco` and its broadcasts, codecs, LE Audio, the media keys.
 - Other profiles, such as `HID_DEVICE`.
 - The Mac's own Bluetooth devices.
