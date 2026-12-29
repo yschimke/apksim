@@ -68,10 +68,27 @@ class App:
         answer = self.said("tabshell full " + base64.b64encode(command.encode()).decode()).split(" ")
         return base64.b64decode(answer[2]).decode() if len(answer) > 2 else ""
 
+    def slot(self):
+        return pathlib.Path(re.search(r"data=(\S+)", self.said("stats"))[1])
+
+    def prefs(self, name, value=None):
+        """The number that the app's preferences NAME keep, written first when there is a VALUE: the app doesn't open these itself."""
+        file = self.slot() / f"shared_prefs/{name}.xml"
+        if value is not None:
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(f"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"n\" value=\"{value}\" />\n</map>\n")
+        found = re.search(r'value="(\d+)"', file.read_text()) if file.exists() else None
+        return int(found[1]) if found else None
+
+    def work(self, sql):
+        """SQL on WorkManager's database, which the app has open."""
+        with contextlib.closing(sqlite3.connect(self.slot() / "no_backup/androidx.work.workdb", timeout=10)) as db, db:
+            return db.execute(sql).fetchall()
+
     def state(self):
-        rows = json.loads(self.said("db androidx.work.workdb SELECT long_value FROM Preference WHERE `key` = 'saved'"))["rows"]
+        rows = self.work("SELECT long_value FROM Preference WHERE `key` = 'saved'")
         return {
-            "prefs": json.loads(self.said("prefs")).get("mine", {}).get("n", {}).get("value"),
+            "prefs": self.prefs("mine"),
             "db": rows[0][0] if rows else None,
             "sdcard": self.shell("cat /sdcard/Download/note.txt").strip(),
             "setting": self.shell("settings get secure saved_check").strip(),
@@ -157,8 +174,8 @@ def main():
     typed = str(saved).replace(" ", "%20")
     then = {"prefs": 5, "db": 41, "sdcard": "hello", "setting": "yes", "camera": True}
     with App(tmp, "first", "--fresh", "--data-slots", "savea", "--sdcard-file", "Download/note.txt=text:hello") as app:
-        app.said("prefs set mine n int 5")
-        app.said("db androidx.work.workdb write INSERT INTO Preference (`key`, long_value) VALUES ('saved', 41)")
+        app.prefs("mine", 5)
+        app.work("INSERT INTO Preference (`key`, long_value) VALUES ('saved', 41)")
         app.shell("settings put secure saved_check yes")
         app.shell(f"pm grant dev.apksim.composeapp {CAMERA}")
         check("before", app.state() == then, app.state())
@@ -171,24 +188,24 @@ def main():
                              (f"data save {typed} over", "usage")):
             right, answer = app.send(command)
             check(f"refused: {command.split()[-1]}", not right and why in answer, answer)
-        slot = re.search(r"data=(\S+)", app.said("stats"))[1]
+        slot = str(app.slot())
         right, answer = app.send(f"data save {slot}/copy")
         check("refused: into the app's own data", not right and "own data" in answer, answer)
-        app.said("prefs set mine n int 6")
+        app.prefs("mine", 6)
         app.said(f"data save {typed} replace")
         check("data save replace", '"6"' in (saved / "data/shared_prefs/mine.xml").read_text())
-        app.said("prefs set mine n int 5")
+        app.prefs("mine", 5)
         app.said(f"data save {typed} replace")
         check("nothing is left beside it", sorted(p.name for p in tmp.iterdir()) == ["first.log", "saved data"], list(tmp.iterdir()))
         app.quit()
     # In a slot with other data, which goes.
     with App(tmp, "other", "--fresh", "--data-slots", "saveb") as app:
-        app.said("prefs set other n int 1")
+        app.prefs("other", 1)
         app.quit()
     with App(tmp, "second", "--data-from", str(saved), "--data-slots", "saveb") as app:
         check("--data-from: all of it is there", app.state() == then, app.state())
-        check("--data-from: and nothing of what the slot had", "other" not in json.loads(app.said("prefs")))
-        app.said("prefs set mine n int 7")
+        check("--data-from: and nothing of what the slot had", app.prefs("other") is None)
+        app.prefs("mine", 7)
         # An app that is stopped and started again goes on with what it wrote.
         app.shell("am force-stop dev.apksim.composeapp")
         time.sleep(3)

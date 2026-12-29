@@ -42,16 +42,6 @@ final class CommandLog {
         int text = replyText(a);
         return String.join(" ", Arrays.copyOf(a, text)) + " (" + String.join(" ", Arrays.copyOfRange(a, text, a.length)).length() + " characters)";
       }
-      case "db", "prefs", "content" -> {
-        // What an app keeps is its user's: neither a statement nor a value.
-        int from = !a[0].equals("prefs") || a.length < 2 ? 2 : switch (a[1]) {
-          case "set" -> 4;
-          case "get", "remove", "clear" -> a.length;
-          default -> 2;  // a verb mistyped, with a value after it
-        };
-        if (a.length <= from) return all;
-        return String.join(" ", Arrays.copyOf(a, from)) + " (" + String.join(" ", Arrays.copyOfRange(a, from, a.length)).length() + " characters)";
-      }
       case "devpush" -> {
         return a.length > 1 ? "devpush " + a[1] + " (" + (a.length > 2 ? a[2].length() : 0) + " characters)" : all;
       }

@@ -18,7 +18,7 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 | Headset: `--device xr`, `xr` ([xr.md](internals/xr.md)) | aglose |
 | Car apps: `car` ([car-apps.md](internals/car-apps.md)) | aglose |
 | AI glasses: `--glasses`, `glasses` ([glasses.md](internals/glasses.md)) | aglose, after the headset |
-| App data: `db`, `prefs`, `datastore`, `content`, `data`, `--data-from` ([storage-and-device.md](internals/storage-and-device.md)) | aglose, as two or three changes |
+| The app's data as a whole: `data`, `--data-from` and `adb shell content` ([storage-and-device.md](internals/storage-and-device.md)) | aglose, as two or three changes |
 | `apksim os --headless` and the client's `ApksimApp` ([multi-app.md](multi-app.md)) | aglose |
 | Sound of `MediaPlayer` and `SoundPool`, Ogg Vorbis ([media.md](internals/media.md) "Sound of MediaPlayer and SoundPool") | aglose, as three changes; `audiowatch` for all apps goes with `os --headless` |
 | Microphone: `--mic live` with `micwatch`, and `MediaRecorder`'s sound ([media.md](internals/media.md) "Microphone") | aglose, as two changes; `micwatch` for all apps goes with `os --headless` |
