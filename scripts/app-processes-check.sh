@@ -45,23 +45,26 @@ else FAILED=1; echo "FAIL dumpsys jobscheduler: $JOBS"; fi
 reaches "a revoked permission" "permission revoke CAMERA" ":remote false"
 reaches "a granted permission" "permission grant CAMERA" ":remote true"
 DEVICE="DEVICE in :remote"
+# The ART engine has no memory, frozen clock, battery or right-to-left command: those are left out there.
 reaches "the dark theme" "appearance dark" "remote dark " "$DEVICE"
 reaches "the locale" "locale fr-FR" " fr-FR " "$DEVICE"
 reaches "the font scale" "fontscale 1.3" " font=1.3 " "$DEVICE"
 reaches "onConfigurationChanged (Application, service)" "fontscale 1.2" " told=1.2,1.2 " "$DEVICE"
-reaches "a memory warning" "memory low" " trimmed=10 " "$DEVICE"
+[ -n "${ACTIVITIES_HERE:-}" ] || reaches "a memory warning" "memory low" " trimmed=10 " "$DEVICE"
 reaches "the time zone" "timezone Asia/Tokyo" " zone=Asia/Tokyo " "$DEVICE"
 reaches "the animation scale" "animscale 0" " anim=0.0 " "$DEVICE"
 reaches "the clock" "clock 2031-01-02T03:04:05Z" " year=2031" "$DEVICE"
 # At the end of 2032 in Tokyo, where a clock that ran on would be in 2033 by the time the line is looked for.
-reaches "a frozen clock" "clock 2032-12-31T14:59:59.990Z frozen" " year=2032" "$DEVICE"
-reaches "the battery" "battery 12 unplugged" " battery=12 " "$DEVICE"
+[ -n "${ACTIVITIES_HERE:-}" ] || reaches "a frozen clock" "clock 2032-12-31T14:59:59.990Z frozen" " year=2032" "$DEVICE"
+[ -n "${ACTIVITIES_HERE:-}" ] || reaches "the battery" "battery 12 unplugged" " battery=12 " "$DEVICE"
 reaches "going offline" "network offline" " network=off " "$DEVICE"
 reaches "settings put" "tabshell full $(printf 'settings put global process_check 5' | base64)" " setting=5 " "$DEVICE"
+if [ -z "${ACTIVITIES_HERE:-}" ]; then
 python3 "$HERE/drive.py" "$PORT" "debug rtl on" > /dev/null
 sleep 1
 if grep -q "remote\] .*control .*debug rtl on$" "$LOG"; then echo "PASS right to left reaches the other process"
 else FAILED=1; echo "FAIL rtl: $(grep "debug rtl" "$LOG" | tail -3)"; fi
+fi
 python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" "sensor tilt +10 20" > /dev/null
 BIOMETRICS="$(python3 "$HERE/drive.py" "$PORT" "biometrics auto" "biometrics unenroll" "biometrics enroll" 2>&1)"
 sleep 1
@@ -80,7 +83,7 @@ done
 if [[ "$LAST" == *"$WANT"* ]]; then echo "PASS a process that starts then has them in Application.onCreate"
 else FAILED=1; echo "FAIL a process that starts then has: $LAST"; fi
 reaches "the theme, locale and font scale" "ping" "remote dark fr-FR font=1.2 $WANT" "$DEVICE"
-reaches "and the battery" "ping" " battery=12 " "$DEVICE"
+[ -n "${ACTIVITIES_HERE:-}" ] || reaches "and the battery" "ping" " battery=12 " "$DEVICE"
 for _ in $(seq 1 40); do  # the new process is told of them one by one, as this looks
   [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" -lt 2 ] || break
   sleep 0.25
