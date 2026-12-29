@@ -31,15 +31,23 @@ public final class PickedFiles extends ContentProvider {
     Application app = RuntimeEnvironment.getApplication();
     if (registered != app) {
       PickedFiles provider = new PickedFiles();
-      android.content.pm.ProviderInfo info = new android.content.pm.ProviderInfo();
-      info.authority = AUTHORITY;
-      info.grantUriPermissions = true;
-      provider.attachInfo(app, info);
+      provider.attachInfo(app, info(app));
       ShadowContentResolver.registerProviderInternal(AUTHORITY, provider);
       registered = app;
     }
     FILES.add(file);
     return Uri.parse("content://" + AUTHORITY + "/" + (FILES.size() - 1) + "/" + Uri.encode(file.getFileName().toString()));
+  }
+
+  /** As a manifest would declare it: for {@link RemoteProviders} too, as the app's default process alone has the files (AppProcesses). */
+  static android.content.pm.ProviderInfo info(android.app.Application app) {
+    android.content.pm.ProviderInfo info = new android.content.pm.ProviderInfo();
+    info.authority = AUTHORITY;
+    info.name = PickedFiles.class.getName();
+    info.packageName = app.getPackageName();
+    info.processName = AppProcesses.defaultName();
+    info.grantUriPermissions = true;
+    return info;
   }
 
   private static synchronized Path file(Uri uri) throws FileNotFoundException {

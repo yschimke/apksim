@@ -2025,9 +2025,9 @@ public class Host {
   /** In pendingScript: the next of {@link #afterInput} runs here. */
   private static final int AFTER_INPUT = 102;
   /** In another process: a touch went down beside the windows of the activity whose stand-in is the event's value. */
-  static final int OUTSIDE = 103;
+  static final int OUTSIDE = 104;
   /** Holds the place of a single guarded replacement through its last character. */
-  private static final int REPLACE = 104;
+  private static final int REPLACE = 103;
   /** The longest a command waits for the input before it (minutes of `rotary`, a page of text): less than the 30 s drive.py waits for an answer. */
   private static final long AFTER_INPUT_NANOS = 20_000_000_000L;
 
@@ -3065,6 +3065,7 @@ public class Host {
           case AwayActivities.ANSWER_PERMISSIONS -> Permissions.answeredThere(app, ask.a(), ask.order());
           case AwayActivities.LEAVE -> to.userLeaving();
           case AwayActivities.FINISH -> to.get().finish();
+          case AwayActivities.FOCUS -> AwayActivities.focused(to, ask.order()[0] == 1);
           case AwayActivities.DIM -> AwayActivities.dimmedAbove(to, ask.order()[0] == 1);
           default -> throw new IllegalArgumentException("away " + ask.what());
         }
@@ -5686,6 +5687,7 @@ public class Host {
           return given.state();
         }
         if (!op.isEmpty() && !op.equals("on") && !op.equals("off")) return Answers.failed("error: autofill [on|off|fill FIELDS]");
+        if (AppProcesses.on) ProcessDevice.done(app, a, "ok");
         if (autofill != null) {
           if (op.equals("off")) return autofill.disarm();
           if (op.equals("on")) autofill.rearm();
@@ -5777,7 +5779,7 @@ public class Host {
         if (a.length > 1 && a[1].equals("mcp")) {
           try {
             Selector selector = a.length > 2 ? Selector.parse(a, 2) : null;
-            return Nodes.mcp(AccessibleWindows.reported(rootViews()), top == null ? "none" : top.getClass().getName(), w, h, selector);
+            return Nodes.mcp(AccessibleWindows.reported(rootViews()), top == null ? "none" : AwayActivity.className(top), w, h, selector);
           } catch (IllegalArgumentException e) {
             return Answers.failed(e.getMessage());
           }

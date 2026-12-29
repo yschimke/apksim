@@ -27,11 +27,11 @@ final class AwayActivities {
   private AwayActivities() {}
 
   /** What a stand-in asks. */
-  static final int START = 1, STATE = 2, NEW_INTENT = 3, RESULT = 4, INPUT = 5, LEAVE = 6, FINISH = 7, ARRANGE = 8, COMMAND = 9, ANSWER_PERMISSIONS = 10, DIM = 11;
+  static final int START = 1, STATE = 2, NEW_INTENT = 3, RESULT = 4, INPUT = 5, LEAVE = 6, FINISH = 7, ARRANGE = 8, COMMAND = 9, ANSWER_PERMISSIONS = 10, DIM = 11, FOCUS = 12;
   /** What goes back. */
   static final int FRAME = 20, FINISHED = 21, BACK = 22, ANSWER = 23, BARS = 24, PERMISSIONS = 25, PAUSED = 26;
 
-  /** {@code a}, {@code b}: a STATE's state and the number of the pause it is, a RESULT's request and code, a COMMAND's number, an ANSWER_PERMISSIONS' number. {@code order}: an ARRANGE's stand-ins, bottom first, each before its state, 1 for a RESULT if the activity comes back with it, 1 for a DIM if a window of another process above it dims, or an ANSWER_PERMISSIONS' results. */
+  /** {@code a}, {@code b}: a STATE's state and the number of the pause it is, a RESULT's request and code, a COMMAND's number, an ANSWER_PERMISSIONS' number. {@code order}: an ARRANGE's stand-ins, bottom first, each before its state, 1 for a RESULT if the activity comes back with it, 1 for a DIM if a window of another process above it dims, or an ANSWER_PERMISSIONS' results; for a FOCUS, 1 if its stand-in has it. */
   record Ask(int what, int token, Intent intent, int a, int b, SimWindow.Event input, int[] order, String[] command) {}
 
   private static final ConcurrentLinkedQueue<Ask> ASKED = new ConcurrentLinkedQueue<>();
@@ -44,6 +44,8 @@ final class AwayActivities {
     boolean seen;
     /** A window of another process above it dims what is below: there is one dim layer, as {@link HwRenderer#draw} has it. */
     boolean dimmedAbove;
+    /** Its stand-in's window has the focus, or none has taken it yet. */
+    volatile boolean focused = true;
 
     Here(int token) {
       this.token = token;
@@ -75,7 +77,7 @@ final class AwayActivities {
         yield new Ask(what, token, AppProcesses.intent(d), request, code, null, new int[] {back}, null);
       }
       case INPUT -> new Ask(what, token, null, 0, 0, new SimWindow.Event(d.readInt(), d.readFloat(), d.readFloat(), d.readFloat()), null, null);
-      case ARRANGE, DIM -> new Ask(what, token, null, 0, 0, null, d.createIntArray(), null);
+      case ARRANGE, DIM, FOCUS -> new Ask(what, token, null, 0, 0, null, d.createIntArray(), null);
       case COMMAND -> new Ask(what, token, null, d.readInt(), 0, null, null, d.createStringArray());
       case ANSWER_PERMISSIONS -> new Ask(what, token, null, d.readInt(), 0, null, d.createIntArray(), null);
       default -> new Ask(what, token, null, 0, 0, null, null, null);
@@ -132,20 +134,24 @@ final class AwayActivities {
     for (var e : here()) {
       if (e.getValue().token != token) continue;
       if (!e.getValue().seen) {
-        for (android.view.View w : Host.rootViews()) {
-          if (HwRenderer.drawn(w) && TestActivities.activityOf(w) == e.getKey().get()) e.getValue().seen = true;
-        }
+        e.getValue().seen = drawn(e.getKey().get());
       }
       return e.getValue().seen ? token : 0;
     }
     return 0;
   }
 
-  /** Whether WINDOW is of an activity here that is not resumed: one of another process may have the focus then. Any thread. */
+  /** Whether a frame has a window of A in it: its own may be hidden, with a dialog in view. */
+  private static boolean drawn(Activity a) {
+    for (android.view.View w : Host.rootViews()) if (HwRenderer.drawn(w) && TestActivities.activityOf(w) == a) return true;
+    return false;
+  }
+
+  /** Whether WINDOW is of an activity here that is not resumed, or whose stand-in has lost the focus: a window of another process may have it then. Any thread. */
   static boolean behind(android.view.View window) {
     if (HERE.isEmpty()) return false;
     Activity a = TestActivities.activityOf(window);
-    for (var e : here()) if (a != null && e.getKey().get() == a) return e.getValue().state != 2;
+    for (var e : here()) if (a != null && e.getKey().get() == a) return e.getValue().state != 2 || !e.getValue().focused;
     return false;
   }
 
@@ -161,7 +167,7 @@ final class AwayActivities {
     for (var e : here()) {
       Here h = e.getValue();
       Activity a = e.getKey().get();
-      if (h.token == front || h.state == 0 || a.getWindow().peekDecorView() == null || !HwRenderer.drawn(a.getWindow().peekDecorView())) continue;
+      if (h.token == front || h.state == 0 || !drawn(a) && !h.seen) continue;  // one that has hidden all its windows since takes no touches any more
       h.seen = true;  // its stand-in has a picture now: once in front it has to send its own, be it an empty one
       int[] takes = Host.awayTakes(h.token);
       all.addAll(List.of(h.token, Host.seeThrough(a) ? 1 : 0, takes.length));
@@ -179,6 +185,11 @@ final class AwayActivities {
   static void dimmedAbove(ActivityController<?> c, boolean is) {
     HERE.get(c).dimmedAbove = is;
     for (android.view.View w : Host.rootViews()) w.invalidate();  // for a frame with or without it
+  }
+
+  static void focused(ActivityController<?> c, boolean is) {
+    HERE.get(c).focused = is;
+    ShadowSimWindowManagerImpl.focusTop();
   }
 
   /** Whether A is the one in front. Main thread. */

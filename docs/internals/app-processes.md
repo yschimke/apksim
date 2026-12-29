@@ -62,7 +62,7 @@ Processes then call each other directly.
   `Host.start` puts a stand-in there (`AwayActivity`), and that process makes the activity itself (`AwayActivities`). Starts,
   launch modes, results and Back to the home screen are then decided as for any activity. The stand-in passes on what it goes
   through: its state (resumed, paused, stopped), new intents, results, its finish. A pause or stop is told at once, as it comes before the next start, and a pause is waited for (`AwayActivity.onPause`, 500 ms at most, as AOSP does; its answer has the pause's number, so a late one to an earlier pause or stop does not count); what is
-  resumed, and the order, once the stack is arranged (`arranged`). In the other process `Host.arrange` gives each activity its stand-in's state instead of working one out, and with none of them in view the process is in the background (`Host.processState`), as the default one is with only stand-ins in view (`AwayActivity.alone`). One that is not resumed there has no window focus (`AwayActivities.behind`), as another process's window may have it. An activity that finishes there is paused, sends its result, and the stand-in finishes with it.
+  resumed, and the order, once the stack is arranged (`arranged`). In the other process `Host.arrange` gives each activity its stand-in's state instead of working one out, and with none of them in view the process is in the background (`Host.processState`), as the default one is with only stand-ins in view (`AwayActivity.alone`). One that is not resumed there has no window focus (`AwayActivities.behind`), as another process's window may have it, and neither has one whose stand-in has lost it to a window over it (`FOCUS`: apksim's file chooser). What is picked for it is read from the default process (`PickedFiles`, which the other processes have as a remote provider). An activity that finishes there is paused, sends its result, and the stand-in finishes with it.
   One that starts another there asks the default process, with a number for its request, and the answer comes back under that number.
   The app's `ActivityLifecycleCallbacks` in the default process hear nothing of a stand-in (`unseen`).
 - Their picture: that process renders its windows as it always does, with nothing where none is, and the raster thread copies each frame into
@@ -114,7 +114,7 @@ with the first are counted in both.
   cannot be sent.
 - The picture of a process has all its visible activities, so a stand-in below another of its process draws nothing (`AwayActivity.inAnother`). With a see-through activity of another process between two of them, the upper one's picture has the lower one in it, and hides the one between.
 - The commands that read the screen ask one process, the one whose activity is in front. Where that leaves touches to an activity of another process beside it (`FLAG_NOT_TOUCH_MODAL`), a device's accessibility reports both; here `nodes`, `tap-text`, `ui` and `wait` do not see the one beside it. `tap` reaches it.
-- Of an activity in another process: `screenreader`, `debug layout`, the saved sign-in and the events of `events` see the default process's windows alone. The keyboard that apksim
+- Of an activity in another process: `screenreader`, `debug layout`, the ARTEMIS helper and the events of `events` see the default process's windows alone. The keyboard that apksim
   draws (`keyboard soft on`) does not come up for its text fields; typing works.
   `getTaskId`, `isTaskRoot` and `getAppTasks` there see that process's activities alone. The history of a touch (`getHistorySize`) is not passed on.
 - `process-death` makes an activity of another process anew without its saved state.
@@ -128,6 +128,8 @@ with the first are counted in both.
 - Changes to the device that do not go through the default process's commands: `ble`, `health`, network rules, `screenreader`, a setting or radio the app itself
   changes (`Settings.System.putInt`, `BluetoothAdapter.disable()`).
 - The launch's theme, locale and font scale come after `Application.onCreate`, also in the default process.
+- `autofill` without an argument answers for the default process, and `autofill fill` hands a sign-in to that one alone. The owner's saved one is looked for in each
+  process, unless `--no-autofill`; `autofill on|off` reaches them all.
 - Ordered broadcasts (they arrive as plain ones).
 - A provider of another process that is asked for in `attachBaseContext`, before any is registered, is made in the asking one.
 - Cookies and Health Connect records a process other than the default one writes are lost when it ends.
@@ -236,6 +238,8 @@ On timeout or SIGTERM, a shutdown hook removes temporary SQLite files after stop
 children. It does not save the dying guest over a persistent slot.
 
 **Limits specific to ART.** The shared limits above apply except that ART supports nested Binder calls and pipes.
+- An activity that another process declares runs in the default one. Only the default engine moves it,
+  and the shared check leaves that part out here (`ACTIVITIES_HERE=1`).
 - Its device has no fingerprint reader. The shared check expects an error for `biometrics`.
 - Instrumentation refuses persistent slots. For an app with secondary processes, `--instrument --processes declared`
   also refuses `--coverage` and `--network replay`. Children do not report hits or replay misses to the test runner.

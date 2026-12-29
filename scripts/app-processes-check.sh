@@ -3,7 +3,8 @@
 # from its default process, what a device guarantees across an app's processes, and logs each. Run here with --processes
 # declared and a saved launch option that only the launch itself may take, where all must pass. A permission granted and
 # revoked later, changes to the device (theme, locale, network, settings...) and one that --broadcast sends must reach the other process, and no process may be left once the app has quit.
-# Usage: app-processes-check.sh [FIXTURE_APK]     (APKSIM=LAUNCHER, a built checkout's by default)
+# Usage: app-processes-check.sh [FIXTURE_APK]     (APKSIM=LAUNCHER, a built checkout's by default; ACTIVITIES_HERE=1 for an
+# engine that runs every activity in the default process, as art-processes-check.py has it: the checks of theirs are left out)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -14,7 +15,7 @@ CONFIG="$(mktemp -d)"
 trap 'kill "$PID" 2>/dev/null; rm -rf "$LOG" "$CONFIG"' EXIT
 echo "--fresh" > "$CONFIG/defaults.conf"  # emptied again as another process starts, the data would go under the app
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --permissions grant --clock 2024-02-03T04:05:06Z --control auto --data-slots processcheck \
-  --broadcast "dev.apksim.processes.SHELL;es:text=sent" "$APK" > "$LOG" 2>&1 &
+  --broadcast "dev.apksim.processes.SHELL;es:text=sent" ${ACTIVITIES_HERE:+--ez activities_here true} "$APK" > "$LOG" 2>&1 &
 PID=$!
 for _ in $(seq 1 720); do
   grep -q "Processes: DONE" "$LOG" && break
@@ -143,6 +144,10 @@ reaches "locking the screen" "lock" "dev.apksim.processes=325, dev.apksim.proces
 reaches "unlocking the screen" "unlock" "dev.apksim.processes=100, dev.apksim.processes:remote=300" "$IMPORTANCE"
 if grep -q "SHELL in dev.apksim.processes:remote sent" "$LOG"; then echo "PASS --broadcast reaches the other process"
 else FAILED=1; echo "FAIL --broadcast did not reach the other process"; fi
+if [ -z "${ACTIVITIES_HERE:-}" ]; then  # to OTHERS=
+# autofill off: the other processes look for their own activities' sign-ins.
+python3 "$HERE/drive.py" "$PORT" "autofill off" "wait 1000" > /dev/null
+if grep -q "remote\] .*control .*autofill off$" "$LOG"; then echo "PASS autofill off reaches the other process"; else FAILED=1; echo "FAIL autofill off stays here"; fi
 # An activity that runs in :web, on the app's screen: its picture, and what the user does there.
 am() { echo "tabshell full $(printf "am start -n dev.apksim.processes/.$1" | base64 | tr -d '\n')"; }
 web() {  # NAME, COMMAND ("" for none), what a line of the fixture's activity must say after it
@@ -224,7 +229,9 @@ LAST="$(tail -n "+$((FROM + 1))" "$LOG" | grep -oE "WebActivity dialog .*" | tr 
 if [[ "$LAST" == *"dialog shown"* && "$LAST" != *"focus true"* ]]; then echo "PASS nor does a dialog it shows behind that take it"
 else FAILED=1; echo "FAIL a dialog behind another process's: $LAST"; fi
 web "until its activity is in front" "back" "WebActivity dialog focus true"
-python3 "$HERE/drive.py" "$PORT" "back" "wait 300" "back" "wait 500" > /dev/null
+python3 "$HERE/drive.py" "$PORT" "back" "wait 300" "back" "wait 500" "$(am HereDialog)" "wait 500" "$(am WebActivity)" "wait 1500" > /dev/null
+web "one that a start clears off the stack knows that as it pauses" "$(am "HereDialog -f 0x24000000")" "WebActivity is finishing as it pauses"
+python3 "$HERE/drive.py" "$PORT" "wait 500" "back" "wait 500" > /dev/null
 python3 "$HERE/drive.py" "$PORT" "$(am "AnswerActivity --es stay 1")" "wait 1000" > /dev/null
 web "one over the default process's puts that in the background" "$(am WebActivity)" "AnswerActivity is behind, importance 400"
 python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
@@ -293,9 +300,13 @@ python3 "$HERE/drive.py" "$PORT" "back" "wait 500" > /dev/null
 pixel "and is on the screen without that" 400 900 3366cc
 python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "$(am "WebActivity --es do turn\ see\ through")" "wait 1000" "$(am "WebActivity --es do see\ through")" "wait 1500" > /dev/null
 answers "one that turns see-through under another of its process shows the one below" "stack" "MainActivity=paused"
-python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "back" "wait 500" "$(am HereDialog)" "wait 500" "$(am "WebActivity --es do turn\ see\ through")" "wait 1000" "$(am WebDialog)" "wait 1500" "type beside" "wait 500" > /dev/null
+python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "back" "wait 500" "$(am "HereDialog --es two dialogs")" "wait 1500" > /dev/null
+web "one with only a dialog, first shown under another of its process, takes the touches beside that" "tap 100 200" "WebActivity dialog touch ACTION_UP"
+python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "back" "wait 500" "back" "wait 500" "$(am HereDialog)" "wait 500" "$(am "WebActivity --es do turn\ see\ through")" "wait 1000" "$(am WebDialog)" "wait 1500" "type beside" "wait 500" > /dev/null
 web "one that takes no touches any more under another of its process lets them through" "tap 100 200" "HereDialog touch ACTION_UP"
-python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "back" "wait 500" "back" "wait 500" "$(am "WebActivity --es do slow")" "wait 1500" > /dev/null
+python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "back" "wait 500" "$(am "WebActivity --es do see\ through,\ then\ hidden")" "wait 1000" "$(am "WebDialog --es do beside")" "wait 1500" > /dev/null
+web "and so does one that has hidden itself there" "tap 100 200" "HereDialog touch ACTION_UP"
+python3 "$HERE/drive.py" "$PORT" "$(am "HereDialog -f 0x24000000")" "wait 500" "back" "wait 500" "$(am "WebActivity --es do slow")" "wait 1500" > /dev/null
 FROM="$(wc -l < "$LOG")"
 python3 "$HERE/drive.py" "$PORT" "type over" "wait 150" "$(am HereDialog)" "wait 1500" > /dev/null
 first "one that finishes as another starts is paused before that one is made" "WebActivity paused" "HereDialog resumed"
@@ -320,6 +331,18 @@ pixel "with its picture" 400 900 3366cc
 python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
 kill -9 "$WEB_PID" 2> /dev/null
 sleep 1
+printf hello > "$CONFIG/picked.txt"
+web "one that asks for a file starts" "$(am "WebActivity --es do pick")" "WebActivity resumed"
+sleep 1
+web "an activity there reads the file that is picked for it" "pick $CONFIG/picked.txt" "WebActivity picked picked.txt 5 text/plain hello"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
+web "apksim's file chooser over one takes the focus from it" "$(am "WebActivity --es do save")" "WebActivity focus false"
+answers "and nodes are the chooser's then" "nodes" "web.txt"
+FROM="$(wc -l < "$LOG")"
+web "Back closes that and gives it the focus" "back" "WebActivity focus true"
+sleep 1
+if tail -n "+$((FROM + 1))" "$LOG" | grep -q "WebActivity saves to nothing"; then echo "PASS and its answer"; else FAILED=1; echo "FAIL no answer from the chooser"; fi
+python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
 web "an intent changed while the process starts arrives as it was" "$(am "HereDialog --es changes 1")" "WebActivity list [one]"
 python3 "$HERE/drive.py" "$PORT" "back" "settle" "back" "settle" > /dev/null
 python3 "$HERE/drive.py" "$PORT" "$(am WebDialog)" "wait 1000" > /dev/null
@@ -330,13 +353,22 @@ answers "settle waits for its first picture" "settle" "settled in"
 answers "nodes are those of the other process" "nodes" 'clickable text="More" role="Button"'
 answers "ui find looks there" "ui find text=More" '"count":1'
 answers "ui tree is its" "ui tree" '"activity":"dev.apksim.processes.WebActivity"'
+for N in $(seq 1 300); do echo mine > "$CONFIG/.views.$N"; done
 answers "viewtree writes its views" "viewtree $CONFIG/views" "ok, "
+KEPT="$(cat "$CONFIG"/.views.* 2> /dev/null | grep -c mine)"
+if [ "$KEPT" = 300 ] && [ "$(ls -A "$CONFIG" | grep -c "^\.views")" = 300 ]; then echo "PASS and leaves the files beside it alone"; else FAILED=1; echo "FAIL $KEPT of 300 files beside viewtree's are left"; fi
+rm -f "$CONFIG"/.views.*
 if grep -q "Button" "$CONFIG/views"; then echo "PASS where it was asked to"; else FAILED=1; echo "FAIL no buttons in viewtree's file"; fi
 answers "uiautomator dumps it" "tabshell full $(printf 'uiautomator dump /sdcard/web.xml' | base64)" "ok 0"
 answers "tap-text taps there" "tap-text More" "tapped "
 answers "settle waits for what comes of it" "settle" "settled in"
 answers "which is there then" "nodes" 'text="More of '
 answers "tap-text says what is not there" "tap-text Nowhere" "not found: Nowhere"
+answers "the MCP server's tree is of it" "ui-tree mcp" "WebActivity"
+answers "and its wait looks there" "wait until --mcp text=Elsewhere timeout=5000" "ok "
+python3 "$HERE/drive.py" "$PORT" "tap 400 1700" "type old" "settle" > /dev/null
+web "clear-text clears its field" "clear-text" "WebActivity text "
+web "replace64 puts another text there" "replace64 $(printf 'new hé' | base64)" "WebActivity text new hé"
 REV="$(python3 "$HERE/drive.py" "$PORT" "ui rev" | grep -oE '"rev":[0-9]+' | cut -d: -f2)"
 if [ "${#REV}" -gt 9 ]; then echo "PASS its ui revisions are far from the default process's"; else FAILED=1; echo "FAIL ui rev: $REV"; fi
 answers "it leads to an activity of the default process" "tap-text Elsewhere" "tapped "
@@ -427,6 +459,7 @@ sleep 5
 if [ -s "$CONFIG/views" ] && cmp -s "$CONFIG/late" "$CONFIG/views" && ! ls -A "$CONFIG" | grep -q "^\.late"; then echo "PASS a stuck process writes no file over one of the screen since"
 else FAILED=1; echo "FAIL the late viewtree: $(ls -A "$CONFIG" | tr '\n' ' ')"; fi
 python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
+fi
 OTHERS="$(sed -nE 's/^\[apksim\] process .* started, pid ([0-9]+),.*/\1/p' "$LOG")"
 kill "$PID" 2>/dev/null
 wait "$PID" 2>/dev/null
@@ -437,8 +470,10 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 if [[ -n "$LEFT" ]]; then FAILED=1; echo "FAIL processes left after the app ended:$LEFT"; else echo "PASS no process is left after the app ended"; fi
+if [ -z "${ACTIVITIES_HERE:-}" ]; then
 # An app that starts with an activity of another process: its first frame has that one's picture, and the same start again finds it.
-APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --control auto --data-slots processcheck --permissions screen \
+APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --snapshot --processes declared --control auto --data-slots processcheck --permissions screen \
+  --no-autofill --anr-timeout 9 --nav-bar off --max-fps 60 \
   --activity dev.apksim.processes.WebActivity --shot "$CONFIG/first.png" "$APK" > "$LOG" 2>&1 &
 PID=$!
 for _ in $(seq 1 240); do [ -s "$CONFIG/first.png" ] && break; sleep 0.25; done
@@ -447,6 +482,10 @@ PORT="$(sed -nE 's/^\[apksim\] control port ([0-9]+).*/\1/p' "$LOG" | head -1)"
 FIRST="$(colour first 400 900)"
 if [[ "$FIRST" == 3366cc ]]; then echo "PASS the first frame of a launch has the picture of another process"
 else FAILED=1; echo "FAIL the first frame: $FIRST"; fi
+if grep -q "WEB WebActivity draws for a snapshot" "$LOG"; then echo "PASS --snapshot reaches the process that draws it"
+else FAILED=1; echo "FAIL --snapshot does not reach the other process"; fi
+if grep -q "WEB WebActivity has noAutofill true anrTimeout 9 navBar off maxFps 60" "$LOG"; then echo "PASS nor do its other options stay behind, --no-autofill above all"
+else FAILED=1; echo "FAIL options: $(grep "WebActivity has noAutofill" "$LOG" | tail -1)"; fi
 python3 "$HERE/drive.py" "$PORT" "permission revoke CAMERA" "type ask" "wait 700" > /dev/null
 web "a permission dialog over one that takes no touches takes them" "tap-text Allow" "WebActivity asked 7 android.permission.CAMERA 0 0"
 web "text that starts it again is typed" "type again" "WebActivity text again"
@@ -472,4 +511,5 @@ web "and can be answered" "tap-text Allow" "AskActivity answered"
 pixel "which brings the picture" 400 900 3366cc
 kill "$PID" 2>/dev/null
 wait "$PID" 2>/dev/null
+fi
 if [[ "$FAILED" == 0 ]]; then echo "app-processes-check: ALL PASSED"; else echo "app-processes-check: FAILED"; exit 1; fi

@@ -99,6 +99,7 @@ final class ProcessDevice {
       case "debug" -> a[1].equals("rtl") && a.length == 3
           ? new String[] {"debug", "rtl", DeviceControls.forcedRtl() ? "on" : "off"} : null;
       case "locale", "timezone", "thermal", "cutout" -> a;
+      case "autofill" -> a[1].matches("on|off") ? a : null;  // each looks at its own activities
       default -> null;
     };
   }
