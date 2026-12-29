@@ -57,18 +57,9 @@ final class ControlCheck {
         && logged("notifications reply +1 a b").equals("notifications reply +1 (3 characters)")
         && logged("notifications reply hunter2").equals("notifications reply (7 characters)")
         && logged("notifications reply hunter2 at 8").equals("notifications reply (12 characters)")
-        && logged("notifications reply 0|p.k|1|null|10001 a b").equals("notifications reply 0|p.k|1|null|10001 (3 characters)")
-        && logged("db a.db SELECT 1").equals("db a.db (8 characters)") && logged("content query content://a/b where=c").equals("content query (21 characters)") && logged("prefs set f k string v").equals("prefs set f k (8 characters)")
-        && logged("prefs put f k v").equals("prefs put (5 characters)"));
+        && logged("notifications reply 0|p.k|1|null|10001 a b").equals("notifications reply 0|p.k|1|null|10001 (3 characters)"));
     expect("log: a binder endpoint stays private",
         logged("checked system bound 7 12345:abcdef 2").equals("checked system bound 7 (endpoint hidden)"));
-    for (String sql : new String[] {"SELECT 1", "with x as (select 1) select * from x", "EXPLAIN QUERY PLAN SELECT 1", "PRAGMA user_version", "PRAGMA table_info('a')"}) {
-      expect("db: reads: " + sql, AppData.Sql.reads(sql));
-    }
-    for (String sql : new String[] {"DELETE FROM a", "WITH x AS (SELECT '--') DELETE FROM a", "EXPLAIN PRAGMA query_only=1", "EXPLAIN QUERY PLAN PRAGMA foreign_keys=ON",
-        "EXPLAIN /**/ PRAGMA query_only", "PRAGMA user_version=2", "PRAGMA user_version(2)", "/* SELECT */ DROP TABLE a", "BEGIN", ""}) {
-      expect("db: may write: " + sql, !AppData.Sql.reads(sql));
-    }
     expect("recording: a reply's text and the clipboard's are a length, and a replay gives as many x",
         List.of("notifications", "reply", "1", "<3 characters>").equals(FlightRecorder.withoutText("notifications reply 1 a b".split(" ")))
         && List.of("notifications", "reply", "+1", "<3 characters>").equals(FlightRecorder.withoutText("notifications reply +1 a b".split(" ")))
@@ -104,12 +95,6 @@ final class ControlCheck {
     WriteLease.Client reader = new WriteLease.Client();
     lease.admit(new WriteLease.Client(), new String[] {"claim"}, 0);
     expect("answers: a write lease's refusal has failed", Answers.isFailed(lease.admit(reader, new String[] {"tap"}, 1)));
-    for (String[] reads : new String[][] {{"db", "a.db", "SELECT", "1"}, {"prefs"}, {"prefs", "get", "f"}, {"datastore"}, {"content", "query", "content://a/b"}}) {
-      expect("lease: a read: " + String.join(" ", reads), lease.admit(reader, reads, 1) == null);
-    }
-    for (String[] writes : new String[][] {{"db", "a.db", "write", "DELETE"}, {"prefs", "set", "f", "k", "int", "1"}, {"prefs", "clear", "f"}, {"content", "delete", "content://a/b"}}) {
-      expect("lease: a write: " + String.join(" ", writes), Answers.isFailed(lease.admit(reader, writes, 1)));
-    }
     expect("answers: its state has not", !Answers.isFailed(lease.admit(reader, new String[] {"claim", "status"}, 1)));
   }
 

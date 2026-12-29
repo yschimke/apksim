@@ -35,7 +35,7 @@ startup time, or memory to ordinary launches or standby JVMs.
     whose `changesApp(args)` is true runs after the input sent before it, and the flight recorder keeps the command.
     One whose `background(args)` is true gets a thread of its own, for a command that waits or dumps the heap: the frame
     loop goes on. A name of two words (`"ui theme"`) makes that part of one of apksim's own commands the plugin's, asked
-    first, except what apksim answers before the command reaches `runCommand` (`ui rev|tree|at`, `db`, `content`,
+    first, except what apksim answers before the command reaches `runCommand` (`ui rev|tree|at`,
     `settle`, `wait`). A name of one word never replaces a command of apksim's. Under a write lease (`claim`) a plugin's
     command counts as a write. A test run (`adb shell apksim`) has a plugin's commands of one word without a thread of their own
     On the main thread it runs without the app's StrictMode thread policy, which is back afterwards: one with `penaltyDeath`

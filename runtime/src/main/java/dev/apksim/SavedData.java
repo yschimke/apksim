@@ -4,6 +4,7 @@ import android.app.Application;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -42,7 +43,7 @@ final class SavedData {
     boolean transfer = backup && options.remove("d2d");
     if (backup && !transfer) options.remove("cloud");
     if (a.length < 3 || !backup && !a[1].equals("save") || !options.isEmpty()) return Answers.failed(USAGE);
-    Path to = Storage.absolute(AppData.plain(a[2])).normalize();
+    Path to = Storage.absolute(plain(a[2])).normalize();
     Path slot = Host.dataDir();
     if (slot == null) return Answers.failed("error: data: the app has no data folder yet");
     if (AppProcesses.other()) return Answers.failed("error: data: ask the app's default process");
@@ -318,5 +319,22 @@ final class SavedData {
       // check() ends the launch with it; a restart goes on without
     }
     return out;
+  }
+
+  /** `%20` for a space, which ends a word of a command; a `%` with no two digits of hex after it is itself. */
+  static String plain(String word) {
+    if (word.indexOf('%') < 0) return word;
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    byte[] b = word.getBytes(StandardCharsets.UTF_8);
+    for (int i = 0; i < b.length; i++) {
+      int high = i + 2 < b.length && b[i] == '%' ? Character.digit(b[i + 1], 16) : -1, low = high < 0 ? -1 : Character.digit(b[i + 2], 16);
+      if (low < 0) {
+        out.write(b[i]);
+      } else {
+        out.write(high << 4 | low);
+        i += 2;
+      }
+    }
+    return out.toString(StandardCharsets.UTF_8);
   }
 }

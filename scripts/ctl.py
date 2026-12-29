@@ -160,12 +160,6 @@ def shown_command(cmd):
         if len(parts) == 3 or not re.fullmatch(r"last|\+?\d+|b64:.*|.*\|.*", parts[2]):
             return f"notifications reply ({len(stripped.split(None, 2)[2])} characters)"
         return f"notifications reply {parts[2]} ({len(stripped.split(None, 3)[3])} characters)"
-    if verb in ("db", "prefs", "content"):
-        # What an app keeps is its user's: neither a statement nor a value.
-        known = {"set": 4, "get": len(parts), "remove": len(parts), "clear": len(parts)}
-        first = 2 if verb != "prefs" else known.get("".join(parts[1:2]), 2)
-        if len(parts) > first:
-            return f"{' '.join(parts[:first])} ({len(' '.join(parts[first:]))} characters)"
     if verb == "devpush" and len(parts) > 1:
         rest = stripped.split(None, 2)[2] if len(parts) > 2 else ""
         return f"devpush {parts[1]} ({len(rest)} characters)"

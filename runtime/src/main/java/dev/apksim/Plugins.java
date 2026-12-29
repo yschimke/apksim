@@ -324,7 +324,7 @@ public final class Plugins {
     } catch (IllegalStateException | Crashes.AppCrash e) {
       throw e;
     } catch (Exception e) {
-      throw new IllegalStateException("error: " + args[0] + ": " + AppData.oneLine(e), e);
+      throw new IllegalStateException("error: " + args[0] + ": " + Answers.oneLine(e), e);
     } finally {
       StrictMode.setThreadPolicy(policy);
     }
@@ -404,7 +404,7 @@ public final class Plugins {
         else if (fails(r)) p.fail(r);
         else p.finish(r);
       } catch (Throwable e) {
-        p.fail("error: " + p.args[0] + ": " + AppData.oneLine(e));
+        p.fail("error: " + p.args[0] + ": " + Answers.oneLine(e));
       }
     }, "apksim-plugin-" + p.args[0]);
     t.setDaemon(true);

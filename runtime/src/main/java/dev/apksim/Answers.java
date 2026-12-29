@@ -27,4 +27,9 @@ public final class Answers {
   static boolean isFailed(String answer) {
     return answer != null && answer == LAST.get();
   }
+
+  /** What went wrong, without line breaks, as an answer is one line. */
+  static String oneLine(Throwable e) {
+    return String.valueOf(e.getMessage() == null ? e : e.getMessage()).replaceAll("\\s*\\R\\s*", " ");
+  }
 }
