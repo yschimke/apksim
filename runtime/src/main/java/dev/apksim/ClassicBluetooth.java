@@ -22,6 +22,7 @@ import android.os.ParcelUuid;
 import android.text.TextUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -105,7 +106,9 @@ public final class ClassicBluetooth {
   /** The commands that make another process of the app know of the same devices (ProcessDevice). */
   static synchronized List<String[]> states() {
     List<String[]> l = new ArrayList<>();
-    for (Remote r : remotes.values()) {
+    List<Remote> inOrder = new ArrayList<>(remotes.values());
+    inOrder.sort(Comparator.comparingInt(r -> r.media == null ? 0 : r.media.getId()));  // media plays on those that connect last
+    for (Remote r : inOrder) {
       List<String> c = new ArrayList<>(List.of("bluetooth", r.connected ? "connect" : "pair", r.address,
           "profiles=" + (r.supported.isEmpty() ? "none" : names(r.supported).replace(' ', ',')), "class=" + Integer.toHexString(r.deviceClass)));
       if (!r.uuids.isEmpty()) c.add("uuids=" + String.join(",", r.uuids.stream().map(UUID::toString).toList()));
@@ -144,6 +147,7 @@ public final class ClassicBluetooth {
           forget(device(address));
           return "ok (forgotten)";
         }
+        if (!r.connected) return Answers.failed("error: " + address + " is not connected");
         int level = a.length == 4 ? level(a[3]) : -1;
         if (level < 0) return Answers.failed("error: the battery is 0 to 100");
         battery(app, r, level);
