@@ -137,13 +137,13 @@ final class WearWatchFaces {
       }
       case "show" -> {
         if (a.length < 3) return usage();
-        String asked = String.join(" ", Arrays.copyOfRange(a, 2, a.length));  // a file's path may have spaces
+        String wanted = String.join(" ", Arrays.copyOfRange(a, 2, a.length));  // a file's path may have spaces
         ComponentName face;
         String format = null, name;
         try {
-          if (asked.endsWith(".apk")) {
+          if (wanted.endsWith(".apk")) {
             face = runtime(app);
-            Path installed = copy(app, Storage.absolute(asked));
+            Path installed = copy(app, Storage.absolute(wanted));
             format = installed.getFileName().toString();
             try {
               name = install(app, installed);
@@ -153,7 +153,7 @@ final class WearWatchFaces {
             }
             dropOlder(name, installed);
           } else {
-            face = find(app, asked);
+            face = find(app, wanted);
             name = face.flattenToShortString();
           }
         } catch (IllegalArgumentException e) {
