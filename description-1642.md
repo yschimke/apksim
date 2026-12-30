@@ -22,7 +22,7 @@ Part of #1052. The small points from your reviews of #1484 and #1485.
 
 I left one point as it is: `getResourcesForApplication` for an `ApplicationInfo` without a package name. Android 17 throws a `NullPointerException` there too: `ApplicationPackageManager` begins with `app.packageName.equals("system")`.
 
-Without the `watchface` and `complication` commands none of this runs, but for the two constants.
+While no watch face of an app and no complication is shown, none of this runs, but for the two constants.
 
 **Checked locally**
 
