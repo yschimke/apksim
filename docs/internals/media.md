@@ -416,7 +416,7 @@ Recording and synchronisation (issue 940):
   what OpenGL and a Canvas draw, Camera2 frames from `FakeCamera`, and pictures a decoder
   releases to it. `H264Encoder` encodes them, timed from `start`: a picture's time counts on `System.nanoTime`'s clock or `SystemClock`'s,
   whichever it is nearer to, and one from before `start` is dropped with a line on stderr (MediaCodecSource's `skip-frames-before`). Pause time is taken out. The
-  simulated microphone does not reach MediaRecorder ("Microphone" below), so an audio track is AAC-LC silence (mono or stereo), generated at stop from the elapsed recording time.
+  audio track is AAC-LC (mono or stereo): what `micwatch` is sent with `--mic live` ("Microphone" below), else silence, for the elapsed recording time.
   An audio recording still says so through `KnownGaps`. `setCamera` (`android.hardware.Camera`) records that camera's
   frames ("The API before Camera2" below). No file rollover or size
   and duration callbacks. `ShadowSimCamcorderProfile` gives both profile APIs the fake cameras' listed
