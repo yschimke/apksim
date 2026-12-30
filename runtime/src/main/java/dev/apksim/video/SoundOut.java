@@ -62,7 +62,9 @@ final class SoundOut {
     return s < 0 ? android.media.AudioManager.STREAM_MUSIC : s;
   }
 
-  long pendingMs() {
+  /** Asked from other threads too, so not while {@link #close} frees the output. */
+  synchronized long pendingMs() {
+    if (closed) return 0;
     long frames = virtual != null ? virtual.pending() : out != 0 ? SimAudio.nativeOutPending(out) : 0;
     return frames * 1000 / rate;
   }
@@ -118,7 +120,7 @@ final class SoundOut {
   }
 
   /** Ends it, and what has not played yet. Its track goes on with the next output of the same number, or is released by its owner. */
-  void close() {
+  synchronized void close() {
     if (closed) return;
     closed = true;
     AudioTap.ended(track);

@@ -53,6 +53,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   private int width, height;
   private volatile Input remote;
   private Thread download;
+  private boolean appReads;  // [remote] is the app's MediaDataSource
   private MediaInfo preparedInfo;
   private MediaSound sound;
   private MediaPlayer following;
@@ -134,10 +135,27 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     @Override public float right() { return right; }
     @Override public float speed() { return rate.getSpeed(); }
     @Override public int stream() {
-      // setAudioStreamType() is kept apart from setAudioAttributes() by Robolectric.
-      return getAudioAttributes() == null && getTheAudioStreamType() > 0 ? getTheAudioStreamType() : SoundOut.streamOf(getAudioAttributes());
+      int type = streamType;
+      return type >= 0 ? type : SoundOut.streamOf(getAudioAttributes());
     }
   };
+
+  /** setAudioStreamType()'s, until setAudioAttributes() replaces it; -1 for none, as 0 is the voice call's. */
+  private volatile int streamType = -1;
+
+  @Implementation
+  @Override
+  protected void setAudioStreamType(int type) {
+    super.setAudioStreamType(type);
+    streamType = type;
+  }
+
+  @Implementation
+  @Override
+  protected void setAudioAttributes(android.media.AudioAttributes attributes) {
+    super.setAudioAttributes(attributes);
+    streamType = -1;
+  }
 
   private volatile boolean loops;
   private volatile float left = 1, right = 1;  // Robolectric's own begin at 0
@@ -161,7 +179,6 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     right = rightVolume;
   }
 
-  // Its position is at the speed set (below).
   @Override
   public void doStart() {
     super.doStart();
@@ -185,21 +202,6 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
       if (!s.isPrepared()) throw new IllegalStateException("the next player is not prepared");
     }
     following = next;
-  }
-
-  @Override
-  public void invokeCompletionListener() {
-    paused = true;
-    MediaPlayer next = following;
-    following = null;
-    if (next != null && getState() != State.ERROR) {
-      ShadowSimMediaPlayer s = Shadow.extract(next);
-      if (s.isPrepared()) {
-        next.start();
-        s.invokeInfoListener(MediaPlayer.MEDIA_INFO_STARTED_AS_NEXT, 0);
-      }
-    }
-    super.invokeCompletionListener();
   }
 
   private record Size(int width, int height) {}
@@ -333,7 +335,13 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   private record Movie(int duration, Size size, MediaInput in) {}
   private static Movie fetch(Input source) throws IOException {
     MediaInput in = source.open();
-    return new Movie(MediaProbe.durationMs(in), sizeOf(in), in);
+    if (in == null) return new Movie(MediaProbe.UNKNOWN_MS, new Size(0, 0), null);
+    try {
+      return new Movie(MediaProbe.durationMs(in), sizeOf(in), in);
+    } catch (RuntimeException e) {
+      close(in);
+      throw e;
+    }
   }
 
   private void loaded(Movie movie) {
@@ -396,7 +404,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
       }
       handler.post(() -> {
         if (source != remote || getState() != State.PREPARING) {
-          close(movie.in);
+          if (movie.in != null) close(movie.in);
           return;
         }
         loaded(movie);
@@ -409,30 +417,31 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   private void cancelDownload() {
     remote = null;
     preparedInfo = null;
-    if (download != null) download.interrupt();
+    // Not in the app's own reader: the interrupt would close a channel it reads from.
+    if (download != null && !appReads) download.interrupt();
+    appReads = false;
     download = null;
   }
 
   @Implementation
   @Override
   protected void _reset() {
+    silence();  // before the position and length it would compare are forgotten
     cancelDownload();
     forgetParams();
     super._reset();
-    silence();
     following = null;
-    loops = false;
-    left = right = 1;
+    loops = false;  // the volume stays, as in AOSP's player
     super.setLooping(false);
   }
 
   @Implementation
   @Override
   protected void _release() {
+    silence();
     cancelDownload();
     forgetParams();
     super._release();
-    silence();
     following = null;
   }
 
@@ -471,7 +480,7 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     float speed = next.getSpeed(), pitch = next.getPitch();
     if (getState() == State.STOPPED) throw new IllegalStateException();
     if ((speed != 0 && speed < 0.01f) || speed > 20 || pitch < 0.01f || pitch > 20) {
-      // NuPlayer's limits. A device's audio track has narrower ones while sound plays (media.md); nothing opens one here.
+      // NuPlayer's limits. A device's audio track has narrower ones while sound plays (media.md); here any value plays.
       throw new IllegalArgumentException("speed " + speed + ", pitch " + pitch);
     }
     if (speed == 0) {
@@ -558,6 +567,23 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
     if (getState() == State.STOPPED) setCurrentPosition(0);
   }
 
+  @Override
+  public void invokeCompletionListener() {
+    paused = true;
+    MediaPlayer next = following;
+    following = null;
+    if (next != null && getState() != State.ERROR) {
+      ShadowSimMediaPlayer s = Shadow.extract(next);
+      if (s.isPrepared()) {
+        next.start();
+        s.getHandler().post(() -> {
+          if (s.getState() != State.END) s.invokeInfoListener(MediaPlayer.MEDIA_INFO_STARTED_AS_NEXT, 0);
+        });
+      }
+    }
+    super.invokeCompletionListener();
+  }
+
   /** Use the same start time and offset as Robolectric so a seek, pause or loop moves both clocks together. */
   @Override
   public int getCurrentPositionRaw() {
@@ -641,13 +667,17 @@ public class ShadowSimMediaPlayer extends ShadowMediaPlayer {
   }
 
   // The app's own reader may block on a network or decrypt as it goes, so it is first called while preparing, as a
-  // device's player does. A test run does not call it: a placeholder length, or what the test registered.
+  // device's player does. One that does not know its size may have no end: it keeps a placeholder length, and is silent.
+  // A test run does not call it, and keeps Robolectric's error unless the test registered the source.
   @Implementation
   @Override
   protected void setDataSource(MediaDataSource source) throws IOException {
     silence();
     known(DataSource.toDataSource(source), () -> {
-      if (!TEST_RUN) remote = () -> MediaInput.source(source);
+      if (!TEST_RUN) {
+        remote = () -> source.getSize() < 0 ? null : MediaInput.source(source);
+        appReads = true;
+      }
       return -1;
     });
     super.setDataSource(source);

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""What an app plays is heard: AudioTrack, MediaPlayer and SoundPool, as `audiowatch` gives it (docs/internals/media.md).
+"""What an app plays with MediaPlayer and SoundPool is heard, as `audiowatch` gives it (docs/internals/media.md).
 
     scripts/sound-check.py [LAUNCHER]
 
 And that an app hears what `micwatch` sends to its microphone, with AudioRecord and MediaRecorder.
 
-testapks/sound-fixture plays a steady tone in each way and format, each of its own pitch, so a wrong decoder, rate or
+testapks/sound-fixture plays a steady tone in each format, and in each way of the two, each of its own pitch, so a wrong decoder, rate or
 file is a wrong note. The sound comes from the control port, so no sound device is needed, and the Mac stays silent."""
 import base64
 import math
@@ -115,6 +115,21 @@ class Device:
             self.process.terminate()
 
 
+def beats(d):
+    """(seconds from beat to beat, beats), by the samples that were given, which no busy computer moves."""
+    found, quiet, given = [], 0, 0
+    for _, _, rate, samples in list(d.chunks):
+        for i, s in enumerate(samples):
+            if abs(s) < 1000:
+                quiet += 1
+            else:
+                if quiet > rate / 5 or not found:
+                    found.append((given + i) / rate)
+                quiet = 0
+        given += len(samples)
+    return (found[-1] - found[0]) / (len(found) - 1) if len(found) > 1 else 0, len(found)
+
+
 def ways(d):
     d.tone("track", 440, 2, "AudioTrack, one long write")
     late = min((at for at, *_ in d.chunks), default=9e9) - d.pressed
@@ -156,6 +171,37 @@ def ways(d):
     d.play("seek-fast")
     hz, _, length = d.heard(2)
     check("a seek at that speed", abs(hz - 900) < 40 and 0.4 < length < 1, f"{hz:.0f} Hz for {length:.2f} s")
+    d.tone("source", 900, 3, "a MediaDataSource")
+    d.play("slow")
+    hz, _, length = d.heard(3.6, 0.3)  # longer than the sound is, at half its speed
+    d.play("stop")
+    check("release at half speed", abs(hz - 250) < 10 and length > 2.5 and d.heard(1, 0.15)[2] == 0, f"{hz:.0f} Hz for {length:.2f} s, then {len(d.chunks)} pieces")
+    d.play("late")
+    d.heard(2.6)
+    begins = min((at for at, _, _, s in d.chunks if max(map(abs, s)) > 1000), default=9e9) - min((at for at, *_ in d.chunks), default=0)
+    check("a track that begins 0.6 s into its file", abs(begins - 0.6) < 0.08, f"{begins:.2f} s")
+    d.play("hole")
+    d.heard(2.6)
+    loud = [at for at, _, _, s in d.chunks if max(map(abs, s)) > 1000]
+    hole = max((b - a for a, b in zip(loud, loud[1:])), default=0)
+    check("a hole of 0.6 s in a track", abs(hole - 0.6) < 0.08, f"{hole:.2f} s")
+    d.tone("cut", 800, 0.6, "an MP4 that ends its sound early")
+    d.play("seek-end")
+    d.heard(2)
+    begins = min((at for at, _, _, s in d.chunks if max(map(abs, s)) > 1000), default=9e9) - min((at for at, *_ in d.chunks), default=0)
+    check("a seek from the silent beginning to the end", begins < 0.45, f"heard after {begins:.2f} s")
+    d.play("beat")
+    d.heard(6)
+    turn, count = beats(d)
+    check("a loop is as long as the player says", count >= 8 and abs(turn - 0.5) < 0.003, f"{turn * 1000:.1f} ms over {count} beats (should be 500)")
+    d.play("call")
+    peak = d.heard(1, 0.3)[1]
+    check("setAudioStreamType(STREAM_VOICE_CALL) has the call's volume", 500 < peak < 6000, f"peak {peak} of 12285")
+    log = d.said()
+    d.play("source-twice")
+    d.heard(2)
+    m = [int(x[1]) for line in list(log) if (x := re.search(r"readers (\d+)", line))]
+    check("one thread at a time in the app's MediaDataSource", bool(m) and max(m) == 1, f"{max(m, default=0)} at once")
     d.play("next")
     first, second = d.heard(0.5)[0], d.heard(3, 1.3)
     check("setNextMediaPlayer", abs(first - 1100) < 60 and abs(second[0] - 600) < 20 and second[1] > 5000, f"{first:.0f} Hz, then {second[0]:.0f} Hz")
@@ -172,6 +218,19 @@ def ways(d):
     check("autoResume", d.heard(1.5, 0.5)[2] > 0.8)
     d.play("effects-stop")
     check("stop", d.heard(1.2, 0.4)[2] == 0)
+    for way, what in ("effects-beat", "an MP3"), ("effects-opus", "an Opus file"), ("effects-mp4", "an MP3 inside an MP4"):
+        d.play(way)
+        d.heard(5)
+        turn, count = beats(d)
+        check(f"{what} repeats without its padding", count >= 7 and abs(turn - 0.5) < 0.003, f"{turn * 1000:.1f} ms over {count} beats (should be 500)")
+    d.tone("effects-hole", 1000, 1.4, "SoundPool closes a hole in a track")
+    log = d.said()
+    d.play("effects-steal")
+    first, second = d.heard(0.7)[0], d.heard(3, 1.5)
+    m = said(log, r"steal: (.*)", 3)
+    check("maxStreams and priority, and unload while it plays", abs(first - 600) < 40 and abs(second[0] - 1200) < 60 and second[2] < 1
+          and bool(m) and m.group(1) == "first true, refused true, second true, unloaded true",
+          f"{first:.0f} Hz, then {second[0]:.0f} Hz for {second[2]:.2f} s; {m and m.group(1)}")
 
 
 class Voice:

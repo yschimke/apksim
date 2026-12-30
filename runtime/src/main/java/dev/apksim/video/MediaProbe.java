@@ -100,7 +100,7 @@ final class MediaProbe {
   }
 
   private static long webm(Source s) throws IOException {
-    Mp4 file = WebM.read(s);
+    Mp4 file = WebM.header(s);
     if (file == null) return -1;
     long us = 0;
     for (Mp4.Track t : file.tracks) us = Math.max(us, t.durationUs > 0 ? t.durationUs : t.count == 0 ? 0 : t.pts[t.count - 1]);
@@ -239,7 +239,7 @@ final class MediaProbe {
   /**
    * An MP3's or an ADTS file's frames as a track's packets, for {@link SoundReader}, or null for neither. [lead] gets the
    * samples a channel in front of an MP3's sound (its encoder's delay, where a LAME tag says it, and the decoder's own
-   * 529), and [config] an ADTS stream's AudioSpecificConfig. An MP3's first frame is left out when it is only the tag.
+   * 529) and those the encoder added at its end, and [config] an ADTS stream's AudioSpecificConfig. An MP3's first frame is left out when it is only the tag.
    */
   static Mp4.Track frames(Source file, int[] lead, byte[][] config) throws IOException {
     Window s = new Window(file);
@@ -299,6 +299,7 @@ final class MediaProbe {
       samples += f[2];
       pos += f[3];
     }
+    if (lead[1] > 0) t.endUs = (samples - lead[1] + 529) * 1_000_000 / t.rate;
     return t.count == 0 ? null : t;
   }
 
@@ -312,6 +313,7 @@ final class MediaProbe {
     int flags = b[at + 7], off = at + 8 + ((flags & 1) != 0 ? 4 : 0) + ((flags & 2) != 0 ? 4 : 0) + ((flags & 4) != 0 ? 100 : 0) + ((flags & 8) != 0 ? 4 : 0);
     if (off + 24 <= b.length && (eq(b, off, "LAME") || eq(b, off, "Lavc") || eq(b, off, "Lavf"))) {
       lead[0] = ((b[off + 21] & 0xff) << 4 | (b[off + 22] & 0xf0) >> 4) + 529;
+      lead[1] = (b[off + 22] & 0x0f) << 8 | (b[off + 23] & 0xff);
     }
     return true;
   }

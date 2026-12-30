@@ -194,6 +194,16 @@ public final class MediaProbeCheck {
     check("its length", sound.durationUs == 1_234_000 && video.durationUs == 1_234_000, sound.durationUs);
     check("its pictures", video.width == 320 && video.height == 240 && video.count == 2 && java.util.Arrays.equals(frames[11], m.sample(video, 0)) && java.util.Arrays.equals(frames[12], m.sample(video, 1)), video.count);
     check("which are key frames", video.sync[0] && !video.sync[1], video.sync[0] + " " + video.sync[1]);
+    long[] furthest = {0};
+    int clusters = java.util.HexFormat.of().formatHex(file).indexOf("1f43b675") / 2;
+    MediaProbe.Source counted = new MediaProbe.Source() {
+      @Override public long length() { return file.length; }
+      @Override public int read(long pos, byte[] b, int off, int len) throws java.io.IOException {
+        furthest[0] = Math.max(furthest[0], pos);
+        return source(file).read(pos, b, off, len);
+      }
+    };
+    check("its length without reading its sound", MediaProbe.durationMs(counted) == 1234 && furthest[0] <= clusters, furthest[0] + " of " + file.length);
     Mp4.Track cut = WebM.read(source(java.util.Arrays.copyOf(file, file.length - 400))).tracks.get(0);
     check("cut short in a block", cut.count == 4, cut.count);
     // What a small file may ask for: 256 empty frames in 8 bytes, for a few tracks at once; and tracks of 2 bytes each.
