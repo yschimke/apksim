@@ -144,7 +144,7 @@ final class NativeBrowser implements BrowserProvider {
           }
           default -> {
             if (page != null) page.listener.onEvent(id, type, n, s);
-            else if (type == EV_BRIDGE) nativeAnswer(key, null);
+            else if (type == EV_BRIDGE || type == EV_DIALOG) nativeAnswer(key, null);
             else if (type == EV_POLICY) nativeDecide(id, key, false);
             else if (type == EV_TASK || type == EV_WEB_TASK) nativeTaskEnd(key, -1102);
             else if (type == EV_TASK_GONE) Mac.taskGone(key);
