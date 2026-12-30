@@ -760,6 +760,12 @@ public final class PageProxy {
     c.within(setupMs);
     c.reaching = true;
     try {
+      InetSocketAddress through = local || answered ? null : jvmProxy(way);
+      if (through != null) {
+        Socket raw = tunnel(c, through, way);
+        c.reaching = false;
+        return raw;
+      }
       List<InetSocketAddress> at = new ArrayList<>();
       // Neither is looked up: the first is this Mac by definition, the engine knows where the second goes.
       if (local) {
@@ -909,6 +915,38 @@ public final class PageProxy {
       }
     }
     throw why;
+  }
+
+  /**
+   * The proxy this JVM was given for such a request (`--jvm -Dhttps.proxyHost=...`, `http.` for one in the clear), or null:
+   * the app's own requests go through it, and in a sandbox it may be the only way out, where no name can be looked up.
+   */
+  private static InetSocketAddress jvmProxy(Way way) {
+    String p = way.tls ? "https" : "http", host = System.getProperty(p + ".proxyHost", "");
+    if (host.isEmpty() || way.literal != null && (way.literal.isLoopbackAddress() || way.literal.isAnyLocalAddress())) return null;
+    for (String not : System.getProperty("http.nonProxyHosts", "").toLowerCase(Locale.ROOT).split("\\|")) {  // for both, as in the JDK
+      if (!not.isEmpty() && way.host.matches(java.util.regex.Pattern.quote(not).replace("*", "\\E.*\\Q"))) return null;
+    }
+    return new InetSocketAddress(host, Integer.getInteger(p + ".proxyPort", way.tls ? 443 : 80));
+  }
+
+  /** A connection to where `way` leads by a CONNECT to `through`, which looks the name up. */
+  private static Socket tunnel(Conn c, InetSocketAddress through, Way way) throws IOException {
+    Socket s = reach(c, List.of(through));
+    try {
+      String to = (way.literal instanceof java.net.Inet6Address ? "[" + way.literal.getHostAddress() + "]" : way.host) + ":" + way.port;
+      s.getOutputStream().write(("CONNECT " + to + " HTTP/1.1\r\nHost: " + to + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+      InputStream in = s.getInputStream();
+      String status = Net.readLine(in);
+      if (status == null) throw new SocketException("the proxy " + through + " closed the connection");
+      if (!status.matches("HTTP/1\\.[01] 2\\d\\d.*")) throw new ConnectException("the proxy " + through + " did not connect to " + to + ": " + status);
+      int lines = 0;
+      for (String l; (l = Net.readLine(in)) != null && !l.isEmpty(); ) if (++lines > 100) throw new SocketException("the proxy's answer has no end");
+      return s;
+    } catch (IOException e) {
+      quiet(s);
+      throw e;
+    }
   }
 
   /** Whether a connection may be carried without anything here reading it. Never on Linux SOCKS5, where WebKit ignores TLS errors and relies on this proxy to verify certificates. */
