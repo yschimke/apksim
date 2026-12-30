@@ -20,7 +20,7 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 | AI glasses: `--glasses`, `glasses` ([glasses.md](internals/glasses.md)) | aglose, after the headset |
 | The app's data as a whole: `data`, `--data-from` and `adb shell content` ([storage-and-device.md](internals/storage-and-device.md)) | aglose, as two or three changes |
 | `apksim os --headless` and the client's `ApksimApp` ([multi-app.md](multi-app.md)) | aglose |
-| Sound of `SoundPool` ([media.md](internals/media.md) "Sound of MediaPlayer and SoundPool") | aglose, open there as #1671; `audiowatch` for all apps goes with `os --headless` |
+| `audiowatch` for all the apps of one device ([media.md](internals/media.md)) | aglose, with `os --headless` |
 | Microphone: `--mic live` with `micwatch`, and `MediaRecorder`'s sound ([media.md](internals/media.md) "Microphone") | aglose, as two changes; `micwatch` for all apps goes with `os --headless` |
 | Wear SDK: versions, `RemoteInteractionsManager`, `WearSettings` ([wear.md](internals/wear.md)) | aglose, once the watch's own screens are in |
 | Plugin hooks beyond aglose's service plugins: commands with names of their own, `command`, `calls`, `appPackages`, `addWearManager` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. `plugin ID ARGS` (#1610) and activity results (#1609) have landed there: the plugins move to those, and then the fork's own goes |
