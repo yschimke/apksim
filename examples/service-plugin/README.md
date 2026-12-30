@@ -36,9 +36,9 @@ and runs both on a headless launch and in a four-test suite. Neither JAR include
    calls the matcher. Binding also calls the handler, which can return null to refuse.
    `addCommand` answers a [control command](../../runtime/src/main/java/dev/apksim/plugin/CommandHandler.java),
    for what a person or a test makes the service do: `ctl.py plugin ID ARGS`, `adb shell apksim plugin ID ARGS`.
-   To draw the app's Wear tiles and widgets yourself, call `addTileRenderer`.
+4. To draw the app's Wear tiles and widgets yourself, call `addTileRenderer` in `onInstall`.
    [Renderers.java](../../scripts/renderer-plugin/Renderers.java) is a small one.
-4. To answer a screen of another app that yours starts, such as a sign-in, call `addActivity`.
+5. To answer a screen of another app that yours starts, such as a sign-in, call `addActivity`.
    The matcher sees each start of an activity that isn't the app's own, permission requests
    aside. The handler gets the
    intent, the activity that asked, to show a dialog over, and a `Result` to call once, now or

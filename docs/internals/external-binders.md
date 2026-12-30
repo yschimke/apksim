@@ -120,7 +120,9 @@ payment) is a control command, `plugin ID [ARGS...]`. Under the plugin's id, as 
 test run would have hidden apksim's own that only a running app answers. `Host.runCommand` answers it, and `AdbShell.testRunControl` in a test
 run, both on the main thread, and it goes with its plugin before the next test. As apksim cannot know what a plugin's command does, it runs
 after the input sent before it (`Host.afterInput`), as `open` does, and counts as a write under `claim`. An exception, or a class missing from
-the JAR, is a failed answer and not a crash of the app. Not done: the flight recorder does not keep these commands, so a replay does not repeat them.
+the JAR, is a failed answer and not a crash of the app. The log has its class and frames but not its text, which may quote an argument. After
+`am force-stop` the app stays stopped until a command starts an activity (`scripts/service-plugin/stopped.py`), one started later than the
+command's answer aside. Not done: the flight recorder does not keep these commands, so a replay does not repeat them.
 
 `scripts/build.sh` writes the API's classes to `work/plugin-api.jar` for plugin authors. See the
 [example](../../examples/service-plugin/) for the format, build and `scripts/service-plugin-check.sh`.

@@ -322,14 +322,21 @@ final class ServicePlugins {
   }
 
   /** {@code plugin ID [ARGS...]}: what the plugin answers. Main thread. */
-  static String command(String[] args) throws Exception {
+  static String command(String[] args) {
     CommandHandler handler = args.length < 2 ? null : commands.get(args[1]);
     if (handler == null) return Answers.failed("error: usage: plugin ID [ARGS...], where ID is one of " + new TreeSet<>(commands.keySet()));
     String answer;
     try {
       answer = handler.run(Arrays.copyOfRange(args, 2, args.length));
-    } catch (Error e) {  // a class missing from the JAR, say: the command's failure, not a crash of the app
-      e.printStackTrace();
+    } catch (Crashes.AppCrash e) {
+      throw e;
+    } catch (Exception | Error e) {  // a class missing from the JAR, say: the command's failure, not a crash of the app
+      // Without the message, which may quote an argument, as Integer.parseInt's does.
+      String by = "[apksim] service plugin command failed: ";
+      for (Throwable t = e; t != null; t = t.getCause(), by = "Caused by: ") {
+        System.err.println(by + t.getClass().getName());
+        for (StackTraceElement at : t.getStackTrace()) System.err.println("\tat " + at);
+      }
       return Answers.failed("error: " + e);
     }
     if (answer == null) return "ok";

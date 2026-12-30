@@ -1106,8 +1106,8 @@ public class Host {
     String reply;
     boolean hostOwned = Watchdog.hostOwned(cmd.args[0]);
     if (hostOwned) Watchdog.hold();
-    // Not for a plugin's, which may only ask something: a stopped app stays stopped.
-    if (startsActivity(cmd.args) && !cmd.args[0].equals("plugin") || cmd.args[0].equals("restart")) Updates.stopAsked = false;
+    boolean plugin = cmd.args[0].equals("plugin");  // it may only ask something: the app stays stopped unless it starts an activity (below)
+    if (startsActivity(cmd.args) && !plugin || cmd.args[0].equals("restart")) Updates.stopAsked = false;
     try {
       if (cmd instanceof ArtemisHelper.Edit edit) {
         try {
@@ -1137,6 +1137,7 @@ public class Host {
       return;
     } finally {
       if (hostOwned) Watchdog.release();
+      if (plugin && shadowOf(app).peekNextStartedActivityForResult() != null) Updates.stopAsked = false;
     }
     if (Plugins.LATER.equals(reply)) Plugins.answerLater(cmd);
     else if (Answers.isFailed(reply)) cmd.fail(reply);
