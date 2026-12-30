@@ -3227,7 +3227,7 @@ public class Host {
       int token = next.getIntExtra(SystemLink.TOKEN_EXTRA, 0);
       if (token != 0) next.removeExtra(SystemLink.TOKEN_EXTRA);
       if (ExternalBinders.hasActivities() && ExternalBinders.startActivity(requester, next, (code, data) -> {
-        if (forResult) ActivityResults.answer(request, code, data);
+        if (forResult) ActivityResults.answerOutside(request, code, data);
       })) continue;
       if (c == null) {
         android.content.pm.ResolveInfo r = app.getPackageManager().resolveActivity(next, 0);

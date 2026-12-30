@@ -52,8 +52,6 @@ public class Sounds extends Activity {
   private SoundPool pool;
   private int stream;
   private MediaRecorder memo;
-  private volatile boolean late;
-  private volatile int reads;  // of 400 ms, once it is prepared; the rest take no time
 
   @Override
   protected void onCreate(Bundle saved) {

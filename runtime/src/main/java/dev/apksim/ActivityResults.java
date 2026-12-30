@@ -731,7 +731,7 @@ final class ActivityResults {
   }
 
   /** The result of an activity an integration stands in for (ExternalBinders). */
-  static void answer(Request request, int code, Intent data) {
+  static void answerOutside(Request request, int code, Intent data) {
     deliver(request, code, data);
   }
 
