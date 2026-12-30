@@ -50,16 +50,16 @@ reaches "the dark theme" "appearance dark" "remote dark " "$DEVICE"
 reaches "the locale" "locale fr-FR" " fr-FR " "$DEVICE"
 reaches "the font scale" "fontscale 1.3" " font=1.3 " "$DEVICE"
 reaches "onConfigurationChanged (Application, service)" "fontscale 1.2" " told=1.2,1.2 " "$DEVICE"
-[ -n "${ACTIVITIES_HERE:-}" ] || reaches "a memory warning" "memory low" " trimmed=10 " "$DEVICE"
+[ -n "${ART_ENGINE:-}" ] || reaches "a memory warning" "memory low" " trimmed=10 " "$DEVICE"
 reaches "the time zone" "timezone Asia/Tokyo" " zone=Asia/Tokyo " "$DEVICE"
 reaches "the animation scale" "animscale 0" " anim=0.0 " "$DEVICE"
 reaches "the clock" "clock 2031-01-02T03:04:05Z" " year=2031" "$DEVICE"
 # At the end of 2032 in Tokyo, where a clock that ran on would be in 2033 by the time the line is looked for.
-[ -n "${ACTIVITIES_HERE:-}" ] || reaches "a frozen clock" "clock 2032-12-31T14:59:59.990Z frozen" " year=2032" "$DEVICE"
-[ -n "${ACTIVITIES_HERE:-}" ] || reaches "the battery" "battery 12 unplugged" " battery=12 " "$DEVICE"
+[ -n "${ART_ENGINE:-}" ] || reaches "a frozen clock" "clock 2032-12-31T14:59:59.990Z frozen" " year=2032" "$DEVICE"
+[ -n "${ART_ENGINE:-}" ] || reaches "the battery" "battery 12 unplugged" " battery=12 " "$DEVICE"
 reaches "going offline" "network offline" " network=off " "$DEVICE"
 reaches "settings put" "tabshell full $(printf 'settings put global process_check 5' | base64)" " setting=5 " "$DEVICE"
-if [ -z "${ACTIVITIES_HERE:-}" ]; then
+if [ -z "${ART_ENGINE:-}" ]; then
 python3 "$HERE/drive.py" "$PORT" "debug rtl on" > /dev/null
 sleep 1
 if grep -q "remote\] .*control .*debug rtl on$" "$LOG"; then echo "PASS right to left reaches the other process"
@@ -67,7 +67,7 @@ else FAILED=1; echo "FAIL rtl: $(grep "debug rtl" "$LOG" | tail -3)"; fi
 fi
 python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" "sensor tilt +10 20" > /dev/null
 python3 "$HERE/drive.py" "$PORT" "biometrics auto" "biometrics unenroll" "biometrics enroll" > /dev/null
-[ -n "${ACTIVITIES_HERE:-}" ] || python3 "$HERE/drive.py" "$PORT" \
+[ -n "${ART_ENGINE:-}" ] || python3 "$HERE/drive.py" "$PORT" \
   "bluetooth connect 00:11:22:33:44:55 profiles=none uuids=1101 name=Kitchen Scale" "bluetooth connect 00:11:22:33:44:66 battery=70 name=Buds" \
   "bluetooth disconnect 00:11:22:33:44:55" "bluetooth battery 00:11:22:33:44:66 60" > /dev/null
 sleep 1
@@ -86,7 +86,7 @@ done
 if [[ "$LAST" == *"$WANT"* ]]; then echo "PASS a process that starts then has them in Application.onCreate"
 else FAILED=1; echo "FAIL a process that starts then has: $LAST"; fi
 reaches "the theme, locale and font scale" "ping" "remote dark fr-FR font=1.2 $WANT" "$DEVICE"
-[ -n "${ACTIVITIES_HERE:-}" ] || reaches "and the battery" "ping" " battery=12 " "$DEVICE"
+[ -n "${ART_ENGINE:-}" ] || reaches "and the battery" "ping" " battery=12 " "$DEVICE"
 for _ in $(seq 1 40); do  # the new process is told of them one by one, as this looks
   [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" -lt 2 ] || break
   sleep 0.25
@@ -95,7 +95,7 @@ if [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" = 2 ] && [ "$
   echo "PASS and not an automatic match that an unenroll ended"
 else FAILED=1; echo "FAIL biometrics: $(grep "biometrics" "$LOG" | tail -8)"; fi
 SCALE="bluetooth pair 00:11:22:33:44:55 profiles=none class=1f00 uuids=00001101-0000-1000-8000-00805f9b34fb name=Kitchen Scale"
-if [ -n "${ACTIVITIES_HERE:-}" ]; then :  # no such command there
+if [ -n "${ART_ENGINE:-}" ]; then :  # no such command there
 elif grep -q "remote\] .*control .*$SCALE" "$LOG" && grep -q "remote\] .*control .*bluetooth connect 00:11:22:33:44:66 .*battery=60 name=Buds" "$LOG"; then
   echo "PASS and the Bluetooth devices as they are now"
 else FAILED=1; echo "FAIL bluetooth: $(grep "bluetooth" "$LOG" | tail -8)"; fi

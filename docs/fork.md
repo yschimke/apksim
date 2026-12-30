@@ -20,11 +20,11 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 | AI glasses: `--glasses`, `glasses` ([glasses.md](internals/glasses.md)) | aglose, after the headset |
 | The app's data as a whole: `data`, `--data-from` and `adb shell content` ([storage-and-device.md](internals/storage-and-device.md)) | aglose, as two or three changes |
 | `apksim os --headless` and the client's `ApksimApp` ([multi-app.md](multi-app.md)) | aglose |
-| Sound of `MediaPlayer` and `SoundPool`, Ogg Vorbis ([media.md](internals/media.md) "Sound of MediaPlayer and SoundPool") | aglose, as three changes; `audiowatch` for all apps goes with `os --headless` |
+| Sound of `SoundPool` ([media.md](internals/media.md) "Sound of MediaPlayer and SoundPool") | aglose, open there as #1671; `audiowatch` for all apps goes with `os --headless` |
 | Microphone: `--mic live` with `micwatch`, and `MediaRecorder`'s sound ([media.md](internals/media.md) "Microphone") | aglose, as two changes; `micwatch` for all apps goes with `os --headless` |
 | Wear SDK: versions, `RemoteInteractionsManager`, `WearSettings` ([wear.md](internals/wear.md)) | aglose, once the watch's own screens are in |
-| Plugin hooks beyond aglose's service plugins: commands with names of their own, `command`, `calls`, `appPackages`, `addWearManager` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. `plugin ID ARGS` and activity results are open there as #1610 and #1609: once they have landed, the plugins move to those and the fork's own goes |
-| A plugin's renderer for tiles and Wear widgets, and its runtime for Watch Face Format faces ([plugins.md](internals/plugins.md) "Renderers") | aglose, open there as #1580 and #1579. `loadApk`, which the fork's plugins use for it, goes with them or stays out |
+| Plugin hooks beyond aglose's service plugins: commands with names of their own, `command`, `calls`, `appPackages`, `addWearManager` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. `plugin ID ARGS` (#1610) and activity results (#1609) have landed there: the plugins move to those, and then the fork's own goes |
+| `loadApk`, which the fork's plugins use to draw tiles, Wear widgets and Watch Face Format faces ([plugins.md](internals/plugins.md) "Renderers") | The hooks for renderers have landed at aglose; `loadApk` goes there or stays out |
 | Headphones and serial Bluetooth devices: `bluetooth connect`, `rfcommwatch` ([bluetooth.md](bluetooth.md)) | aglose, as two changes: headphones, then the serial sockets |
 | Smaller ones: `battery`, `cutout`, `network rule`, a frozen clock, `debug rtl`, screen reader headings and actions, fixes to the native loader | aglose, one small change each |
 | The runtime's libraries fetched from Google's copy of Maven Central first (`build.gradle.kts`) | aglose, ready |
