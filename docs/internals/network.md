@@ -248,6 +248,12 @@ its certificate). Any option turns it on; without one, the hooks cost one static
   sent none. Checked: `SystemSourcesTest` in a container with `--network none` (`scripts/ci-tests.sh`): 11 of its 18
   tests failed before. With neither an interface nor a proxy there is still no network, as before. Not done: the app's own
   `NetworkInterface` and native `getifaddrs` calls, which still see only the loopback.
+  A WebView's pages go through that proxy too: `PageProxy.connected` asks it for the host with a CONNECT, by name, for
+  https and (`http.proxyHost`) for http, not for this machine nor for `http.nonProxyHosts`. Before, the page proxy looked
+  the name up itself, which nothing in such a sandbox answers (`net::ERR_NAME_NOT_RESOLVED`). What the proxy refuses is
+  `ERR_CONNECTION_REFUSED`. Checked: `check-page-proxy.sh` (live) and, by hand, a sign-in page on Linux x64 in a sandbox
+  with no interface. Not done: `socksProxyHost`, a proxy with a password, a proxy that takes no CONNECT for port 80, and
+  `network 3g` or `record` for pages by a proxy on this machine, as for the app's own requests through one.
 - WifiManager as a connected API 31+ device's (`SimWifi`; issue 96's actual cause): getMaxSignalLevel() 4 and
   calculateSignalLevel(rssi) on RssiUtil's default thresholds (-88/-77/-66/-55), the static
   calculateSignalLevel(rssi, n) by the classic -100..-55 formula, getConnectionInfo at -50 dBm, 5180 MHz, 866 Mbps while
@@ -354,8 +360,8 @@ options), and no link on the way lies in such a folder or outside the home folde
 `/` and are trusted), so a link an app planted there gets nothing. A file outside the home folder is readable already
 and gets no rule. A refused or missing trust store, or one with a `"` or `\`, prints one line on stderr; `NONE` prints
 nothing. Never a folder; not in a beamed app's profile. Not done: a folder that only an earlier run could write (another `--test-outputs`, another checkout's `work/`) is not known to this run, so a link planted there is not refused. `scripts/check-sandbox-writes.sh` checks it. A warm standby is
-not used for such a launch (the option is not one a standby takes), so its profile is never stale. Not done: the proxy
-for WebKit pages (webview.md).
+not used for such a launch (the option is not one a standby takes), so its profile is never stale. A WebView's pages use
+the proxy as well.
 
 ## The page proxy
 `net/PageProxy` is the way a WebView's pages reach the network (issue 916), started by the first one that needs it: webview.md "The network" has
