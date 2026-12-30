@@ -71,7 +71,7 @@ Processes then call each other directly.
   around a dialog.
 - Their input: Back, keys, text and the wheel go to the process as the window's own events (`Host.goesAway`), touches as the stand-in's view gets them. A frame also says where the activity's windows take touches (`Host.awayTakes`: nowhere with `FLAG_NOT_TOUCHABLE` or before its first picture, only inside with `FLAG_NOT_TOUCH_MODAL`): others go to what is below the stand-in, and windows with `FLAG_WATCH_OUTSIDE_TOUCH` hear of them (`Host.OUTSIDE`; those of the process that gets the touch from that process itself). In the process, what is asked after input waits until that input is done (`Host.awayActivities`), so an activity has all that was typed as it pauses. Keys do not: a device gives no window below the focused activity the focus either (`DisplayContent.mFindFocusedWindow`).
 - The commands that read or act on what is shown (`AwayCommands.theirs`: `nodes`, `tap-text`, `ui`, `ui-tree`, `viewtree`, `windows`, `insets`, `a11y`,
-  `recreate`) go to the process whose activity is in front (`Host.awayTop`), behind the input sent to it, and its loop answers as it answers a
+  `recreate`, `backgesture`, whose `target` is home or an activity by what is below here) go to the process whose activity is in front (`Host.awayTop`), behind the input sent to it, and its loop answers as it answers a
   client. `wait until` and `wait-tree` go there with the time that is left, and end here when that process has not answered `Host.AWAY_LATE_NANOS` after it (`settle` too). When the screen passes to another process before the answer, the
   command is asked again of that one, or here (`AwayCommands.inFront`). `settle` waits here for the first picture, asks the other process, whose last
   picture must have gone out too, and then waits for that to be drawn here. `ui tree`'s revisions are far apart from process to process
@@ -84,11 +84,14 @@ Processes then call each other directly.
   policy answer it, and all processes have what it grants.
 - What a process asked of the others before it ends itself goes out first (`sendPending`), and what it asked of the default
   process before it kills that (`kill`): a restart helper's start is there when the kill comes, which the default process
-  does right behind it, so it is launched again (`Restarts`).
+  does right behind it, so it is launched again (`Restarts`). The kill names that start (`Restarts.pending`), which
+  may have come up by then.
 - The run ends with the status of a process that took the last activity with it (`AwayActivity.lost`): 10 for a crash, as when
-  all runs in one. One killed by another of the app's processes does not count. With other activities on the stack the app runs on.
+  all runs in one, also in the `onStop` or `onDestroy` after it finished if that comes within the second the run lasts then
+  (`Exits.LINGER_MS`), and 1 for a process that did not come up. One killed by another of the app's processes does not count. With other activities on the stack the app runs on.
 - The clipboard is one (`ProcessClipboard`): a copy goes to the default process, whose order holds, and from there to each, and
-  so to the Mac's. A process that starts has it before `Application.onCreate`.
+  so to the Mac's. A process that starts has it before `Application.onCreate`. A clip over 4 MB
+  stays in its process, with a line in the log (a device takes less than 1 MB).
 - `Process.killProcess` of another of the app's processes, `getRunningAppProcesses` (preserving each peer's reported
   importance and process state: the default process's current `Host.processState()` — republished when the default
   process hides, locks, resumes or empties/populates its activity stack — and for declared child processes

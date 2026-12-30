@@ -60,7 +60,9 @@ public class WebActivity extends Activity {
   private ClipboardManager.OnPrimaryClipChangedListener listener;
 
   private static String copied(ClipboardManager c) {
-    return c.hasPrimaryClip() ? "copied " + c.getPrimaryClip().getItemAt(0).getText() : "nothing copied";
+    if (!c.hasPrimaryClip()) return "nothing copied";
+    String text = c.getPrimaryClip().getItemAt(0).getText().toString();
+    return "copied " + (text.length() > 100 ? text.length() + " characters" : text);
   }
 
   private void log(String what) {
@@ -111,6 +113,7 @@ public class WebActivity extends Activity {
         if (s.toString().endsWith("stuck")) SystemClock.sleep(4000);
         if (s.toString().equals("hidden")) getWindow().getDecorView().setVisibility(View.INVISIBLE);
         if (s.toString().equals("copy")) getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("web", "from :web " + Process.myPid()));
+        if (s.toString().endsWith("much")) getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("web", "x".repeat(9 << 20)));
         if (s.toString().endsWith("remove")) getSystemService(ActivityManager.class).getAppTasks().get(0).finishAndRemoveTask();
         if (s.toString().equals("front")) text.postDelayed(() -> getSystemService(ActivityManager.class).getAppTasks().get(0).moveToFront(), 1500);
         if (s.toString().equals("again")) startActivity(new Intent(getIntent()).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

@@ -80,7 +80,7 @@ Unless you ask for [processes of their own](#processes-of-their-own), an app run
 
 - starts when something first calls it (one of its activities opens, a start or bind of its service, a call to its provider, a broadcast for its receiver) and takes about half a second to start on a Mac, a second on Linux;
 - runs `Application.onCreate`, and has its own statics, native libraries and process id;
-- shares the app's files, user id, permissions and clipboard. The path of the data folder differs between processes, but each can open the other's.
+- shares the app's files, user id, permissions and clipboard (but for a copy over 4 MB). The path of the data folder differs between processes, but each can open the other's.
 
 If a process ends, its bindings are disconnected, those with `BIND_AUTO_CREATE` are then connected to a new one, and its binders are dead. `ActivityManager.getRunningAppProcesses()` lists the processes that run.
 

@@ -230,6 +230,9 @@ first "once it has paused" "WebActivity paused" "HereDialog resumed"
 python3 "$HERE/drive.py" "$PORT" "back" "wait 500" "$(am WebActivity)" "wait 1500" > /dev/null
 web "a dialog of the default process takes the focus from it" "$(am HereDialog)" "WebActivity focus false"
 web "and gives it back" "back" "WebActivity focus true"
+python3 "$HERE/drive.py" "$PORT" "$(am "HereDialog --es keys through")" "wait 1000" > /dev/null
+web "one that takes no keys leaves them to it" "type under" "WebActivity text under"
+python3 "$HERE/drive.py" "$PORT" "$(am "HereDialog -f 0x20000000")" "wait 700" > /dev/null  # it ends
 FROM="$(wc -l < "$LOG")"
 python3 "$HERE/drive.py" "$PORT" "$(am "WebActivity --es do dialog\ behind")" "wait 1000" "$(am HereDialog)" "wait 1500" > /dev/null
 LAST="$(tail -n "+$((FROM + 1))" "$LOG" | grep -oE "WebActivity dialog .*" | tr '\n' ' ')"
@@ -352,6 +355,9 @@ web "started again it has that" "$(am WebActivity)" "WebActivity starts with cop
 sleep 1
 python3 "$HERE/drive.py" "$PORT" "type copy" "wait 700" > /dev/null
 answers "and the first it copies then is there too" "clipboard" "from :web $(web_pid)"
+python3 "$HERE/drive.py" "$PORT" "type much" "wait 1500" > /dev/null
+web "a copy too large for the others leaves the process connected" "type so" "WebActivity text copymuchso"
+answers "and the clipboard there as it was" "clipboard" "from :web $(web_pid)"
 python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
 printf hello > "$CONFIG/picked.txt"
 web "one that asks for a file starts" "$(am "WebActivity --es do pick")" "WebActivity resumed"
@@ -431,6 +437,16 @@ if not within: sys.exit("no tap came before the answer")
 EOF
 )"; then echo "PASS settle waits for what comes of a tap while it runs"; else FAILED=1; echo "FAIL settle with a late tap: $LAST"; fi
 
+# The back gesture.
+python3 "$HERE/drive.py" "$PORT" "$(am BackActivity)" "settle" > /dev/null
+answers "a back gesture gets to one that follows it" "backgesture start 7 900 left" "target=app animated=1"
+web "which hears how far it is" "backgesture progress 200 900 0.5" "BackActivity is at 0.5"
+web "that it is cancelled" "backgesture cancel" "BackActivity is cancelled"
+web "of the next" "backgesture start 9 900 left" "BackActivity starts at 9"
+web "and that it is done" "backgesture commit" "BackActivity is done"
+answers "one that does not follow it any more has another below it, as the default process knows" "backgesture start 5 900 left" "target=activity animated=0"
+web "and gets a plain Back" "backgesture commit" "BackActivity ends it"
+
 # The display.
 web "a turn of the display reaches it" "rotate right" "WebActivity is 1782x822 turned 1"
 python3 "$HERE/drive.py" "$PORT" "settle" > /dev/null
@@ -501,7 +517,7 @@ if [[ -n "$LEFT" ]]; then FAILED=1; echo "FAIL processes left after the app ende
 if [ -z "${ACTIVITIES_HERE:-}" ]; then
 # An app that starts with an activity of another process: its first frame has that one's picture, and the same start again finds it.
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --snapshot --processes declared --control auto --data-slots processcheck --permissions screen \
-  --no-autofill --anr-timeout 9 --nav-bar off --max-fps 60 \
+  --no-autofill --anr-timeout 9 --nav-bar off --max-fps 60 --ui-inspect attributes \
   --activity dev.apksim.processes.WebActivity --shot "$CONFIG/first.png" "$APK" > "$LOG" 2>&1 &
 PID=$!
 for _ in $(seq 1 240); do [ -s "$CONFIG/first.png" ] && break; sleep 0.25; done
@@ -514,6 +530,7 @@ if grep -q "WEB WebActivity draws for a snapshot" "$LOG"; then echo "PASS --snap
 else FAILED=1; echo "FAIL --snapshot does not reach the other process"; fi
 if grep -q "WEB WebActivity has noAutofill true anrTimeout 9 navBar off maxFps 60" "$LOG"; then echo "PASS nor do its other options stay behind, --no-autofill above all"
 else FAILED=1; echo "FAIL options: $(grep "WebActivity has noAutofill" "$LOG" | tail -1)"; fi
+answers "nor the switches of --ui-inspect" "ui" '"attributes":"on"'
 python3 "$HERE/drive.py" "$PORT" "permission revoke CAMERA" "type ask" "wait 700" > /dev/null
 web "a permission dialog over one that takes no touches takes them" "tap-text Allow" "WebActivity asked 7 android.permission.CAMERA 0 0"
 web "text that starts it again is typed" "type again" "WebActivity text again"
@@ -531,6 +548,7 @@ ends() {  # NAME, the activity, the launch's status, what the log must say
   if [ "$status" = "$3" ] && grep -q "$4" "$LOG"; then echo "PASS $1"; else FAILED=1; echo "FAIL $1: status $status, $(grep "^\[apksim\] \(exit\|restart\)" "$LOG" | tail -2)"; fi
 }
 ends "a crash in the process of the only activity ends the run as one in the default process does" CrashActivity 10 "exit 10: process dev.apksim.processes:web ended with 10 (it crashed" --exit-after-first-frame
+ends "and one as it is destroyed, once it has finished" LateCrashActivity 10 "exit 10: process dev.apksim.processes:web ended with 10 (it crashed"
 ends "a start is not lost when the one that asked for it kills the default process" RestartActivity 137 "restart: the app started .MainActivity"
 # One that shows nothing until its question has been answered.
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --control auto --data-slots processcheckask --permissions screen \

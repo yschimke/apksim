@@ -20,7 +20,7 @@ final class AwayCommands {
 
   /** {@code uiautomator dump}'s XML, for the shell in the default process: no command of a client's. */
   static final String UI_DUMP = "ui-dump";
-  private static final Set<String> READS = Set.of("nodes", "tap-text", "ui", "ui-tree", "viewtree", "windows", "insets", "a11y", "recreate", "clear-text", "replace64", UI_DUMP);
+  private static final Set<String> READS = Set.of("nodes", "tap-text", "ui", "ui-tree", "viewtree", "windows", "insets", "a11y", "recreate", "clear-text", "replace64", "backgesture", UI_DUMP);
 
   /** Whether A is one that whoever has the views answers, once. {@code settle}, {@code wait} and {@code wait-tree} are too, over time (Host). */
   static boolean theirs(String[] a) {
@@ -88,16 +88,16 @@ final class AwayCommands {
 
   /** Whether A does something: it is not done twice. */
   static boolean acts(String[] a) {
-    return Set.of("tap-text", "recreate", "clear-text", "replace64").contains(a[0]);
+    return Set.of("tap-text", "recreate", "clear-text", "replace64", "backgesture").contains(a[0]);
   }
 
-  /** Every loop turn, with the stand-in in front, or null. A command whose process no longer has the screen is asked again, of the one that has. */
+  /** Every loop turn, with the stand-in in front, or null. A command whose process no longer has the screen, or has ended (the one in front may be a new one of its name), is asked again, of the one that has. */
   static void inFront(AwayActivity a) {
     if (ASKED.isEmpty() && OUTDATED.isEmpty()) return;
     List<Asked> left = new ArrayList<>(OUTDATED);
     OUTDATED.clear();
     ASKED.forEach((number, asked) -> {
-      if ((a == null || !a.process().equals(asked.of.process())) && ASKED.remove(number) != null) {
+      if ((a == null || !a.process().equals(asked.of.process()) || asked.of.processGone()) && ASKED.remove(number) != null) {
         discard(number);
         left.add(asked);
       }

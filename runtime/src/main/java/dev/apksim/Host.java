@@ -1094,7 +1094,13 @@ public class Host {
   private void answer(Control.Pending cmd) {
     AwayActivity a = AppProcesses.on && AwayCommands.theirs(cmd.args) ? awayTop() : null;
     if (a != null) {
-      AwayCommands.ask(a, cmd, cmd.args, finishes(cmd), AwayCommands.acts(cmd.args) ? () -> cmd.fail("error: the screen changed before it was done") : () -> answer(cmd));
+      AwayCommands.Answer to = finishes(cmd);
+      if (cmd.args[0].equals("backgesture") && cmd.args.length > 1) {
+        if (cmd.args[1].equals("commit")) FlightRecorder.input(new SimWindow.Event(SimWindow.BACK, 0, 0, 0));  // as backGesture does
+        // Only this process knows what is below it.
+        if (cmd.args[1].equals("start")) to = (reply, failed) -> finishes(cmd).is(reply.replaceFirst("^target=(home|activity) ", "target=" + (stack.size() <= 1 ? "home" : "activity") + " "), failed);
+      }
+      AwayCommands.ask(a, cmd, cmd.args, to, AwayCommands.acts(cmd.args) ? () -> cmd.fail("error: the screen changed before it was done") : () -> answer(cmd));
       return;
     }
     String reply;
@@ -1334,8 +1340,7 @@ public class Host {
               }
             }
             if (lastTreeSig != null && layoutIdle && now - treeStableSince >= treeQuietNanos
-                && (frames == lastTreeSampleFrames || now - lastTreeSampleNanos < 20_000_000L)) {
-              if (!rasterDirty) hw.withLatestFrame(b -> {});
+                && (frames == lastTreeSampleFrames || now - lastTreeSampleNanos < 20_000_000L) && rastered()) {
               keepSettledTree(Inspect.rev() - frames == lastTreeSampleChanges ? Inspect.rev() : -1, lastTreeAct, lastTreeBody);
               settledTreeNanos = lastTreeSampleNanos;
               pending.fail("error: not settled after " + (now - start) / 1_000_000 + " ms (tree stable): " + busy);
@@ -1346,8 +1351,7 @@ public class Host {
       } else if (quietSince == 0) {
         quietSince = now;
         framesAtQuiet = frames;
-      } else if (now - quietSince >= (quiet != null ? Math.min(quietNanos, 20_000_000L) : quietNanos)) {
-        if (!rasterDirty) hw.withLatestFrame(b -> {});  // the last frame's raster has finished: `shot` reads it
+      } else if (now - quietSince >= (quiet != null ? Math.min(quietNanos, 20_000_000L) : quietNanos) && rastered()) {
         pending.finish("settled in " + (now - start) / 1_000_000 + " ms"
             + (idleFrameLoop ? " (a frame loop runs that draws nothing: a Compose Popup polling its position, say)" : "") + (quiet != null ? theirs : "") + (controls.hidden() ? " (app in background: `resume` brings it back)" : ""));
         return true;
@@ -1361,6 +1365,12 @@ public class Host {
         return true;
       }
       return false;
+    }
+
+    /** Once the last frame's raster has finished, as {@code shot} reads it: false while that is still to reach the app's default process. */
+    private boolean rastered() {
+      if (!rasterDirty) hw.withLatestFrame(b -> {});
+      return !AppProcesses.on || !AppProcesses.other() || !AwayActivities.sending();
     }
 
     /** {@code settle} for the time that is left, by the process whose activity is in front. */
@@ -3184,7 +3194,8 @@ public class Host {
         return false;
       }
     }
-    AwayActivity a = e.type() == SimWindow.WHEEL && !Device.current().watch() ? awayOf(wheelTarget(rootViews())) : awayTop();
+    // Not awayTop: an activity of this process over it may leave it the keys (FLAG_NOT_FOCUSABLE).
+    AwayActivity a = awayOf(e.type() == SimWindow.WHEEL && !Device.current().watch() ? wheelTarget(rootViews()) : keyTarget(rootViews()));
     if (a == null) return false;
     if (e.type() == SimWindow.KEY && !isBack(e) && controls.systemKey((int) e.value())) return true;
     a.input(e.type(), e.x(), e.y(), e.value());
