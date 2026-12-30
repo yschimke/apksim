@@ -175,7 +175,7 @@ final class PageProxyCheck {
     System.out.println("== a proxy of the JVM's");
     int proxied = tls(servers, "proxied.test", null, PageProxyCheck::http1);
     List<String> asked = Collections.synchronizedList(new ArrayList<>());
-    int upstream = serve((s, in, out) -> {
+    Handler asks = (s, in, out) -> {
       String to = Net.readLine(in).split(" ")[1];
       while (!Net.readLine(in).isEmpty()) {}
       asked.add(to);
@@ -195,9 +195,13 @@ final class PageProxyCheck {
         back.start();
         in.transferTo(up.getOutputStream());
       }
+    };
+    int upstream = serve(asks), inClear = serve((s, in, out) -> {
+      asked.add("in the clear:");
+      asks.serve(s, in, out);
     });
     String[] options = {"https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts"};
-    String[] values = {"127.0.0.1", "" + upstream, "127.0.0.1", "" + upstream, "*.direct.test|x.test"};
+    String[] values = {"127.0.0.1", "" + upstream, "127.0.0.1", "" + inClear, "*.direct.test|x.test"};
     for (int i = 0; i < options.length; i++) System.setProperty(options[i], values[i]);
     try {
       same("200 HTTP_1_1 /p", () -> get(page, "https://proxied.test/p"), "a page's https through it, by name");
@@ -207,10 +211,14 @@ final class PageProxyCheck {
       long t = System.nanoTime();
       check(got(() -> get(page, "https://refused.test/p")).contains("Exception") && proxy.failure("refused.test", 443, t).reason() == PageProxy.Reason.REFUSED,
           "one it refuses fails as refused: " + proxy.failure("refused.test", 443, t));
-      check(asked.equals(List.of("proxied.test:443", "clear.test:80", "refused.test:443")), "it was asked for " + asked);
+      check(asked.equals(List.of("proxied.test:443", "in the clear:", "clear.test:80", "refused.test:443")), "it was asked for " + asked);
       same("200 HTTP_1_1 /p", () -> get(page, "https://h1.localhost:" + h1 + "/p"), "not for this machine");
       check(got(() -> get(page, "https://a.direct.test/p")).contains("Exception"), "nor for a host of http.nonProxyHosts");
-      check(asked.size() == 3, "which it never heard of: " + asked);
+      check(asked.size() == 4, "which it never heard of: " + asked);
+      Net.command(new String[] {"network", "offline"});
+      check(got(() -> get(page, "https://proxied.test/off")).contains("Exception") && asked.size() == 4, "offline neither is asked");
+      Net.command(new String[] {"network", "online"});
+      same("200 HTTP_1_1 /on", () -> get(page, "https://proxied.test/on"), "and online again it is");
     } finally {
       for (String o : options) System.clearProperty(o);
     }
