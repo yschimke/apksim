@@ -36,13 +36,13 @@ abstract class SoundReader implements Closeable {
     if (tag.startsWith("RIFF") && tag.startsWith("WAVE", 8)) return Wav.of(in);
     if (tag.startsWith("OggS")) {
       Mp4 opus = OggOpus.read(in);
-      return opus != null ? Coded.of(opus, opus.tracks.get(0)) : OggVorbis.of(in);
+      return opus != null ? Coded.of(opus, opus.tracks.get(0), false) : OggVorbis.of(in);
     }
     if (tag.startsWith("fLaC")) return null;
     Mp4 file = Mp4.looksLike(in) ? Mp4.read(in) : WebM.looksLike(in) ? WebM.read(in) : null;
     if (file != null) {
       Mp4.Track t = file.first(false);
-      return t == null ? new None() : Coded.of(file, t);
+      return t == null ? new None() : Coded.of(file, t, true);
     }
     return Coded.frames(in);
   }
@@ -145,13 +145,17 @@ abstract class SoundReader implements Closeable {
     private final Mp4 file;
     private final Mp4.Track track;
     private final int codec;
-    private int lead;  // samples a channel the encoder put in front
+    private final int lead;  // samples a channel in front that are not heard: the encoder's, or what an edit list leaves out
+    private long leadUs;
     private long decoder;
     private ByteBuffer input = ByteBuffer.allocateDirect(1 << 14);
     private final ByteBuffer output = ByteBuffer.allocateDirect(1 << 16).order(ByteOrder.nativeOrder());
     private int at;
     private int skip;
     private boolean sniff;
+    private boolean counted = true;
+    private float gain = 1;
+    private int from;  // the packet decoding began at
     private boolean fresh = true;  // the decoder has decoded nothing yet
     private static final long HOLE_US = 50_000;
     private short[] first;
@@ -163,15 +167,18 @@ abstract class SoundReader implements Closeable {
       this.track = track;
       this.codec = codec;
       this.lead = lead;
-      skip = lead;
     }
 
-    static SoundReader of(Mp4 file, Mp4.Track t) throws IOException {
+    /** [counted]: the packets' times count what [lead] leaves out; Ogg's reader has taken it off. */
+    static SoundReader of(Mp4 file, Mp4.Track t, boolean counted) throws IOException {
       byte[] csd = t.csd.isEmpty() ? null : t.csd.get(0);
       if (t.mime.equals("audio/opus")) {
         if (!SimAudio.opusAvailable() || t.channels > 2) return null;
-        int lead = csd != null && csd.length >= 12 && csd[0] == 'O' ? (int) le(csd, 10, 2) : 0;
-        return new Coded(file, t, SimAudio.OPUS, lead).start(48000, null);
+        int lead = csd != null && csd.length >= 12 && csd[0] == 'O' ? (int) le(csd, 10, 2) : (int) (t.leadUs * 48 / 1000);
+        Coded c = new Coded(file, t, SimAudio.OPUS, lead);
+        c.counted = counted;
+        c.gain = (float) Math.pow(10, (csd != null && csd.length >= 18 ? (short) le(csd, 16, 2) : t.gain) / 5120.0);
+        return c.start(48000, null);
       }
       if (!SimAudio.decodersAvailable()) return null;
       if (t.mime.equals("audio/mpeg")) return new Coded(file, t, SimAudio.MP3, (int) (t.leadUs * t.rate / 1_000_000)).start(t.rate, null);
@@ -197,9 +204,10 @@ abstract class SoundReader implements Closeable {
       if (decoder == 0) return null;
       this.rate = rate;
       try {
+        leadUs = Math.round(lead * 1e6 / rate);
         if (codec == SimAudio.AAC && config != null && config.length == 2 && dev.apksim.HostOs.MAC) sniff(config);
+        place(0);
         first = decode();
-        gapUs = gap(0);
       } catch (IOException | RuntimeException e) {
         close();
         throw e;
@@ -257,8 +265,11 @@ abstract class SoundReader implements Closeable {
     private int missing(int i, int frames) {
       boolean begins = fresh;
       fresh = false;
-      if (!begins || codec != SimAudio.MP3 || i + 1 >= track.count) return 0;
-      return Math.max(0, (int) Math.round((track.pts[i + 1] - track.pts[i]) * (double) rate / 1_000_000) - frames);
+      return begins && codec == SimAudio.MP3 ? Math.max(0, mp3Frame() - frames) : 0;
+    }
+
+    private int mp3Frame() {
+      return rate >= 32000 ? 1152 : 576;
     }
 
     private short[] decode() throws IOException {
@@ -268,11 +279,13 @@ abstract class SoundReader implements Closeable {
         if (track.size[i] <= 0) continue;
         if (track.endUs > 0 && track.pts[i] >= track.endUs) return null;
         int bytes = SimAudio.nativeDecode(decoder, packet(i), 0, track.size[i], output, output.capacity());
-        if (bytes <= 0) continue;  // nothing yet, or a damaged packet
+        if (bytes <= 0) {  // nothing yet, or a damaged packet
+          if (codec == SimAudio.MP3 && fresh && from > 0) skip = Math.max(0, skip - mp3Frame());  // what it needs came before [from]
+          continue;
+        }
         int real = SimAudio.nativeDecoderRate(decoder);
         if (real != rate && rate > 0) {  // HE-AAC's: what was counted at the rate the file says
           skip = (int) ((long) skip * real / rate);
-          lead = (int) ((long) lead * real / rate);
         }
         rate = real;
         channels = Math.max(1, SimAudio.nativeDecoderChannels(decoder));
@@ -283,8 +296,11 @@ abstract class SoundReader implements Closeable {
           int hole = (int) ((time - expected) * rate / 1_000_000), passed = Math.min(skip, hole);  // a seek into it
           skip -= passed;
           gapUs = (hole - passed) * 1_000_000L / rate;
+          expected = time;
         }
-        expected = Math.max(expected, time) + frames * 1_000_000L / rate;  // a WebM's laced frames all have their block's time
+        // Counted on rather than taken from each packet: small holes add up to one worth filling, and a WebM's laced frames
+        // all have their block's time.
+        expected = (expected < 0 ? time : expected) + frames * 1_000_000L / rate;
         int drop = Math.min(skip, frames);
         skip -= drop;
         if (track.endUs > 0 && after > track.endUs) frames -= (int) ((after - track.endUs) * rate / 1_000_000);
@@ -292,6 +308,7 @@ abstract class SoundReader implements Closeable {
         short[] out = new short[(frames - drop) * channels];
         int silent = Math.min(frames - drop, Math.max(0, missing - drop));
         output.asShortBuffer().position(Math.max(0, drop - missing) * channels).get(out, silent * channels, out.length - silent * channels);
+        if (gain != 1) for (int k = 0; k < out.length; k++) out[k] = clip(out[k] * gain);
         return out;
       }
       return null;
@@ -304,21 +321,21 @@ abstract class SoundReader implements Closeable {
       expected = -1;
       fresh = true;
       SimAudio.nativeDecoderReset(decoder);
-      if (ms <= 0) {
-        at = 0;
-        skip = lead;
-        gapUs = gap(0);
-        return;
-      }
+      place(Math.max(0, ms));
+    }
+
+    /** Where decoding begins for a place in the sound, and what is thrown away up to there. */
+    private void place(long ms) {
       gapUs = gap(ms * 1000);
-      // Decoded from 80 ms before, for the codecs whose packets lean on the ones before them, and thrown away up to there.
-      // A packet's time counts the lead where its file's reader has not taken it off (Ogg's does).
-      long us = ms * 1000 + (codec != SimAudio.OPUS && rate > 0 ? lead * 1_000_000L / rate : 0);
-      int i = track.syncBefore(us - 80_000);
-      at = i;
-      skip = (int) Math.max(0, (us - track.pts[i]) * rate / 1_000_000);
-      if (gapUs > 0) skip = lead;
-      else if (i == 0 && codec == SimAudio.OPUS) skip += lead;
+      // Decoded from 80 ms before, for the codecs whose packets lean on the ones before them.
+      long us = Math.max(ms * 1000, track.pts[0]) + (counted ? leadUs : 0);
+      int i = us - track.pts[0] < 1_000_000 && ms == 0 ? 0 : track.syncBefore(us - 80_000);
+      while (i > 0 && track.pts[i - 1] == track.pts[i]) i--;  // the first of a WebM's laced frames
+      // An MP3 frame's data begins up to 511 bytes before it, in frames that hold less the lower the bit rate is.
+      if (codec == SimAudio.MP3) for (int bytes = 0; i > 0 && bytes < 511; ) bytes += Math.max(1, track.size[--i] - 38);
+      at = from = i;
+      skip = (int) Math.max(0, Math.round((us - track.pts[i]) * (double) rate / 1_000_000));
+      if (i == 0 && !counted) skip += lead;
     }
 
     @Override

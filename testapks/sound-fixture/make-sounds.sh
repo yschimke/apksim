@@ -29,3 +29,7 @@ open("cut.m4a", "wb").write(b)
 PY
 tone 1300 48000 3 -ac 1 -c:a libopus -b:a 32k -bitexact webm.webm
 ls -l
+# For MediaProbeCheck alone: a rising tone at 8 kbit/s, whose frames lean on many before them, and Opus in an MP4.
+cd ../../files
+ffmpeg -v error -y -f lavfi -i "aevalsrc='0.4*sin(2*PI*(200*t+300*t*t))':s=22050:d=3" -ac 1 -c:a libmp3lame -b:a 8k -map_metadata -1 low.mp3
+tone 800 48000 1 -ac 1 -c:a libopus -b:a 24k -bitexact opus.mp4

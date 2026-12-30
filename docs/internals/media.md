@@ -330,7 +330,8 @@ Checked by `scripts/sound-check.py` (`ci-smoke.sh`): `testapks/sound-fixture` pl
 and the pitch, length and level of what `audiowatch` gives are compared, for a loop, pause, seek, speed, volume, a next
 player, a voice call's stream, a loop's exact length, a late track, one with a hole, one that ends early and a slow MediaDataSource too, and for a
 SoundPool's sound, its rate, loop and the loop's exact length, autoPause, autoResume, stop and priorities (`setVolume` and the calls for one stream's pause, rate
-and loop are not checked). `MediaProbeCheck` has Vorbis's transform and seek, and that a WebM's
+and loop are not checked). `MediaProbeCheck` has Vorbis's transform and seek, where a
+codec's sound begins and ends and where a seek lands (MP3 of a low bit rate, AAC, Opus in an MP4 and laced in a WebM), an Opus header's gain, and that a WebM's
 length is read without its samples (unless its header has none, as in a live recording).
 
 Not done: FLAC, AMR, MIDI, MP1 and MP2, ADPCM, A-law and mu-law WAV, Opus of more than two channels and Vorbis in a WebM (silent, with a line in the log); a MediaDataSource of unknown

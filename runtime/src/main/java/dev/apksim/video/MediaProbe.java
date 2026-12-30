@@ -103,8 +103,17 @@ final class MediaProbe {
     Mp4 file = WebM.header(s);
     if (file == null) return -1;
     long us = 0;
-    for (Mp4.Track t : file.tracks) us = Math.max(us, t.durationUs > 0 ? t.durationUs : t.count == 0 ? 0 : t.pts[t.count - 1]);
+    for (Mp4.Track t : file.tracks) us = Math.max(us, t.durationUs > 0 ? t.durationUs : t.count == 0 ? 0 : end(file, t));
     return us / 1000;
+  }
+
+  /** Where a track ends whose file says no length: after its last block, all of whose frames have the block's time. */
+  private static long end(Mp4 file, Mp4.Track t) throws IOException {
+    long last = t.pts[t.count - 1];
+    if (!t.mime.equals("audio/opus")) return last;
+    long samples = 0;
+    for (int i = t.count - 1; i >= 0 && t.pts[i] == last; i--) samples += OggOpus.samples(file.sample(t, i));
+    return Math.max(0, last + (samples - le(t.csd.get(0), 10, 2)) * 1000 / 48);
   }
 
   private static long mp4(Source s) throws IOException {

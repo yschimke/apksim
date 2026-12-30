@@ -50,6 +50,8 @@ final class Mp4 {
     long leadUs;
     /** Where a sound track's file says that it ends, in the time of [pts], or 0: its last packet may hold more. */
     long endUs;
+    /** An Opus stream's own gain, in 256ths of a decibel. */
+    int gain;
 
     private long editEmpty, editStart, editLength;  // movie ticks before the media starts; media ticks skipped; movie ticks played, if one edit
     private long fragmentTicks;
@@ -554,6 +556,9 @@ final class Mp4 {
         }
         case "av1C", "vpcC" -> t.csd.add(Arrays.copyOfRange(b, x.from, x.to));
         case "esds" -> esds(b, x.from + 4, x.to, t);
+        case "dOps" -> {
+          if (x.to - x.from >= 10) t.gain = (short) be(b, x.from + 8, 2);
+        }
         case "wave" -> {  // QuickTime
           for (Box y : boxes(b, x.from, x.to)) if (y.type.equals("esds")) esds(b, y.from + 4, y.to, t);
         }
