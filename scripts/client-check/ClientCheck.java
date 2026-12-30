@@ -170,8 +170,14 @@ public class ClientCheck {
         check("a file of frames numbered with a path is refused", odd.contains("NumberFormatException"), odd);
       }
       try (ApksimAudio audio = app.audio()) {
+        // 50 pieces of 100,000 bytes, of which 4 MB are kept, then one that is none.
+        check("sound for a slow caller", app.command("fed").equals("ok"), "no answer");
+        Thread.sleep(300);
+        long first = audio.next(Duration.ofSeconds(1)).number(), next = first + 1;
+        while (next <= 50 && audio.next(Duration.ofSeconds(1)).number() == next) next++;
+        check("a slow caller loses the oldest pieces, and number() shows it", first == 10 && next == 51, first + " to " + (next - 1) + " of 50");
         String odd = failure(() -> audio.next(Duration.ofSeconds(20)));
-        check("sound that cannot be read ends the stream and says so", odd.contains("the stream ended: "), odd);
+        check("sound that cannot be read ends the stream and says so", odd.contains("the audio stream ended: "), odd);
       }
       String old = failure(() -> app.run("ping"));
       check("an apksim that cannot tell a failure is an error, not a success", old.contains("use a newer one"), old);
@@ -571,7 +577,7 @@ public class ClientCheck {
       for (int i = 1; i <= 50; i++) taken.add(Files.writeString(folder.get(0).resolve("frames-" + i + ".1"), "somebody else's"));
       try (ApksimRawFrames none = app.rawFrames()) {
         String why = failure(() -> { for (int i = 0; i < 3; i++) none.next(Duration.ofSeconds(5)); });
-        check("a file that is there already ends the stream", why.equals("the stream ended"), why);
+        check("a file that is there already ends the stream", why.equals("the frame stream ended"), why);
       }
       List<Path> changed = new ArrayList<>();
       for (Path f : taken) if (!Files.exists(f) || !Files.readString(f).equals("somebody else's")) changed.add(f);
@@ -812,6 +818,8 @@ public class ClientCheck {
 
 /** The control channel of an app that is not there: {@code hang} never answers, {@code crash} ends it, `deaf` ignores quit. */
 class FakeApp {
+  private static final java.util.concurrent.CountDownLatch FED = new java.util.concurrent.CountDownLatch(1);
+
   static void run(String[] args) throws Exception {
     boolean deaf = args[1].equals("deaf");
     try (ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
@@ -852,11 +860,21 @@ class FakeApp {
           System.out.println("[apksim] exit 0: quit command");
           Runtime.getRuntime().halt(0);
         }
+        case "audiowatch" -> {
+          out.println("ok audiowatch\nx what is this");
+          String pcm = java.util.Base64.getEncoder().encodeToString(new byte[100_000]);
+          for (int i = 0; i < 50; i++) out.println("u 0 1 44100 2 " + pcm);
+          out.println("u now 1 44100 2 AAAA");
+          FED.countDown();
+        }
+        case "fed" -> {
+          FED.await();
+          out.println("ok");
+        }
         case "checked ping" -> out.println("unknown command: checked"); // as an older apksim
         default -> {
           if (line.startsWith("shot ")) Files.createSymbolicLink(Path.of(line.substring(5)), Path.of("/etc/hosts"));
-          out.println(line.startsWith("framewatch ") ? "ok framewatch\ns x/y 1 1 4 none"
-              : line.equals("audiowatch") ? "ok audiowatch\nx what is this\nu now 1 44100 2 AAAA" : "ok"); // ok: auth too
+          out.println(line.startsWith("framewatch ") ? "ok framewatch\ns x/y 1 1 4 none" : "ok"); // ok: auth too
         }
       }
     }

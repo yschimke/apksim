@@ -351,7 +351,7 @@ the app's resolver.
 Checked by `scripts/sound-check.py` (`ci-smoke.sh`): `testapks/sound-fixture` plays a tone of another pitch in each format,
 and the pitch, length and level of what `audiowatch` gives are compared, for a loop, pause, seek, speed, volume, a next
 player, a voice call's stream, a loop's exact length, a late track, one with a hole, one that ends early and a slow MediaDataSource too, and for a
-SoundPool's sound, its rate, loop and the loop's exact length, autoPause, autoResume, stop and priorities (`setVolume` and the calls for one stream's pause, rate
+SoundPool's sound, its rate, loop and the loop's exact length, autoPause, autoResume, stop, priorities, a place that is held until its sound has played (with a listener, without, and when it leaves), and a mix louder than 16 bits hold until its volume is applied (`setVolume` and the calls for one stream's pause, rate
 and loop are not checked). `MediaProbeCheck` has Vorbis's transform and seek, an Ogg Vorbis that was cropped, an MP4 cut to begin 13 hours in, a loop at 20 times the speed, where a
 codec's sound begins and ends and where a seek lands (MP3 of a low bit rate, AAC, Opus in an MP4 and laced in a WebM), an Opus header's gain, an Ogg Opus shorter than its first packet, 25 minutes of AAC
 without a hole, a WebM's end and lead-in, and a hole after a late start, and that a WebM's

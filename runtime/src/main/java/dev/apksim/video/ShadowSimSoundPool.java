@@ -40,6 +40,8 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
     double at;
     float left, right, rate;
     boolean paused, autoPaused;
+    long when;  // the time at which [at] is where it is, while nobody listens
+    long until;  // when what the output still holds of it has played, once it has ended
   }
 
   /** Decodes for every pool, one sound after another, as a device's does for each; it ends when there is nothing to do. */
@@ -66,6 +68,8 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   private final Object lock = new Object();
   // The rest is guarded by [lock].
   private final List<Stream> streams = new ArrayList<>();  // the oldest first
+  private final List<Stream> ending = new ArrayList<>();  // mixed to their end, but still heard: each keeps its place
+  private boolean clock;  // nobody listens: the streams go on by the clock
   private int max = 1;
   private int lastStream;
   private Thread mixer;
@@ -200,14 +204,18 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
     synchronized (lock) {
       if (released) return 0;
       if (sound.pcm.length == 0 || !SoundOut.possible()) return ++lastStream;  // takes nobody's place
-      if (streams.size() >= max) {
-        Stream least = streams.get(0);
-        for (Stream s : streams) if (s.priority < least.priority) least = s;
+      long now = System.nanoTime();
+      settle(now);
+      ended(now);
+      if (streams.size() + ending.size() >= max) {
+        Stream least = java.util.stream.Stream.concat(streams.stream(), ending.stream())
+            .min(java.util.Comparator.<Stream>comparingInt(s -> s.priority).thenComparingInt(s -> s.id)).get();  // the oldest of the lowest
         if (least.priority > priority) return 0;
-        streams.remove(least);
+        if (!ending.remove(least)) streams.remove(least);
       }
       Stream s = new Stream();
       s.id = ++lastStream;
+      s.when = now;
       s.sound = sound;
       s.priority = priority;
       s.loop = loop;
@@ -230,7 +238,9 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
 
   private void change(int id, Change c) {
     synchronized (lock) {
+      settle(System.nanoTime());
       for (Stream s : streams) if (s.id == id) c.to(s);
+      for (Stream s : ending) if (s.id == id) c.to(s);  // its priority; the rest is too late
       mix();
     }
   }
@@ -239,13 +249,31 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   protected void stop(int streamID) {
     synchronized (lock) {
       streams.removeIf(s -> s.id == streamID);
+      ending.removeIf(s -> s.id == streamID);
     }
   }
 
   @Implementation protected void pause(int streamID) { change(streamID, s -> s.paused = true); }
   @Implementation protected void resume(int streamID) { change(streamID, s -> s.paused = s.autoPaused = false); }
   @Implementation protected void setPriority(int streamID, int priority) { change(streamID, s -> s.priority = priority); }
-  @Implementation protected void setLoop(int streamID, int loop) { change(streamID, s -> s.loop = loop); }
+  @Implementation protected void setLoop(int streamID, int loop) {
+    synchronized (lock) {
+      change(streamID, s -> s.loop = loop);
+      if (loop == 0) return;
+      long now = System.nanoTime();
+      // Mixed to its end, but still heard: it goes on from there, behind what the output holds by now.
+      if (ending.removeIf(s -> {
+        if (s.id != streamID || now - s.until >= 0) return false;
+        s.when = s.until;
+        streams.add(s);
+        return true;
+      })) {
+        streams.sort(java.util.Comparator.comparingInt(s -> s.id));
+        mix();
+      }
+    }
+  }
+
   @Implementation protected void setRate(int streamID, float rate) { change(streamID, s -> s.rate = speed(rate)); }
 
   @Implementation
@@ -265,6 +293,7 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   @Implementation
   protected void autoPause() {
     synchronized (lock) {
+      settle(System.nanoTime());
       for (Stream s : streams) if (!s.paused) s.paused = s.autoPaused = true;
     }
   }
@@ -272,6 +301,7 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   @Implementation
   protected void autoResume() {
     synchronized (lock) {
+      settle(System.nanoTime());
       for (Stream s : streams) if (s.autoPaused) s.paused = s.autoPaused = false;
       mix();
     }
@@ -285,12 +315,33 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
     synchronized (lock) {
       released = true;
       streams.clear();
+      ending.clear();
       lock.notifyAll();
       if (mixer == null && track != 0) AudioTap.released(track);  // or the mixer does
     }
   }
 
   // ---------------------------------------------------------------- the mixer
+
+  /** Moves the streams to where they are at [now], before one begins or changes and at each turn of the mixer; under [lock]. */
+  private void settle(long now) {
+    streams.removeIf(s -> {
+      if (now - s.when <= 0) return false;
+      if (s.paused) {
+        s.when = now;
+      } else if (clock) {
+        int frames = (int) Math.min(Integer.MAX_VALUE, (now - s.when) * RATE / 1_000_000_000L);
+        s.when += frames * 1_000_000_000L / RATE;
+        return !add(s, null, frames);
+      }
+      return false;
+    });
+  }
+
+  /** Lets go of the streams whose end has been heard, and so of the sounds unloaded meanwhile; under [lock]. */
+  private void ended(long now) {
+    ending.removeIf(s -> now - s.until >= 0);
+  }
 
   private boolean playing() {
     for (Stream s : streams) if (!s.paused) return true;
@@ -321,39 +372,49 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   private void mixing(int stream) {
     SoundOut out = null;
     float[] sum = new float[BLOCK * 2];
-    long before = System.nanoTime();
     try {
       while (true) {
         boolean heard = SoundOut.heard();
         if (!heard && out != null) {
+          // What it still held is not played: the streams are that far behind where they were mixed to.
+          long played = System.nanoTime() + out.pendingMs() * 1_000_000;
           out.close();
           out = null;
-          before = System.nanoTime();
+          synchronized (lock) {
+            for (Stream s : streams) if (!s.paused && s.at > 0) s.when = played;
+            clock = true;
+          }
         }
         synchronized (lock) {
+          ended(System.nanoTime());
           if (!playing()) {
             // The output stays open for a moment: effects come one after another.
             if (!released) lock.wait(1000);
+            ended(System.nanoTime());
             if (!playing()) return;
-            before = System.nanoTime();
           }
           if (heard) {
+            settle(System.nanoTime());
+            clock = false;
             java.util.Arrays.fill(sum, 0);
-            streams.removeIf(s -> !s.paused && !add(s, sum, BLOCK));
+            long until = System.nanoTime() + ((out == null ? 0 : out.pendingMs()) + BLOCK * 1000 / RATE) * 1_000_000;
+            streams.removeIf(s -> {
+              if (s.paused || add(s, sum, BLOCK)) return false;
+              s.until = until;
+              ending.add(s);
+              return true;
+            });
           } else {
             // Nobody could hear it: the streams go on, and end, by the clock.
-            long now = System.nanoTime();
-            int frames = (int) Math.min(Integer.MAX_VALUE, (now - before) * RATE / 1_000_000_000L);
-            before = now;
-            streams.removeIf(s -> !s.paused && !add(s, null, frames));
+            clock = true;
+            settle(System.nanoTime());
             lock.wait(50);
             continue;
           }
         }
         if (out == null) out = new SoundOut(RATE, stream, track);
-        short[] pcm = new short[sum.length];
-        for (int i = 0; i < pcm.length; i++) pcm[i] = muted ? 0 : SoundReader.clip(sum[i]);
-        if (!out.write(pcm, 2, FULL)) heardNothing(BLOCK);
+        if (muted) java.util.Arrays.fill(sum, 0);
+        if (!out.write(sum, 2, FULL)) heardNothing(BLOCK);
       }
     } catch (InterruptedException e) {
       // Nobody does.

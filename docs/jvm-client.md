@@ -124,8 +124,7 @@ try (ApksimAudio audio = app.audio()) {
 - `next` returns the pieces in order. One stream keeps 4 MB for a slow caller (20 s of stereo at 48 kHz), then drops the oldest; `number()` tells how many.
 - Launch with `--audio mute` to receive sound without playing it on the computer. ART also keeps headless runs silent. With `--audio off` nothing arrives.
 - With no stream open the mixer makes no copy for listeners. A stream ends as one of frames does.
-- The client receives decoded PCM only. Microphone input stays with the app, and a
-  file's format that apksim does not decode (FLAC, AMR) is not here.
+- The client receives decoded PCM only, and nothing of a file whose format apksim does not decode (FLAC, AMR). Microphone input stays with the app.
 
 [`client/examples/LiveView.java`](https://github.com/aglose/apksim/blob/main/client/examples/LiveView.java) is a whole viewer in one file: the app in a Swing window, with
 the mouse and the keyboard.

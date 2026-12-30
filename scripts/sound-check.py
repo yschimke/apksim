@@ -51,9 +51,15 @@ class Device:
         opus = self.connect()
         self("audiowatch opus", opus)
         threading.Thread(target=lambda: [self.packets.append(time.time()) for _ in opus], daemon=True).start()
+        self.listeners = [self.feed, opus]
 
     def connect(self):
         return socket.create_connection(("127.0.0.1", self.port), 240).makefile("rw", encoding="utf-8", newline="\n")
+
+    def listening(self, on):
+        for lines in self.listeners:
+            lines.write(f"stream {'on' if on else 'off'}\n")
+            lines.flush()
 
     def __call__(self, command, lines=None):
         lines = lines or self.lines
@@ -101,7 +107,7 @@ class Device:
         check(what or way, good, f"{hz:.0f} Hz for {length:.2f} s, peak {peak} (should be {pitch} Hz for {seconds} s)")
 
     def said(self):
-        """The app's log from now on."""
+        """The app's log, what it said before included."""
         lines, log = self.connect(), []
         check("logwatch", self("logwatch", lines) == "ok logwatch")
         threading.Thread(target=lambda: log.extend(lines), daemon=True).start()
@@ -235,6 +241,49 @@ def ways(d):
     check("maxStreams and priority, and unload while it plays", abs(first - 600) < 40 and abs(second[0] - 1200) < 60 and second[2] < 1
           and bool(m) and m.group(1) == "first true, refused true, second true, unloaded true",
           f"{first:.0f} Hz, then {second[0]:.0f} Hz for {second[2]:.2f} s; {m and m.group(1)}")
+    d.heard(5)
+    d.play("effects-slot")
+    m = said(log, r"slot: free after (\d+) ms", 5)
+    check("a stream has its place until its sound has played", m and int(m[1]) >= 795, f"{m and m[1]} ms of 800")
+    d.heard(2.5)
+    for _ in range(4):  # a third stream just as the second ends; a busy computer may come too late for it
+        log = d.said()
+        d.play("effects-oldest")
+        rest = d.heard(2.9, 2)[2]
+        m = said(log, r"oldest: after (\d+) ms", 2)
+        if m and int(m[1]) < 795:
+            break
+        d.heard(4)
+    check("the oldest stream gives way, not one that is ending", m and rest == 0, f"{rest:.2f} s of it left, asked after {m and m[1]} ms")
+    d.play("effects-late")
+    m = said(log, r"late: (\d) of 4 go on", 5)
+    check("setLoop in a sound's last moments has it go on", m and int(m[1]) == 4, f"{m and m[1]} of 4")
+    d.play("effects-big")
+    m = said(log, r"big: (-?\d+) MB stay", 8)
+    check("a sound unloaded while it plays is let go of at its end", m and int(m[1]) < 6, f"{m and m[1]} MB of 16")
+    d.play("effects-mix")  # last: it turns the volume down. The tone has whole cycles in each block, so the four are in step
+    peak = d.heard(1.5, 0.5)[1]
+    m = said(log, r"mix: volume (\d+) of (\d+)", 3)
+    want = 4 * 12285 * int(m[1]) / int(m[2]) if m else 0
+    check("streams are mixed before the volume, and clipped after", m and abs(peak - want) < want * 0.03, f"peak {peak} (should be {want:.0f})")
+    d.heard(4)
+    least = 9999
+    for wait in 0.3, 0.312, 0.324, 0.336:  # the pool looks at the clock every 50 ms
+        log = d.said()
+        d.play("effects-slot")
+        while not d.chunks and time.time() < d.pressed + 5:
+            time.sleep(0.005)
+        time.sleep(wait)
+        d.listening(False)
+        m = said(log, r"slot: free after (\d+) ms", 5)
+        least = min(least, int(m[1]) if m else 0)
+        time.sleep(1)  # the one that took its place
+        d.listening(True)
+    check("as long when its listener leaves meanwhile", 795 <= least < 9999, f"{least} ms of 800")
+    d.listening(False)
+    d.play("effects-clock")
+    m = said(log, r"clock: free after (\d+) ms", 9)
+    check("and as long with nobody listening, beside another", m and int(m[1]) >= 764, f"{m and m[1]} ms of 769")
 
 
 class Voice:
@@ -276,10 +325,11 @@ class Voice:
 
 
 def said(log, pattern, seconds):
+    """The first line since the button was pressed that has the pattern."""
     until = time.time() + seconds
     while True:
         for line in list(log):
-            if m := re.search(pattern, line):
+            if int(line.split()[1]) / 1e9 >= d.pressed and (m := re.search(pattern, line)):
                 return m
         if time.time() > until:
             return None

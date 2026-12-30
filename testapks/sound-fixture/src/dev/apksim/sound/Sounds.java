@@ -21,8 +21,12 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 
 /**
@@ -35,13 +39,16 @@ public class Sounds extends Activity {
     "track", "wav", "mp3", "ogg", "opus", "m4a", "movie", "webm", "loop", "pause", "resume", "seek", "speed", "quiet", "stop", "next", "early",
     "seek-fast", "slow", "source", "source-twice", "source-late", "beat", "late", "hole", "cut", "seek-end", "call",
     "effect", "effect-mp3", "effects-loop", "effects-pause", "effects-resume", "effects-stop", "fast", "effects-steal",
-    "effects-beat", "effects-opus", "effects-mp4", "effects-hole", "record", "memo", "memo-stop"
+    "effects-beat", "effects-opus", "effects-mp4", "effects-hole", "effects-slot", "effects-oldest", "effects-clock", "effects-late", "effects-big", "effects-mix",
+    "record", "memo", "memo-stop"
   };
 
   private final Handler handler = new Handler();
   private TextView state;
   private MediaPlayer player;
   private volatile boolean slow;
+  private volatile boolean late;
+  private volatile int reads;  // of 400 ms, once it is prepared; the rest take no time
   private SoundPool pool;
   private int stream;
   private MediaRecorder memo;
@@ -147,6 +154,12 @@ public class Sounds extends Activity {
       case "effects-mp4" -> effect(R.raw.beat_mp4, -1, 1f);
       case "effects-hole" -> effect(R.raw.hole, 0, 1f);
       case "effects-steal" -> steal();
+      case "effects-slot" -> slot();
+      case "effects-late" -> lateLoop();
+      case "effects-big" -> big();
+      case "effects-clock" -> clock();
+      case "effects-oldest" -> oldest();
+      case "effects-mix" -> mix();
       case "effects-pause" -> pool.autoPause();
       case "effects-resume" -> pool.autoResume();
       case "effects-stop" -> pool.stop(stream);
@@ -305,6 +318,139 @@ public class Sounds extends Activity {
       }
       say("recorded " + n + " samples, last second " + crossings + " Hz, peak " + peak);
     }, "recorder").start();
+  }
+
+  /** One stream: how long a sound of a lower priority is refused, which should be as long as the first one plays. */
+  private void slot() {
+    if (pool != null) pool.release();
+    pool = new SoundPool.Builder().setMaxStreams(1).build();
+    pool.setOnLoadCompleteListener((p, id, status) -> {
+      p.play(id, 1f, 1f, 2, 0, 1f);
+      long start = SystemClock.elapsedRealtime();
+      handler.postDelayed(new Runnable() {
+        @Override
+        public void run() {
+          if (p.play(id, 1f, 1f, 1, 0, 1f) == 0) handler.postDelayed(this, 5);
+          else say("slot: free after " + (SystemClock.elapsedRealtime() - start) + " ms");
+        }
+      }, 5);
+    });
+    pool.load(this, R.raw.effect_ogg, 1);
+  }
+
+  /** Two streams of the same priority, and a third as the second, of 800 ms, ends: the first gives way. */
+  private void oldest() {
+    if (pool != null) pool.release();
+    pool = new SoundPool.Builder().setMaxStreams(2).build();
+    int[] ids = new int[2];
+    pool.setOnLoadCompleteListener((p, id, status) -> {
+      if (id != ids[1]) return;  // loaded in order
+      p.play(ids[0], 1f, 1f, 1, 0, 1f);
+      p.play(id, 1f, 1f, 1, 0, 1f);
+      long start = SystemClock.elapsedRealtime();
+      handler.postDelayed(() -> {
+        p.play(id, 1f, 1f, 1, 0, 1f);
+        say("oldest: after " + (SystemClock.elapsedRealtime() - start) + " ms");
+      }, 770);
+    });
+    ids[0] = pool.load(this, R.raw.wav, 1);
+    ids[1] = pool.load(this, R.raw.effect_ogg, 1);
+  }
+
+  /** As a loop goes on, four times: how long a stream of 769 ms has its place, the shortest. */
+  private void clock() {
+    if (pool != null) pool.release();
+    pool = new SoundPool.Builder().setMaxStreams(2).build();
+    long[] times = {0, 9999, 0};  // when it began, the shortest, how many
+    pool.setOnLoadCompleteListener((p, id, status) -> {
+      p.play(id, 1f, 1f, 3, -1, 1f);
+      handler.postDelayed(new Runnable() {
+        @Override
+        public void run() {
+          if (times[0] != 0) {
+            if (p.play(id, 1f, 1f, 1, 0, 1f) == 0) {
+              handler.postDelayed(this, 5);
+              return;
+            }
+            times[1] = Math.min(times[1], SystemClock.elapsedRealtime() - times[0]);
+            times[0] = 0;
+            if (++times[2] == 4) {
+              say("clock: free after " + times[1] + " ms");
+              p.autoPause();
+              return;
+            }
+            handler.postDelayed(this, 40);  // between two of the pool's looks at the clock
+            return;
+          }
+          times[0] = SystemClock.elapsedRealtime();
+          p.play(id, 1f, 1f, 2, 0, 1.04f);  // in the place of the one of priority 1
+          handler.postDelayed(this, 5);
+        }
+      }, 330);
+    });
+    pool.load(this, R.raw.effect_ogg, 1);
+  }
+
+  /** A loop asked for in a sound's last moments, at four of them: how many go on, which a second sound in a pool of one tells. */
+  private void lateLoop() {
+    int[] on = {0};
+    for (int i = 0; i < 4; i++) {
+      int at = 750 + 10 * i;  // of 800
+      SoundPool one = new SoundPool.Builder().setMaxStreams(1).build();
+      one.setOnLoadCompleteListener((p, id, status) -> {
+        int late = p.play(id, 1f, 1f, 2, 0, 1f);
+        handler.postDelayed(() -> p.setLoop(late, -1), at);
+        handler.postDelayed(() -> {
+          if (p.play(id, 1f, 1f, 1, 0, 1f) == 0) on[0]++;
+          p.release();
+        }, 1300);
+      });
+      one.load(this, R.raw.effect_ogg, 1);
+    }
+    handler.postDelayed(() -> say("late: " + on[0] + " of 4 go on"), 2500);
+  }
+
+  /** Sixteen sounds of 1 MB, played once and unloaded: what of them stays in memory. */
+  private void big() {
+    if (pool != null) pool.release();
+    File file = new File(getCacheDir(), "big.wav");
+    int bytes = 1 << 20, rate = 384000;
+    ByteBuffer b = ByteBuffer.allocate(44 + bytes).order(ByteOrder.LITTLE_ENDIAN);
+    b.put("RIFF".getBytes()).putInt(36 + bytes).put("WAVEfmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1);
+    b.putInt(rate).putInt(rate * 2).putShort((short) 2).putShort((short) 16).put("data".getBytes()).putInt(bytes);
+    try (FileOutputStream out = new FileOutputStream(file)) {
+      out.write(b.array());
+    } catch (IOException e) {
+      say("" + e);
+    }
+    long before = used();
+    pool = new SoundPool.Builder().setMaxStreams(16).build();
+    pool.setOnLoadCompleteListener((p, id, status) -> {
+      p.play(id, 1f, 1f, 1, 0, 2f);  // 0.7 s
+      p.unload(id);
+    });
+    for (int i = 0; i < 16; i++) pool.load(file.getPath(), 1);
+    handler.postDelayed(() -> say("big: " + (used() - before >> 20) + " MB stay"), 4000);
+  }
+
+  private static long used() {
+    for (int i = 0; i < 3; i++) System.gc();
+    return Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+  }
+
+  /** Four streams of a loud sound at once, louder than 16 bits hold until the volume, about a half, is applied. */
+  private void mix() {
+    if (pool != null) pool.release();
+    AudioManager volumes = getSystemService(AudioManager.class);
+    int most = volumes.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+    volumes.setStreamVolume(AudioManager.STREAM_MUSIC, most / 2, 0);
+    say("mix: volume " + volumes.getStreamVolume(AudioManager.STREAM_MUSIC) + " of " + most);
+    pool = new SoundPool.Builder().setMaxStreams(4)
+        .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build()).build();
+    pool.setOnLoadCompleteListener((p, id, status) -> {
+      for (int i = 0; i < 4; i++) p.play(id, 1f, 1f, 1, 0, 1f);
+    });
+    pool.load(this, R.raw.wav, 1);
   }
 
   /** The app's own reader; [twice] is one so slow that a pause and a start come while it reads. */
