@@ -56,6 +56,7 @@ def font_test_env(tmp):
 def test_jar(tmp):
     with zipfile.ZipFile(JAR) as jar:
         sqlite = "dev/apksim/art/Sqlite.class" in jar.namelist()
+        angle = sys.platform == "darwin" and "dev/apksim/art/Angle.class" in jar.namelist()
         for name in jar.namelist():
             check(name.startswith(("META-INF/", "dev/")), name)
             check("Translator" not in name and "robolectric" not in name, name)
@@ -63,10 +64,10 @@ def test_jar(tmp):
     sources = list((ROOT / "art/test").rglob("*.java"))
     subprocess.run([javac, "--release", "17", "-encoding", "UTF-8", "-cp", JAR, "-d", tmp, *sources], check=True)
     tests = ["ArmCpuTest", "ArmLoopTest", "ArmHotTest", "ArmCallsTest", "ArmElfTest", "ArmJniTest", "StartupApiTest", "FrameworkCompatibilityTest", "InterpreterTest", "VmTest", "FrameworkTest", "GuestFilesTest", "ResourcesTest", "ThreadTest", "GraphicsTest", "EglMappingTest", "TextTest"]
-    tests += ["RegionTest", "IdleTrimTest", "ClassArchiveTest", "StatsTest"]
+    tests += ["RegionTest", "IdleTrimTest", "HeapPagesTest", "ClassArchiveTest", "StatsTest"]
     tests += ["ArtMovieTest", "MovieFramesTest", "SurfaceMovieTest"]
     tests.append("FontsTest")
-    tests.append("HostCodeTest")
+    tests += ["HostCodeTest", "DexIndexTest"]
     tests += ["AdbTest", "DataSlotTest", "ParcelDescriptorTest", "DescriptorChannelTest", "DescriptorStatusTest", "ArtPipeTransferTest", "ParcelRoundTripTest", "GuestDexTest", "NativeActivityTest", "NativeInputTest", "InstrumentationTest"]
     tests.append("FaultsTest")
     tests.append("UnsafeTest")
@@ -76,8 +77,30 @@ def test_jar(tmp):
     tests += ["LocationTest", "VibrationsTest", "WallpaperTest", "NotificationPolicyTest", "SensorControlsTest", "ShortcutTest", "CameraTest"]
     tests += ["MediaSessionTest", "MediaSamplesTest", "MediaCodecParityTest", "AudioMediaParityTest"]
     tests.append("LooperTest")
-    tests.append("FramePacingTest")
-    tests += ["WindowsTest", "InputEventTest", "DeviceStateTest", "DeviceSettingsTest", "BuildPropertiesTest", "WindowChromeParityTest", "BrowserProviderTest", "WebControllersTest", "WebOnlineTest"]
+    tests += ["FramePacingTest", "GpuTest"]
+    if angle:
+        # Match the launcher's library search and keep the software GraphicsTest as well.
+        metal = os.environ.get("APKSIM_TEST_ART_METAL")
+        if metal != "0":
+            opts = ["-Dapksim.gles.dir=" + os.environ.get("APKSIM_GLES_DIR", ""),
+                    f"-Dapksim.runtime={ROOT / 'work/runtime'}",
+                    f"-Dapksim.gles.installed={Path.home() / '.apksim-versions/gles'}",
+                    "-Dapksim.gles.sdk=" + (os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT", ""))]
+            if metal == "1":
+                opts.append("-Dgles.required=true")
+            for test in ("GlesTest", "GraphicsTest"):
+                subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-Dapksim.art.renderer=METAL",
+                                *opts, "-cp", os.pathsep.join(map(str, [JAR, tmp])), "dev.apksim.art." + test],
+                               check=True, timeout=90)
+            for fault in ("surface", "lost"):  # Each way back to software needs a process of its own: a failure stays.
+                subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", *opts,
+                                "-cp", os.pathsep.join(map(str, [JAR, tmp])), "dev.apksim.art.GlesTest", fault],
+                               check=True, timeout=90)
+        else:
+            print("No Metal device, testing software GLES fallback only")
+        subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
+                        "dev.apksim.art.GlesTest", "open"], check=True, timeout=90)
+    tests += ["WindowsTest", "InputEventTest", "DeviceStateTest", "DeviceSettingsTest", "BuildPropertiesTest", "WindowChromeParityTest", "LauncherTest", "BrowserProviderTest", "WebControllersTest", "WebOnlineTest"]
     if os.environ.get("APKSIM_TEST_ART_WEBVIEW") == "1":
         tests.append("WebViewTest")
     tests.append("StatesTest")
@@ -91,10 +114,18 @@ def test_jar(tmp):
             tests.append("ComposeTest")
     font_env = font_test_env(tmp)
     for test in tests:
-        extra = [COMPOSE] if test in ("FrameworkTest", "GuestFilesTest", "ComposeTest", "TimerTest", "DatabaseTest") and COMPOSE.exists() else []
-        subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
+        required = ["-Dgpu.required=true"] if test == "GpuTest" and os.environ.get("APKSIM_TEST_ART_METAL") == "1" else []
+        extra = [COMPOSE] if test in ("FrameworkTest", "GuestFilesTest", "ComposeTest", "TimerTest", "DatabaseTest", "DexIndexTest") and COMPOSE.exists() else []
+        subprocess.run([java, "@art/jvm.options", *required, "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
                         "dev.apksim.art." + test, *extra], check=True, timeout=90,
                        env=font_env if test in ("FontsTest", "DrawingTest", "MeasuresTest") else None)
+    if sys.platform == "darwin" and platform.machine() == "arm64" and (ROOT / "work/runtime/libartelf.dylib").exists():
+        # The runs above interpret ARM64 libraries. These run them on the processor, and fail if they do not.
+        native = ["HostArmTest", "InterpreterTest", "GuestFilesTest", "DescriptorStatusTest", "NativeActivityTest", "NativeInputTest"]
+        for test in native + (["ComposeTest"] if "ComposeTest" in tests else []):
+            extra = [COMPOSE] if test in ("GuestFilesTest", "ComposeTest") and COMPOSE.exists() else []
+            subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-Dapksim.art.test.native=true",
+                            "-cp", os.pathsep.join(map(str, [JAR, tmp])), "dev.apksim.art." + test, *extra], check=True, timeout=90)
     for hot in 0, 1:  # Only the interpreter, then only translated code. The runs above mix them.
         for test in "ArmCpuTest", "ArmLoopTest", "ArmCallsTest", "ArmJniTest":
             subprocess.run([java, "@art/jvm.options", "@art/jvm-native.options", "@art/jvm-c2.options", "-Djava.awt.headless=true",
@@ -452,6 +483,12 @@ def surface_facts(cmd):
         got = re.findall(r"^I/replacedfixture: (.*?)\r?$", text, re.M)
         check(result.returncode == 0 and got == want, (activity, got, text[-2000:]))
         print("replaced-class-fixture", activity, len(got), "facts about EGL")
+    # Without OpenGL the same code gets no display, as on a device that has none. The other option has nothing to change here.
+    result = subprocess.run([*cmd, "--headless", "--no-network", "--gles", "off", "--move-shared-data", "--timeout", "60",
+                             "--activity", "dev.apksim.replacedfixture/.EglActivity", apk], capture_output=True, timeout=80)
+    text = result.stderr.decode("utf-8", "replace")
+    check(result.returncode == 0 and "I/replacedfixture: room for no config: false, -1" in text.splitlines(), ("--gles off", text[-2000:]))
+    print("replaced-class-fixture EglActivity gets no display with --gles off")
 
 
 def view_facts(cmd):
@@ -542,7 +579,7 @@ def view_drag(cmd):
 def bad_inputs(cmd, tmp):
     for flags in (["--translate-arm64"], ["--allow-native", "--no-network"], ["--ez", "flag", "yes"],
                   ["--ez", "flag"], ["--instrument", FOCUS], ["--activity", "Missing"], ["--device", "unsupported"],
-                  ["--control-token-file", tmp / "test token"], ["--timeout", "0"], ["--max-fps", "0"], ["--max-fps", "121"], ["-e", "class", "Missing"],
+                  ["--control-token-file", tmp / "test token"], ["--timeout", "0"], ["--max-fps", "0"], ["--max-fps", "121"], ["--gles", "maybe"], ["-e", "class", "Missing"],
                   ["--bluetooth", "maybe"], ["--biometrics", "maybe"], ["--ble", "invalid-peripheral"], ["--health", "unknown"],
                   ["--network", "bogus", tmp / "unsupported.har"],
                   ["--network", "replay", tmp / "missing.har"], ["--network-profile", "bandwidth:-1"], ["--permissions", "all"], ["--adb", "65536"], ["--adb", "auto", "--control", "auto", "--control-token-file", tmp / "test token"]):
@@ -624,8 +661,9 @@ def main():
         flags = [] if automatic else ["--translate-arm64"]
         result = subprocess.run([*cmd, "--headless", "--allow-native", *flags, "--exit-after-first-frame", arm],
                                 capture_output=True, timeout=60)
-        check(result.returncode == 0 and b"interpreting ARM64" in result.stderr
-              and b"first-frame" in result.stderr, result.stderr)
+        on_cpu = platform.system() == "Darwin" and platform.machine() == "arm64" and (ROOT / "work/runtime/libartelf.dylib").exists()
+        way = b"running ARM64 Android libraries natively" if on_cpu else b"interpreting ARM64"
+        check(result.returncode == 0 and way in result.stderr and b"first-frame" in result.stderr, result.stderr)
         result = subprocess.run([*cmd, "--headless", "--allow-native", "--translate-arm64", "--no-network",
                                  "--exit-after-first-frame", arm], capture_output=True, timeout=60)
         check(result.returncode == 0 and b"interpreting ARM64" in result.stderr and b"first-frame" in result.stderr,

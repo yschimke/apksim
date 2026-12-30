@@ -17,7 +17,7 @@ final class Vibrations {
   private static final String VIBRATE = "android.permission.VIBRATE", OBSERVE = "android.permission.ACCESS_VIBRATOR_STATE";
 
   // Concrete implementations and the privileged listener are absent from the public SDK.
-  static void register(Map<String, Object> types) {
+  static void register(Map<String, Hierarchy.Type> types) {
     types.put(SYSTEM, new Hierarchy.Type(VIBRATOR, new String[0], "f", new String[0]));
     types.put(SERVICE, new Hierarchy.Type(MANAGER, new String[0], "f", new String[0]));
     types.put(NONE, new Hierarchy.Type(VIBRATOR, new String[0], "f", new String[0]));

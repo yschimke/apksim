@@ -18,7 +18,7 @@ import org.junit.Test;
 
 /** Results from a plugin's stand-in for another app's activity (scripts/service-plugin-check.sh), twice: a test must see nothing of the one before. */
 public class OutsideTest {
-  private static final List<String> EXPECTED = Arrays.asList("activity 14 -1 answer there and back", "activity 3 -1 answer", "activity 4 -1 answer", "activity 5 0 null",
+  private static final List<String> EXPECTED = Arrays.asList("activity 14 -1 answer there and back", "activity 19 0 null", "activity 3 -1 answer", "activity 4 -1 answer", "activity 5 0 null",
       "activity 7 -1 answer", "activity 8 -1 answer 8", "fragment 6 -1 answer");
 
   @Test public void first() { run(); }

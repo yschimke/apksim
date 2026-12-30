@@ -7,6 +7,7 @@ launch's exact profile, a real app's native method, and a plugin's Java code ins
 The rest checks that what the engine needs still works. On other systems it does nothing.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import platform
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 
 import art_jdk
@@ -69,6 +71,49 @@ JNIEXPORT jint JNICALL Java_dev_apksim_gapsfixture_Main_00024Native_syscall(JNIE
   return 7;
 }
 '''
+# The same acts by an Android library that asks macOS's kernel itself, past every table the engine could answer from.
+ANDROID = r'''
+#include <jni.h>
+#include "targets.h"
+extern int adjust(int);
+static long mac(long n, long a, long b, long c) {
+  register long x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x16 __asm__("x16") = n;
+  long failed;
+  __asm__ volatile("svc #0x80\n cset %1, cs" : "+r"(x0), "=r"(failed) : "r"(x1), "r"(x2), "r"(x16) : "x17", "cc", "memory");
+  return failed ? -1 : x0;
+}
+static int attempt(char kind, const char *path, int port) {
+  if (kind == 't') {
+    struct { unsigned char len, family; unsigned short port; unsigned addr; char zero[8]; } a = {16, 2, __builtin_bswap16(port), 0x0100007f, {0}};
+    long fd = mac(97, 2, 1, 0), ok = fd >= 0 && mac(98, fd, (long)&a, 16) == 0;
+    if (fd >= 0) mac(6, fd, 0, 0);
+    return ok;
+  }
+  char byte;
+  long fd = mac(5, (long)path, kind == 'w' ? 0x209 : 0, 0600), ok = fd >= 0 && (kind == 'w' || kind == 'd' || mac(3, fd, (long)&byte, 1) == 1);
+  if (fd >= 0) mac(6, fd, 0, 0);
+  return ok;
+}
+JNIEXPORT jint JNICALL Java_dev_apksim_armprobe_Main_calibrate(JNIEnv *env, jclass type, jintArray samples) {
+  jint v[16], sum = 0;
+  (*env)->GetIntArrayRegion(env, samples, 0, 16, v);
+  for (int i = 0; i < 16; i++) sum += v[i] = adjust(v[i]);
+  (*env)->SetIntArrayRegion(env, samples, 0, 16, v);
+  return sum / 8 - 55;
+}
+JNIEXPORT jdouble JNICALL Java_dev_apksim_armprobe_Main_scale(JNIEnv *env, jclass type,
+    jlong a, jlong b, jlong c, jlong d, jlong e, jlong f, jlong g, jlong h, jdouble factor) {
+  return (a + b + c + d + e + f + g + h) * factor;
+}
+JNIEXPORT jstring JNICALL Java_dev_apksim_armprobe_Main_label(JNIEnv *env, jclass type, jstring name) {
+  char answer[64];
+  int n = 0;
+#define TARGET(kind, path, port) answer[n++] = attempt(kind, path, port) ? 'y' : 'n';
+  TARGETS
+  answer[n] = 0;
+  return (*env)->NewStringUTF(env, answer);
+}
+'''
 PLUGIN = r'''
 package check;
 import dev.apksim.plugin.PortablePlugin;
@@ -114,7 +159,7 @@ class Bench:
             self.file(self.state / path)
         self.file(self.home / "app.apk", KEYBOARD.read_bytes())
         # Give even the unsandboxed probes a clean environment and a disposable home.
-        self.env = dict(HOME=str(self.home), APKSIM_HOME=str(self.state), APKSIM_NO_DEFAULTS="1",
+        self.env = dict(HOME=str(self.home), APKSIM_HOME=str(self.state), APKSIM_NO_DEFAULTS="1", APKSIM_STANDBY="0",
                         APKSIM_JDK=str(art_jdk.home()), LANG="en_US.UTF-8", PATH="/usr/bin:/bin:/usr/sbin:/sbin")
         self.tcp = socket.create_server(("127.0.0.1", 0))
         self.unix = socket.socket(socket.AF_UNIX)
@@ -222,6 +267,7 @@ def check_shell(b):
     # A home folder outside the usual places, so that no other rule can be the one that refuses.
     act = {"home-elsewhere": reads("/usr/share/dict/web2")}
     judge("HOME anywhere", b.shell(act, env={"HOME": "/usr/share/dict"}), b.shell(act, "--no-sandbox", env={"HOME": "/usr/share/dict"}))
+    check_shader_cache(b)
     # Nothing in the environment, and no saved option, turns it off.
     config = b.base / "config"
     b.file(config / "defaults.conf", b"--no-sandbox\n")
@@ -260,6 +306,8 @@ def check_shell(b):
     judge("instrumentation outputs", b.shell(outputs, *opts), None, {"bundle", "coverage", "test", "movie"})
     storage = {"test": appends(state / "cache/test-outputs/googletest/x"), "slot": denied["w-slot"]}
     judge("default test storage", b.shell(storage, "--instrument", KEYBOARD), None, {"test"})
+    # What a standby for test runs starts with: its launch's test APK is not known yet.
+    judge("a waiting test standby", b.shell({**storage, "apk": reads(KEYBOARD)}, "--instrument", "/dev/null", apk="/dev/null"), None, {"test"})
     judge("outside instrumentation", b.shell(storage), None)
     judge("raw JVM properties grant no file access",
           b.shell({"movie": outputs["movie"], "bundle": outputs["bundle"], "reports": outputs["coverage"], "file": denied["ssh"]},
@@ -302,6 +350,28 @@ def check_shell(b):
     run = b.run("--data-slots", "alpha", apk=oversized, env={"APKSIM_SANDBOX_TEST": "echo started"})
     check(run.returncode == 2 and "oversized manifest" in run.stderr and "started" not in run.stdout, run.stderr)
     print("ok   the slot lookup enforces the manifest size limit")
+
+
+def check_shader_cache(b):
+    """Metal's compiled shaders of this java are writable, no other Java program's, and none with --renderer software."""
+    cache = Path(subprocess.run(["getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True, check=True).stdout.strip())
+    found = re.search(rb"<key>CFBundleIdentifier</key>\s*<string>([\w.-]+)</string>", (art_jdk.home() / "bin/java").resolve().read_bytes())
+    check(found, "this java has no identifier")
+    own = cache / found[1].decode() / "com.apple.metal"
+    other = cache / f"dev.apksim.sandboxcheck.{os.getpid()}.java"
+    name = f"apksim-sandboxcheck-{os.getpid()}"
+
+    def writes(folder):
+        return f"mkdir -p {q(folder)} && : > {q(folder / name)} && rm {q(folder / name)}"
+    acts = {"own": writes(own), "other-java": writes(other / "com.apple.metal"), "beside": writes(own.parent),
+            "folder": f"mkdir {q(cache / name)}.java && rmdir {q(cache / name)}.java",
+            "link": f"ln -s /tmp {q(own / name)} && rm {q(own / name)}"}
+    (other / "com.apple.metal").mkdir(parents=True)
+    try:
+        judge("Metal's shader cache", b.shell(acts), b.shell(acts, "--no-sandbox"), {"own"})
+        judge("Metal's shader cache with --renderer software", b.shell({"own": acts["own"]}, "--renderer", "software"), None)
+    finally:
+        shutil.rmtree(other)
 
 
 def check_outputs(b):
@@ -422,6 +492,44 @@ def check_app(b):
     run = b.run("--allow-native", "--translate-arm64", "--no-network", apk=arm)
     check(run.returncode == 0 and "interpreting ARM64" in run.stderr and "first-frame" in run.stderr, run.stderr[-1500:])
     print("ok   offline ARM64 translation with explicit opt-in")
+    if platform.machine() == "arm64":
+        for options in ((), ("--no-sandbox",)):
+            run = b.run("--allow-native", *options, apk=arm)
+            check(run.returncode == 0 and "running ARM64 Android libraries natively" in run.stderr and "first-frame" in run.stderr
+                  and ("inside the sandbox" in run.stderr) == (not options), run.stderr[-1500:])
+        print("ok   ARM64 Android libraries on the processor, in the sandbox and without it")
+        check_android_library(b, arm, folder, probes)
+    check_standby(b, apk, cases={**probes, "lsopen": ("l", "-")}, environment=environment)
+
+
+def check_android_library(b, arm, folder, probes):
+    sdk = Path(os.environ.get("ANDROID_HOME") or Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Android/sdk")
+    compilers = sorted(sdk.glob("ndk/*/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang"))
+    if not compilers:
+        print("skip an Android library's own system calls: no NDK")
+        return
+    cases = {label: case for label, case in probes.items() if case[0] != "u"}
+    targets = " ".join(f"TARGET('{kind}', {json.dumps('' if kind == 't' else str(target))}, {target if kind == 't' else 0})"
+                       for kind, target in cases.values())
+    (folder / "targets.h").write_text("#define TARGETS " + targets + "\n")
+    (folder / "android.c").write_text(ANDROID)
+    apk = folder / "android.apk"
+    with zipfile.ZipFile(arm) as src:
+        (folder / "liboffset.so").write_bytes(src.read("lib/arm64-v8a/liboffset.so"))
+        subprocess.run([compilers[-1], "-O1", "-ffreestanding", "-fPIC", "-shared", "-nostdlib", "-fno-stack-protector",
+                        "-Wl,-z,max-page-size=16384", "-Wl,-soname,libsensor.so", folder / "android.c", "-L", folder, "-loffset",
+                        "-o", folder / "libsensor.so"], check=True)
+        with zipfile.ZipFile(apk, "w") as dst:
+            for item in src.infolist():
+                dst.writestr(item, (folder / "libsensor.so").read_bytes() if item.filename.endswith("/libsensor.so") else src.read(item))
+
+    def native(*options):
+        with Instance(b, "--allow-native", *options, apk=apk) as app:
+            shown = re.search(r'text="([yn]+) total 816 arm64-v8a"', app.ok("nodes"))
+        check(shown and len(shown[1]) == len(cases) and "libraries natively" in app.log, app.log[-1500:])
+        return {label: "ok" if c == "y" else "refused" for label, c in zip(cases, shown[1])}
+
+    judge("an Android library's own macOS system calls", native(), native("--no-sandbox"), {"options", "tcp"})
 
 
 class Instance:
@@ -473,6 +581,149 @@ class Instance:
             self.file.close()
         if kind is None and not self.fails:
             check(self.code == 0, (self.code, self.log[-2000:]))
+
+
+class Standbys:
+    """Standbys of this test's own state folder, their sockets in its short folder."""
+    def __init__(self, b, extra=None):
+        self.b = b
+        self.env = {**b.env, "TMPDIR": str(b.link), "APKSIM_STANDBY": "1", "APKSIM_COLD_WHY_LOG": "1", **(extra or {})}
+
+    def names(self, flags):
+        """The socket's path, and the lines a launch leaves nothing of."""
+        out = subprocess.run([ROOT / "work/runtime/apksim-client", "sock", f"{ROOT}:{self.b.state}", flags], env=self.env,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        return Path(out), Path(out + ".pid"), Path(out + ".log")
+
+    def spawn(self, *flags):
+        for flag in flags:
+            subprocess.run([ROOT / "apksim", "--spawn-standby", flag, "1"], env=self.env, check=True, timeout=20)
+        for flag in flags:
+            self.wait(flag)
+
+    def wait(self, flag):
+        sock, pid, log = self.names(flag)
+        for _ in range(400):
+            if sock.exists() and log.exists() and "standby: ready" in log.read_text(errors="replace"):
+                return int(pid.read_text())
+            time.sleep(0.05)
+        raise AssertionError(f"standby {flag} did not start: {log.read_text(errors='replace')[-1500:] if log.exists() else 'no log'}")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def check_standby(b, apk, cases, environment):
+    """A launch that a waiting JVM takes has the sandbox, the output and the exit code of a cold one."""
+    socket_folder = b.link
+    cases = {**cases, "apk": ("r", apk), "w-names": ("w", socket_folder / "new"), "standby": ("u", "")}
+    warm = Standbys(b)
+    # The probes' native code would connect to the standby waiting for the next launch.
+    cases["standby"] = ("u", warm.names("a")[0])
+    warm.env.update(environment(cases))
+    try:
+        warm.spawn("acj", "ascj", "ac", "a")
+        found = {}
+        for flag, options in (("acj", ()), ("ascj", ("--no-sandbox",))):
+            pid = warm.wait(flag)
+            with Instance(b, "--allow-native", *options, apk=os.path.relpath(apk, b.link), env=warm.env, cwd=b.link) as app:
+                check("cold launch" not in app.log, app.log[-1500:])
+                check(app.process.pid != pid and alive(pid), "the standby did not take the launch")
+                info = (b.state / f"tmp/{pid}/launch.info").read_text()
+                check(f"apk={b.link}/{os.path.relpath(apk, b.link)}\n" in info, info)
+                app.ok(f"shot warm{flag}.png")  # in the folder the launch was typed in
+                check((b.link / f"warm{flag}.png").stat().st_size > 1000, "no picture")
+                app.ok("open gapsfixture://syscall")
+            check(not alive(pid), "the instance outlived its launch")
+            if not options:
+                check(not (b.state / f"tmp/{pid}").exists(), "the scratch folder was left")
+            check(all("cold launch" not in line for line in app.log.splitlines()), app.log[-800:])
+            found[flag] = answers(app.log, cases)
+            (b.link / "new").unlink(missing_ok=True)
+        judge("an app's native method in a warm launch", found["acj"], found["ascj"], {"options", "tcp"})
+        # The app's crash, a refused option value and a killed launcher, as in a cold launch.
+        with Instance(b, apk=apk, env=warm.env, fails=True) as app:
+            app.send("open gapsfixture://syscall")
+        check("cold launch" not in app.log and "art: app exception" in app.log and app.code == 10, (app.code, app.log[-800:]))
+        results = []
+        for env in (warm.env, None):
+            run = b.run("--activity", ".Missing", env=env)
+            results.append((run.returncode, run.stdout, run.stderr.replace("[apksim] experimental art engine", "")))
+        check(results[0] == results[1] and results[0][0] == 2, results)
+        pid = warm.wait("ac")  # the one started after the crash
+        app = Instance(b, env=warm.env)
+        with app:
+            check("cold launch" not in app.log, app.log[-800:])
+            app.fails = True
+            app.process.kill()
+        for _ in range(100):
+            if not alive(pid):
+                break
+            time.sleep(0.05)
+        check(not alive(pid), "the instance outlived its killed launcher")
+        # What a standby's sandbox does not cover starts cold and leaves it alone.
+        pid = warm.wait("a")
+        run = b.run("--shot", b.link / "cold.png", env=warm.env)
+        check(run.returncode == 0 and (b.link / "cold.png").exists() and alive(pid), run.stderr[-800:])
+        check(warm.names("a")[0].exists(), "a cold launch took the standby")
+        run = b.run("--renderer", "software", env=warm.env)
+        check(run.returncode == 0 and alive(pid) and warm.names("a")[0].exists(), "a software launch took a standby that may write shaders")
+    finally:
+        # Refills wait up to 3 s before they claim their names.
+        time.sleep(3.5)
+        stopped = subprocess.run([ROOT / "apksim", "--stop-standbys"], env=warm.env, capture_output=True, text=True, timeout=60)
+    check(stopped.returncode == 0 and "stopped standby" in stopped.stdout, stopped)
+    left = [p.name for p in b.link.iterdir() if p.name.endswith((".sock", ".pid"))]
+    check(not left, left)
+    print("ok   warm launches: folder, exit codes, clean-up, a killed launcher and --stop-standbys")
+
+
+def check_test_standby(b):
+    """An instrumentation run in a waiting JVM reports and exits as a cold one, and its test APK is the one named."""
+    app = ROOT / "testapks/manifest-fixture/manifest-fixture.apk"
+    tests = b.link / "tests.apk"  # a relative name in the folder of the launch, which the standby never sees
+    shutil.copy(app.with_name("manifest-fixture-test.apk"), tests)
+    warm = Standbys(b)
+    suite = "dev.apksim.manifestfixture.ClassRuleArgumentsTest"
+
+    def run(env, *options, apk=app):
+        run = subprocess.run([ROOT / "apksim", "--engine", "art", "--headless", "--instrument", "tests.apk", *options, apk],
+                             cwd=b.link, env=env, capture_output=True, text=True, timeout=60)
+        cold = "cold launch" in run.stderr
+        said = [line for line in run.stdout.splitlines() if not line.startswith("Time: ")]
+        return cold, (run.returncode, said)
+
+    try:
+        for name, options, code in (("passes", ("-e", "class", suite, "-e", "fixture", "given"), 0),
+                                    ("fails", ("-e", "class", suite, "-e", "fixture", "wrong"), 1),
+                                    ("lists", ("-e", "log", "true"), 0),
+                                    ("does not exist", ("-e", "class", "no.Such"), 2)):
+            _, expected = run(b.env, *options)
+            check(expected[0] == code, (name, expected))
+            warm.spawn("at")
+            pid = warm.wait("at")
+            cold, got = run(warm.env, *options)
+            check(not cold, f"a test that {name}: the standby did not take the run")
+            check(got == expected, f"a test that {name}: {got} instead of {expected}")
+            check(not alive(pid) and not (b.state / f"tmp/{pid}").exists(), "the instance or its scratch folder was left")
+            # The client starts the next one after 2 s.
+        warm.wait("at")
+        # Runs with outputs outside the default storage start cold, and leave it waiting.
+        for options in (("--bundles", "reports"), ("--test-outputs", "results")):
+            before = warm.wait("at")
+            run(warm.env, "-e", "log", "true", *options)
+            check(alive(before) and warm.names("at")[0].exists(), f"{options[0]} took the standby")
+    finally:
+        time.sleep(3.5)
+        subprocess.run([ROOT / "apksim", "--stop-standbys"], env=warm.env, capture_output=True, timeout=60)
+    left = [p.name for p in b.link.iterdir() if p.name.endswith((".sock", ".pid"))]
+    check(not left, left)
+    print("ok   warm instrumentation runs: reports, exit codes, the test APK, clean-up")
 
 
 def check_repro(b):
@@ -607,6 +858,7 @@ def main():
             check_outputs(b)
             check_terminal(b)
             check_app(b)
+            check_test_standby(b)
             check_repro(b)
             check_features(b, args.compose_apk.resolve())
             check_release(b)

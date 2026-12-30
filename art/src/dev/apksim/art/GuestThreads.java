@@ -85,8 +85,8 @@ final class GuestThreads implements AutoCloseable {
     if (state.tid == 0) {
       if (thread == current.get()) state.tid = kernelTid();
       if (state.tid == 0) {
-        // Portable guest IDs outside Linux's kernel PID range. Skip the process ID.
-        int id = Integer.MAX_VALUE - Math.toIntExact(state.id);
+        // Portable guest IDs outside Linux's kernel PID range, in the 30 bits that a futex word has for one. Skip the process ID.
+        int id = 0x3fffffff - Math.toIntExact(state.id);
         state.tid = id <= pid ? id - 1 : id;
       }
     }
@@ -187,6 +187,7 @@ final class GuestThreads implements AutoCloseable {
     }
     if (vm.instrumentation != null) Descriptors.of(vm).closeTestFiles();
     vm.natives.detach();
+    if (arm != null && arm.host != null) arm.host.close();
     ((State) main.data).locals = null;
     synchronized (attached) { attached.clear(); }
   }
@@ -248,6 +249,9 @@ final class GuestThreads implements AutoCloseable {
 
   /** Library threads (Timer, ForkJoinPool) run guest code without a guest worker around them. */
   void uncaught(Thread thread, Throwable t) { report(guest(thread), t); }
+
+  /** The calling thread, one that native code made, ends with an exception. */
+  void died(Throwable t) { report(current(), t); }
 
   State init(Obj self, String name, Object target) {
     State state = new State(ids.incrementAndGet(), name == null ? "Thread-" + sequence.incrementAndGet() : name);

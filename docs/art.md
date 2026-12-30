@@ -17,7 +17,7 @@ Moving or upgrading the installation causes the archive to be rebuilt.
 
 A resource-only APK with `android:hasCode="false"` can launch `android.app.Activity` directly or
 through an activity alias. A custom activity still needs its class in the APK. Launching
-`android.app.NativeActivity` without DEX requires `--allow-native --translate-arm64`.
+`android.app.NativeActivity` without DEX requires `--allow-native`.
 
 For a source checkout, use a HotSpot JDK 17 or newer. No Android SDK, Gradle build or apksim setup is needed.
 On macOS and Linux, the build and launcher prefer a JDK 22+ installation for SQLite. Set
@@ -146,7 +146,34 @@ A trusted local [service plugin](../examples/service-plugin/README.md) can regis
 bound services before the application starts. Repeat `--plugin FILE.jar` for several. The portable
 API carries package signing certificates, Intent extras, typed Parcel values and Binder callbacks
 on both engines. The optional ART adapter also supports a subset of Android APIs used by existing
-plugins. Source builds include portable pilots for fused location, the unpaired Wearable Data Layer,
+plugins. On ART, Java plugins can register a single-line control command with
+`PluginContext.addControlCommand` and answer unresolved external `startActivityForResult` calls
+with `addActivityResultHandler`. Return an `ActivityReply` with a result code and optional Intent,
+or null to let the next handler try. Built-in commands, system screens and the app's own activities
+take precedence. These hooks are local to the default process.
+
+On a watch, use `--launcher --no-activity` to start on the face. Pass `--watchface-apk FACE.apk`
+to select a Watch Face Format APK at startup. Use `watchface set 0 battery` for a face with slot 0,
+or `watchface ambient on burnin` to exercise its ambient layout. Use `tile list` and `tile show SERVICE`
+to open a tile, and `complication list`, `complication show SERVICE` and `complication refresh` to
+inspect data from the app. The built-in renderer supports a subset of ProtoLayout and Watch Face Format.
+The built-in Glance Wear renderer handles rounded containers, background colors, text and pending-intent
+taps. This player lays out text in equal rows. Use a renderer plugin for complex vector, canvas and bitmap operations. Interactive AndroidX
+canvas faces can receive style, ambient, complication and touch updates through the control service.
+
+For Wear, a plugin can implement `TileRenderer` and register it with `addTileRenderer`.
+Use `tile show SERVICE [tile|large|small]`, `tile`, `tile refresh`, `tile hide` and `tile remove`.
+A plugin can also register a `WatchFaceRenderer` with `addWatchFaceRenderer`. Supply a separate
+resource APK with `--watchface-apk FACE.apk` before the app APK, then send `watchface show FACE.apk`.
+The app APK itself is already available. Use `watchface` for status and `watchface hide` to return.
+Both renderers support `--no-activity`, `shot` and taps on nested views. The adapter measures and
+clips children of FrameLayout, LinearLayout and custom ViewGroups, including TextView labels and click listeners.
+If no renderer accepts a face, ART looks for a plugin's bound WallpaperService with the Wear
+runtime category. For a separate AndroidX runtime, also pass `--watchface-apk RUNTIME.apk` and
+make that file read-only. The plugin supplies its path to PathClassLoader. This supports the
+fixture's synchronous CanvasRenderer2 factories and ambient drawing. It does not implement a
+general DEX class loader for plugins or suspended factories.
+Source builds include portable pilots for fused location, the unpaired Wearable Data Layer,
 offline Firebase messaging and watch Measure capabilities. Select each pilot with `--plugin`.
 The ART shortcuts `--experimental-gms-location` and `--experimental-gms-wearable` load the
 corresponding portable JARs next to the engine in `work/experimental/`. A plugin runs as host
@@ -212,10 +239,17 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   bundles, activity results and lifecycle callbacks. Dialogs can stack and restore basic view state
   on recreation. Touch listeners can receive taps, drags and two-finger pinches. Gesture controls
   deliver a short event sequence without replaying every intermediate position.
-- `android.graphics` draws in software through Java2D: layers, clips, every `PorterDuff` and `BlendMode`, path
+- On Apple Silicon, `--renderer auto` starts the window canvas in software. When live frames
+  repeatedly take too long to draw, it prepares Metal in the background. Use `--renderer metal`
+  to request GPU drawing immediately or `--renderer software` for the reference renderer.
+  The `renderer` control reports the canvas, AGSL and GLES backends. With `auto` or `metal`,
+  OpenGL ES can use ANGLE on Metal from the first context, independently of the window canvas.
+  Use `apksim gles install` or set `APKSIM_GLES_DIR` to the folder containing the two ANGLE libraries.
+  With `software` or without usable ANGLE libraries, new contexts use the CPU renderer.
+- The Java2D renderer handles layers, clips, every `PorterDuff` and `BlendMode`, path
   operations and effects, all bitmap configurations, gradients, bitmap and composed shaders, color filters, blurs,
   shadows, `RenderNode`, `RenderEffect` and `Picture`. PNG, JPEG, GIF and WebP decode, and WebP is written without
-  loss whatever quality is asked. `RuntimeShader` compiles the AGSL language to JVM code that runs on all processor
+  loss whatever quality is asked. In software, `RuntimeShader` compiles the AGSL language to JVM code that runs on all processor
   cores. A costly shader over the whole screen (several layers of noise) takes about a tenth of a second a frame. Every XML drawable is supported, including ripples, adaptive icons and animated vectors.
 - Text has a phone's metrics: whole-pixel advances, kerning, ligatures and other font features, weighed line
   breaks, justification, right-to-left text, spans and joined emoji. The engine brings its own Roboto, Noto Serif,
@@ -296,9 +330,12 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   use Linux thread IDs when available and distinct guest IDs elsewhere.
 - `Parcel` carries every type a phone's does, Parcelable classes, bundles, binders and descriptors among them, up to
   16 MiB each. `Binder`, `Messenger`, bound and started services, broadcasts, content providers and pending intents
-  work inside the app. With `--processes declared`, services, providers and receivers run in the processes named by
-  `android:process`. Each starts on demand in a headless JVM and exits with the app. Activities stay in the default
-  process. A remote `JobService` can pick up work enqueued while it runs. On retry, unfinished items come
+  work inside the app. With `--processes declared`, activities, services, providers and receivers run in the
+  processes named by `android:process`. Each starts on demand in a headless JVM and exits with the app.
+  The default process composites visible activities across processes. A non-modal dialog can receive
+  an outside event while the activity below receives the gesture. Settling checks visible children,
+  and instrumentation movies include the child display lists. A remote `JobService` can pick up work
+  enqueued while it runs. On retry, unfinished items come
   before new work. Cancellation and replacement stop the previous run. The remote service receives
   its content triggers and deadline status and can request a retry after losing connectivity.
   Deleting a notification channel clears its posts for processes that start later too. A notification
@@ -321,7 +358,10 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
 - Notifications have channels, groups, styles and actions, and the app can read its active ones. Alarms, clipboard, shortcuts,
   app settings, storage volumes, media routes, HTML text and cookies answer as on a phone. A simulated launcher accepts
   shortcut pins for the current guest and sends the success callback. The app can query and
-  update pinned shortcuts. There is no visible home screen or persistent launcher database.
+  update pinned shortcuts. Pins last for the current guest. Use `--launcher` to show a phone home screen
+  or a watch face. With `--processes declared`, `key HOME` shows the launcher even when the foreground
+  activity runs in a child. Use `nodes` to inspect the launcher and `resume` to return to the activity.
+  Finishing the last activity with Back returns to the launcher.
 - A game or player can draw with `lockCanvas` on a `SurfaceView`, a `TextureView` or a `Surface` from a thread of its own.
   `ImageReader` accepts RGBA_8888, RGBX_8888, RGB_565 and PRIVATE frames. PRIVATE images have no CPU
   planes. Their `HardwareBuffer` contains RGBA pixels. Closing the reader invalidates acquired images.
@@ -396,29 +436,37 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   The decoder receives encoded video through a pipe and returns pixels. It receives no guest path or URL.
   Without a decoder, time-based frame requests return null and indexed requests throw
   `IllegalStateException`. Video preparation also fails without a decoder.
-  `MediaPlayer` and `VideoView` play local video silently. Playback decodes batches scaled to
+  `MediaPlayer` and `VideoView` play local video with supported audio tracks. Playback decodes batches scaled to
   fit within 640 by 640 pixels. Seeking and frame timing are approximate. Slow decoding can skip frames.
   On Apple Silicon Macs, `MediaCodecList` and `MediaCodec` use VideoToolbox and AudioToolbox directly
   (no FFmpeg required) for H.264 decode and encode (buffer, `Surface` and persistent `Surface` input, sync
   and async callbacks), HEVC decode, VP9 decode, AAC decode and encode, and Opus decode. On Linux and
   Windows, optional FFmpeg enables software H.264 and HEVC `Surface` decoding. `MediaRecorder` records
-  MP4 and 3GP video (from a `Surface` or persistent `Surface` with H.264) and timed AAC silence tracks
-  (DRM remains unavailable; `MediaRecorder` does not yet encode live microphone audio into the AAC track).
+  MP4 and 3GP video (from a `Surface` or persistent `Surface` with H.264) and AAC-LC audio.
+  With `RECORD_AUDIO` granted, `MIC`, `DEFAULT` and `CAMCORDER` record simulated input at 8–48 kHz
+  in mono or stereo. Other sources and unavailable input produce silence. DRM remains unavailable.
   Pass `--camera fake` or `--camera fake=IMAGE` (with optional `--camera-sizes`) for simulated back and
   front Camera2 devices (30 fps frames to `ImageReader`, `SurfaceTexture`, previews and encoder surfaces,
   controlled with `camera` commands; under the macOS sandbox `camera image PATH` only reads files allowed
   by the launch profile). Pass `--mic synthetic` or `--mic FILE.wav` (and `mic` commands) for a simulated
   microphone (`PackageManager.FEATURE_MICROPHONE`, `AudioRecord`, `Visualizer`); `--audio on|mute|off`
-  controls audio codec availability. The device has no host audio output or NFC.
+  controls playback. On Apple Silicon Macs, windowed `--audio on` plays `AudioTrack`, `SoundPool` and
+  `MediaPlayer` through the default speaker. Headless and muted runs stay silent. Off also disables
+  audio codecs. Supported files include PCM WAV, Ogg Opus, MP3, ADTS AAC and AAC in MP4.
+  If the guest looper stalls, real-time MediaPlayer playback finishes queued audio before reporting completion.
+  SoundPool loads up to about 1 MiB of decoded PCM per sample. The device has no NFC.
   A phone includes one simulated strong fingerprint reader (`PackageManager.FEATURE_FINGERPRINT`)
   backed by `BiometricManager`, `BiometricPrompt`, `FingerprintManager` and `KeyguardManager`,
   configured with `--biometrics enrolled|auto` and driven with `biometrics` control or adb commands.
-  An `AudioTrack` plays in silence at the right speed.
-- Java EGL10, EGL14 and translated ARM64 EGL use software rendering. The reported OpenGL ES
+- On an Apple Silicon Mac, OpenGL ES runs on the GPU when the Android SDK's emulator is installed: see [Metal](#metal). The rest
+  of this item is about the software contexts, which every other computer has.
+  Java EGL10, EGL14 and translated ARM64 EGL share the selected GLES backend. The reported OpenGL ES
   version is 3.0. ES 2 and 3 contexts support a subset of the API. Pbuffers, windows and textures
   are limited to 4096 pixels per side. `GLSurfaceView` runs its renderer on its own thread.
   A native window can request a fixed buffer size. ART scales that buffer to the window.
   A SurfaceTexture receives the buffer at the size the app drew.
+  `--gles off` (the default is `on`) gives no display from `eglGetDisplay`, in Java and in native code, so that you can
+  check how an app does without OpenGL.
   The CPU renderer draws indexed and non-indexed triangles, strips and fans, with matrix transforms,
   vertex colors, depth testing, culling and blending. Java and native EGL can set presentation
   timestamps for an `ImageReader` or standalone `SurfaceTexture`. The GLSL ES 1.00 and 3.00 subset
@@ -429,8 +477,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   with up to four samples, and nearest-neighbor color resolves. Array layers track changes
   to texture storage. A failed read from an incomplete or multisampled framebuffer leaves
   the destination unchanged. The stencil buffer has eight bits
-  per sample and supports separate front and back operations. General GLSL, ES 1 contexts and
-  Vulkan are unavailable.
+  per sample and supports separate front and back operations. General GLSL needs the GPU. ES 1 contexts and
+  Vulkan are unavailable everywhere.
 - The public `java.*` and `javax.*` API of the JDK that Android has too is there for the app: its classes can extend
   and implement library types, and both sides see one object. Reflection, `Proxy`, method handles, `VarHandle`,
   atomics, `Unsafe` fields and serialization work on the app's own classes. A type Android lacks (`java.awt`, for one)
@@ -451,8 +499,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   no calendars other than the Gregorian one.
 - Network service discovery finds the services the app itself registers, not those on your network.
 - [JNI](art-jni.md) needs a separate `--allow-native` opt-in. Linux can load some same-architecture
-  Android ELF libraries with the optional bridge. macOS, Linux amd64 and Windows x64 can interpret ARM64
-  libraries directly from an APK. Pass `--translate-arm64` to select ARM64 in a multi-ABI app.
+  Android ELF libraries with the optional bridge. An Apple silicon Mac runs an APK's ARM64 libraries on its processor.
+  macOS, Linux amd64 and Windows x64 can also interpret them. Pass `--translate-arm64` to interpret them on a Mac and to select ARM64 in a multi-ABI app.
   The [coverage and release APK checks](art-jni.md) describe which calls work. Host JNI builds also work
   on Windows, macOS and Linux.
 - Layouts, styles, theme attributes, menus, animations and drawables come from the app's compiled resources, or from the
@@ -479,8 +527,26 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   keyboard and input method editing, virtual page accessibility nodes, script evaluation,
   `shouldInterceptRequest` and public guest methods annotated with `@JavascriptInterface`.
   Use trusted APKs and trusted page content. Any script in the document can call those methods.
-  On commit, the client receives the history address in `doUpdateVisitedHistory` and the page address
-  in `onPageCommitVisible`. `createWebMessageChannel()`, `postWebMessage(WebMessage, Uri)`,
+  For `loadDataWithBaseURL`, `doUpdateVisitedHistory` receives the history URL (normally
+  `about:blank`), while `onPageCommitVisible` receives the base URL. Resources served from
+  APK assets still produce `onLoadResource` callbacks. Page favicons are delivered
+  to `WebChromeClient.onReceivedIcon` and `getFavicon()`. One on the web is requested only if the app has an
+  `onReceivedIcon` of its own, while a device asks every site for `/favicon.ico`. `WebChromeClient.onJsAlert`, `onJsConfirm` and
+  `onJsPrompt` receive JS dialog callbacks with `JsResult`/`JsPromptResult` and fall back to cancelling when
+  unhandled so WebKit never hangs. `androidx.webkit` `MULTI_PROFILE` (`ProfileStore`, per-profile `CookieManager`,
+  `WebStorage.deleteAllData()`, `GeolocationPermissions`, `ServiceWorkerController`, and per-profile proxy
+  overrides) and `PROXY_OVERRIDE` / `PROXY_OVERRIDE_REVERSE_BYPASS` (`ProxyController`) route HTTP/HTTPS and
+  WebSocket traffic through `http://`, `https://` (TLS-wrapped), or `direct://` rules while respecting bypass
+  rules and `--no-network`. ART rejects `socks://` proxy rules. The macOS adapter provides an in-page
+  `navigator.serviceWorker` + `CacheStorage` runtime (`register`, `install`, `activate`, `fetch`/`respondWith`,
+  `message`, `clients.claim`, `ready`, `unregister`, per-profile registration persistence) whose script loads
+  and `fetch()` calls route through `ServiceWorkerClient.shouldInterceptRequest` and honor
+  `ServiceWorkerWebSettings.getBlockNetworkLoads()`. The adapter supports same-origin JavaScript `fetch()` only. Cross-origin worker
+  requests are rejected before interception, and `credentials: "omit"` disables cookie exchange.
+  With WebView networking off, unhandled worker requests also stay offline for loopback URLs.
+  App interceptors can still serve local responses.
+  HTML elements that load their own resources bypass it. It has no separate worker thread, Push or Background Sync.
+  `createWebMessageChannel()`, `postWebMessage(WebMessage, Uri)`,
   `WebMessagePort` transfer to and from JavaScript (`window.onmessage` and `event.ports`), and
   AndroidX `WebViewCompat.addWebMessageListener` work on macOS WKWebView pages (both offline and
   online). `createPrintDocumentAdapter` lays out and renders the current page into a `PdfDocument`
@@ -488,8 +554,7 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   In `--webview offline`, an explicit HTTPS base with a valid host and no credentials gives in-memory
   HTML its origin on macOS, other bases use `about:blank`, and the page cannot fetch web resources.
   Add `--no-network` to also restrict the APK's own network access. When the macOS WebKit adapter is
-  installed, `Packages` reports `com.android.webview` and `android.software.webview`. It remembers
-  service worker settings without running workers.
+  installed, `Packages` reports `com.android.webview` and `android.software.webview`.
   Traces include local navigation times only. Pages with an HTTPS base share cookies with the guest's
   `CookieManager`. A change may take a moment to appear in an open page. HttpOnly values stay in
   the guest. Script can briefly see its own write under the same name until the manager next reads
@@ -507,16 +572,18 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   The app's files may take 1 GiB in 100,000 entries. Large ones are kept in temporary files. Host JNI has your account's
   access to the host, on a Mac less what the sandbox denies.
   The control client can write a screenshot to a path on the host. Use a token on a shared machine.
-- Supported launch options include `--activity NAME`, `--ez KEY true|false`, `--device NAME`, `--appearance light|dark`, `--font-scale FACTOR`, `--soft-keyboard`, `--permissions ask|screen|grant|deny`, `--headless`, `--shot FILE`,
+- Supported launch options include `--activity NAME`, `--es KEY STRING`, `--ez KEY true|false`, `--device NAME`, `--appearance light|dark`, `--font-scale FACTOR`, `--soft-keyboard`, `--permissions ask|screen|grant|deny`, `--headless`, `--shot FILE`,
   `--build FIELD=VALUE`, `--serial VALUE`, `--feature NAME[=false]`, `--setting TABLE:KEY=VALUE`,
   `--max-fps N`, `--processes one|declared`, `--timezone ZONE`, `--clock TIME`, `--anim-scale N`, `--no-activity`, `--broadcast INTENT`,
   `--exit-after-first-frame`, `--control PORT|auto`, `--control-token-file FILE`, `--no-sandbox` and `--timeout SEC`.
   `--no-activity` starts the application headlessly, with adb and control available on request. Commands such as `back`
-  return an error until an activity opens. Omit `--activity`, `--ez`, `--shot`, `--exit-after-first-frame` and
+  return an error until an activity opens. Omit `--activity`, `--es`, `--ez`, `--shot`, `--exit-after-first-frame` and
   `--instrument` in this mode.
   There is no host autofill. For an offline run, leave native code disabled or explicitly select
   `--allow-native --translate-arm64 --no-network`. This combination forces the Java interpreter for guest
-  ARM64 libraries and excludes host JNI. There is no standby, translation cache or dependency on the normal runtime's jars.
+  ARM64 libraries and excludes host JNI. There is no translation cache or dependency on the normal runtime's jars.
+  `--gles off` gives the app a device without an EGL display, as described above. `--move-shared-data` lets a Mac run
+  [a library made for 4 KB pages](art-jni.md#arm64-android-libraries-on-an-apple-silicon-mac) natively. Interpreted libraries do not need it.
 - Control listens on IPv4 loopback. Try `ping`, `ui tree`, `ui find text=Save`, `settle`, `config`, `display`, `device tablet`, `rotate`, `appearance dark`, `fontscale 1.3`, `network offline`, `frames`, `fps`, `activity`, `stack`, `nodes`, `viewtree`, `insets`, `tap X Y`, `tap-text LABEL`,
   `drag X Y X2 Y2`, `hover X Y` (the mouse with no button down), `pinch CX CY FROM TO`, `key NAME [COUNT] [ctrl|shift|alt|meta]`, `type TEXT`, `keyboard status`, `back`, `backgesture start X Y left|right`, `backgesture progress X Y P`, `backgesture cancel|commit`, `recreate`, `home`, `resume`, `process-death`, `lock`, `unlock`, `timezone ZONE`, `clock TIME`, `animscale N`, `jobs [run ID]`, `services`, `logcat on|off`, `shot FILE`, `redraw`, `stats` and `quit`.
   `backgesture` is a back swipe: an app that opted in to platform back gets its progress, and `start` answers where Back
@@ -526,17 +593,69 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   open a host browser. Prefix a command with `checked` to get an explicit `ok` or `failed`. Exit status is 0 for completion,
   2 for invalid options, input or unsupported APIs, 10 for an uncaught guest exception and 124 for a timeout.
 
+## Warm launches
+
+On a Mac, a headless launch or an `--instrument` run leaves a standby behind: a JVM that has already started the engine and drawn a small app of
+apksim's own. The next launch of the same kind hands its APK (and test APK), options and terminal to that process instead
+of starting a JVM. It prints, exits and answers Ctrl-C as a cold launch does. On Linux set `APKSIM_STANDBY=1` to have them,
+there also for launches with a window.
+
+Command to first frame, medians of seven headless launches each, Apple Silicon Mac, JDK 24, and the default engine on the same Mac:
+
+| | Cold | Warm | Default engine, cold | Default engine, warm |
+|---|---:|---:|---:|---:|
+| The Compose sample | 652 ms | 405 ms | 688 ms | 275 ms |
+| A clock (Compose) | 423 ms | 167 ms | 753 ms | 305 ms |
+| A notes app (views) | 227 ms | 66 ms | 558 ms | 115 ms |
+| A unit converter (views) | 477 ms | 218 ms | 728 ms | 268 ms |
+
+A large debug build such as the sample still starts later warm than in the default engine, which keeps an app's translated classes
+between launches. ART reads and compiles them anew each time. Command to exit, with `--exit-after-first-frame`, is about as long as to the first frame
+when warm, and 0.4 s longer when cold.
+
+- A standby takes one launch and is then that launch. The next one starts two seconds later. A waiting one has a
+  footprint of about 60 MB, and quits after an hour, when `work/art.jar` changes, or when the system runs short of memory.
+- It runs in the same sandbox as other launches, with no access to files you name. So a launch with an option that needs
+  such access (`--data-slots`, `--shot`, `--network replay`, `--bundles`, `--coverage`, `--adb` and others) starts cold. So does one with a
+  window on a Mac (`APKSIM_ART_WINDOW_STANDBY=1` tries a standby there, which nobody has checked yet), a `--jvm` option, saved launch options in a device profile, or an app that needs the optimizing compiler
+  (Flutter, plain JavaScript bundles).
+- `APKSIM_STANDBY=0` turns this off for a launch. `apksim --stop-standbys` ends those that wait.
+
+## Metal
+
+On an Apple Silicon Mac with a JDK 22 or newer, this engine can draw on the GPU. `--renderer` chooses:
+
+| | Windows (Canvas) | `RuntimeShader` (AGSL) | OpenGL ES |
+|---|---|---|---|
+| `auto` (default) | software, then Metal once a shown window's frames are slow | Metal | Metal, through ANGLE |
+| `metal` | Metal from the first frame | Metal | Metal, through ANGLE, and Flutter uses it |
+| `software` | software | software | software |
+
+- **OpenGL ES** needs ANGLE's two libraries. apksim does not ship them: it takes the ones of the Android SDK's emulator, from
+  `ANDROID_HOME` or `~/Library/Android/sdk`, or from the folder that `APKSIM_GLES_DIR` names. An app gets OpenGL ES 3.0 with real GLSL,
+  instancing, uniform blocks and multisampling, in Java and in ARM64 code. Without the libraries it gets the software contexts.
+- **Flutter** draws in software in `auto`. On the GPU an animation got about 1.6 times as many frames, but the app took 0.8 s
+  longer to start and 220 MB more memory.
+- **When the GPU fails**, a window is drawn again in software and stays there. An OpenGL ES context reports `EGL_CONTEXT_LOST` at its next swap,
+  and the context that the app makes then is in software.
+- The control command `renderer` says what draws: `canvas=metal agsl=metal gles=metal glesDevice=...`, with a `reason` when it is software.
+  `surfaceFrames` counts the pictures that surfaces were given, such as those of OpenGL ES, video and Flutter, which `frames` leaves out.
+- The first launch that uses OpenGL ES can take several seconds longer while macOS compiles ANGLE's shaders. It keeps them.
+- There is no Vulkan.
+
 ## The Mac sandbox
 
 The macOS launcher runs ART and its child processes under `sandbox-exec` by default. The same restrictions
 apply to host JNI libraries and plugins.
 
 - **Reads.** ART can read the JDK, macOS system files, engine options, runtime files and class archive.
-  It can read the APK and files you supply with `--instrument`, `--plugin`, `--network replay`,
+  It can read the APK and files you supply with `--instrument`, `--plugin`, `--watchface-apk`, `--network replay`,
   `--control-token-file` and `APKSIM_ART_FFMPEG`. With `--adb` it can read the Android SDK build tools.
   The rest of the checkout, home folders, mounted volumes and temporary folders are private.
 - **Writes.** Each launch gets its own temporary folder, normally removed on exit. `--data-slots NAME` lets the
   app read and write that package's slots with that name. The launcher protects its options and class archive.
+- **Shader cache.** Unless you pass `--renderer software`, ART can write Metal's cache of compiled shaders for the `java` it runs on,
+  in macOS's cache folder for your user. Other programs that run on the same JDK's `java` and use Metal share that folder.
 - **Test artifacts.** During instrumentation, ART can read and write the folders you name with
   `--bundles` and `--coverage`, and the `googletest` folder under `--test-outputs` (by default under
   `cache/test-outputs` in the state folder). Use dedicated directories, for example `work/reports` in a checkout.
@@ -580,7 +699,8 @@ throughput depends on the app and host. `frames` stands still on an unchanged sc
 A control command that changes something draws at once.
 `jitMethods`, `jitClassKb` and `jitMs` say how many DEX methods and loops were compiled, into how many KiB
 of JVM classes, and in how much time. `jitFailed` counts those that stay interpreted.
-With ARM64 translation, `arm64Calls` counts JNI method invocations, `arm64Instructions` counts guest
+`arm64Native=1` says that ARM64 libraries run on the Mac's processor. `arm64Instructions` is then 0 and `arm64Bytes`
+counts only what the engine allocated for them. With ARM64 translation, `arm64Calls` counts JNI method invocations, `arm64Instructions` counts guest
 execution steps including bridge traps, and `arm64Bytes` counts live guest mappings in bytes. These
 mappings use the Java heap and are already included in the process footprint.
 
@@ -595,8 +715,8 @@ of each engine after warming their caches. It samples `stats` six seconds after 
 idle interval and comparison from `scripts/startup-gate.py`. For each APK the median must stay within the
 `scripts/footprint-gate.json` idle allowance of 5% plus 2 MiB above the local default engine. The optional
 `--min-saving 50` also requires the interpreter's median to be at least 50% lower on **each** screen. Build the sample and enable SQLite for
-both of the sample's activities to take part. The Mac startup gate, warm starts and standby measurements
-remain separate.
+both of the sample's activities to take part. The Mac startup gate remains separate. Without `--cold`, `bench.py --engine art
+--headless` measures cold and warm launches in turn.
 
 An example on Linux x86-64 with JDK 24.0.2, using three pairs per screen and standby disabled, gave these
 process medians. Results depend on the host, JDK and APK.
@@ -607,30 +727,19 @@ process medians. Results depend on the host, JDK and APK.
 | Keyboard fixture | 175 MiB | 70 MiB | 12 MiB | 4 MiB |
 | Sample APK, `SecondActivity` | 210 MiB | 91 MiB | 18 MiB | 4 MiB |
 
-On a Mac the two are close. `footprintMb` there is macOS's physical footprint, which leaves out clean
-pages mapped from files. The default engine maps its classes from such a file and trims itself when idle, so its number
-is low, although its RSS is mostly higher. Medians of two to three launches on an Apple Silicon Mac with JDK
-24, 6 to 8 seconds after the first frame:
+On a Mac `footprintMb` is macOS's physical footprint, which leaves out clean pages mapped from files. Medians of
+three cold headless launches of each engine in turn, on an Apple Silicon Mac with JDK 24, nine seconds after the first
+frame and the highest reading during a series of swipes:
 
-| App | Default footprint | Interpreter footprint |
+| App | At rest, default / ART | In use, default / ART |
 |---|---:|---:|
-| A notes app (views) | 62 MB | 61 MB |
-| A unit converter (views) | 62 MB | 73 MB |
+| Notes (views) | 65 / 51 MB | 81 / 59 MB |
+| Unit converter (views) | 67 / 47 MB | 87 / 52 MB |
+| Clock | 117 / 69 MB | 122 / 70 MB |
+| Sample, debug build (Compose) | 89 / 73 MB | 130 / 123 MB |
+| Sample through R8 (Compose) | 74 / 63 MB | 114 / 107 MB |
 
-This small sample uses more memory than in the default engine, and more time. Three alternating launches with standbys off, 9 seconds after the
-first frame. The tap times run from the command to the new screen's text, for three tabs:
-
-| Sample APK, Compose home | Default engine | Interpreter |
-|---|---:|---:|
-| First frame | 850 to 925 ms | 1,320 to 1,390 ms |
-| Footprint | 76 MB | 143 MB, now 85 MB |
-| RSS | 188 MB | 243 MB |
-| First tap on each tab | 50 to 155 ms | 150 to 270 ms |
-| Later taps, median | 27 ms | 82 ms |
-
-The 85 MB are from later launches of the interpreter alone, with the class archive and the idle collection below. Whole apps
-use less than in the default engine. After the taps of `scripts/art-ready.py`, two recreations and 8 seconds of quiet, each of 27
-apps had a smaller footprint, by 9 to 54 MiB for Compose apps and 22 to 75 MiB for apps with views.
+ART uses about a third more CPU time than the default engine while the sample scrolls.
 
 The build also writes `work/art.jsa`, the engine's own classes in the form the JDK maps (36 MB on disk), and `work/art.options`,
 which the launchers pass to the JVM. It saves about 10 MB for each app and starts it earlier. It fits only the JDK that built it.
@@ -657,13 +766,19 @@ only for methods it resolves. Reading `stats` does not create those records for 
 
 Every method starts in the interpreter. One that has executed 3,000 instructions, or a loop still running after 1,024
 turns, is compiled on a background thread to a JVM class. Later calls use it, and a running loop moves over at its next
-turn. A library method called 48 times from one place gets a direct JDK call there. All of this
+turn. From the first touch or key on, 2,000 instructions are enough, and the methods that passed that during the launch are
+compiled in the background: a launch runs most of its code once, and what comes after it is what somebody waits for. A
+library method called 48 times from one place gets a direct JDK call there. All of this
 happens in plain Java on JDK 17 and newer, and no app code is kept between launches. For a suspected miscompile, compare with
 
 ```bash
 java @art/jvm.options -Dapksim.art.jit=false -jar work/art.jar --headless app.apk                          # interpret only
 java @art/jvm.options -Dapksim.art.jitSync=true -Dapksim.art.jitThreshold=0 -jar work/art.jar --headless app.apk   # compile all
 ```
+
+Compiled code contains the small methods it calls, up to 24 code units each: Compose makes some 59,000 calls to draw a frame of a
+scrolling list, half of them to methods of at most 8 units. A call that could reach several methods contains the one it has
+always reached, behind a check. Stack traces show every method as if it had been called. `-Dapksim.art.inline=0` turns this off.
 
 `-Dapksim.art.jitTrace=true` logs each compiled method. `scripts/art-check.py` runs the language fixture
 (`testapks/vm-fixture`) in all three ways against the answers of a JVM. To measure throughput, or two builds against
@@ -695,9 +810,48 @@ interleaved launches of each build, from the tap to the new screen, M-series Mac
 | Its second tab | 107 ms | 84 ms | 18% fewer |
 | A dialog of a notification app (views) | 201 ms | 174 ms | 14% fewer |
 
-First frames came 0 to 18% sooner. Tried and left out, with no gain beyond the noise: young generations of 12 and
-16 MB, which collect less often and pause longer, two or three C1 threads, lower C1 thresholds, and filling the straight part of
-round-cornered shapes as rectangles.
+`-XX:-DontCompileHugeMethods` lets the JVM compile what it otherwise interprets for good, a method of more than 8,000 bytes of
+its own code. The compiled form of a large composable is one.
+
+First frames came 0 to 18% sooner. Tried and left out, with no gain beyond the noise: filling the straight part of round-cornered
+shapes as rectangles.
+
+Later work on the launch itself took another 8 to 18% off warm ones (the Compose sample 493 to 402 ms, a clock 187 to 159 ms, a unit
+converter 240 to 221 ms, medians of four interleaved pairs). Classes are found by a table of their names, signatures are compared
+without making their text, the 800 call shapes that apps share are in `art.jar`, direct library calls are made on the compiler threads,
+and C1 has two threads and compiles the engine's generated classes after a tenth of the usual number of calls. This costs about 5 MB in a waiting standby
+and 2 to 4 MB in an app.
+
+## Frames per second
+
+`frames` answers how evenly frames came since it was last asked: the time from one frame to the next, and the main thread's work
+in each. Only frames in a row count. Headless, nothing is drawn as pixels, so this is the app's own work, not a window's.
+
+```bash
+python3 scripts/drive.py 7400 frames 'swipe 400 1400 400 400 150' 'wait 500' 'swipe 400 500 400 1500 150' 'wait 500' frames
+python3 scripts/art-frame-bench.py --jar before.jar --jar work/art.jar app.apk    # builds against each other, without a display's pace
+```
+
+The Compose sample's list, eight swipes up and down right after its launch and then sixteen more, M-series Mac, JDK 24, two
+alternating launches of each build with the same result:
+
+| Scrolling | Before | After |
+|---|---:|---:|
+| Frames per second, first eight swipes | 105 | 120 |
+| Frames per second, next sixteen | 106 | 120 |
+| Time between two frames, 95% / 99% under | 18.2 / 22.8 ms | 8.4 / 12.0 ms |
+| Work of a frame, 95% / 99% under | 7.7 / 11.4 ms | 4.5 / 7.8 ms |
+| Main thread instructions for a frame, mean (`art-frame-bench.py`) | 17.9 M | 9.6 M |
+
+- macOS ends a timed wait half as late again as was asked for, which made every other frame miss its refresh. The main loop now
+  waits in shorter and shorter steps (`Pacing`). Its thread also has the priority of a Mac app's, except in a test run or with
+  `JAVA_TOOL_OPTIONS=-Dapksim.noBoost=true` around the launch.
+- A `swipe` or `drag` moves the finger once for each refresh, not every 16 ms.
+- In the first seconds of scrolling, about 6% of frames still take longer than 8.3 ms, up to 20 ms: they compose new items
+  with code that is not compiled yet. Later about 1% do.
+- An app that never stops moving loses about nine frames to a full collection, at most every eight seconds. When it stands still
+  for 150 ms, between two swipes, the collection happens there.
+- Memory after such a scroll is about 15 MB more than before, for compiled code. An app nobody touches uses what it did.
 
 ## Stress and compatibility checks
 

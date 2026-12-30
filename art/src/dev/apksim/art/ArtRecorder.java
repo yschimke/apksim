@@ -613,7 +613,7 @@ final class ArtRecorder {
     Path dest;
     try {
       if (fileArg != null) {
-        dest = Path.of(fileArg).toAbsolutePath();
+        dest = Standby.path(fileArg);
       } else {
         Path dir = defaultSaveDir();
         Files.createDirectories(dir);

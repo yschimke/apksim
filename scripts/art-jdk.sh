@@ -3,11 +3,14 @@
 # Prefer a full JDK with the stable foreign API (SQLite), retaining 17+ for the core.
 find_art_jdk() {
   local root="$1" saved="" home line fallback="" compiler
+  # The compiler takes tens of megabytes for a few of an app's largest methods, which run about as well interpreted.
+  # An older JDK does not know this command and prints its whole usage.
+  ART_LIMIT=()
   ART_JDK="${APKSIM_JDK:-}"
   [[ -z "$ART_JDK" ]] || return 0
   # Installed releases have their own matched runtime. JAVA_HOME may point to a different JDK or a stub.
   if [[ -f "$root/work/release" && -x "$root/work/jre/bin/java" ]]; then
-    ART_JDK="$root/work/jre"
+    ART_JDK="$root/work/jre" ART_LIMIT=("-XX:CompileCommand=MemLimit,dev.apksim.art.Compiled*::call,8m~stop")
     return 0
   fi
   if [[ -r "$root/work/jdk.path" ]]; then
@@ -33,7 +36,7 @@ find_art_jdk() {
     [[ -r "$home/release" ]] || continue
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ "$line" =~ ^JAVA_VERSION=\"([0-9]+) ]] || continue
-      if (( BASH_REMATCH[1] >= 22 )); then ART_JDK="$home"; return 0; fi
+      if (( BASH_REMATCH[1] >= 22 )); then ART_JDK="$home" ART_LIMIT=("-XX:CompileCommand=MemLimit,dev.apksim.art.Compiled*::call,8m~stop"); return 0; fi
       break
     done < "$home/release"
   done

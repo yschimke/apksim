@@ -30,6 +30,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -1380,17 +1381,195 @@ class WebViewInputTest {
           #tall { width: 200px; height: 3000px; animation: colours 1s infinite } @media (min-height: 300px) { #tall { width: 1000px; height: 100px } }
           @keyframes colours { from { background: #f00 } to { background: #00f } }
         </style><div id=tall></div>""", "resize")
-      Thread.sleep(1500)
-      val before = number("lines.length")
-      Thread.sleep(1500)
-      assertEquals("resized again and again", before, number("lines.length"), 0.0)
-      val right = (number("document.getElementById('tall').offsetWidth") - 10).toFloat() * density
-      val colour = onMain {
-        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-        web.draw(Canvas(bitmap).apply { translate(-right, -20f) })
-        bitmap.getPixel(0, 0).also { bitmap.recycle() }
+      for (again in listOf(false, true)) {
+        if (again) {  // and once more from the start for the page that takes its place
+          val pages = finished.size
+          onMain { web.reload() }
+          waitFor("the page again") { finished.size > pages }
+        }
+        Thread.sleep(1500)
+        val before = number("lines.length")
+        Thread.sleep(1500)
+        assertEquals("resized again and again", before, number("lines.length"), 0.0)
+        val right = (number("document.getElementById('tall').offsetWidth") - 10).toFloat() * density
+        val down = 50f * density  // (a Canvas has a density of its own)
+        val colour = onMain {
+          val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+          web.draw(Canvas(bitmap).apply { translate(-right, -down) })
+          bitmap.getPixel(0, 0).also { bitmap.recycle() }
+        }
+        assertTrue("its right side at $right is drawn, again $again: ${Integer.toHexString(colour)}",
+          Color.green(colour) == 0 && Color.red(colour) + Color.blue(colour) > 200)
       }
-      assertEquals("its right side at $right is drawn: ${Integer.toHexString(colour)}", 0, Color.green(colour))
+    }
+  }
+
+  /** A view that is wider or higher than the window its page is in (4096 pixels on Linux), and its page longer than it. */
+  @Test fun aVeryLargeViewIsDrawnToItsEnd() {
+    for ((width, height) in listOf(5000 to 1000, 600 to 5000)) {
+      page("", setUp = {
+        (it.web.parent as ViewGroup).removeView(it.web)
+        val holder = FrameLayout(it).apply { addView(it.web, FrameLayout.LayoutParams(width, WRAP_CONTENT)) }
+        it.setContentView(FrameLayout(it).apply { addView(holder, FrameLayout.LayoutParams(width, height)) })
+      }) {
+        load("""<style>body { margin: 0 } div { background: #f00; width: ${width / density}px; height: ${(height + 1000) / density}px }</style><div></div>""")
+        waitFor("a view of $width x $height") { onMain { web.width == width && web.height == height } }
+        val x = width - 10f
+        val y = height - 10f
+        var colour = 0
+        val drawn = runCatching {
+          waitFor("its end to be drawn") {
+            colour = onMain {
+              val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+              web.draw(Canvas(bitmap).apply { translate(-x, -y) })
+              bitmap.getPixel(0, 0).also { bitmap.recycle() }
+            }
+            colour == Color.RED
+          }
+        }
+        assertTrue("$width x $height at $x, $y: ${Integer.toHexString(colour)}", drawn.isSuccess)
+      }
+    }
+  }
+
+  /** A page whose height is partly the view's (100vh): with more room, higher or wider, the view is as high as it would have been at first. */
+  @Test fun aViewThatGetsMoreRoomIsMeasuredAgain() {
+    for ((width, height) in listOf(400 to 1700, 800 to 1000)) {
+      lateinit var holder: FrameLayout
+      page("", setUp = {
+        (it.web.parent as ViewGroup).removeView(it.web)
+        holder = FrameLayout(it).apply { addView(it.web, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        it.setContentView(FrameLayout(it).apply { addView(holder, FrameLayout.LayoutParams(400, 1000)) })
+      }) {
+        load("""<style>body { margin: 0 } #a { height: 100vh } #b { height: ${1600 / density}px } @media (min-width: ${600 / density}px) { #b { height: ${600 / density}px } }</style>
+          <div id=a></div><div id=b></div>""")
+        waitFor("as high as there is room") { onMain { web.height } == 1000 }
+        Thread.sleep(500)
+        onMain { holder.layoutParams = FrameLayout.LayoutParams(width, height) }
+        val page = if (width == 400) 1600 else 600
+        waitFor("as high as its page, $width x $height") { onMain { web.height } in page..page + 10 }
+      }
+    }
+  }
+
+  /** The same where only the layout for the other width has such a part. */
+  @Test fun aViewOfAnotherWidthIsMeasuredAgain() = inRoomOf(1000) { holder ->
+    onMain { holder.layoutParams = FrameLayout.LayoutParams(400, 1000) }
+    waitFor("the smaller width") { onMain { web.width } == 400 }
+    load("""<style>#a { height: 3000px } #b { height: 50px } @media (min-width: ${600 / density}px) { #a { height: 100vh } }</style><div style='overflow:hidden'><div id=a></div><div id=b></div></div>""")
+    waitFor("as high as there is room") { onMain { web.height } == 1000 }
+    Thread.sleep(500)
+    onMain { holder.layoutParams = FrameLayout.LayoutParams(800, 1000) }
+    waitFor("as high as its page") { onMain { web.height } in 50..(60 * density).toInt() }
+  }
+
+  private fun inRoomOf(height: Int, block: (FrameLayout) -> Unit) {
+    lateinit var holder: FrameLayout
+    page("", setUp = {
+      (it.web.parent as ViewGroup).removeView(it.web)
+      holder = FrameLayout(it).apply { addView(it.web, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+      it.setContentView(FrameLayout(it).apply { addView(holder, FrameLayout.LayoutParams(600, height)) })
+    }) { block(holder) }
+  }
+
+  /** The same where nothing at the top of the page tells that it has another height at the view's. */
+  @Test fun aViewThatGetsMoreRoomForAllOfItsPage() = inRoomOf(1000) { holder ->
+    load("<div style='height:${1600 / density}px;background:#f00'></div><div style='height:100vh'></div>")
+    waitFor("as high as there is room") { onMain { web.height } == 1000 }
+    Thread.sleep(500)
+    onMain { holder.layoutParams = FrameLayout.LayoutParams(600, 1700) }
+    waitFor("as high as its page") { onMain { web.height } in 1600..1610 }
+    Thread.sleep(1000)
+    assertTrue("and stays so: ${onMain { web.height }}", onMain { web.height } in 1600..1610)
+  }
+
+  /** A longer page after a short one, with room for it: no other height on the way. */
+  @Test fun aPageThatGrowsWhereThereIsRoomKeepsItsLayout() = inRoomOf(1700) {
+    repeat(6) { round ->
+      load("<div style='height:${200 / density}px'></div>")
+      waitFor("a small view, round $round") { onMain { web.height } in 200..204 }
+      val heights = CopyOnWriteArrayList<Int>()
+      val listener = View.OnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ -> heights += bottom - top }
+      onMain { web.addOnLayoutChangeListener(listener) }
+      load("<div style='height:100vh'></div><div style='height:${600 / density}px'></div>", "resize")
+      Thread.sleep(700)
+      onMain { web.removeOnLayoutChangeListener(listener) }
+      assertTrue("round $round: $heights, ${log()}", onMain { web.height } in 600..606 && heights.all { it <= 606 })
+    }
+  }
+
+  /** On a Mac, and maybe on a device, a page's window grows with a view as high as the page. apksim on Linux keeps it at one pixel. */
+  private val windowStays by lazy {
+    runCatching { Class.forName("dev.apksim.HostOs", false, WebView::class.java.classLoader).getField("MAC").getBoolean(null) }.getOrDefault(true).not()
+  }
+
+  /** What a page adds to itself where there is room, without an end in a ScrollView: the view follows, and on Linux its window stays as it is. */
+  @Test fun aPageThatAddsToItselfIsNotResized() {
+    for ((scrolls, fills) in listOf(true to false, true to true, false to false)) page("", setUp = {
+      (it.web.parent as ViewGroup).removeView(it.web)
+      it.setContentView((if (scrolls) ScrollView(it).apply { isFillViewport = fills } else FrameLayout(it)).apply { addView(it.web, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) })
+    }) {
+      load("<style>div { height: 60px; background: #f00 }</style><div></div>", "resize")
+      if (!fills) waitFor("the first height, scrolls $scrolls") { onMain { web.height } in 1..(100 * density).toInt() }
+      Thread.sleep(500)
+      val before = js("lines.length + ' ' + innerHeight")  // (at the top, as a page is measured where its picture changes)
+      val rounds = if (scrolls) 20 else 8  // 1260 and 540 of the page's pixels: longer than the display, and not
+      for (i in 1..rounds) {
+        js("document.body.prepend(document.createElement('div')); document.body.firstChild.style.background = 'hsl(${i * 40} 100% 50%)'; ''")
+        waitFor("higher, scrolls $scrolls, round $i") { onMain { web.height } >= (60 * (i + 1) * density).toInt() }
+      }
+      Thread.sleep(500)
+      if (windowStays) assertEquals("resizes and height, scrolls $scrolls, fills $fills", before, js("lines.length + ' ' + innerHeight"))
+    }
+  }
+
+  /** As [aPageThatFitsAtOneHeightOnlyKeepsItsLayout], where the page changes a while after its window does. */
+  @Test fun aPageThatChangesLateKeepsItsLayout() = inRoomOf(1700) {
+    load("""<style>#tall { animation: colours 1s infinite } @keyframes colours { from { background: #f00 } to { background: #00f } }</style><div id=tall style='height:3000px'></div><script>
+      let timer; addEventListener('resize', () => { say('resize'); clearTimeout(timer); timer = setTimeout(() => { tall.style.height = innerHeight > 300 ? '100px' : '3000px' }, 60) })
+      dispatchEvent(new Event('resize'))</script>""")
+    Thread.sleep(3000)
+    val before = number("lines.length")
+    Thread.sleep(1500)
+    assertEquals("resized again and again", before, number("lines.length"), 0.0)
+    drag(100f, 300f, 100f, 200f)
+    Thread.sleep(1500)
+    val height = onMain { web.height }
+    val colour = onMain {
+      val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+      web.draw(Canvas(bitmap).apply { translate(-100f, -web.scrollY - (height / 2f).coerceAtMost(150f)) })
+      bitmap.getPixel(0, 0).also { bitmap.recycle() }
+    }
+    assertTrue("drawn after a touch, $height high: ${Integer.toHexString(colour)}", Color.green(colour) == 0 && Color.red(colour) + Color.blue(colour) > 200)
+  }
+
+  /** The same of a page without a doctype, whose height is not at least its window's. */
+  @Test fun aPageWithoutADoctypeKeepsItsLayout() = inRoomOf(1700) {
+    onMain {
+      web.loadDataWithBaseURL("https://webview.apksim.test/quirks.html", """<body style='margin:0'><style>#tall { height: 3000px; background: #f00 } @media (min-height: 300px) { #tall { height: 100px } }</style>
+        <div id=tall></div><script>window.lines = []; addEventListener('resize', () => lines.push(innerHeight))</script>""", "text/html", "utf-8", null)
+    }
+    Thread.sleep(3000)
+    val before = number("lines.length")
+    Thread.sleep(1500)
+    assertEquals("resized again and again", before, number("lines.length"), 0.0)
+  }
+
+  /** A tap below the first pixel makes the page's window higher for a moment (Linux): that is not the page's height. */
+  @Test fun aTapDoesNotChangeTheLayout() = page("", setUp = {
+    (it.web.parent as ViewGroup).removeView(it.web)
+    it.setContentView(LinearLayout(it).apply {
+      orientation = LinearLayout.VERTICAL
+      addView(it.web, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f))
+    })
+  }) {
+    load("<style>body { margin: 0 }</style><div style='height:100vh'></div><div id=foot style='height:50px;background:#f00'></div>")
+    Thread.sleep(500)
+    val before = number("window.innerHeight")
+    repeat(5) {
+      tap(100f, 400f + it)
+      Thread.sleep(300)
+      assertEquals("the height it is laid out for, tap $it", before, number("window.innerHeight"), 0.0)
     }
   }
 

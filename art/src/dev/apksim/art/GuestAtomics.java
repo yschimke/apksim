@@ -42,14 +42,16 @@ final class GuestAtomics {
       throw new Vm.Thrown(new IllegalArgumentException("expected a guest field"));
     FieldUpdater update = member.instanceUpdater();
     int index = fields.indexOf(update);
-    if (index >= 0) return index + 1L;
+    if (index >= 0) return (index + 1L) << 3;
     fields.add(update);
-    return fields.size();
+    return ((long) fields.size()) << 3;
   }
 
   synchronized FieldUpdater updater(long offset, String type) {
-    if (offset < 1 || offset > fields.size()) throw new Vm.Thrown(new IllegalArgumentException("unknown field offset"));
-    FieldUpdater field = fields.get((int) offset - 1);
+    int slot = (int) (offset >>> 3);
+    if (offset < 8 || (offset & 7) != 0 || slot < 1 || slot > fields.size())
+      throw new Vm.Thrown(new IllegalArgumentException("unknown field offset"));
+    FieldUpdater field = fields.get(slot - 1);
     if (type != null && (type.equals("L") ? !Vm.reference(field.type()) : !field.type().equals(type)))
       throw new Vm.Thrown(new IllegalArgumentException("wrong field type for offset"));
     return field;

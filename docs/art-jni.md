@@ -8,7 +8,52 @@ On a Mac it stays inside [the sandbox](art.md#the-mac-sandbox), which denies you
 The launcher refuses `--allow-native` with `--no-network` unless you also specify `--translate-arm64`.
 That flag keeps all APK libraries in the interpreter, even when a host build is present.
 
-## ARM64 Android libraries on macOS, Linux amd64 and Windows x64
+An APK's own ARM64 libraries run in one of two ways:
+
+| | Runs the code | Access to the host | Where |
+|---|---|---|---|
+| [Natively](#arm64-android-libraries-on-an-apple-silicon-mac) | The Mac's processor | Your account's, inside the sandbox | Apple silicon Macs, the default there |
+| [Interpreted](#arm64-android-libraries-in-the-interpreter) | The engine, in Java | None | macOS, Linux amd64 and Windows x64 |
+
+## ARM64 Android libraries on an Apple silicon Mac
+
+With `--engine art --allow-native`, an APK's `lib/arm64-v8a` libraries run on the Mac's processor. The default engine's ELF
+loader and Bionic layer map and link them. JNI, the app's files, sockets, windows, input, assets and OpenGL ES remain the
+engine's own, so an app sees the same guest files and screen in both ways.
+
+```bash
+./apksim --engine art --allow-native --move-shared-data --headless --control 7400 app.apk
+```
+
+The startup log names the way, and why:
+
+- `running ARM64 Android libraries natively, with this account's access to the host, inside the sandbox`
+- `interpreting ARM64 Android libraries: REASON`
+
+The engine checks every library before it runs any. One that cannot run natively leaves the **whole app** to the interpreter,
+because libraries call each other. The reasons are:
+
+- **A library made for 4 KB pages** with writable data on a page of its code. macOS has 16 KB pages, which cannot be writable
+  and executable. `--move-shared-data` moves that data. A few libraries cannot be moved, and the log says which.
+- **Go code**, whose runtime needs signal handlers of its own.
+- An installation without `runtime/libartelf.dylib`, or a library the loader cannot read.
+
+A library named in `--skip-library` does not count. `stats` shows `arm64Native=1`, and `arm64Instructions` stays 0.
+
+What to know about native code:
+
+- **It is not isolated from the engine.** It can call macOS directly. On a Mac [the sandbox](art.md#the-mac-sandbox) is what
+  confines it, so your home folder and apksim's files stay closed to it. With `--no-sandbox` nothing does. For an unfamiliar
+  library use `--translate-arm64 --no-network`, which gives its code no way to the host.
+- **A bad memory access ends the process** with a native stack trace. The app's own signal handlers do not run, so an app
+  that recovers from `SIGSEGV` needs `--translate-arm64`.
+- `madvise(MADV_DONTNEED)` leaves a library's static data as it was.
+- Files mapped as shared are copied between native memory and the guest's file at each call into the engine. Large mappings
+  make those calls slower.
+- Libraries stay mapped until the process ends.
+- Hardware OpenGL ES is not there in either way.
+
+## ARM64 Android libraries in the interpreter
 
 Build the interpreter with JDK 17 or later. It includes an experimental AArch64 interpreter written
 in Java, which also translates hot code to JVM classes. It runs Android ELF code from `lib/arm64-v8a/` without QEMU, a separate ELF bridge, a
@@ -24,8 +69,8 @@ scripts/build-art.sh
 .\apksim.ps1 --engine art --allow-native --headless --control 7400 app.apk
 ```
 
-On macOS and on x64 Linux and Windows, an APK with ARM64 libraries automatically takes this path when it has
-no matching host JNI build or usable host ABI directory. Linux prefers the x86-64 directory when
+On x64 Linux and Windows, an APK with ARM64 libraries automatically takes this path when it has
+no matching host JNI build or usable host ABI directory. A Mac takes it for the reasons above. Linux prefers the x86-64 directory when
 present. Pass `--translate-arm64` alongside `--allow-native` to select ARM64 explicitly, including
 for a mixed APK. For example, to capture the first frame offline on a Mac, run
 
@@ -35,7 +80,7 @@ for a mixed APK. For example, to capture the first frame offline on a Mac, run
 ```
 
 The VM chooses one ABI for the whole process. Its startup log says
-`interpreting ARM64 Android libraries`. Check `stats` for actual execution. `arm64Calls` counts JNI
+`interpreting ARM64 Android libraries`, with a reason where the Mac could have run them. Check `stats` for actual execution. `arm64Calls` counts JNI
 calls, `arm64Instructions` counts execution steps including bridge traps, and `arm64Bytes` counts
 live guest mappings. Those mappings are already included in heap and process memory.
 
@@ -91,11 +136,12 @@ dependencies on the app's private libraries and process-wide ELF symbol groups a
 ### Flutter, React Native and Go
 
 - **Flutter** apps run, with real text, taps, text fields, dialogs and recreation. The engine starts them with software
-  rendering, because there is no GPU for native code: `--enable-impeller=false --enable-software-rendering`.
+  rendering, which launches faster and takes less memory: `--enable-impeller=false --enable-software-rendering`. With `--renderer metal`
+  and ANGLE ([Metal](art.md#metal)) it draws with Skia on OpenGL ES. Impeller stays off, because ANGLE lacks the extension it smooths edges with.
 - **React Native** apps run with Hermes, Fabric, Reanimated, Yoga and Expo modules. A bundle of plain JavaScript instead of
   Hermes bytecode is slow to start: with 11 MB, a video conference app takes 12 seconds to its first screen on an idle M-series Mac, and longer on a busy one. JavaScriptCore is untested.
 - **Go** libraries run, goroutines, garbage collector and HTTP server included.
-- **Software OpenGL ES** supports EGL window surfaces on `ANativeWindow` and pbuffers.
+- **OpenGL ES** runs on the Mac's GPU when ANGLE is installed ([Metal](art.md#metal)), for ARM64 code too. Otherwise software OpenGL ES supports EGL window surfaces on `ANativeWindow` and pbuffers.
   Java EGL14 and translated native EGL share handles and current bindings. The ES 2 and ES 3
   subset draws textured and colored triangles with depth, culling and blending.
   [Rendering limits](art.md) include the shader subset and missing framebuffer objects.
@@ -145,7 +191,7 @@ the Android library. Use `arm64` in place of `x86_64` or vice versa to match the
 | Linux x86-64 | `assets/apksim/jni/linux-x86_64/libmathdemo.so` |
 
 Use the host's JNI headers and linker. Only the selected host asset is extracted, so its dependencies
-must already be available to the host. Windows x64 and macOS can also interpret Android ARM64 libraries as described above.
+must already be available to the host. The Android ARM64 libraries of an APK need no such build, as described above.
 
 ```powershell
 .\scripts\build-art.ps1
@@ -192,6 +238,12 @@ a rejected `JNI_OnLoad` result. These checks exercise individual classes in isol
 python3 scripts/art-arm64-check.py --compare 3 --cycles 500
 python3 scripts/art-arm64-apks.py --fetch --rounds 1000
 ```
+
+On an Apple silicon Mac, `python3 scripts/art-arm64-check.py --cycles 200` runs the fixture both ways and checks that the
+native run interpreted no instruction, that an offline launch is refused and that a missing loader falls back.
+`python3 scripts/art-guest-check.py --native-arm64` runs the sample's native tests on the processor, among them its loader tests
+that the engine supports. `scripts/art-sandbox-check.py` has an Android library ask macOS's kernel itself for files outside
+the sandbox.
 
 The first command needs Linux x86-64, a C compiler, JDK headers and a working default engine.
 It compares the same DEX with the same two C libraries compiled for each architecture. The check

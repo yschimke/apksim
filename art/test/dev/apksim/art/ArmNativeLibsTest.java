@@ -21,7 +21,7 @@ final class ArmNativeLibsTest {
   static void run(Path apk) throws Exception {
     Vm vm = new Vm(List.of(), "test.libs");
     try (var threads = vm.threads) {
-      vm.natives.enable(apk, true);
+      NativeWay.enable(vm, apk);
       ArmNativeLibsTest test = new ArmNativeLibsTest(vm);
       test.zlib();
       test.bitmaps();

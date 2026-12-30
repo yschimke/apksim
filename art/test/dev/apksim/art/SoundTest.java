@@ -80,6 +80,17 @@ public final class SoundTest {
     expect(speaker, vm.call(audio, "getCommunicationDevice", "()" + Sound.DEVICE));
     expect(0, vm.call(audio, "setCommunicationDevice", "(" + Sound.DEVICE + ")Z", earpiece));
     vm.framework.profile = dev.apksim.DeviceProfile.find("phone");
+    Sound host = vm.state(Sound.class, ignored -> null);
+    host.outputs(List.of((Obj) earpiece));
+    expect(List.of(earpiece), Arrays.asList((Object[]) vm.call(audio, "getDevices", devices, 2)));
+    expect(List.of(earpiece), vm.call(audio, "getAvailableCommunicationDevices", "()Ljava/util/List;"));
+    host.outputs(List.of());
+    expect(0, ((Object[]) vm.call(audio, "getDevices", devices, 2)).length);
+    expect(List.of(), vm.call(audio, "getAvailableCommunicationDevices", "()Ljava/util/List;"));
+    expect(List.of(), vm.call(audio, "getAudioDevicesForAttributes", routes, call));
+    expect(0, vm.call(audio, "setCommunicationDevice", "(" + Sound.DEVICE + ")Z", speaker));
+    host.outputs(null);
+    expect(2, ((Object[]) vm.call(audio, "getDevices", devices, 2)).length);
   }
 
   private static void reentrantRoutes(Vm vm, Object audio, Object speaker, Object earpiece, String listener) {

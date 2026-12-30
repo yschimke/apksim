@@ -79,15 +79,39 @@ final class FieldLink {
     if (isVolatile) VarHandle.fullFence();
   }
 
+  /** A constant of the platform, such as Build.VERSION.SDK_INT or an enum's: nothing can write those. */
+  private volatile boolean kept;
+  private long keptBits;
+  private Object keptValue;
+
+  private boolean constant(Object value) {
+    String owner = ref.owner();
+    if (value == null || !Vm.platform(owner)) return false;
+    if (owner.equals("Landroid/os/Build$VERSION;") || owner.equals("Landroid/os/Build;")) return true;
+    Hierarchy.Type known = letter == 'L' && ref.type().equals(owner) ? Hierarchy.type(owner) : null;
+    return known != null && java.util.Arrays.asList(known.constants()).contains(ref.name());
+  }
+
   long staticPrim() {
-    if (!direct()) return bits(vm.get(ref, null));
+    if (kept) return keptBits;
+    if (!direct()) {
+      Object value = vm.get(ref, null);
+      long bits = bits(value);
+      if (constant(value)) { keptBits = bits; kept = true; }
+      return bits;
+    }
     long value = owner.staticPrims[slot];
     if (isVolatile) VarHandle.acquireFence();
     return value;
   }
 
   Object staticReference() {
-    if (!direct()) return Interpreter.reference(vm.get(ref, null));
+    if (kept) return keptValue;
+    if (!direct()) {
+      Object value = Interpreter.reference(vm.get(ref, null));
+      if (constant(value) && value instanceof Vm.Obj) { keptValue = value; kept = true; }
+      return value;
+    }
     Object value = owner.staticRefs[slot];
     if (isVolatile) VarHandle.acquireFence();
     return value;

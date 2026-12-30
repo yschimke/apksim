@@ -35,12 +35,6 @@ final class Rt {
 
   static Throwable thrown(Object value) { return new Vm.Thrown(Objects.requireNonNull(value)); }
 
-  /** An unsupported call names the guest methods that led to it. */
-  static Throwable note(Throwable e, DexMethod m) {
-    if (e instanceof UnsupportedOperationException) e.addSuppressed(new IllegalStateException("in " + m));
-    return e;
-  }
-
   static int getInt(Object o, int slot, FieldLink f) { return o instanceof Inst i ? (int) i.prims[slot] : (int) f.prim(o); }
   static long getLong(Object o, int slot, FieldLink f) { return o instanceof Inst i ? i.prims[slot] : f.prim(o); }
   static Object getRef(Object o, int slot, FieldLink f) { return o instanceof Inst i ? i.refs[slot] : f.reference(o); }
@@ -64,6 +58,9 @@ final class Rt {
     return a == b || a != null && b != null && !(a instanceof Inst && b instanceof Inst) && Interpreter.identity(a) == Interpreter.identity(b);
   }
   static boolean differ(Object a, Object b) { return !same(a, b); }
+
+  /** Whether code written for one receiver class can run. */
+  static boolean is(Object o, DexClass c) { return o instanceof Inst i && i.cls == c; }
 
   static Object create(TypeLink type, CallCode code) { return code.vm.allocate(type); }
   static Object array(int n, TypeLink type) { return type.array(n); }

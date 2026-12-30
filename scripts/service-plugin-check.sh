@@ -98,9 +98,9 @@ status=0
 APKSIM_LOGCAT=1 run --timeout 15 --permissions grant --plugin "$out/screens.jar" --activity 'dev.apksim.resultfixture.Client$Outside' || status=$?
 test "$status" -eq 124  # the app stays, until the time is up
 sed -n 's/^I.ResultCheck: outside //p' "$out/run.log" | sort > "$out/results"
-printf '%s\n' 'activity 11 -1 null' 'activity 14 -1 answer there and back' 'activity 16 -1 answer' 'activity 3 -1 answer' 'activity 4 -1 answer' 'activity 5 0 null' 'activity 7 -1 answer' \
+printf '%s\n' 'activity 11 -1 null' 'activity 14 -1 answer there and back' 'activity 16 -1 answer' 'activity 18 -1 answer' 'activity 19 0 null' 'activity 21 0 null' 'activity 3 -1 answer' 'activity 4 -1 answer' 'activity 5 0 null' 'activity 7 -1 answer' \
   'activity 8 -1 answer 8' 'fragment 6 -1 answer' 'permission 13 0 null' | sort | diff - "$out/results"
-test "$(grep -c 'screen asked from Outside' "$out/run.log")" -eq 11
+test "$(grep -c 'screen asked from Outside' "$out/run.log")" -eq 14
 test "$(grep -c 'screen asked from null' "$out/run.log")" -eq 1
 # Rebuilt from its saved state in a new process, the app still gets the answer.
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
@@ -119,9 +119,9 @@ grep -q 'system: result 77 -1 ' "$out/run.log"
 test "$(grep -c 'system: result 77' "$out/run.log")" -eq 1
 run --plugin "$out/screens.jar" --instrument testapks/result-fixture/result-fixture-test.apk
 grep -q '^OK (6 tests)' "$out/run.log"
-# 11 starts in each of the two whole runs, 1 before the recreation, 1 in the onCreate that sleeps, 1 beside the monitor,
+# 12 starts in each of the two whole runs, 1 before the recreation, 1 in the onCreate that sleeps, 1 beside the monitor,
 # which blocks the rest (the Wi-Fi settings), and 201 while another thread's are blocked.
-test "$(grep -c 'screen asked from' "$out/run.log")" -eq 226
+test "$(grep -c 'screen asked from' "$out/run.log")" -eq 228
 app=testapks/manifest-fixture/manifest-fixture.apk
 # Control commands: over the control port, and from a test's shell.
 "$JDK/bin/javac" --release 22 -cp "$cp" -d "$out/commands" scripts/service-plugin/Commands.java

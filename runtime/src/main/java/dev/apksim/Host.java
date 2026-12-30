@@ -164,7 +164,8 @@ public class Host {
     if (DesktopIpc.hasPackage(c != null ? c.getPackageName() : intent.getPackage())) return true;  // which answers for what it has not, too
     Host h = current;
     // The app's PackageManager doesn't know, as it may not see the other app (package visibility).
-    if (h != null && h.desktop != null && h.desktop.resolve.apply(callerPkg, intent) != null) return true;
+    DesktopTasks d = h == null ? null : h.desktop;  // read once: any thread asks, and a restart clears it
+    if (d != null && d.resolve.apply(callerPkg, intent) != null) return true;
     return c != null ? SystemLink.startable(c) : SystemLink.resolve(intent) != null;
   }
 
@@ -3539,6 +3540,12 @@ public class Host {
     });
   }
 
+  /** DONE's result goes back, unless it handed the request on, in the callback of a result of its own too. */
+  private static void finished(ActivityResults results, ActivityController<? extends Activity> done) {
+    if (Main.HAS_PLUGINS) ServicePlugins.forward(results);
+    results.finished(done);
+  }
+
   private void finishActivities(ArrayDeque<ActivityController<? extends Activity>> stack) {
     ActivityResults results = controls.results();
     boolean popped = false;
@@ -3558,7 +3565,7 @@ public class Host {
           Crashes.app(() -> {
             if (done.get().isResumed()) withPkg(donePkg, done::pause);
             if (isStopped(below.get())) withPkg(below.get().getPackageName(), below::restart);
-            results.finished(done);
+            finished(results, done);
             // The caller can finish inside its callback. Let the next iteration deliver its
             // own result before resuming the activity underneath it.
             if (!below.get().isFinishing()) arrange(new ArrayList<>(stack), false);
@@ -3576,7 +3583,7 @@ public class Host {
           destroyActivity(done);
         });
         boolean toHome = !controls.away() && results.fromHome(done) && (below == null || !below.get().isFinishing());
-        results.finished(done);
+        finished(results, done);
         if (toHome) controls.showHome();
         if (below != null) arrange(new ArrayList<>(stack), controls.away());
       }
@@ -3598,7 +3605,7 @@ public class Host {
         moveTo(c, 0);  // onStop first: arrange leaves a finishing one as it was (paused, in a hand-off)
         destroyActivity(c);
       });
-      results.finished(c);
+      finished(results, c);
       removed = true;
     }
     // What it covered may now show: under a see-through top, the one below it is paused and visible again (it

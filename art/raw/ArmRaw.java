@@ -43,6 +43,53 @@ final class ArmRaw {
   static void w4(byte[] b, long i, long by, long v) { U.putInt(b, BASE + by + i, (int) v); }
   static void w8(byte[] b, long i, long by, long v) { U.putLong(b, BASE + by + i, v); }
 
+  // Native memory (ArmMemory.host), where an address is the process's.
+  static long read(long at, int size) {
+    return switch (size) {
+      case 1 -> U.getByte(at) & 255L;
+      case 2 -> U.getChar(at);
+      case 4 -> U.getInt(at) & 0xffffffffL;
+      default -> U.getLong(at);
+    };
+  }
+  static void write(long at, int size, long v) {
+    switch (size) {
+      case 1 -> U.putByte(at, (byte) v);
+      case 2 -> U.putChar(at, (char) v);
+      case 4 -> U.putInt(at, (int) v);
+      default -> U.putLong(at, v);
+    }
+  }
+  static long acquire(long at, int size) {
+    return switch (size) {
+      case 1 -> U.getByteVolatile(null, at) & 255;
+      case 2 -> U.getCharVolatile(null, at);
+      case 4 -> U.getIntVolatile(null, at) & 0xffffffffL;
+      default -> U.getLongVolatile(null, at);
+    };
+  }
+  static void release(long at, int size, long v) {
+    switch (size) {
+      case 1 -> U.putByteVolatile(null, at, (byte) v);
+      case 2 -> U.putCharVolatile(null, at, (char) v);
+      case 4 -> U.putIntVolatile(null, at, (int) v);
+      default -> U.putLongVolatile(null, at, v);
+    }
+  }
+  static long cas(long at, int size, long expected, long next) {
+    return switch (size) {
+      case 1 -> U.compareAndExchangeByte(null, at, (byte) expected, (byte) next) & 255;
+      case 2 -> U.compareAndExchangeShort(null, at, (short) expected, (short) next) & 65535;
+      case 4 -> U.compareAndExchangeInt(null, at, (int) expected, (int) next) & 0xffffffffL;
+      default -> U.compareAndExchangeLong(null, at, expected, next);
+    };
+  }
+  static void get(long from, byte[] to, int start, int size) { U.copyMemory(null, from, to, BASE + start, size); }
+  static void put(long to, byte[] from, int start, int size) { U.copyMemory(from, BASE + start, null, to, size); }
+
+  static void fill(long at, long size, byte value) { U.setMemory(at, size, value); }
+  static void copy(long from, long to, long size) { U.copyMemory(from, to, size); }
+
   static void fence() { U.fullFence(); }
 
   static long acquire(byte[] b, int i, int size) {

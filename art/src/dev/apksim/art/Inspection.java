@@ -204,7 +204,7 @@ final class Inspection {
     String json = toJson(snap, since);
     lastJsonUs = (System.nanoTime() - j0) / 1000L;
     if (fileArg == null) return json;
-    Path target = Path.of(fileArg).toAbsolutePath();
+    Path target = Standby.path(fileArg);
     byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
     Path parent = target.getParent();
     if (parent == null || !Files.isDirectory(parent)) return "error: parent directory does not exist: " + fileArg;

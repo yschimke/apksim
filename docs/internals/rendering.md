@@ -5,6 +5,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Optional DEX interpreter
 
+`SoftwareEgl` owns context and surface lifetimes on both renderers. On macOS with JDK 22+
+`Angle` can draw into an ANGLE Metal pbuffer and read it back on swap. `gles.txt` describes
+function arguments for Java and translated ARM64 callers. The launcher grants the sandbox
+read access to the two selected libraries. An explicit library directory skips warm handoff.
+`GlesTest` compares ten scenes, including two attributes sharing a buffer at different offsets, with software when ANGLE is available. Run it with the
+argument `open` in a fresh JVM to check fallback without loading ANGLE. The `renderer` command
+reads a published status string while ANGLE initializes. Waiting for its initialization lock on
+the app thread tripped the five-second watchdog in a packaged GL frame fixture.
+
 The attached `WinRoot` also implements AttachedSurfaceControl. Rotation hints update before layout
 callbacks read the new dimensions. A non-modal panel watching outside touches gets one event on
 the initial press, even for a hole in its custom region.
@@ -42,6 +51,23 @@ the remaining exports except the display. EGL10 has its own display but shares t
 Its current-object queries wrap native and EGL14 bindings so a swap goes to the original display.
 On that display, EGL10's no-context and no-surface handles translate to their EGL14 equivalents for unbinding.
 A window surface retains its native window. The last disconnect restores its default geometry.
+`--gles off` (`GuestGraphics.gles`) makes `eglGetDisplay` answer no display and no error, for Java and `ArmGl` alike. Everything
+else then fails with `EGL_BAD_DISPLAY` or its Java stand-in.
+
+`SoftwareTriangles` resolves a fragment program's terms once per draw (`Fragment`: which are constant, uniform, interpolated
+or sampled) and hoists the edge equations out of the pixel loop. Rows of a triangle covering more than 32,768 pixels are
+shared between the common pool's threads. Each row depends only on its own, so the picture is the same (`largeTriangles` in
+`GraphicsTest`). A draw that samples its own target stays on one thread. A full window of 822x1782, best of 12 draws, M-series Mac:
+
+| | Before | After | After, one thread |
+|---|---:|---:|---:|
+| Texture with blending | 179 ms | 14.5 ms | 77 ms |
+| Vertex colors with depth | 50 ms | 4.5 ms | 22 ms |
+| One color | 14.5 ms | 0.9 ms | 3.9 ms |
+
+The output matched the old code's in 4,000 random draws (programs, blending, depth, stencil, culling, masks, perspective).
+These contexts are what Linux, Windows, a Mac without ANGLE and `--renderer software` have. On the GPU: "ART on the GPU".
+
 Window surfaces can post to a TextureView, standalone SurfaceTexture, ImageReader or ANativeWindow through `GuestSurface`.
 The recordable window config matches even when the app omits the surface type. Java
 `EGLExt.eglPresentationTimeANDROID` sets the window's timestamp in nanoseconds until changed.
@@ -107,6 +133,92 @@ The test reads pixels after software posts and swaps with a separate read pbuffe
 from another thread, then checks the reverse direction across native EGL and EGL14.
 The sample's `GlesTest.drawsATriangleIntoAPbuffer` needs `--allow-native --translate-arm64 --no-network`
 on ART because it also reads the GL version from the APK's JNI library.
+
+### ART on the GPU
+
+`--renderer auto|metal|software` (`Gpu.choose`; user page: docs/art.md "Metal"). Needs a Mac, a JDK 22 or newer (`art/ffm`, called through
+`java.lang.foreign`) and not `software`. The software canvas and `SoftwareTriangles` stay as fallback and as the reference of the tests.
+
+**Canvas and AGSL.** `GuestCanvas` records into a `GpuFrame`, whose command list `native/artmetal.m` runs on `libartmetal.dylib`. `GpuCode` writes
+the Metal programs, AGSL's included. In `auto` a window starts in software, since opening Metal would delay the first frame. After
+eight more slow frames (over 6 ms) than quick ones while somebody watches, Metal is made ready on a thread and the window moves.
+Thread CPU ms per frame at 822x1782, software and Metal, on a busy M4 Pro (`GpuBench`):
+
+| | Software | Metal |
+|---|---:|---:|
+| Solid shapes | 10.4 | 2.3 |
+| List | 48.8 | 12.8 |
+| Faded layer | 70.6 | 2.6 |
+| Photo | 44.9 | 2.1 |
+| Gradient | 69.1 | 2.1 |
+| Blurred list | 239 | 3.1 (GPU 16.6) |
+| Graphics fixture | 13.5 | 6.2 |
+| Compose app | 12.8 | 8.9 |
+
+It is not better everywhere: the Compose app's median wall time was worse on Metal in that run (62.5 against 42.6 ms), and first frames were
+slower in single busy runs (compose 3233 against 2960 ms, graphics fixture 1391 against 915). That is why `auto` waits.
+
+**OpenGL ES.** `SoftwareEgl` keeps EGL for both kinds: handles, windows, pacing, errors. A context is on ANGLE (`Context.gpu`, `Gles`,
+`art/ffm/Angle.java`) or in software, and so is its whole share group. `gles.txt` lists the 252 functions with a rule for each pointer; Java's
+and ARM64's calls go through the same table. The library never sees an address of the guest: data is copied each way, a mapped buffer is a
+copy, client arrays are copied at each draw. A surface is a pbuffer that a swap reads back, top row first. One lock covers all calls.
+
+- This ANGLE has no robust access. Index buffers are checked here against the arrays' length; the range of a vertex *buffer* is not.
+- Its pbuffers have no size until a first full draw, which lost scissored clears: an internal context clears each new one.
+- External textures are 2D ones, with the shaders rewritten as `native/externaltex.c` does it: `#ifdef GL_OES_EGL_image_external`
+  holds, and comments, macros, arrays and branches that are not compiled are told apart. The extension list is an allow list.
+- `Angle.bindFramebuffer` and `hint` do what `native/msaaresolve.c` does for the emulator's ANGLE build, which loses multisampled
+  framebuffers ("The emulator's ANGLE"). `GlesTest` (`declarations`, `multisampled`) has both, and so does the guest suite's "Java and ARM graphics".
+  CI's Macs have no ANGLE and run all of these in software only, so run `art-check.py` with `APKSIM_TEST_ART_METAL=1` and that group on a Mac
+  that has it after a change to `Angle`. The six of its 39 tests that failed here for want of these two passed in CI.
+- Contexts are always ES 3.0, so an app that asked for 2 reads "OpenGL ES 3.0.0 (ANGLE ...)".
+- ANGLE detaches a deleted texture by name, so with a reused name the older attachment goes too.
+- Not translated: the types in `glGetActiveUniformsiv`, and external textures as framebuffer attachments.
+- ANGLE is not in the release. `Gles.library` looks where `scripts/gles.sh` does.
+
+Median ms of a frame at 822x1782 with the copy back (`GlesBench`, busy M4 Pro). At most 0.054% of pixels differed by more than 3 of 255,
+and in `GlesTest`'s nine scenes none differed by more than 2. The footprint stayed at 259-263 MB over 1200 frames.
+
+| | Software | GPU |
+|---|---:|---:|
+| Clear | 1.9 | 7.4 |
+| Full-screen texture | 59.4 | 7.9 |
+| Eight blended layers | 792 | 7.9 |
+| 20,000 triangles | 704 | 38.7 |
+| 300 draws | 674 | 22.5 |
+
+The copy back is the floor of about 7 ms. Not done: handing the IOSurface to the window without it.
+
+**Flutter** (`SoftwareEngines`). Skia draws right on ANGLE. Impeller's OpenGL ES backend starts too, but thin lines come out stippled: it
+smooths edges only with `EXT_multisampled_render_to_texture`, which this ANGLE lacks. Three interleaved pairs in the sandbox, an animated
+fixture: 2.4-2.8 frames a second in software and 3.6-4.4 on the GPU (the translated ARM64 code is the limit), first frame 1.9-2.8 s and
+2.6-3.7 s, footprint 163-169 and 401-403 MB. So `auto` keeps software and `metal` takes the GPU. If ANGLE fails after Flutter has started
+that way, Flutter gets a software context, which was not tried.
+
+**Failures** for tests: `-Dapksim.art.gpuFail=open|compile|memory|submit` and `-Dapksim.art.glesFail=open|context|surface|lost`.
+`-Dapksim.art.renderer=AUTO` gives the engine's unit tests the GPU; they are in software otherwise.
+Checked headless only: no window was opened on Metal, and OpenGL ES was not tried on a warm standby.
+
+### Vulkan for the ART engine
+
+Feasible, not built. `scripts/art-vulkan-probe.sh` loads a Vulkan library directly, without a window, draws a triangle at 822x1782 and
+reads it back. The emulator's two both drew it right on an M4 Pro (busy, outside the sandbox):
+
+| | Vulkan | Device extensions | Ready | A frame |
+|---|---|---:|---:|---:|
+| MoltenVK | 1.1.323 | 128 | 595 ms | 0.39 ms |
+| KosmicKrisp | 1.3.348 | 94 | 1603 ms | 0.47 ms |
+
+Neither has geometry shaders or wide lines. Both have ETC2, ASTC and robust buffer access. So the driver is there, and the work is the bridge:
+
+- **Structs.** Vulkan 1.1 has 165 functions and 176 structs, 121 of them with pointers, plus `pNext` chains; 1.3 has 215 functions. Guest pages are
+  Java arrays (`ArmMemory`), so each struct must be copied deeply, both ways, by a table made from `vk.xml`. `gles.txt`'s approach
+  carries over, its size does not.
+- **Mapped memory.** Apps keep buffers mapped and write to them while the GPU reads. That needs guest pages that are native memory, or a
+  copy of every mapped range at each submit and fence. This decides the design, so try it first.
+- **Windows.** `VK_KHR_android_surface` and swapchains over `ANativeWindow`, and `AHardwareBuffer` import for video and camera.
+
+Until then `ArmGl` answers `vkCreateInstance` with `VK_ERROR_INCOMPATIBLE_DRIVER`, which apps with an OpenGL ES path take as "use that".
 
 ### ART frame timing
 
@@ -303,6 +415,39 @@ Three runs on the parent averaged 120.0–120.1 fps, p95 10.4–11.8 ms. Three w
 120.0 fps, p95 10.3–11.2 ms. Warming took 25–26 ms before the first activity. From sending the tap
 to observing a GPU run via `shaders`, 53–67 ms warmed and 70–117 ms on demand. Small samples on a
 busy machine, including control and scheduling delays. No claim of a steady-state speedup.
+
+## PDF pages
+`PdfRenderer` and `PdfRendererPreV` both go through the framework's `PdfProcessor` to `PdfDocumentProxy`, whose natives are
+a device's `libpdfclient` over pdfium. No shadow covered them, so `createFromFd` answered null and `PdfRenderer`'s
+constructor ended in a NullPointerException in `PdfProcessor.create` for every file (issue 1695).
+
+On a Mac `ShadowSimPdfDocument` answers them with `native/pdf.m` (`libpdf.dylib`, loaded at the first document), over the
+system's PDFKit. The framework's own Java does the rest: the exceptions, the default transform, closing.
+- **Opening:** the descriptor is the document's (the framework detaches it). The file is read whole, where a device reads as
+  it goes. PDFKit refuses it: `PDF_ERROR`, an IOException. Still locked after the password, if any: `REQUIRES_PASSWORD`, a
+  SecurityException.
+- **Sizes** are the crop box inside the media box, turned by `/Rotate` (whole quarters: 45 is 0,
+  as in pdfium, where PDFKit takes 90), in whole points cut off as libpdfclient's are: A4 is
+  595 by 841. The edges are floats, as pdfium's: a box from 18.72 to 518.72 is 499 wide. An empty media box is US Letter,
+  612 by 792: PDFKit shows nothing of such a page, so Core Graphics draws it, without its annotations. An empty crop box counts as none. A transform is for those whole points, so the page is stretched to them, as pdfium does.
+- **Drawing** goes over what the bitmap holds, with no paper of its own. The pixels are copied out and back
+  (`NativeBitmaps` says why).
+- **Annotations** follow libpdfclient's `Page::Render` and `AnnotHider`: text, free text, highlight and stamp when
+  `RenderParams` asks (`Page.render` with a mode asks for none), a form's fields when the framework asks, never links,
+  shapes or ink, and only fields for print.
+
+Checked: `PdfRendererTest`, on PDFs it writes (needs `-e pdf true` in apksim, `mac-native` in CI), also
+in the beam sandbox. 400 documents opened, drawn and closed in one process left its memory level; a 7-page document's page at
+twice its size took 4-10 ms, the first ~70 ms. The behaviour is from AOSP's sources, not compared with an emulator.
+
+Not done:
+- The Linux image has no PDF library (issue 1710): the shadow is not registered there and the constructor still ends in that
+  NullPointerException.
+- `PdfDocumentProxy`'s other natives (issue 1709): a page's text, search, selection, links, image descriptions, annotations, objects
+  and form fields (API 35 and later), and `write`. They answer null or false, and `gaps` lists them; most of them end in
+  a NullPointerException in the framework. `grep 'graphics.pdf' docs/stub-census.tsv | grep unshadowed` lists them.
+- `PdfDocument` (issue 1708; writing a PDF: `startPage` says "document is closed!") and `PdfEditor`, other natives altogether.
+- Glyph edges differ from pdfium's, so a PDF page is no golden image to share with a device.
 
 ## GLES (offscreen)
 `dev.apksim.gl`: android.opengl.GLES20/GLES30/EGL14 on a real GLES 3 in test runs, with `--gles on`, or when

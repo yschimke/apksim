@@ -3,8 +3,8 @@
 # from its default process, what a device guarantees across an app's processes, and logs each. Run here with --processes
 # declared and a saved launch option that only the launch itself may take, where all must pass. A permission granted and
 # revoked later, changes to the device (theme, locale, network, settings...) and one that --broadcast sends must reach the other process, and no process may be left once the app has quit.
-# Usage: app-processes-check.sh [FIXTURE_APK]     (APKSIM=LAUNCHER, a built checkout's by default; ACTIVITIES_HERE=1 for an
-# engine that runs every activity in the default process, as art-processes-check.py has it: the checks of theirs are left out)
+# Usage: app-processes-check.sh [FIXTURE_APK]     (APKSIM=LAUNCHER, a built checkout's by default; ART_ENGINE=1
+# runs the same in-app activity tests and leaves the driver and screenshot checks to art-processes-check.py)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -15,7 +15,7 @@ CONFIG="$(mktemp -d)"
 trap 'kill "$PID" 2>/dev/null; rm -rf "$LOG" "$CONFIG"' EXIT
 echo "--fresh" > "$CONFIG/defaults.conf"  # emptied again as another process starts, the data would go under the app
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --permissions grant --clock 2024-02-03T04:05:06Z --control auto --data-slots processcheck \
-  --broadcast "dev.apksim.processes.SHELL;es:text=sent" ${ACTIVITIES_HERE:+--ez activities_here true} "$APK" > "$LOG" 2>&1 &
+  --broadcast "dev.apksim.processes.SHELL;es:text=sent" "$APK" > "$LOG" 2>&1 &
 PID=$!
 for _ in $(seq 1 720); do
   grep -q "Processes: DONE" "$LOG" && break
@@ -151,7 +151,7 @@ reaches "locking the screen" "lock" "dev.apksim.processes=325, dev.apksim.proces
 reaches "unlocking the screen" "unlock" "dev.apksim.processes=100, dev.apksim.processes:remote=300" "$IMPORTANCE"
 if grep -q "SHELL in dev.apksim.processes:remote sent" "$LOG"; then echo "PASS --broadcast reaches the other process"
 else FAILED=1; echo "FAIL --broadcast did not reach the other process"; fi
-if [ -z "${ACTIVITIES_HERE:-}" ]; then  # to OTHERS=
+if [ -z "${ART_ENGINE:-}" ]; then  # to OTHERS=
 # autofill off: the other processes look for their own activities' sign-ins.
 python3 "$HERE/drive.py" "$PORT" "autofill off" "wait 1000" > /dev/null
 if grep -q "remote\] .*control .*autofill off$" "$LOG"; then echo "PASS autofill off reaches the other process"; else FAILED=1; echo "FAIL autofill off stays here"; fi
@@ -217,8 +217,15 @@ python3 "$HERE/drive.py" "$PORT" "back" "settle" "back" "settle" > /dev/null
 FROM="$(wc -l < "$LOG")"
 web "one that takes long to pause starts" "$(am "WebActivity --es do slow")" "WebActivity resumed"
 web "and one of the default process over it" "$(am AnswerActivity)" "AnswerActivity created"
+ordered() {  # PATTERN: the lines of the activities since FROM that match, by the time in them, as another process's can be late in the log
+  tail -n "+$((FROM + 1))" "$LOG" | grep -oE "($1) at [0-9]+" | sed -E 's/^(.*) at ([0-9]+)$/\2 \1/' | sort -s -n -k 1,1 | cut -d ' ' -f 2- | tr '\n' ' '
+}
 first() {  # NAME, two lines of the activities: which one came first since FROM
-  LAST="$(tail -n "+$((FROM + 1))" "$LOG" | grep -oE "$2|$3" | head -2 | tr '\n' ' ')"
+  for _ in $(seq 1 40); do
+    LAST="$(ordered "$2|$3")"
+    [[ "$LAST" == *"$2 "* && "$LAST" == *"$3 "* ]] && break
+    sleep 0.25
+  done
   if [[ "$LAST" == "$2 $3 "* ]]; then echo "PASS $1"; else FAILED=1; echo "FAIL $1: $LAST"; fi
 }
 first "which is made once the first has paused" "WebActivity paused" "AnswerActivity created"
@@ -249,7 +256,7 @@ web "a process whose activity in front has finished is in the background" "$(am 
 python3 "$HERE/drive.py" "$PORT" "back" "settle" "back" "settle" "$(am "WebActivity --es do slow")" "wait 1500" > /dev/null
 FROM="$(wc -l < "$LOG")"
 python3 "$HERE/drive.py" "$PORT" "home" "resume" "$(am HereDialog)" "wait 1500" > /dev/null
-LAST="$(tail -n "+$((FROM + 1))" "$LOG" | grep -oE "WebActivity (paused|resumed)|HereDialog resumed" | tr '\n' ' ')"
+LAST="$(ordered "WebActivity (paused|resumed)|HereDialog resumed")"
 if [[ "$LAST" == "WebActivity paused WebActivity resumed WebActivity paused HereDialog resumed "* ]]; then echo "PASS a start waits for the last pause, not for the stop before it"
 else FAILED=1; echo "FAIL the pause after a slow stop: $LAST"; fi
 web "one that is slow to draw starts" "$(am "WebDialog --es do late")" "WebDialog resumed"
@@ -514,7 +521,7 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 if [[ -n "$LEFT" ]]; then FAILED=1; echo "FAIL processes left after the app ended:$LEFT"; else echo "PASS no process is left after the app ended"; fi
-if [ -z "${ACTIVITIES_HERE:-}" ]; then
+if [ -z "${ART_ENGINE:-}" ]; then
 # An app that starts with an activity of another process: its first frame has that one's picture, and the same start again finds it.
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --snapshot --processes declared --control auto --data-slots processcheck --permissions screen \
   --no-autofill --anr-timeout 9 --nav-bar off --max-fps 60 --ui-inspect attributes \
@@ -537,6 +544,17 @@ web "text that starts it again is typed" "type again" "WebActivity text again"
 python3 "$HERE/drive.py" "$PORT" "wait 1000" > /dev/null
 MADE="$(grep -c "WEB WebActivity created" "$LOG")"
 if [ "$MADE" = 1 ]; then echo "PASS the same start again finds its task"; else FAILED=1; echo "FAIL $MADE were made"; fi
+python3 "$HERE/drive.py" "$PORT" "type long" "wait 700" > /dev/null
+answers "an answer too long for the connection is said to be" "nodes" "too long: "
+answers "and leaves it" "recreate" "ok"
+python3 "$HERE/drive.py" "$PORT" "rec on input" "type secret" "wait 700" "rec save $CONFIG/typed.zip" > /dev/null
+for _ in $(seq 1 40); do  # (by Python: the image has no unzip)
+  TYPED="$(python3 -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("input.jsonl").decode())' "$CONFIG/typed.zip" 2> /dev/null)" && break
+  sleep 0.25
+done
+TYPED="$(grep '"ev":"char"' <<< "$TYPED")"
+if [ "$(grep -c redacted <<< "$TYPED")" = 6 ] && ! grep -qv redacted <<< "$TYPED"; then echo "PASS a recording has none of what is typed there, which may be a password"
+else FAILED=1; echo "FAIL the recording has: $TYPED"; fi
 kill "$PID" 2>/dev/null
 wait "$PID" 2>/dev/null
 ends() {  # NAME, the activity, the launch's status, what the log must say

@@ -41,6 +41,15 @@ JNIEXPORT jint JNICALL Java_dev_apksim_ThreadQos_nativeUi(JNIEnv *env, jclass c,
   return base_priority(self);
 }
 
+JNIEXPORT jint JNICALL Java_dev_apksim_ThreadQos_nativeRaise(JNIEnv *env, jclass c, jstring name, jint importance);
+
+// The ART engine's (art/src/dev/apksim/art/Pacing.java): its main thread, which calls, and the JVM's own thread.
+JNIEXPORT void JNICALL Java_dev_apksim_art_Pacing_nativeRaise(JNIEnv *env, jclass c, jint importance) {
+  Java_dev_apksim_ThreadQos_nativeUi(env, c, importance);
+  jstring name = (*env)->NewStringUTF(env, "Java: VM Thread");
+  if (name) Java_dev_apksim_ThreadQos_nativeRaise(env, c, name, importance);
+}
+
 // Raises the threads of this process named NAME that are at the default priority or under it by IMPORTANCE: threads
 // the JVM starts itself ("Java: VM Thread"), which cannot ask for themselves. Through each thread's Mach port, held
 // for the call, so a thread that ends meanwhile is only a call that fails. Returns how many were raised.

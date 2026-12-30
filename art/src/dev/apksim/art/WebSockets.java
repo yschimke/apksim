@@ -138,7 +138,7 @@ final class WebSockets {
         String cookie = web.cookieFor(httpUrl);
         List<String> protoNames = new ArrayList<>();
         for (Object p : protocols) if (p != null) protoNames.add(p.toString());
-        WebTransport.Opened opened = web.vm.webTransport.openSocket(web.vm, httpUrl, origin, cookie,
+        WebTransport.Opened opened = web.vm.webTransport.openSocket(web.vm, web.profileId(), httpUrl, origin, cookie,
             web.userAgent(), key, protoNames, s -> this.socket = s);
         if (closed || clientClosing) {
           opened.socket().close();

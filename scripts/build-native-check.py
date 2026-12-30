@@ -38,13 +38,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALL_TARGETS = [
     "libsimwindow.dylib",
     "libelfloader.dylib",
+    "libartelf.dylib",
     "libgpushader.dylib",
+    "libartmetal.dylib",
     "libglcache.dylib",
     "libvtdecoder.dylib",
     "libh264enc.dylib",
     "libsimaudio.dylib",
     "libaudioenc.dylib",
     "libwebview.dylib",
+    "libpdf.dylib",
     "apksim-jsengine",
     "libstandby.dylib",
     "apksim-client",
@@ -58,7 +61,7 @@ ALL_TARGETS = [
     "apksim-shell",
 ]
 
-NON_JNI_TARGETS = {"libglcache.dylib", "apksim-client", "libloopback.dylib", "apksim-jsengine", "apksim-shell"}
+NON_JNI_TARGETS = {"libartmetal.dylib", "libglcache.dylib", "apksim-client", "libloopback.dylib", "apksim-jsengine", "apksim-shell"}
 
 ALL_SOURCES = [
     "simwindow.m", "canvas.m", "agentsession.m",
@@ -66,9 +69,9 @@ ALL_SOURCES = [
     "bionic_libc.c", "bionic_fts.c", "bionic_sys.c", "bionic_wchar.c", "bionic_net.c",
     "bionic_events.c", "bionic_inotify.c", "jnibridge.c", "jnigraphics.c", "nativegl.c",
     "msaaresolve.c", "externaltex.c", "hwbuffer.c", "assets.c", "alooper.c",
-    "atrace.c", "sharedmem.c", "crashnotes.c", "rawsyscalls.c", "nativeactivity.c",
-    "gpushader.m", "glcache.m", "videotoolbox.m", "h264enc.m", "audio.m", "opusenc.m",
-    "webview.m", "jsengine.c", "standby.c", "apksim-client.c", "heaptrim.c", "sharedsurface.m",
+    "atrace.c", "sharedmem.c", "crashnotes.c", "rawsyscalls.c", "nativeactivity.c", "artbridge.c",
+    "gpushader.m", "artmetal.m", "glcache.m", "videotoolbox.m", "h264enc.m", "audio.m", "opusenc.m",
+    "webview.m", "pdf.m", "jsengine.c", "standby.c", "apksim-client.c", "heaptrim.c", "sharedsurface.m",
     "threadqos.c", "hwuipatch.c", "loopback.c", "devicepaths.c", "expatparser.c",
     "shell.m", "surfaceclient.m",
 ]
@@ -304,7 +307,7 @@ def run_suite_a() -> None:
             "shell.m": ['#include "surfaceclient.h"'],
             "surfaceclient.m": ['#include "surfaceclient.h"'],
         }
-        non_jni_srcs = {"glcache.m", "apksim-client.c", "loopback.c", "jsengine.c", "shell.m", "surfaceclient.m"}
+        non_jni_srcs = {"artmetal.m", "glcache.m", "apksim-client.c", "loopback.c", "jsengine.c", "shell.m", "surfaceclient.m"}
         for s in ALL_SOURCES:
             lines = list(includes.get(s, []))
             if s not in includes and s not in non_jni_srcs:
@@ -346,15 +349,15 @@ def run_suite_a() -> None:
         # 1. Clean initial build
         r, calls = run_build()
         check(r.returncode == 0, f"clean build exits 0 (rc={r.returncode}, stderr={r.stderr.strip()})")
-        check(all(os.path.isfile(os.path.join(runtime_dir, t)) for t in ALL_TARGETS), "clean build produces all 20 targets")
-        check(len(calls) == 50, f"clean build runs 50 compiler/linker invocations (got {len(calls)})")
+        check(all(os.path.isfile(os.path.join(runtime_dir, t)) for t in ALL_TARGETS), "clean build produces all 23 targets")
+        check(len(calls) == 67, f"clean build runs 67 compiler/linker invocations (got {len(calls)})")
         check(not temp_files_in(runtime_dir), "clean build leaves no temp files in work/runtime")
         inodes0 = snapshot_inodes(runtime_dir)
 
         # 2. Unchanged rebuild
         r, calls = run_build()
         check(r.returncode == 0 and len(calls) == 0, f"unchanged rebuild runs 0 invocations (got {len(calls)})")
-        check(snapshot_inodes(runtime_dir) == inodes0, "unchanged rebuild preserves all 20 output inodes")
+        check(snapshot_inodes(runtime_dir) == inodes0, "unchanged rebuild preserves all 21 output inodes")
 
         # 3. Single-source edit (single-file target) + atomic rename check via open fd
         old_threadqos_path = os.path.join(runtime_dir, "libthreadqos.dylib")
@@ -380,30 +383,30 @@ def run_suite_a() -> None:
         r, calls = run_build()
         inodes2 = snapshot_inodes(runtime_dir)
         modes = sorted(c["mode"] for c in calls)
-        check(r.returncode == 0 and modes == ["compile", "link"]
-              and [c for c in calls if c["mode"] == "compile"][0]["inputs"] == ["bionic_net.c"],
-              f"single-source edit (multi-file) compiles 1 .o and links 1 dylib (got {calls})")
+        check(r.returncode == 0 and modes == ["compile", "compile", "link", "link"]
+              and all(c["inputs"] == ["bionic_net.c"] for c in calls if c["mode"] == "compile"),
+              f"single-source edit (multi-file) compiles and links it for both loaders (got {calls})")
         changed_targets = {t for t in ALL_TARGETS if inodes2[t] != inodes1[t]}
-        check(changed_targets == {"libelfloader.dylib"}, f"only libelfloader.dylib inode changed (got {changed_targets})")
+        check(changed_targets == {"libelfloader.dylib", "libartelf.dylib"}, f"only the two loaders' inodes changed (got {changed_targets})")
 
-        # 5. Shared-header edit (shared_hdr.h -> standby.c, heaptrim.c, bionic.c -> 3 targets)
+        # 5. Shared-header edit (shared_hdr.h -> standby.c, heaptrim.c, bionic.c -> 4 targets)
         with open(os.path.join(nat, "shared_hdr.h"), "a", encoding="utf-8") as f:
             f.write("#define SHARED_V2 2\n")
         r, calls = run_build()
         inodes3 = snapshot_inodes(runtime_dir)
         changed_targets = {t for t in ALL_TARGETS if inodes3[t] != inodes2[t]}
-        check(r.returncode == 0 and changed_targets == {"libstandby.dylib", "libheaptrim.dylib", "libelfloader.dylib"},
-              f"shared-header edit rebuilds all 3 dependent targets and no others (got {changed_targets})")
-        check(len(calls) == 4, f"shared-header edit runs 4 calls (2 single + 1 obj + 1 link, got {len(calls)})")
+        check(r.returncode == 0 and changed_targets == {"libstandby.dylib", "libheaptrim.dylib", "libelfloader.dylib", "libartelf.dylib"},
+              f"shared-header edit rebuilds all 4 dependent targets and no others (got {changed_targets})")
+        check(len(calls) == 6, f"shared-header edit runs 6 calls (2 single + 2 obj + 2 link, got {len(calls)})")
 
-        # 6. Transitive-header edit (transitive_hdr.h -> shared_hdr.h -> 3 targets)
+        # 6. Transitive-header edit (transitive_hdr.h -> shared_hdr.h -> 4 targets)
         with open(os.path.join(nat, "transitive_hdr.h"), "a", encoding="utf-8") as f:
             f.write("#define TRANSITIVE_V2 2\n")
         r, calls = run_build()
         inodes4 = snapshot_inodes(runtime_dir)
         changed_targets = {t for t in ALL_TARGETS if inodes4[t] != inodes3[t]}
-        check(r.returncode == 0 and changed_targets == {"libstandby.dylib", "libheaptrim.dylib", "libelfloader.dylib"},
-              f"transitive-header edit rebuilds all 3 dependent targets (got {changed_targets})")
+        check(r.returncode == 0 and changed_targets == {"libstandby.dylib", "libheaptrim.dylib", "libelfloader.dylib", "libartelf.dylib"},
+              f"transitive-header edit rebuilds all 4 dependent targets (got {changed_targets})")
 
         # 6b. .m included by .m (foldanim.m -> simwindow.m -> libsimwindow.dylib)
         with open(os.path.join(nat, "foldanim.m"), "a", encoding="utf-8") as f:
@@ -431,23 +434,23 @@ def run_suite_a() -> None:
 
         r, calls = run_build(extra_env={"APKSIM_NATIVE_CFLAGS": "-DEXTRA_FLAG=1"})
         link_calls = [c for c in calls if c["mode"] == "link"]
-        check(r.returncode == 0 and len(calls) == 50, f"APKSIM_NATIVE_CFLAGS change rebuilds all (got {len(calls)})")
+        check(r.returncode == 0 and len(calls) == 67, f"APKSIM_NATIVE_CFLAGS change rebuilds all (got {len(calls)})")
         check(bool(link_calls) and all("-DEXTRA_FLAG=1" in c["flags"] for c in link_calls),
               "APKSIM_NATIVE_CFLAGS is also passed to multi-file link steps")
         r, calls = run_build(extra_env={"APKSIM_NATIVE_CFLAGS": "-DEXTRA_FLAG=1"})
         check(r.returncode == 0 and len(calls) == 0, f"repeated build with same flag does 0 work (got {len(calls)})")
 
         r, calls = run_build(extra_env={"FAKE_SDK_VERSION": "26.2"})
-        check(r.returncode == 0 and len(calls) == 50, f"SDK version change rebuilds all (got {len(calls)})")
+        check(r.returncode == 0 and len(calls) == 67, f"SDK version change rebuilds all (got {len(calls)})")
         r, calls = run_build(extra_env={"FAKE_SDK_PATH": os.path.join(td, "sdk-26.2")})
-        check(r.returncode == 0 and len(calls) == 50, f"SDK path change rebuilds all (got {len(calls)})")
+        check(r.returncode == 0 and len(calls) == 67, f"SDK path change rebuilds all (got {len(calls)})")
         r, calls = run_build(extra_env={"FAKE_CC_VERSION": "Fake clang version 18.0.0\nInstalledDir: /fake/toolchain/usr/bin"})
-        check(r.returncode == 0 and len(calls) == 50, f"compiler version change rebuilds all (got {len(calls)})")
+        check(r.returncode == 0 and len(calls) == 67, f"compiler version change rebuilds all (got {len(calls)})")
 
         alt_cc = os.path.join(fake_bin, "alt-clang")
         shutil.copy2(os.path.join(fake_bin, "clang"), alt_cc)
         r, calls = run_build(extra_env={"APKSIM_NATIVE_CC": alt_cc})
-        check(r.returncode == 0 and len(calls) == 50, f"APKSIM_NATIVE_CC override rebuilds all (got {len(calls)})")
+        check(r.returncode == 0 and len(calls) == 67, f"APKSIM_NATIVE_CC override rebuilds all (got {len(calls)})")
 
         # Return to base env and test in-script recipe change for one target
         r, _ = run_build()
@@ -481,13 +484,13 @@ def run_suite_a() -> None:
         check(r.returncode == 0 and len(calls) == 2 and sorted(c["mode"] for c in calls) == ["link", "single"],
               f"missing outputs rebuild single-file and relink multi-file only (got {calls})")
         untouched = {t for t in ALL_TARGETS if t not in ("libloopback.dylib", "libelfloader.dylib") and inodes_after_del[t] != inodes_before_del[t]}
-        check(not untouched, f"missing-output recovery leaves other 17 targets untouched (changed={untouched})")
+        check(not untouched, f"missing-output recovery leaves other 20 targets untouched (changed={untouched})")
 
         # 9. --clean and FORCE=1
         r, calls = run_build(extra_args=("--clean",))
-        check(r.returncode == 0 and len(calls) == 50, f"--clean forces all 50 invocations (got {len(calls)})")
+        check(r.returncode == 0 and len(calls) == 67, f"--clean forces all 67 invocations (got {len(calls)})")
         r, calls = run_build(extra_env={"FORCE": "1"})
-        check(r.returncode == 0 and len(calls) == 50, f"FORCE=1 forces all 50 invocations (got {len(calls)})")
+        check(r.returncode == 0 and len(calls) == 67, f"FORCE=1 forces all 67 invocations (got {len(calls)})")
 
         # 10. Forced compiler failure (single-file + sibling edit)
         inodes_pre_fail = snapshot_inodes(runtime_dir)
@@ -551,11 +554,11 @@ def run_suite_a() -> None:
         with open(os.path.join(nat, "bionic_net.c"), "a", encoding="utf-8") as f:
             f.write("// pre-race multi-file edit\n")
         r, calls = run_build(extra_env={"FAKE_EDIT_AFTER_READ": "bionic_net.c"})
-        check(r.returncode == 0 and sorted(c["mode"] for c in calls) == ["compile", "link"],
+        check(r.returncode == 0 and sorted(c["mode"] for c in calls) == ["compile", "compile", "link", "link"],
               f"mid-compile edit (multi-file) succeeds (rc={r.returncode}, calls={len(calls)})")
         r, calls = run_build()
-        check(r.returncode == 0 and sorted(c["mode"] for c in calls) == ["compile", "link"]
-              and [c for c in calls if c["mode"] == "compile"][0]["inputs"] == ["bionic_net.c"],
+        check(r.returncode == 0 and sorted(c["mode"] for c in calls) == ["compile", "compile", "link", "link"]
+              and all(c["inputs"] == ["bionic_net.c"] for c in calls if c["mode"] == "compile"),
               f"next build recompiles and relinks multi-file target after mid-compile edit (got {calls})")
 
         # 12. Stale temp file sweep & build lock serialization
@@ -595,7 +598,7 @@ def run_suite_a() -> None:
         r, _ = run_build(extra_args=("--clean",))
         clean_hashes = snapshot_hashes(runtime_dir)
         check(r.returncode == 0 and inc_hashes == clean_hashes,
-              "all 20 incremental outputs match a fresh clean build byte-for-byte (stand-in)")
+              "all 21 incremental outputs match a fresh clean build byte-for-byte (stand-in)")
 
 
 def nm_exports(path: str) -> str:
@@ -644,7 +647,7 @@ def run_suite_b_macos() -> None:
         r = run_real("--verbose")
         check(r.returncode == 0, f"macOS real clean build exits 0 (rc={r.returncode})")
         rebuilt_lines = [l for l in r.stdout.splitlines() if l.startswith("rebuilt")]
-        check(len(rebuilt_lines) == 20, f"macOS real clean build rebuilds all 20 targets (got {len(rebuilt_lines)})")
+        check(len(rebuilt_lines) == 23, f"macOS real clean build rebuilds all 23 targets (got {len(rebuilt_lines)})")
         inodes0 = snapshot_inodes(runtime_dir)
 
         # 2. Unchanged real rebuild
@@ -663,7 +666,7 @@ def run_suite_b_macos() -> None:
         check(r.returncode == 0 and rebuilt_names == ["libthreadqos.dylib"] and changed == {"libthreadqos.dylib"},
               f"macOS real single-source edit rebuilds only libthreadqos.dylib (got {rebuilt_names})")
 
-        # 4. Shared-header edit (native/elfloader.h -> libelfloader.dylib only)
+        # 4. Shared-header edit (native/elfloader.h -> the two loaders only)
         # First a comment-only edit exercises object recompile + early-cutoff link skip;
         # then a code edit verifies libelfloader.dylib relinks and gets a new inode.
         elf_obj_dir = os.path.join(repo, "work", "native-build", "obj")
@@ -685,8 +688,8 @@ def run_suite_b_macos() -> None:
         inodes2 = snapshot_inodes(runtime_dir)
         rebuilt_names = [l.split()[1] for l in r.stdout.splitlines() if l.startswith("rebuilt")]
         changed = {t for t in ALL_TARGETS if inodes2[t] != inodes1[t]}
-        check(r.returncode == 0 and rebuilt_names == ["libelfloader.dylib"] and changed == {"libelfloader.dylib"},
-              f"macOS real shared-header edit rebuilds only libelfloader.dylib (got {rebuilt_names})")
+        check(r.returncode == 0 and sorted(rebuilt_names) == ["libartelf.dylib", "libelfloader.dylib"] and changed == set(rebuilt_names),
+              f"macOS real shared-header edit rebuilds only the two loaders (got {rebuilt_names})")
 
         # 5. Real forced compiler failure (native/standby.c)
         standby_path = os.path.join(repo, "native", "standby.c")
@@ -716,7 +719,7 @@ def run_suite_b_macos() -> None:
         check(r.returncode == 0, "macOS real clean reference build exits 0")
         clean_symbols = {t: nm_exports(os.path.join(runtime_dir, t)) for t in ALL_TARGETS}
         mismatches = [t for t in ALL_TARGETS if inc_symbols[t] != clean_symbols[t]]
-        check(not mismatches, f"macOS real nm -gU exported symbols match clean build for all 20 targets (mismatches={mismatches})")
+        check(not mismatches, f"macOS real nm -gU exported symbols match clean build for all 23 targets (mismatches={mismatches})")
 
 
 def main() -> int:

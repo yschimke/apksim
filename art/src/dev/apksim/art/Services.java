@@ -232,6 +232,17 @@ final class Services {
         return true;
       }
     }
+    Obj wearBinder = ArtWearTiles.systemBinder(vm, peer);
+    if (wearBinder != null) {
+      Obj name = Component.peer(new Component("com.google.android.wearable.app", "dev.apksim.TileUpdates"));
+      Client client;
+      synchronized (this) { client = clients.computeIfAbsent(connection, k -> new Client()); }
+      Tasks.execute(vm, executor, () -> {
+        synchronized (this) { if (clients.get(connection) != client) return; }
+        vm.call(connection, "onServiceConnected", "(" + Component.TYPE + BINDER + ")V", name, wearBinder);
+      });
+      return true;
+    }
     if (vm.processes != null && vm.processes.bindService(peer, connection, flags, executor)) return true;
     return bindLocal(peer, connection, flags, executor);
   }

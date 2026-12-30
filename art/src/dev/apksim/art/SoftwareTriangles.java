@@ -16,7 +16,7 @@ import java.util.Map;
  * depth and stencil testing, blending, backface culling, and 2D or external texture sampling.
  * Contexts in an EGL share group share shaders, programs, buffers and textures, but keep bindings and VAOs private.
  */
-final class SoftwareTriangles {
+final class SoftwareTriangles implements Gles.Target {
   // Bound guest-controlled transfers before allocating host arrays (also checked by the ARM bridge).
   static final int MAX_IDS = 65536, MAX_BUFFER = 64 << 20, MAX_VERTICES = 4 << 20;
   private static final int INVALID_ENUM = 0x500, INVALID_VALUE = 0x501, INVALID_OPERATION = 0x502;
@@ -499,7 +499,7 @@ final class SoftwareTriangles {
   }
 
   /** SurfaceTexture binds to the active unit, independently of its 2D binding. */
-  boolean external(int id, Textures.Frame frame) {
+  @Override public boolean external(int id, Textures.Frame frame) {
     synchronized (objects) {
       if (id == 0 || !bindTexture(TEXTURE_EXTERNAL, id)) return false;
       if (frame != null) {
@@ -512,7 +512,7 @@ final class SoftwareTriangles {
     }
   }
 
-  boolean image(int target, Textures.Frame frame) {
+  @Override public boolean image(int target, Textures.Frame frame) {
     synchronized (objects) {
       if (target == TEXTURE_EXTERNAL) return external(boundExternalTexture(), frame);
       TextureObj texture = currentTexture();
@@ -524,7 +524,7 @@ final class SoftwareTriangles {
     }
   }
 
-  void deleteTexture(int id) {
+  @Override public void deleteTexture(int id) {
     synchronized (objects) {
       objects.textures.remove(id);
       for (int u = 0; u < TEXTURE_UNITS; u++) {
@@ -963,8 +963,9 @@ final class SoftwareTriangles {
           } else {
             if (type != 0x1406 || stride % 4 != 0) return Platform.MISSING;
             FloatBuffer values;
-            if (a[5] instanceof FloatBuffer f) values = f.duplicate();
-            else if (a[5] instanceof ByteBuffer b) values = b.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer();
+            // Attribute pointers survive refills. Preserve the offset and the allocation's bounds.
+            if (a[5] instanceof FloatBuffer f) values = f.duplicate().limit(f.capacity());
+            else if (a[5] instanceof ByteBuffer b) values = b.duplicate().limit(b.capacity()).order(ByteOrder.nativeOrder()).asFloatBuffer();
             else return Platform.MISSING;
             currentVao.arrays[index] = new Array(values, size, stride == 0 ? size : stride / 4);
           }
@@ -1173,6 +1174,7 @@ final class SoftwareTriangles {
       textures[i] = objects.textures.get((oes ? boundExternal : boundTextures)[unit]);
     }
 
+    Fragment fragment = new Fragment(executable, textures);
     Vertex[] polygon = new Vertex[10], scratch = new Vertex[10];
     int triIndex = 0;
     for (int i = 0; i <= count - 3; i += mode == 4 ? 3 : 1, triIndex++) {
@@ -1205,7 +1207,7 @@ final class SoftwareTriangles {
       if (n < 3) continue;
       Projected a = polygon[0].project(c.viewport, c.depthNear, c.depthFar);
       for (int j = 2; j < n; j++)
-        raster(c, s, depthBuf, textures, depthTest, blend, cull, a,
+        raster(c, s, depthBuf, fragment, depthTest, blend, cull, a,
             polygon[j - 1].project(c.viewport, c.depthNear, c.depthFar),
             polygon[j].project(c.viewport, c.depthNear, c.depthFar));
     }
@@ -1214,10 +1216,8 @@ final class SoftwareTriangles {
   private record Edge(double dx, double dy, double x, double y) {
     Edge(Projected a, Projected b) { this(b.x - a.x, b.y - a.y, a.x, a.y); }
     double side(double px, double py) { return dx * (py - y) - dy * (px - x); }
-    boolean inside(double px, double py) {
-      double d = side(px, py);
-      return d > 0 || d == 0 && (dy < 0 || dy == 0 && dx < 0);
-    }
+    /** Whether pixels exactly on this edge are the triangle's, and not its neighbour's. */
+    boolean owns() { return dy < 0 || dy == 0 && dx < 0; }
   }
 
   private static boolean compare(int func, float z, float stored) {
@@ -1266,6 +1266,33 @@ final class SoftwareTriangles {
     };
   }
 
+  /** A channel's 0-255 as GL's 0-1. */
+  private static final float[] UNIT = new float[256];
+  static { for (int i = 0; i < 256; i++) UNIT[i] = i / 255f; }
+
+  /** Blending that adds, with one factor for all four channels on each side, as nearly every app sets up. */
+  private static boolean plain(SoftwareEgl.Context c) {
+    return c.blendEqRgb == 0x8006 && c.blendEqAlpha == 0x8006 && c.blendSrcRgb == c.blendSrcAlpha && c.blendDstRgb == c.blendDstAlpha
+        && uniform(c.blendSrcRgb) && uniform(c.blendDstRgb);
+  }
+  private static boolean uniform(int factor) { return factor == 0 || factor == 1 || factor >= 0x302 && factor <= 0x305; }
+  private static float factor(int factor, float sa, float da) {
+    return switch (factor) {
+      case 0 -> 0f;
+      case 1 -> 1f;
+      case 0x302 -> sa;
+      case 0x303 -> 1f - sa;
+      case 0x304 -> da;
+      default -> 1f - da;
+    };
+  }
+
+  private static int blendPlain(int from, int to, int src, int dst) {
+    float sa = UNIT[src >>> 24], da = UNIT[dst >>> 24], sf = factor(from, sa, da), df = factor(to, sa, da);
+    return SimpleShader.color(UNIT[src >>> 16 & 255] * sf + UNIT[dst >>> 16 & 255] * df, UNIT[src >>> 8 & 255] * sf + UNIT[dst >>> 8 & 255] * df,
+        UNIT[src & 255] * sf + UNIT[dst & 255] * df, sa * sf + da * df);
+  }
+
   private static int blendPixel(SoftwareEgl.Context c, int src, int dst) {
     float sa = ((src >>> 24) & 255) / 255f, sr = ((src >>> 16) & 255) / 255f,
           sg = ((src >>> 8) & 255) / 255f, sb = (src & 255) / 255f;
@@ -1282,31 +1309,57 @@ final class SoftwareTriangles {
     return SimpleShader.color(r, g, b, a);
   }
 
-  private int evalFragment(TextureObj[] textures, double w0, double w1, double w2, Projected a, Projected b, Projected d) {
+  /** The fragment shader of one draw: its terms with the uniforms and textures they name. */
+  private static final class Fragment {
+    final SimpleShader.Term.Kind[] kinds;
+    final int[] argb;
+    final float[][] vectors;
+    final TextureObj[] textures;
+
+    Fragment(Executable program, TextureObj[] textures) {
+      var terms = program.fragment.terms();
+      this.textures = textures;
+      kinds = new SimpleShader.Term.Kind[terms.size()];
+      argb = new int[kinds.length];
+      vectors = new float[kinds.length][];
+      for (int i = 0; i < kinds.length; i++) {
+        SimpleShader.Term term = terms.get(i);
+        kinds[i] = term.kind();
+        argb[i] = term.argb();
+        if (kinds[i] == SimpleShader.Term.Kind.UNIFORM_COLOR) vectors[i] = program.uniformsByName.get(term.name()).vec;
+      }
+    }
+
+    /** Whether drawing reads the picture it writes. */
+    boolean reads(int[] pixels) {
+      if (textures != null) for (TextureObj t : textures) if (t != null && t.pixels == pixels) return true;
+      return false;
+    }
+  }
+
+  private static int evalFragment(Fragment f, double w0, double w1, double w2, Projected a, Projected b, Projected d) {
     float r = 1f, g = 1f, bl = 1f, al = 1f;
     float red = 0, green = 0, blue = 0, alpha = 0;
     double invW = 0;
-    var terms = executable.fragment.terms();
-    for (int i = 0; i < terms.size(); i++) {
-      SimpleShader.Term term = terms.get(i);
-      switch (term.kind()) {
+    for (int i = 0; i < f.kinds.length; i++) {
+      switch (f.kinds[i]) {
         case ADD -> {
           red += r; green += g; blue += bl; alpha += al;
           r = g = bl = al = 1;
         }
         case SCALAR -> {
-          float factor = Float.intBitsToFloat(term.argb());
+          float factor = Float.intBitsToFloat(f.argb[i]);
           r *= factor; g *= factor; bl *= factor; al *= factor;
         }
         case LITERAL -> {
-          int c = term.argb();
-          al *= ((c >>> 24) & 255) / 255f;
-          r *= ((c >>> 16) & 255) / 255f;
-          g *= ((c >>> 8) & 255) / 255f;
-          bl *= (c & 255) / 255f;
+          int c = f.argb[i];
+          al *= UNIT[c >>> 24];
+          r *= UNIT[c >>> 16 & 255];
+          g *= UNIT[c >>> 8 & 255];
+          bl *= UNIT[c & 255];
         }
         case UNIFORM_COLOR -> {
-          float[] v = executable.uniformsByName.get(term.name()).vec;
+          float[] v = f.vectors[i];
           r *= v[0]; g *= v[1]; bl *= v[2]; al *= v[3];
         }
         case VARYING_COLOR -> {
@@ -1322,19 +1375,22 @@ final class SoftwareTriangles {
           double s = invW == 0 ? 1 : 1.0 / invW;
           double u = (w0 * a.uW + w1 * b.uW + w2 * d.uW) * s;
           double v = (w0 * a.vW + w1 * b.vW + w2 * d.vW) * s;
-          TextureObj tex = textures[i];
+          TextureObj tex = f.textures[i];
           int sample = tex == null ? 0xff000000 : tex.sample(u, v);
-          al *= ((sample >>> 24) & 255) / 255f;
-          r *= ((sample >>> 16) & 255) / 255f;
-          g *= ((sample >>> 8) & 255) / 255f;
-          bl *= (sample & 255) / 255f;
+          al *= UNIT[sample >>> 24];
+          r *= UNIT[sample >>> 16 & 255];
+          g *= UNIT[sample >>> 8 & 255];
+          bl *= UNIT[sample & 255];
         }
       }
     }
     return SimpleShader.color(red + r, green + g, blue + bl, alpha + al);
   }
 
-  private void raster(SoftwareEgl.Context c, SoftwareEgl.Surface s, float[] depthBuf, TextureObj[] textures,
+  /** Pixels a triangle's rectangle has before its rows are worth sharing out between the cores. */
+  private static final int SHARED = 1 << 15;
+
+  private void raster(SoftwareEgl.Context c, SoftwareEgl.Surface s, float[] depthBuf, Fragment fragment,
                       boolean depthTest, boolean blend, boolean cull, Projected a, Projected b, Projected d) {
     double signedArea = new Edge(a, b).side(d.x, d.y);
     if (!Double.isFinite(signedArea) || signedArea == 0) return;
@@ -1357,18 +1413,38 @@ final class SoftwareTriangles {
       right = (int) Math.min(right, (long) c.x + c.w);
       top = (int) Math.min(top, (long) c.y + c.h);
     }
-    Edge ab = new Edge(a, b), bd = new Edge(b, d), da = new Edge(d, a);
+    if (left >= right || bottom >= top) return;
     boolean constant = executable.fragment.constantOnly();
     int constArgb = constant
         ? (executable.colorUniform != null ? executable.colorUniform.argb : executable.fragment.literalArgb())
         : 0;
-    double invArea = 1.0 / area;
-    for (int y = bottom; y < top; y++) {
-      int row = (s.height - 1 - y) * s.width;
-      double py = y + s.sampleY;
+    var rows = new Rows(c, s, depthBuf, stencil, face, fragment, depthTest, blend, blend && plain(c), constant, constArgb, 1.0 / area,
+        a, b, d, new Edge(a, b), new Edge(b, d), new Edge(d, a), left, right);
+    // Every row writes its own pixels only, so the picture is the same however they are shared out.
+    if ((long) (right - left) * (top - bottom) < SHARED || top - bottom < 2 || fragment.reads(s.pixels)) for (int y = bottom; y < top; y++) rows.draw(y);
+    else java.util.stream.IntStream.range(bottom, top).parallel().forEach(rows::draw);
+  }
+
+  /** One triangle's pixels, row by row. */
+  private record Rows(SoftwareEgl.Context c, SoftwareEgl.Surface s, float[] depthBuf, byte[] stencil, SoftwareEgl.Stencil face, Fragment fragment,
+                      boolean depthTest, boolean blend, boolean plain, boolean constant, int constArgb, double invArea,
+                      Projected a, Projected b, Projected d, Edge ab, Edge bd, Edge da, int left, int right) {
+    void draw(int y) {
+      int row = (s.height - 1 - y) * s.width, mask = c.mask, from = c.blendSrcRgb, to = c.blendDstRgb;
+      int[] pixels = s.pixels;
+      double py = y + s.sampleY, sampleX = s.sampleX;
+      // Edge.side, with the part that a row has in common computed once. The operations and so the rounding are the same.
+      double abRow = ab.dx * (py - ab.y), bdRow = bd.dx * (py - bd.y), daRow = da.dx * (py - da.y);
+      double abDy = ab.dy, bdDy = bd.dy, daDy = da.dy, abX = ab.x, bdX = bd.x, daX = da.x;
+      boolean abOn = ab.owns(), bdOn = bd.owns(), daOn = da.owns(), entered = false;
       for (int x = left; x < right; x++) {
-        double px = x + s.sampleX;
-        if (!ab.inside(px, py) || !bd.inside(px, py) || !da.inside(px, py)) continue;
+        double px = x + sampleX;
+        double side = abRow - abDy * (px - abX), side0 = bdRow - bdDy * (px - bdX), side1 = daRow - daDy * (px - daX);
+        if (!(side > 0 || side == 0 && abOn) || !(side0 > 0 || side0 == 0 && bdOn) || !(side1 > 0 || side1 == 0 && daOn)) {
+          if (entered) return; // each edge has one side of the row, so a row leaves the triangle once
+          continue;
+        }
+        entered = true;
         int idx = row + x;
         if (stencil != null && !compare(face.func, face.ref & face.mask, stencil[idx] & 255 & face.mask)) {
           face.apply(stencil, idx, face.fail);
@@ -1376,8 +1452,8 @@ final class SoftwareTriangles {
         }
         double w0 = 0, w1 = 0, w2 = 0;
         if (depthTest || !constant) {
-          w0 = bd.side(px, py) * invArea;
-          w1 = da.side(px, py) * invArea;
+          w0 = side0 * invArea;
+          w1 = side1 * invArea;
           w2 = 1.0 - w0 - w1;
         }
         if (depthTest) {
@@ -1389,9 +1465,10 @@ final class SoftwareTriangles {
           if (c.depthMask) depthBuf[idx] = z;
         }
         if (stencil != null) face.apply(stencil, idx, face.pass);
-        int srcArgb = constant ? constArgb : evalFragment(textures, w0, w1, w2, a, b, d);
-        int out = blend ? blendPixel(c, srcArgb, s.pixels[idx]) : srcArgb;
-        s.pixels[idx] = (s.pixels[idx] & ~c.mask) | (out & c.mask);
+        int out = constant ? constArgb : evalFragment(fragment, w0, w1, w2, a, b, d);
+        if (plain) out = blendPlain(from, to, out, pixels[idx]);
+        else if (blend) out = blendPixel(c, out, pixels[idx]);
+        pixels[idx] = mask == -1 ? out : pixels[idx] & ~mask | out & mask;
       }
     }
   }

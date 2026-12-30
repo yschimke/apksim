@@ -277,6 +277,7 @@ final class Loopers {
         else if (loop.quit) break;
         else if (loop.idlers.isEmpty() || loop.idled) {
           long waitNs = Math.max(100_000L, loop.delayNanos(nowNs));
+          waitNs = Pacing.step(waitNs);
           try { loop.wait(waitNs / 1_000_000L, (int) (waitNs % 1_000_000L)); }
           catch (InterruptedException ignored) { /* VM shutdown or thread interruption. */ }
           continue;

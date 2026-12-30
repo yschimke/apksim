@@ -127,10 +127,12 @@ final class Windows {
   }
 
   volatile MovieFrames movie;
+  boolean captureChild;
+  private Screen remoteTouch;
 
   void frame() {
     TestMovies recording = vm.movies;
-    if (recording == null) movie = null;
+    if (recording == null && !captureChild) movie = null;
     else if (movie == null) movie = new MovieFrames(recording);
     else movie.owner = recording; // shared fixtures can invalidate only a child in the next method
     List<Win> shown = shown();
@@ -142,7 +144,42 @@ final class Windows {
 
   /** The screen as it is now. The caller may hand the image to Scratch.done when nothing shows it any more. */
   BufferedImage render() {
-    return composite(shown(), null);
+    return composeScreens(shown(), null);
+  }
+
+  // A child returns just one activity's windows, including its dim layer, on transparent pixels.
+  BufferedImage layer(Screen screen, boolean recording) {
+    if (recording && movie == null) return null;
+    var list = (recording ? movie.windows : shown()).stream().filter(w -> w.owner == screen).toList();
+    if (recording && list.stream().anyMatch(w -> (w.params.flags & 0x2000) != 0)) return null;
+    return composite(list, recording ? movie : null, true);
+  }
+
+  private BufferedImage composeScreens(List<Win> shown, MovieFrames capture) {
+    if (vm.processes == null || vm.processes.isOther() || fw.stack.stream().noneMatch(s -> s.remote != null))
+      return composite(shown, capture, false);
+    List<Screen> order = new ArrayList<>();
+    for (Screen screen : fw.stack) {
+      order.add(0, screen);
+      if (!screen.translucent()) break;
+    }
+    BufferedImage image = Scratch.image(fw.width, fw.height);
+    var g = image.createGraphics();
+    try {
+      g.setColor(java.awt.Color.WHITE);
+      g.fillRect(0, 0, fw.width, fw.height);
+      for (Screen s : order) {
+        if (s.remoteEnded) continue;
+        BufferedImage layer = s.remote == null ? layer(s, capture != null) : vm.processes.picture(s, capture != null);
+        if (layer == null) {
+          if (capture != null) { Scratch.done(image); return null; }
+          continue;
+        }
+        try { g.drawImage(layer, 0, 0, null); }
+        finally { Scratch.done(layer); }
+      }
+    } finally { g.dispose(); }
+    return image;
   }
 
   /** Main looper, after traversal. Only the caller owns the returned pixels. */
@@ -153,21 +190,23 @@ final class Windows {
       if ((w.params.flags & 0x2000) != 0) return null; // FLAG_SECURE
       if (!w.removed && w.visible && w.root.visibility == 0 && movie.get(w.root) != null) drawn = true;
     }
-    return drawn ? composite(movie.windows, movie) : null;
+    return drawn || fw.stack.stream().anyMatch(s -> s.remote != null) ? composeScreens(movie.windows, movie) : null;
   }
 
-  private BufferedImage composite(List<Win> shown, MovieFrames movie) {
+  private BufferedImage composite(List<Win> shown, MovieFrames movie, boolean layer) {
     BufferedImage image = Scratch.image(fw.width, fw.height);
+    long start = System.nanoTime();
     boolean bare = shown.isEmpty() || shown.get(0).phone != null && shown.get(0).phone.floating;
-    try (GuestCanvas c = GuestCanvas.window(GuestCanvas.graphics(image), fw.width, fw.height)) {
-      c.draw(new java.awt.Rectangle(0, 0, fw.width, fw.height), new GuestCanvas.Ink(bare ? 0xff404040 : 0xffffffff));
+    GuestCanvas.window(image, c -> {
+      if (!layer) c.draw(new java.awt.Rectangle(0, 0, fw.width, fw.height), new GuestCanvas.Ink(bare ? 0xff404040 : 0xffffffff));
       for (Win w : shown) if (movie == null || !w.removed && movie.get(w.root) != null) w.draw(c, movie);
       if (movie == null) {
-        Magnifiers.draw(magnifiers, image, c);
+        if (!magnifiers.isEmpty()) Magnifiers.draw(magnifiers, c.current(), c);
         selections.draw(c);
         if (drag != null) drag.draw(c);
       }
-    }
+    });
+    if (movie == null) Gpu.took((System.nanoTime() - start) / 1e6);
     return image;
   }
 
@@ -218,10 +257,15 @@ final class Windows {
   Win at(double x, double y) { return at(x, y, false); }
 
   private Win at(double x, double y, boolean down) {
+    return at(x, y, down, null);
+  }
+
+  private Win at(double x, double y, boolean down, Screen only) {
     List<Win> shown = shown();
     for (int i = shown.size() - 1; i >= 0; i--) {
       Win w = shown.get(i);
-      if ((w.params.flags & 16) != 0) continue; // not touchable
+      if (only != null && w.owner != only) continue;
+      if (w.root.visibility != 0 || (w.params.flags & 16) != 0) continue; // not touchable
       boolean modal = (w.params.flags & (8 | 32)) == 0;
       boolean inRegion = w.touchable == null || w.touchable.contains(x - w.x, y - w.y);
       if (inRegion && (modal || w.contains(x, y))) return w;
@@ -238,6 +282,30 @@ final class Windows {
 
   /** Send a pointer event given in screen coordinates. */
   boolean touch(int action, long down, long at, int[] ids, float[] xs, float[] ys) {
+    if (vm.processes != null && !vm.processes.isOther()) {
+      if ((action & 255) == 0) {
+        remoteTouch = null;
+        touched = null;
+        for (Screen s : List.copyOf(fw.stack)) {
+          if (s.remoteEnded) continue;
+          if (s.remote != null) {
+            if (vm.processes.pointer(s, action, down, at, ids, xs, ys)) { remoteTouch = s; return true; }
+          } else if (pointerTo(s, action, down, at, ids, xs, ys)) return true;
+          if (!s.translucent()) break;
+        }
+        return false;
+      }
+      if (remoteTouch != null) {
+        Screen s = remoteTouch;
+        if ((action & 255) == 1 || (action & 255) == 3) remoteTouch = null;
+        return !s.remoteEnded && vm.processes.pointer(s, action, down, at, ids, xs, ys);
+      }
+    }
+    return pointerTo(null, action, down, at, ids, xs, ys);
+  }
+
+  boolean pointerTo(Screen only, int action, long down, long at, int[] ids, float[] xs, float[] ys) {
+    fw.vm.jit.used();
     boolean lifted = (action & 255) == 1 || (action & 255) == 3;
     pointer = lifted ? null : new float[] {xs[0], ys[0]};
     if (drag != null) {
@@ -248,7 +316,7 @@ final class Windows {
     lastDown = down;
     if ((action & 255) == 0) {
       touchMode(true);
-      touched = at(xs[0], ys[0], true);
+      touched = at(xs[0], ys[0], true, only);
     }
     Win win = touched;
     if (win == null || win.removed) return false;
@@ -257,14 +325,14 @@ final class Windows {
     Motion m = Motion.make(vm, action, down, at, ids.clone(), wx, wy);
     m.rawX = win.x;
     m.rawY = win.y;
-    if ((action & 255) == 0 && !win.contains(xs[0], ys[0]) && win.outside != null) {
+    boolean handled = win.root.vTouch(m);
+    if (!handled && (action & 255) == 0 && !win.contains(xs[0], ys[0]) && win.outside != null) {
       win.outside.run();
       touched = null;
       return true;
     }
-    boolean handled = win.root.vTouch(m);
     if ((action & 255) == 1 || (action & 255) == 3) touched = null;
-    return handled;
+    return handled || only != null;
   }
 
   private long lastDown;
@@ -303,7 +371,19 @@ final class Windows {
   }
 
   boolean wheel(float x, float y, float h, float v) {
-    Win win = at(x, y);
+    if (vm.processes != null && !vm.processes.isOther()) {
+      for (Screen s : List.copyOf(fw.stack)) {
+        if (s.remoteEnded) continue;
+        if (s.remote == null ? wheelTo(s, x, y, h, v) : vm.processes.wheel(s, x, y, h, v)) return true;
+        if (!s.translucent()) break;
+      }
+      return false;
+    }
+    return wheelTo(null, x, y, h, v);
+  }
+
+  boolean wheelTo(Screen only, float x, float y, float h, float v) {
+    Win win = at(x, y, false, only);
     if (win == null) return false;
     Motion m = Motion.make(vm, 8, fw.now(), fw.now(), x - win.x, y - win.y);
     m.source = 0x2002;
@@ -312,11 +392,12 @@ final class Windows {
     m.rawX = win.x;
     m.rawY = win.y;
     m.tool = 3;
-    return win.root.vGeneric(m);
+    return win.root.vGeneric(m) || only != null;
   }
 
   /** Deliver a key press to the window with focus, then move focus if nothing used it. */
   boolean key(int code, int meta) {
+    fw.vm.jit.used();
     Win win = top();
     if (win == null) return false;
     boolean down = keyEvent(win, Keys.make(vm, 0, code, meta));

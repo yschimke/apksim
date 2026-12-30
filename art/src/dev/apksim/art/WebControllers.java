@@ -40,9 +40,9 @@ final class WebControllers {
 
     static Obj getInstance(Vm vm) { return vm.state(Workers.class, Workers::new).peer; }
     Obj getServiceWorkerWebSettings() { return settings; }
+    Settings settingsPeer() { return (Settings) settings.data; }
+    synchronized Obj client() { return client; }
     synchronized void setServiceWorkerClient(Obj value) {
-      if (value != null && client == null)
-        System.err.println("[apksim] WebView does not run service workers");
       client = value;
     }
   }

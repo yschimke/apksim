@@ -545,7 +545,12 @@ static int s_signalfd(int fd, const uint64_t *set, int flags) {
 }
 
 static ASiginfo sent_by_us(int s, int code, uint64_t value) {
-  return (ASiginfo){.signo = s, .code = code, .pid = getpid(), .uid = getuid(), .value = value};
+#ifdef APKSIM_ART_BRIDGE
+  unsigned uid = 10000;  // the app's, as the engine has it (ArmLibc)
+#else
+  unsigned uid = getuid();
+#endif
+  return (ASiginfo){.signo = s, .code = code, .pid = getpid(), .uid = uid, .value = value};
 }
 static int offer_process(const ASiginfo *i) {
   enter();

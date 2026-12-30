@@ -37,7 +37,7 @@ two key frames. The class also has two tests restricted to Robolectric by their 
 
 ART MediaPlayer presents local video to a Surface on a Handler, using the extractor's presentation
 index and batches of at most eight frames scaled to fit within 640 by 640. VideoView uses this player.
-Prepare checks the first frame, including when no Surface is attached. Playback is silent and decoding
+Prepare checks the first frame, including when no Surface is attached. Decoding
 can block the looper. Seeking selects the nearest picture without distinguishing sync modes.
 
 With the decoder configured, MediaCodecList exposes the two synchronous Surface decoders that
@@ -49,6 +49,28 @@ boolean overload uses the sample presentation time converted to nanoseconds.
 Flush drops outstanding buffers and queued pictures. No secure, async, encoder or raw output mode.
 Run MediaSamplesTest both with APKSIM_ART_FFMPEG unset and with a trusted FFmpeg path to check
 discovery, errors, playback pixels, seek and completion, extractor-to-codec output and buffer ownership.
+
+ART audio uses one `AudioMixer` per guest. The guest submits accepted AudioTrack writes, decodes
+SoundPool samples on load (the completion callback is posted), and feeds MediaPlayer from its
+extractor in order. The queue targets 1.25 seconds at normal speed or 262,144 frames, whichever
+comes first. Only a seek drops earlier PCM. When a guest callback runs late, real-time completion
+and looping wait for the remaining audio to drain. Virtual clocks still complete at guest time.
+`AudioMediaParityTest` stalls the guest looper past the end of a short AAC clip and a WAV longer
+than the queue. The mixer makes a 10 ms block at a time and makes up for late wakes, up to 90 ms on a speaker (its ring holds
+100 ms) and 1 s in silence. A voice has no sound in blocks that were due before it began, or began again after a seek.
+Listeners get the time a block was due. `lateMixer` in the same test holds the thread back. Only the mixer thread opens, writes and releases
+the CoreAudio output in `libsimaudio`. A test tap sees the mixed 48 kHz stereo PCM before output
+even when headless. Missing speakers leave the guest clocks running. Playback rate uses nearest
+sample resampling, without pitch correction. Ogg support is Opus only. MP3 and ADTS frame offsets
+use the same sample table as MP4. For MediaRecorder, the kit drains simulated input periodically,
+at pause and at stop. A mic switch encodes the previous source up to the switch even if the looper
+was busy. The JVM client's `audio()` receives each voice before stereo mixing, at its effective
+sample rate. The mixer copies the source range consumed each turn, so a blocking write longer
+than the track buffer reaches listeners in order while the writer is still waiting.
+`AudioMediaParityTest` checks a 57,600-frame ramp, the MediaSync startup lock and overdue player
+events. Pass the debug composeapp APK to also check decoded asset and raw resource playback.
+`SoundTest` supplies a host output snapshot, including an empty list, and checks routing.
+`AudioMediaParityTest` plays back synthetic and WAV recordings after switching the mic off.
 
 On macOS ARM64, ART also exposes `MediaCodec` video/audio encoders and decoders (`MacCodecs` / `MediaCodecPeer`),
 persistent encoder input surfaces (`MediaCodec.createPersistentInputSurface`, `setInputSurface`), and `MediaRecorder`
@@ -302,7 +324,7 @@ says that a sound has loaded, so a game that waits for `OnLoadCompleteListener` 
 heard, on the Mac's output and by a listener of `audiowatch` (a serve tab), as an AudioTrack is:
 
 - `SoundReader` gives a file as PCM from any place in it: WAV (8 to 32 bit, float), MP3 and ADTS (`MediaProbe.frames`; LAME's
-  delay and padding are cut, as what an MP4 or Ogg Opus holds after its own end is, and the lead-in an MP4's edit list leaves out), the AAC, MP3 or Opus of the MP4 family, Ogg Opus, a WebM's Opus, and Ogg Vorbis. The codecs are `SimAudio`'s, as
+  delay and padding are cut, as what an MP4, Ogg Opus or a WebM's Opus (`DiscardPadding`) holds after its own end is, and the lead-in an MP4's edit list leaves out), the AAC, MP3 or Opus of the MP4 family, Ogg Opus, a WebM's Opus, and Ogg Vorbis. The codecs are `SimAudio`'s, as
   MediaCodec's are. More than two channels are mixed into two (Opus with more is silent).
 - `Vorbis` is the codec in Java: AudioToolbox has none, and the Linux image's libavcodec is built without it. Compared with
   FFmpeg on six files (8 to 48 kHz, 1, 2 and 6 channels, quality -1 to 9, clicks for the short blocks): no sample differs by more
@@ -330,8 +352,9 @@ Checked by `scripts/sound-check.py` (`ci-smoke.sh`): `testapks/sound-fixture` pl
 and the pitch, length and level of what `audiowatch` gives are compared, for a loop, pause, seek, speed, volume, a next
 player, a voice call's stream, a loop's exact length, a late track, one with a hole, one that ends early and a slow MediaDataSource too, and for a
 SoundPool's sound, its rate, loop and the loop's exact length, autoPause, autoResume, stop and priorities (`setVolume` and the calls for one stream's pause, rate
-and loop are not checked). `MediaProbeCheck` has Vorbis's transform and seek, where a
-codec's sound begins and ends and where a seek lands (MP3 of a low bit rate, AAC, Opus in an MP4 and laced in a WebM), an Opus header's gain, and that a WebM's
+and loop are not checked). `MediaProbeCheck` has Vorbis's transform and seek, an Ogg Vorbis that was cropped, an MP4 cut to begin 13 hours in, a loop at 20 times the speed, where a
+codec's sound begins and ends and where a seek lands (MP3 of a low bit rate, AAC, Opus in an MP4 and laced in a WebM), an Opus header's gain, an Ogg Opus shorter than its first packet, 25 minutes of AAC
+without a hole, a WebM's end and lead-in, and a hole after a late start, and that a WebM's
 length is read without its samples (unless its header has none, as in a live recording).
 
 Not done: FLAC, AMR, MIDI, MP1 and MP2, ADPCM, A-law and mu-law WAV, Opus of more than two channels and Vorbis in a WebM (silent, with a line in the log); a MediaDataSource of unknown
@@ -532,7 +555,11 @@ with the audio clock, and seek. Drops with sound on (0-7%) came from the stream:
 segment joins (logcat: "Unexpected audio track timestamp discontinuity") and Media3 moves its clock to match.
 Apps that sign in on every cold start can be signed in by apksim itself (`Autofill.java`): it reads
 `work/autofill/<package>.properties` (mode 600, written by the owner), finds fields by their label/placeholder in
-the accessibility tree, fills them, checks they stuck, presses `submit`, and logs field names only; the `autofill` command answers
+the accessibility tree, fills them, checks they stuck, presses `submit`, and logs field names only. Field and submit
+matching prefer on-screen nodes (direct text/hint/description, placeholder, or label above a field) and fall back to an
+off-screen direct match when no on-screen match is present, so clipped duplicates ahead of the visible form are skipped
+(`apksim://login?clipped=1`) while a form whose only field or submit button sits below the fold still signs in
+(`apksim://login?belowFold=1`; both checked in `ui-inspect-check.py`). The `autofill` command answers
 where it is (`waiting`, `filling`, `done: filled A, B; pressed X`, `gave up: ...`, `disarmed`, `idle: ...`, or none
 saved / `--no-autofill`), `autofill off` stops it looking if nothing is typed yet, and `autofill on` has it look again
 for 10 s (nothing else re-arms it: a `restart` alone does not). `crawl.py --autofill` sees each start's sign-in through

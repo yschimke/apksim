@@ -15,7 +15,7 @@ import java.util.stream.IntStream;
  */
 final class Shader extends Shading {
   static final String TYPE = "Landroid/graphics/RuntimeShader;";
-  private final ShaderCode code;
+  final ShaderCode code;
   private final float[] values; // by register: literals and uniforms
   private final Object[] children;
   private final ArrayDeque<float[]> idle = new ArrayDeque<>(); // states ready for the values they were made from
@@ -29,7 +29,7 @@ final class Shader extends Shading {
   Shader(String source) {
     synchronized (PROGRAMS) {
       ShaderCode known = PROGRAMS.get(source);
-      if (known == null) PROGRAMS.put(source, known = new ShaderCode(new ShaderSyntax(source)));
+      if (known == null || known.pixel == null && Gpu.chosen() != Gpu.Renderer.SOFTWARE) PROGRAMS.put(source, known = new ShaderCode(new ShaderSyntax(source)));
       code = known;
     }
     values = code.state.clone();
@@ -93,10 +93,12 @@ final class Shader extends Shading {
   }
 
   /** A Shading, a color filter or a blend mode that the program calls by name. */
-  synchronized void child(String name, Object child) {
+  synchronized Object child(String name, Object child) {
     int i = code.children.indexOf(name);
     if (i < 0) throw new Vm.Thrown(new IllegalArgumentException("unable to find shader named " + name));
+    Object before = children[i];
     children[i] = child;
+    return before;
   }
 
   // ---- execution ----
@@ -110,6 +112,10 @@ final class Shader extends Shading {
     }
     return ready.clone();
   }
+
+  /** The registers' values that every pixel starts from, and the children, for the GPU. */
+  synchronized float[] snapshot() { return state(); }
+  synchronized Object[] inputs() { return children.clone(); }
 
   /** Puts a state back for the next row, unless a uniform changed since {@code from} was made ready. */
   private synchronized void done(float[] state, float[] from) { if (from == ready && idle.size() < 16) idle.add(state); }

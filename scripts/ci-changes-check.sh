@@ -16,7 +16,11 @@ want "docs/linux-docker.md README.md website/mkdocs.yml" ""
 want "runtime/src/main/java/dev/apksim/serve/Serve.java" "code startup"
 want "docs/linux-docker.md runtime/src/main/java/dev/apksim/serve/Serve.java" "code startup"
 want "runtime/src/main/java/dev/apksim/dex/ClassTranslator.java" "code startup affected cpu"
-want "native/elfloader.c" "code startup arm64 loader flutter"
+want "native/jnibridge.c" "code startup arm64 loader flutter"
+for f in native/{artbridge,elfloader,bionic,rawsyscalls,crashnotes}.c native/altstack.h; do  # ART's native bridge too
+  exists "$f"
+  want "$f" "code startup arm64 loader flutter package"
+done
 want "scripts/native-tmpfile-check.c" "code loader"
 want "scripts/native-maps-check.c" "code loader"
 # Cross-engine checks and the installed Mac package.
@@ -64,7 +68,7 @@ from types import SimpleNamespace
 sys.path.insert(0, "scripts")
 guest = runpy.run_path("scripts/art-guest-check.py")
 classes = set()
-guest["suite"](SimpleNamespace(descriptors=True, graphics=True, webview=True, online_webview=True),
+guest["suite"](SimpleNamespace(descriptors=True, graphics=True, native_arm64=True, webview=True, online_webview=True),
                lambda group, methods, **options: classes.update(methods))
 sources = {}
 for path in Path("testapks/composeapp/app/src/androidTest/kotlin").rglob("*.kt"):
@@ -79,7 +83,7 @@ PYTHON
 )"
 while read -r f; do
   case "${f##*/}" in
-    CaFolderTest.kt|DescriptorOwnershipTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
+    CaFolderTest.kt|DescriptorOwnershipTest.kt|DexLoadingTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
       want "$f" "code loader affected package" ;;
     *) want "$f" "code affected package" ;;
   esac
@@ -93,6 +97,8 @@ want "runtime/src/main/java/dev/apksim/OsEnv.java" "code startup loader"
 want "runtime/src/main/java/dev/apksim/ParcelBuffer.java" "code startup loader"
 want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/OsEnvTest.kt" "code loader affected package"
 want "runtime/src/main/java/dev/apksim/SysProps.java" "code startup loader"
+want "runtime/src/main/java/dev/apksim/ShadowSimPdfDocument.java" "code startup loader"
+want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/PdfRendererTest.kt" "code loader affected"
 want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/LogTagTest.kt" "code loader affected"
 want "testapks/composeapp/app/src/main/kotlin/dev/apksim/composeapp/Settings.kt" "code app"
 # `affected` runs every device test, and instrument.py with all it imports.

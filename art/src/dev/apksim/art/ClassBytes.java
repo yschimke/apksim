@@ -160,6 +160,8 @@ final class ClassBytes {
     /** Verification types of all locals, as written in a full frame, and how many. */
     private byte[] frameLocals = {};
     private int frameLocalCount;
+    /** Pairs of a position and the line number that starts there. */
+    private final List<int[]> lines = new ArrayList<>();
 
     Code(int locals) { this.locals = locals; }
 
@@ -219,6 +221,12 @@ final class ClassBytes {
       int index = real(v);
       if (index < 256) { op(0x12); u1(index); }
       else { op(0x13); u2(index); }
+    }
+
+    /** A class literal. */
+    void literal(String internal) {
+      op(0x13);
+      u2(ClassBytes.this.type(internal));
     }
 
     void type(int op, String internal) {
@@ -289,6 +297,9 @@ final class ClassBytes {
       maxStack = Math.max(maxStack, 1);
     }
 
+    /** What a stack trace gives as the line of the code from here on. */
+    void line(int number) { lines.add(new int[]{length, number}); }
+
     /** Marks a position without a frame. */
     void place(Label label) { label.at = length; }
 
@@ -310,6 +321,7 @@ final class ClassBytes {
       labels.addAll(part.frames);
       labels.addAll(part.handlers);
       for (Label l : labels) l.at += by;
+      for (int[] l : part.lines) lines.add(new int[]{l[0] + by, l[1]});
       ranges.addAll(part.ranges);
       frames.addAll(part.frames);
       handlers.addAll(part.handlers);
@@ -332,6 +344,7 @@ final class ClassBytes {
       boolean mapped = !frames.isEmpty() || !handlers.isEmpty();
       int attribute = mapped ? utf8("StackMapTable") : 0;
       byte[] map = mapped ? stackMap() : null;
+      int numbers = lines.isEmpty() ? 0 : utf8("LineNumberTable");
       ClassBytes.write(new DataOutputStream(bytes), o -> {
         o.writeShort(maxStack);
         o.writeShort(locals);
@@ -344,11 +357,17 @@ final class ClassBytes {
           o.writeShort(r.handler.at);
           o.writeShort(0);
         }
-        o.writeShort(mapped ? 1 : 0);
+        o.writeShort((mapped ? 1 : 0) + (numbers == 0 ? 0 : 1));
         if (mapped) {
           o.writeShort(attribute);
           o.writeInt(map.length);
           o.write(map);
+        }
+        if (numbers != 0) {
+          o.writeShort(numbers);
+          o.writeInt(2 + lines.size() * 4);
+          o.writeShort(lines.size());
+          for (int[] l : lines) { o.writeShort(l[0]); o.writeShort(l[1]); }
         }
       });
       return bytes.toByteArray();

@@ -101,7 +101,7 @@ public final class ComposeTest {
     Framework f = vm.framework;
     try (var database = f.database; var workers = vm.threads) {
       boolean arm = args.length > 1 && args[1].equals("--translate-arm64");
-      if (arm) vm.natives.enable(Path.of(args[0]), true);
+      if (arm) NativeWay.enable(vm, Path.of(args[0]));
       f.manifest = manifest;
       f.application(manifest.application());
       f.launch(manifest.activity("MainActivity"));
@@ -161,10 +161,11 @@ public final class ComposeTest {
       var frame = f.render();
       if (frame.getWidth() != f.width || frame.getHeight() != f.height) throw new AssertionError("Frame size");
       frame.flush();
-      f.launch(manifest.activity("FaultsActivity"));
+      // A first layout under load can outlast the fixture's default 100 ms delay.
+      input(f, "open apksim://faults?load=1500");
       check(f, "Panel label", "Loading trips", "count: 0", "saved: 0");
       input(f, "tap-text Add to count", "tap-text Add to saved");
-      check(f, "count: 1", "saved: 1");
+      check(f, "count: 1", "saved: 1", "Trips loaded", "!Loading trips");
       input(f, "recreate");
       check(f, "count: 0", "saved: 1");
       f.launch(manifest.activity("InteropActivity"));

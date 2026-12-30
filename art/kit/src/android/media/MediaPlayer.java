@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** Local, silent playback. The guest looper presents decoded frames on the media timeline. */
+/** Local playback. The guest looper presents decoded frames on the media timeline. */
 public class MediaPlayer implements AudioRouting, VolumeAutomation {
   public static final int MEDIA_ERROR_IO = -1004, MEDIA_ERROR_MALFORMED = -1007,
       MEDIA_ERROR_NOT_VALID_FOR_PROGRESSIVE_PLAYBACK = 200, MEDIA_ERROR_SERVER_DIED = 100,
@@ -42,6 +42,14 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
   }
 
   private final Handler handler;
+  private final AudioOutput audio = new AudioOutput();
+  private float left = 1, right = 1;
+  private boolean pumping;
+
+  private void startAudio() {
+    pumping = audio.pump(extractor, positionMs, rate.getSpeed(), left, right, true);
+  }
+
   private int state, session, generation;
   private boolean looping, paused, rendering, remoteSource;
   private PlaybackParams rate = defaultParams();
@@ -333,6 +341,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
       syncFrameRate = -1f;
     }
     state = STARTED;
+    startAudio();
     renderCurrentFrame();
     startClockNs = SystemClock.elapsedRealtimeNanos();
     scheduleTick();
@@ -371,7 +380,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     startClockNs = SystemClock.elapsedRealtimeNanos();
     lastRenderedFrame = -1;
     renderCurrentFrame();
-    if (state == STARTED) scheduleTick();
+    if (state == STARTED) { startAudio(); scheduleTick(); }
     if (state != FAILED && onSeekComplete != null) {
       Runnable notify = () -> { if (state != END && onSeekComplete != null) onSeekComplete.onSeekComplete(this); };
       if (handler != null) handler.postAtTime(notify, this, SystemClock.uptimeMillis());
@@ -476,11 +485,19 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
   private void onTick() {
     if (state != STARTED) return;
     int pos = currentPositionLocked();
+    if (pumping) pumping = audio.pump(extractor, pos, rate.getSpeed(), left, right, false);
     renderCurrentFrame();
     if (state != STARTED) return;
     if (pos >= durationMs) {
+      // A late tick can refill audio even at the nominal end. Let the mixer finish it
+      // before completion or a loop boundary clears the voice.
+      if (audio.draining()) {
+        handler.postAtTime(tick, this, SystemClock.uptimeMillis() + 10);
+        return;
+      }
       if (looping) {
         positionMs = 0;
+        startAudio();
         startClockNs = SystemClock.elapsedRealtimeNanos();
         lastRenderedFrame = -1;
         renderCurrentFrame();
@@ -506,10 +523,13 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     int remaining = Math.max(1, durationMs - currentPositionLocked());
     int mediaDelay = videoTrack < 0 ? remaining : Math.min(frameIntervalMs, remaining);
     long delay = Math.max(1, Math.round(mediaDelay / rate.getSpeed()));
+    if (pumping) delay = Math.min(delay, 30);
     handler.postAtTime(tick, this, SystemClock.uptimeMillis() + delay);
   }
 
   private void stopLoop() {
+    audio.clear();
+    pumping = false;
     if (handler != null) handler.removeCallbacksAndMessages(this);
   }
 
@@ -620,6 +640,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     if (state == PREPARED || state == PAUSED || state == COMPLETED) {
       start();
     } else if (state == STARTED) {
+      audio.speed(nextSpeed);
       scheduleTick();
     }
   }
@@ -657,7 +678,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
 
   public void setLooping(boolean looping) { alive(); this.looping = looping; }
   public boolean isLooping() { alive(); return looping; }
-  public void setVolume(float leftVolume, float rightVolume) { alive(); }
+  public void setVolume(float leftVolume, float rightVolume) { alive(); left = leftVolume; right = rightVolume; audio.volume(left, right); }
   public void setAudioStreamType(int streamtype) { alive(); }
   public void setAudioAttributes(AudioAttributes attributes) throws IllegalArgumentException { alive(); if (attributes == null) throw new IllegalArgumentException("Cannot set AudioAttributes to null"); }
   public int getAudioSessionId() { alive(); return session; }

@@ -15,6 +15,82 @@ import instrument
 ROOT = Path(__file__).resolve().parents[1]
 APKS = ROOT / "testapks/composeapp/app/build/outputs/apk"
 PACKAGE = "dev.apksim.composeapp."
+INTERPRETED = {"flags": ("--allow-native", "--translate-arm64")}
+# The Mac's own processor (docs/art-jni.md). It cannot be offline. libpagefixturefar.so, which these tests do not use, is
+# the library whose data cannot be moved: with it in the app every library would be interpreted.
+NATIVE = {"flags": ("--allow-native", "--move-shared-data", "--skip-library", "pagefixturefar"), "network": True}
+RUNS_NATIVELY = "[apksim] art: running ARM64 Android libraries natively"
+# What of the loader's tests the engine passes with the libraries run natively. The others need what the engine does not
+# have either way: child processes, a FILE's rarer functions, system files, a native Choreographer, signals from timers.
+LOADER = {
+    "NativeLoaderTest": (
+        "jniOnLoadRunsForALibraryFirstLoadedAsADependency jniOnLoadOfADependencyRunsForALibraryWithout "
+        "aJniOnLoadThatFailsFailsTheLoad criticalNativesGetTheirArgumentsAlone "
+        "aCriticalNativeThatCannotBeCalledIsRefused javaSymbolsInDtNeededDependenciesAreBound "
+        "rebindingDependencyDoesNotOverwriteRegisterNatives findClassFromANativeMethodDoesNotInitialize "
+        "aNativeMethodsArrayDoesNotInitializeItsClass forwardedJniTableAvoidsVariadicCalls "
+        "findClassDoesNotWaitForAnotherThreadsInitializer "
+        "aSubclassIsNotUsableWhileItsBaseRegistersItsNatives "
+        "dtNeededAndDlopenMatchLoadedLibrariesBySoname rtldNextSkipsTheCallersOwnDefinition "
+        "importsAreLookedUpInWhatTheLibraryNeeds aLoadsLibrariesFindEachOther "
+        "anAddressAloneMayBeAVariables nativeLibraryDirAndLibraryNamesAreAndroids "
+        "nativeEntryRebuildsStackArguments tailCallFromNativeToClassLoader ownLoadersFindClassesByJniName "
+        "nonvirtualLoadClassSkipsTheLoadersOverride loadClassKeepsResolveForAnOverride "
+        "loadClassThroughAnInterfaceTakesJniNames reflectiveLoadClassKeepsMethodInvokesRules "
+        "relocatedStringsOnNativeThread stackGuardIsStableOnEveryThread "
+        "threadLocalsArePerThreadAndKeepRegisters mutexesWorkAtFourModEight "
+        "conditionVariablesWorkAtFourModEight threadAttributesReachTheThread "
+        "barriersCanBeReusedAndDestroyedAtOnce semaphoresBlockUntilPostedAtFourModEight "
+        "setjmpStaysInsideItsBuffer zlibRoundTripsThroughTheHostsLibz timerfdCountsLikeLinux "
+        "setpriorityOnOwnThreadsSucceeds aLibrarysConstantsOutlastMadvise pipe2TakesLinuxFlags "
+        "eventfdCountsLikeLinux epollLevelEdgeAndOneShot closeOfANegativeDescriptorWritesNothing "
+        "systemPropertiesFindAndReadBack bionicOnlyLibcNamesWork ioctlCloexecIgnoresItsThirdArgument "
+        "bionicFortifyHErrnoAndATraceWork unameIsLinux statfsAndStatvfsStayInsideTheirStructs "
+        "timevalsAndRusageAreLinuxs tcgetattrStaysInsideTermios sigaltstackReportsWhatWasSet "
+        "multibyteConversionsStayInsideMbstate fileFlagsAreLinuxs signalNumbersAreLinuxs "
+        "dlopenFailsForALibraryThatIsNotThere missingImportsFailAsTheFunctionDoes "
+        "anAsyncRuntimesPollerAndWakersAreBuilt futexWaitsUntilADeadlineOrAWake "
+        "piFutexesKeepTheirOwnerInTheWord aPiFutexIsHandedToTheThreadThatWaits "
+        "contendedPiFutexesLetOneThreadIn numbersAndLongDoublesAreAndroids localeFunctionsAreAndroids "
+        "aLibraryReadsItsOwnProcessInProc aThreadHasTheNameItWasGivenLast theProcessorsFilesAreThere "
+        "javaReadsTheSameProcessors theProcessorsFilesCannotBeChanged "
+        "aLibraryCanAskWhetherAnAddressIsReadable aNativeRegionIsASharedMemory "
+        "aThreadRunsWhatItPushedAsItEnds anotherThreadsNumberIsItsGettid signalMasksAreKeptByThread "
+        "aBlockedSignalWaitsUntilItIsTaken javaRunsOnAThreadThatBlocksEverySignal "
+        "overloadedNativesWithANestedClassInTheSignatureAreBound isAssignableFromFollowsTheJniSpec "
+        "assetsReadThroughLibandroid aNativeThreadsLooperRunsATimerfdAndPipes "
+        "codeSharingAPageWithRelroLoadsAndRuns writableDataSharingAPageWithCodeLoadsAndRuns "
+        "aCppExceptionIsCaughtWithItsPersonalitySlotMoved theCacheLineSizesCanBeRead "
+        "codeWrittenAgainRunsAsLastWritten aSystemCallKeepsRegistersAndTheStack "
+        "everyThreadHasItsOwnThreadSlot rawFutexesWaitAndWake rawPiFutexesAgreeWithMainThreadTid "
+        "rawCallsAnswerAsTheKernelNotTheCLibrary aFaultInTheLibraryReachesItsHandlerAndNoOther "
+        "rawEpollAndEventfd goGetsAThreadSlotOfItsOwnOnX86 loggingGoesOnWithGosPipeOverStderrOnX86 "
+        "lastWordsAreNotLeftInGosPipeOnX86 exceptionsPassThroughALibraryWithoutAnUnwinder "
+        "anExceptionsDestructorMayHaveOneOfItsOwn theUnwinderOfAndroidsLibcWalksAndCleansUp"),
+    "ProcFilesTest": (
+        "theFilesAreThereBeforeTheApplicationIsMade everyWayOfOpeningItReadsTheSameProcess "
+        "theStartTimeIsTheProcesss theCpuTimeGrowsWithWork statusStatmAndCommAgreeWithTheFramework "
+        "procSelfIsThisProcesssFolder exeLeadsToAppProcess aLinkToAProgramSaysWhatItWasGiven "
+        "theMachinesMemoryAndProcessorsCanBeRead nothingThereCanBeWritten aCopyHoldsWhatAReadDoes "
+        "sysconfTellsOfTheSameMemory aFileThatNoDeviceHasIsNotFound theLimitsAreATable "
+        "theBytesReadAndWrittenAreCounted anOpenFileIsListedWithItsPath "
+        "lookingAtTheOpenFilesChangesNothing theThreadsAreListedByTheirIds thereIsNoThreadZero "
+        "aThreadsPriorityIsFoundByItsId aPriorityOutOfRangeIsTheNearest aThreadsFolderIsInProcToo "
+        "osStatTellsALinkFromWhatItLeadsTo mapsAndSmapsDescribeTheLoadedLibrary"),
+    "CaFolderTest": (
+        "theConscryptModulesFolderHasTheRoots theSystemsFolderHasTheRoots neitherFolderCanBeChanged"),
+    "DexLoadingTest": (
+        "dexClassLoaderLoadsAnApk pathClassLoaderLoadsAnApk dexClassLoaderLoadsBareDexFiles "
+        "filesOfOnePathNeedEachOther inMemoryLoaderLoadsHeapBuffers inMemoryLoaderLoadsDirectBuffers "
+        "inMemoryLoaderReadsFromABuffersPosition aBrokenFileIsPassedOver eachLoaderHasItsOwnClasses "
+        "aFailingInitializerIsTriedOncePerLoader otherDexLoadersKeepFailedInitApart aParentIsAskedFirst "
+        "delegateLastAsksItsOwnFilesFirst withoutAParentOnlyThePlatformIsSeen aMissingClassIsNotFound "
+        "aPluginExceptionKeepsItsClass theApksJavaResourcesAreFound dexFileListsItsClasses "
+        "theAppsOwnApkListsItsClasses aWritableFileIsRefused loadersTakeNamesWithSlashes "
+        "theAppsLoaderIsAPathClassLoader anAppClassHasTheContextsLoader filesPutOnTheAppsPathAreFound "
+        "multiDexHasNothingToInstall filesPutFirstReplaceClasses theSystemLoaderHasNothingOfTheApp "
+        "aPluginsOwnCopyOfALibrary aDamagedFileIsRefused aContainerHoldsSeveralFiles aClosedFile"),
+}
 
 
 def run_group(command, cwd, env, name, methods, declared=False, flags=(), network=False, fixture=False):
@@ -44,16 +120,64 @@ def run_group(command, cwd, env, name, methods, declared=False, flags=(), networ
     if env is not None and "[apksim] experimental art engine" not in run.stderr:
         raise AssertionError(f"{name}: installed ART did not start\n{run.stderr[-1000:]}")
     results, _, unfinished = instrument.parse_all(run.stdout)
+    results = [result for result in results if result[0]]  # not what a test reports of itself (Instrumentation.sendStatus)
     passed = {(cls, method) for cls, method, outcome, _ in results if outcome == "passed"}
     if run.returncode or unfinished or len(results) != len(expected) or passed != expected:
         raise AssertionError(f"{name}: missing or failed {sorted(expected - passed)}, unfinished {unfinished}\n"
                              f"{run.stdout}\n{run.stderr[-1000:]}")
+    if flags == NATIVE["flags"] and RUNS_NATIVELY not in run.stderr:
+        raise AssertionError(f"{name}: the libraries did not run natively\n{run.stderr[-1000:]}")
     if declared and f"process {PACKAGE[:-1]}:other started, pid " not in run.stderr:
         raise AssertionError("the other provider process did not start")
     print(f"{name}: {len(passed)} passed", flush=True)
 
 
+def webview_files(check):
+    check("WebView local files and providers", {
+        "WebViewFilesTest": "aPageFromAssetsHasItsParts linksReloadAndBackStayAmongAssets "
+                            "aTextWithTheAddressOfAssetsHasThem whatIsNotThereIsAnError "
+                            "filesAreForAnAppThatAllowsThem contentIsTheProviders aProvidersVideoPlays "
+                            "aLargeFileArrivesWholeAndIsLetGo otherPagesHaveNoFiles",
+    }, flags=("--webview", "offline", "-e", "webview", "true"))
+
+
+def webview_navigation(check):
+    check("WebView navigation (callbacks and history)", {
+        "WebViewNavigationTest": "callbacksComeInChromiumsOrder "
+                                 "theAppIsAskedAsAndroidAsks "
+                                 "aPlaceInAPageFromMemoryIsNotAsked aFrameIsAskedForOnlyWhereItIsNoWebAddress "
+                                 "aNavigationTheAppTakesLeavesThePageAsItWas backWithoutANetwork "
+                                 "theAppLoadsFromWithinTheQuestion",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    check("WebView navigation (lifecycle and stopped loads)", {
+        "WebViewNavigationTest": "aViewThatGoesAnswersWhatIsOpen aViewThatIsForgottenAnswersWhatIsOpen "
+                                 "aPageThatChangesItsMindSettles aPageThatIsRefusedAnAddressWhileItLoadsSettles "
+                                 "theAppGoesToAPlaceInThePage aStoppedLoadIsThereOrIsNot",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    # A group's tests share one --timeout, which all of these together exceed: hence three groups, the two long
+    # loops of loads apart.
+    check("WebView navigation (load races)", {
+        "WebViewNavigationTest": "aRefusedLoadEndsTheOneBefore aStoppedLoadLeavesNoPlaceBehind "
+                                 "aLoadThatNeverStartsIsAnError theLastOfManyLoadsIsThere "
+                                 "aPagesOwnReloadOfWhatTheAppLoadedIsAsked",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    check("WebView navigation (a load as another ends)", {
+        "WebViewNavigationTest": "aLoadAsAnotherEndsIsStillTheAppsOwn",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    check("WebView navigation (error pages)", {
+        "WebViewNavigationTest": "aFailedLoadHasAnErrorPage theAppsOwnErrorPageStays "
+                                 "aFallbackThatAlsoFailsHasItsOwnErrorPage "
+                                 "returningFromAnErrorRestoresTheTitleToTheApp "
+                                 "aViewDestroyedInAFailedLoadIsSilent aRestoredErrorPageHasItsTitleSaid "
+                                 "theErrorPageIsNamedInTheAppsLanguage",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+
+
 def suite(args, check):
+    if getattr(args, "webview_callbacks_only", False):
+        webview_files(check)
+        webview_navigation(check)
+        return
     check("Rendering and input", {
         "ComposeEspressoIdleTest": "espressoWaitsForAComposeAnimation",
         "FrameOrderTest": "aTextSetInOneStepIsLaidOutBeforeItsEffectRuns aViewIsDrawnBeforeAMessageItsFramePosted "
@@ -569,23 +693,32 @@ def suite(args, check):
         check("Simulated camera encoder and recorder", {
             "CameraTest": "aCameraSessionWritesToAnEncodersSurface aCameraSessionWritesToTheRecorderSurface",
         }, flags=("--camera", "fake", "-e", "camera", "fake"))
+    if args.native_arm64:
+        names = [(cls, method) for cls, methods in LOADER.items() for method in methods.split()]
+        for at in range(0, len(names), 40):  # each test has a new VM, and a launch has 120 s
+            part = {}
+            for cls, method in names[at:at + 40]:
+                part[cls] = part.get(cls, "") + " " + method
+            check(f"ELF loader and C library, natively ({at // 40 + 1})", part, **NATIVE)
+    ways = [(" (interpreted ARM64)", INTERPRETED)] + ([(" (native ARM64)", NATIVE)] if args.native_arm64 else [])
     if args.descriptors:
-        check("Guest descriptor ownership", {
-            "DescriptorOwnershipTest": (
-                "aContentUrisCopyLeavesTheOriginalOpen aCopyGoesThroughAParcel aCopyIsOfTheOpenFileNotOfItsPath "
-                "aCopyOfANumberIsADescriptorOfItsOwn aCopyOfAStreamsDescriptorWritesTheSameFile "
-                "aDescriptorFromAParcelClosesUnused aDetachedDescriptorIsAdopted "
-                "aDetachedDescriptorIsNoLongerItsParcelFileDescriptors "
-                "aNativeDescriptorIsAdoptedAndDetachedAgain aParcelKeepsItsOwnDescriptor "
-                "aParcelsReaderNeedNotWaitForItsWriter aPipeWithoutAReaderIsBroken aPipesEndClosesWithAnError "
-                "aPipesEndWorksOnBothSidesOfAParcel aPipesEndsAreDetached aPipesReaderWaitsForItsWriter "
-                "aSocketsDescriptorIsCopied aWrappedDescriptorIsDetachedFromBoth "
-                "aWrappedDescriptorTellsItsListener adoptedDescriptorsNobodyHoldsAreClosed "
-                "anAdoptedSocketIsClosed anApksDescriptorIsDetachedForNativeCode theCloseListenerIsToldOfADetach "
-                "appendedDescriptorOutlivesBothParcels discardedParcelDataReleasesUnreadWriters "
-                "theOffsetGoesWithTheDescriptor twoTransfersOfOneDescriptorAreIndependent"),
-            "ProcFilesTest": "mapsAndSmapsDescribeTheLoadedLibrary",
-        }, flags=("--allow-native", "--translate-arm64"))
+        for way, how in ways:
+            check("Guest descriptor ownership" + way, {
+                "DescriptorOwnershipTest": (
+                    "aContentUrisCopyLeavesTheOriginalOpen aCopyGoesThroughAParcel aCopyIsOfTheOpenFileNotOfItsPath "
+                    "aCopyOfANumberIsADescriptorOfItsOwn aCopyOfAStreamsDescriptorWritesTheSameFile "
+                    "aDescriptorFromAParcelClosesUnused aDetachedDescriptorIsAdopted "
+                    "aDetachedDescriptorIsNoLongerItsParcelFileDescriptors "
+                    "aNativeDescriptorIsAdoptedAndDetachedAgain aParcelKeepsItsOwnDescriptor "
+                    "aParcelsReaderNeedNotWaitForItsWriter aPipeWithoutAReaderIsBroken aPipesEndClosesWithAnError "
+                    "aPipesEndWorksOnBothSidesOfAParcel aPipesEndsAreDetached aPipesReaderWaitsForItsWriter "
+                    "aSocketsDescriptorIsCopied aWrappedDescriptorIsDetachedFromBoth "
+                    "aWrappedDescriptorTellsItsListener adoptedDescriptorsNobodyHoldsAreClosed "
+                    "anAdoptedSocketIsClosed anApksDescriptorIsDetachedForNativeCode theCloseListenerIsToldOfADetach "
+                    "appendedDescriptorOutlivesBothParcels discardedParcelDataReleasesUnreadWriters "
+                    "theOffsetGoesWithTheDescriptor twoTransfersOfOneDescriptorAreIndependent"),
+                "ProcFilesTest": "mapsAndSmapsDescribeTheLoadedLibrary",
+            }, **how)
         check("OS files, memory, crypto and file watching", {
             "CipherTest": "aesGcmCanBeSetUpAgainWithTheSameKeyAndIv",
             "OsFilesTest": (
@@ -606,60 +739,62 @@ def suite(args, check):
                 "anonymousMemoryIsEmptyAndTheApps wrongArgumentsAreRefused aReadOnlySharedMemoryIsNotMappedToWrite"),
             "FileObserverTest": "missingParentDoesNotPreventAnotherWatch",
         })
-        check("Native descriptors, environment, logcat, bitmaps and inotify", {
-            "OsDescriptorsTest": (
-                "aClosedDescriptorIsClosed aNativeDescriptorIsClosed openAndCloseLeaveNothingOpen "
-                "aStreamsDescriptorIsClosedOnce aClosedStreamsDescriptorIsNotClosedAgain "
-                "aParcelFileDescriptorsOwnIsClosed whatIoUtilsClosedStaysOneClose standardOutputStaysOpen "
-                "aDuplicateSharesTheOpenFileAndOutlivesIt dup2TakesTheNumberAsked fcntlAsksAndSets "
-                "aPipeEndsWhenItsWriterIsClosed aWriteToAPipeNobodyReadsIsEpipe aNonBlockingPipeSaysTryAgain "
-                "aParcelHasADescriptorOfItsOwn aReadersDescriptorOutlivesTheParcel aRecycledParcelLetsGo "
-                "anAdoptedParcelFileDescriptorGoesThroughAParcel aParcelFileDescriptorSentAndClosedIsRead "
-                "aSentSharedMemoryOutlivesItsMaker aSharedMemorysProtectionGoesWithItsCopies aFileIsNoSharedMemory "
-                "aDroppedSharedMemoryClosesOnlyItsOwn anImagesExifIsReadByDescriptor "
-                "closesOfManyThreadsHitTheirOwnFiles"),
-            "OsEnvTest": (
-                "androidDefaultsArePresentAndAligned setGetAndOverwriteEnvironmentVariables "
-                "environReflectsSetAndUnset unsetenvOfMissingVariableSucceeds invalidNamesAndNullsAreRejected "
-                "nativeAndJavaShareAppScopedEnvironment concurrentReadAndWriteStayConsistent"),
-            "InotifyTest": (
-                "aFoldersFilesAreToldOf watchesAreOneForEachFileAndEnd theDescriptorReadsAsLinuxs "
-                "manyFilesAtOnce aFileCutShorterIsModified quickRenamesAreToldAsTheyWere "
-                "aFullQueueSaysThatEventsAreLost"),
-            "NativeLogTest": (
-                "nativeLinesStandInLogcatInTheOrderTheyWereWritten nativeLinesHaveTheThreadJavasHave "
-                "nativeLinesHaveTheTimeAndTheProcess"),
-            "NativeBitmapTest": (
-                "infoDescribesEachConfig lockedPixelsAreRgbaAndPremultiplied writesReachJavaAfterTheUnlock "
-                "otherConfigsKeepTheirLayout rgba1010102IsOnePackedWordPerPixel copiesOneLockedBitmapIntoAnother "
-                "nestedLocksShareThePixels threadsLockingOneBitmapKeepEveryWrite dataSpacesFollowTheColorSpace "
-                "compressEncodesTheLockedPixels"),
-        }, flags=("--allow-native", "--translate-arm64"))
+        for way, how in ways:
+            check("Native descriptors, environment, logcat, bitmaps and inotify" + way, {
+                "OsDescriptorsTest": (
+                    "aClosedDescriptorIsClosed aNativeDescriptorIsClosed openAndCloseLeaveNothingOpen "
+                    "aStreamsDescriptorIsClosedOnce aClosedStreamsDescriptorIsNotClosedAgain "
+                    "aParcelFileDescriptorsOwnIsClosed whatIoUtilsClosedStaysOneClose standardOutputStaysOpen "
+                    "aDuplicateSharesTheOpenFileAndOutlivesIt dup2TakesTheNumberAsked fcntlAsksAndSets "
+                    "aPipeEndsWhenItsWriterIsClosed aWriteToAPipeNobodyReadsIsEpipe aNonBlockingPipeSaysTryAgain "
+                    "aParcelHasADescriptorOfItsOwn aReadersDescriptorOutlivesTheParcel aRecycledParcelLetsGo "
+                    "anAdoptedParcelFileDescriptorGoesThroughAParcel aParcelFileDescriptorSentAndClosedIsRead "
+                    "aSentSharedMemoryOutlivesItsMaker aSharedMemorysProtectionGoesWithItsCopies aFileIsNoSharedMemory "
+                    "aDroppedSharedMemoryClosesOnlyItsOwn anImagesExifIsReadByDescriptor "
+                    "closesOfManyThreadsHitTheirOwnFiles"),
+                "OsEnvTest": (
+                    "androidDefaultsArePresentAndAligned setGetAndOverwriteEnvironmentVariables "
+                    "environReflectsSetAndUnset unsetenvOfMissingVariableSucceeds invalidNamesAndNullsAreRejected "
+                    "nativeAndJavaShareAppScopedEnvironment concurrentReadAndWriteStayConsistent"),
+                "InotifyTest": (
+                    "aFoldersFilesAreToldOf watchesAreOneForEachFileAndEnd theDescriptorReadsAsLinuxs "
+                    "manyFilesAtOnce aFileCutShorterIsModified quickRenamesAreToldAsTheyWere "
+                    "aFullQueueSaysThatEventsAreLost"),
+                "NativeLogTest": (
+                    "nativeLinesStandInLogcatInTheOrderTheyWereWritten nativeLinesHaveTheThreadJavasHave "
+                    "nativeLinesHaveTheTimeAndTheProcess"),
+                "NativeBitmapTest": (
+                    "infoDescribesEachConfig lockedPixelsAreRgbaAndPremultiplied writesReachJavaAfterTheUnlock "
+                    "otherConfigsKeepTheirLayout rgba1010102IsOnePackedWordPerPixel copiesOneLockedBitmapIntoAnother "
+                    "nestedLocksShareThePixels threadsLockingOneBitmapKeepEveryWrite dataSpacesFollowTheColorSpace "
+                    "compressEncodesTheLockedPixels"),
+            }, **how)
         check("Native --skip-library", {
             "NativeLoaderTest": "aSkippedLibraryIsALinkErrorNamingItsEntry",
         }, flags=("--allow-native", "--translate-arm64", "--skip-library", "pagefixtureskipped", "-e", "skipLibrary", "true"))
     if args.graphics:
-        check("Java and ARM graphics", {
-            "SurfaceProducerTest": "aCanvasDrawsIntoAReader aReaderNothingDrewIntoHasNoImage aClosedReaderHasNoImage "
-                                   "aHardwareCanvasDrawsIntoAReader aCanvasDrawsIntoASurfaceTexture "
-                                   "anOpaqueReadersImagesAreHardwareBuffers aHardwareBufferIsWhatItWasCreatedAs",
-            "NativeEglTest": "aNativeContextDrawsIntoAPbuffer aMultisampledFramebufferKeepsWhatIsDrawn "
-                             "aWindowSurfacesFramesReachTheTextureView aWindowAskedForFourSamplesIsDrawn "
-                             "aFixedOddSizeKeepsItsRows aLockedWindowsPixelsReachTheTextureView "
-                             "anRgbxBufferIsOpaque anOpaqueTextureViewIgnoresAlpha aTextureViewsWindowIsRgba "
-                             "aSurfaceAskedForTwiceIsOneWindow aWindowKeepsItsSizeForTheSurfaceThatIsLeft "
-                             "aCanvasDrawsIntoTheTextureView aTerminateLeavesTheOthersDrawing "
-                             "aWindowIsSharedByThreads aRenderThreadDrawsUntilItIsStopped "
-                             "multisampledFramebuffersOnSeveralThreads aPendingExceptionIsTheCallers "
-                             "aSurfaceDestroyedDuringASwapLeavesNoError javasGlesSamplesAnExternalTexture "
-                             "aProgramSamplesTheTextureItDeclares aSurfaceTexturesFrameIsAnExternalTexture "
-                             "aHardwareBufferIsAnExternalTexture",
-            "GlesTest": "aConfigWithoutASurfaceTypeIsFound aMultisampledFramebufferKeepsWhatIsDrawn "
-                        "drawsATriangleIntoAPbuffer egl10RendersIntoAWindowSurfaceOfASurfaceTexture "
-                        "javaEglDrawsIntoAStandaloneSurfaceTexture javaEglDrawsIntoAnImageReader "
-                        "nativeCodeAsksTheContextJavaMadeCurrent nativeCodeDrawsInTheContextJavaMadeCurrent "
-                        "theDisplayGoesWithItsLastUser threadsThatComeAndGoEachGetAPbuffer",
-        }, flags=("--allow-native", "--translate-arm64"))
+        for way, how in ways:
+            check("Java and ARM graphics" + way, {
+                "SurfaceProducerTest": "aCanvasDrawsIntoAReader aReaderNothingDrewIntoHasNoImage aClosedReaderHasNoImage "
+                                       "aHardwareCanvasDrawsIntoAReader aCanvasDrawsIntoASurfaceTexture "
+                                       "anOpaqueReadersImagesAreHardwareBuffers aHardwareBufferIsWhatItWasCreatedAs",
+                "NativeEglTest": "aNativeContextDrawsIntoAPbuffer aMultisampledFramebufferKeepsWhatIsDrawn "
+                                 "aWindowSurfacesFramesReachTheTextureView aWindowAskedForFourSamplesIsDrawn "
+                                 "aFixedOddSizeKeepsItsRows aLockedWindowsPixelsReachTheTextureView "
+                                 "anRgbxBufferIsOpaque anOpaqueTextureViewIgnoresAlpha aTextureViewsWindowIsRgba "
+                                 "aSurfaceAskedForTwiceIsOneWindow aWindowKeepsItsSizeForTheSurfaceThatIsLeft "
+                                 "aCanvasDrawsIntoTheTextureView aTerminateLeavesTheOthersDrawing "
+                                 "aWindowIsSharedByThreads aRenderThreadDrawsUntilItIsStopped "
+                                 "multisampledFramebuffersOnSeveralThreads aPendingExceptionIsTheCallers "
+                                 "aSurfaceDestroyedDuringASwapLeavesNoError javasGlesSamplesAnExternalTexture "
+                                 "aProgramSamplesTheTextureItDeclares aSurfaceTexturesFrameIsAnExternalTexture "
+                                 "aHardwareBufferIsAnExternalTexture",
+                "GlesTest": "aConfigWithoutASurfaceTypeIsFound aMultisampledFramebufferKeepsWhatIsDrawn "
+                            "drawsATriangleIntoAPbuffer egl10RendersIntoAWindowSurfaceOfASurfaceTexture "
+                            "javaEglDrawsIntoAStandaloneSurfaceTexture javaEglDrawsIntoAnImageReader "
+                            "nativeCodeAsksTheContextJavaMadeCurrent nativeCodeDrawsInTheContextJavaMadeCurrent "
+                            "theDisplayGoesWithItsLastUser threadsThatComeAndGoEachGetAPbuffer",
+            }, **how)
     if args.webview:
         check("Offline WebView", {
             "WebViewPageTest": "aDownloadIsNoFailedPage aJavascriptInterfaceAnswersTheScriptThatWaits "
@@ -692,12 +827,7 @@ def suite(args, check):
                                "anAccessibilityClickActivatesThePage actionsReachThePage uiAutomatorFindsAndTaps "
                                "aNodeOfThePageBeforeIsNoneOfThisOne",
         }, flags=("--webview", "offline", "-e", "webview", "true"))
-        check("WebView local files and providers", {
-            "WebViewFilesTest": "aPageFromAssetsHasItsParts linksReloadAndBackStayAmongAssets "
-                                "aTextWithTheAddressOfAssetsHasThem whatIsNotThereIsAnError "
-                                "filesAreForAnAppThatAllowsThem contentIsTheProviders aProvidersVideoPlays "
-                                "aLargeFileArrivesWholeAndIsLetGo otherPagesHaveNoFiles",
-        }, flags=("--webview", "offline", "-e", "webview", "true"))
+        webview_files(check)
         check("WebView request interception", {
             "WebViewInterceptTest": "aPageAndItsPartsAreTheApps anAnswerWithNothingInItIsAnError "
                                     "whatIsLeftAloneFailsOnce oneSlowAnswerHoldsUpNoOther anAnswerCanBeAStream "
@@ -733,38 +863,7 @@ def suite(args, check):
                                 "aSelectIsADialog aTapIsDrawnOnceItIsSettled aTapIsDrawnInThePageAfterOneThatEnded "
                                 "aPageThatNeverAnswersHoldsNobodyUp",
         }, flags=("--webview", "offline", "--soft-keyboard", "-e", "webview", "true"))
-        mac_major = int(platform.mac_ver()[0].split(".")[0]) if platform.system() == "Darwin" and platform.mac_ver()[0] else 0
-        # On macOS 15 Sequoia (Safari 18 WebKit), history.back() from a blob:null/... page to about:blank
-        # terminates the WebContent process (EV_CRASHED -> net::ERR_FAILED). It passes on macOS 26+.
-        check("WebView navigation (callbacks and history)", {
-            "WebViewNavigationTest": "callbacksComeInChromiumsOrder "
-                                     + ("theAppIsAskedAsAndroidAsks " if mac_major >= 26 else "")
-                                     + "aPlaceInAPageFromMemoryIsNotAsked aFrameIsAskedForOnlyWhereItIsNoWebAddress "
-                                     + "aNavigationTheAppTakesLeavesThePageAsItWas backWithoutANetwork "
-                                     + "theAppLoadsFromWithinTheQuestion",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
-        check("WebView navigation (lifecycle and stopped loads)", {
-            "WebViewNavigationTest": "aViewThatGoesAnswersWhatIsOpen aViewThatIsForgottenAnswersWhatIsOpen "
-                                     "aPageThatChangesItsMindSettles aPageThatIsRefusedAnAddressWhileItLoadsSettles "
-                                     "theAppGoesToAPlaceInThePage aStoppedLoadIsThereOrIsNot",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
-        # A group's tests share one --timeout, which all of these together exceed: hence three groups, the two long
-        # loops of loads apart.
-        check("WebView navigation (load races)", {
-            "WebViewNavigationTest": "aRefusedLoadEndsTheOneBefore aStoppedLoadLeavesNoPlaceBehind "
-                                     "aLoadThatNeverStartsIsAnError theLastOfManyLoadsIsThere "
-                                     "aPagesOwnReloadOfWhatTheAppLoadedIsAsked",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
-        check("WebView navigation (a load as another ends)", {
-            "WebViewNavigationTest": "aLoadAsAnotherEndsIsStillTheAppsOwn",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
-        check("WebView navigation (error pages)", {
-            "WebViewNavigationTest": "aFailedLoadHasAnErrorPage theAppsOwnErrorPageStays "
-                                     "aFallbackThatAlsoFailsHasItsOwnErrorPage "
-                                     "returningFromAnErrorRestoresTheTitleToTheApp "
-                                     "aViewDestroyedInAFailedLoadIsSilent aRestoredErrorPageHasItsTitleSaid "
-                                     "theErrorPageIsNamedInTheAppsLanguage",
-        }, flags=("--webview", "on", "-e", "webview", "true"))
+        webview_navigation(check)
     if getattr(args, "online_webview", False):
         check("WebView localhost", {
             "WebViewLocalhostTest": "aPageAndItsPartsAreTheApps backAndForward whatIsPostedCanBeAnswered "
@@ -815,7 +914,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--descriptors", action="store_true", help="exercise guest Java and translated ARM64 file ownership")
     parser.add_argument("--graphics", action="store_true", help="translate the trusted sample's ARM64 GLES library")
+    parser.add_argument("--native-arm64", action="store_true",
+                        help="Apple Silicon: the trusted sample's ARM64 libraries run natively, and so again with --descriptors and --graphics")
     parser.add_argument("--webview", action="store_true", help="exercise local pages using the offline macOS adapter")
+    parser.add_argument("--webview-callbacks-only", action="store_true",
+                        help="run just the file and navigation callback groups on macOS")
     parser.add_argument("--online-webview", action="store_true", help="exercise online localhost WebView pages on macOS")
     parser.add_argument("--art-install", type=Path, metavar="DIR", help="run the installed macOS release in a fresh home")
     args = parser.parse_args()

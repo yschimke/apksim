@@ -96,6 +96,8 @@ final class ArtSystemBars {
       w.insetsDirty = true;
       w.requestLayout();
     }
+    if (vm.processes != null) vm.processes.deviceChanged("bars",
+        "status " + (hasStatus(fw) ? "on" : "off") + " nav " + (hasNav(fw) ? navButtons(fw) ? "buttons" : "gesture" : "off"), "ok");
     fw.invalidate();
     fw.tick();
     return describe(fw);

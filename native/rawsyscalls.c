@@ -176,7 +176,15 @@ __attribute__((visibility("hidden"), used)) void raw_syscall(uint64_t *tp) {
   // A system call reports in x0 alone. Android's errno first: asking for it brings the host's up to date with it.
   int android_saved = *bionic_errno_location(), saved = errno;
   tp[432 / 8] = 1;
+#ifdef APKSIM_ART_BRIDGE
+  extern int art_raw_syscall(long n, long *x, uintptr_t sp);  // artbridge.c
+  if (!art_raw_syscall((long)x[8], (long *)x, (uintptr_t)tp[408 / 8]))
+#endif
   x[0] = (uint64_t)linux_syscall((long)x[8], (long)x[0], (long)x[1], (long)x[2], (long)x[3], (long)x[4], (long)x[5]);
+#ifdef APKSIM_ART_BRIDGE
+  extern void art_raw_done(void);
+  art_raw_done();
+#endif
   tp[432 / 8] = 0;
   bionic_errno_restore(saved, android_saved);
 }
@@ -713,12 +721,19 @@ enum { A_EPERM = 1, A_ESRCH = 3, A_EAGAIN = 11, A_EFAULT = 14, A_EINVAL = 22, A_
 // looked at: a wake reaches every waiter of the word, and one nobody meant is allowed.
 enum { FUTEX_WAIT = 0, FUTEX_WAKE = 1, FUTEX_WAIT_BITSET = 9, FUTEX_WAKE_BITSET = 10, FUTEX_CMD_MASK = 0x7f, FUTEX_CLOCK_REALTIME = 256 };
 
+// The app's clock_gettime. Looked up once, as ART's bridge asks Java for a name.
+static int gettime(int clock, struct timespec *now) {
+  static int (*_Atomic known)(int, struct timespec *);
+  int (*f)(int, struct timespec *) = atomic_load_explicit(&known, memory_order_acquire);
+  if (!f) atomic_store_explicit(&known, f = bionic_lookup("clock_gettime"), memory_order_release);
+  return f(clock, now);
+}
+
 static int is_time(const struct timespec *t) { return t->tv_sec >= 0 && t->tv_nsec >= 0 && t->tv_nsec < 1000000000; }
 // Nanoseconds in `s` seconds and `n` more, at most some 30 years, less than none if that has passed.
 static int64_t nanos(int64_t s, int64_t n) { return s > 1000000000 ? 1000000000000000000 : s < -1000000000 ? -1 : s * 1000000000 + n; }
 // Those from now to `t` on Android's clock number `clock`, as the app reads it: its deadline is from there.
 static int64_t nanos_until(const struct timespec *t, int clock) {
-  int (*gettime)(int, struct timespec *) = bionic_lookup("clock_gettime");
   struct timespec now;
   gettime(clock, &now);
   return nanos(t->tv_sec - now.tv_sec, t->tv_nsec - now.tv_nsec);
@@ -757,6 +772,10 @@ static void pi_gets(PiWaiters *q, PiWaiter *w) {
 }
 /** Whether there is a thread the app knows by this number. A number that did not fit the word cannot be looked up. */
 static int thread_lives(uint32_t tid) {
+#ifdef APKSIM_ART_BRIDGE
+  extern int art_tid_lives(long tid);
+  return tid == (uint32_t)getpid() || art_tid_lives(tid);
+#endif
   struct proc_threadinfo t;
   uint64_t me = 0;
   pthread_threadid_np(NULL, &me);
@@ -902,7 +921,6 @@ static long sleep_until(int clock, int absolute, const struct timespec *t, struc
   if (t->tv_nsec < 0 || t->tv_nsec >= 1000000000 || t->tv_sec < 0) return -A_EINVAL;
   struct timespec rel = *t, now;
   if (absolute) {
-    int (*gettime)(int, struct timespec *) = bionic_lookup("clock_gettime");
     if (gettime(clock, &now)) return failed();
     rel.tv_sec -= now.tv_sec, rel.tv_nsec -= now.tv_nsec;
     if (rel.tv_nsec < 0) rel.tv_sec--, rel.tv_nsec += 1000000000;

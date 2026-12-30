@@ -1,0 +1,255 @@
+# OpenGL ES 3.0 from gl3.h, for Angle.java: name, result, arguments. i 32 bits, b GLboolean, f float, l GLintptr, L 64 bits, y GLsync,
+# $ a string, <N or >N that many bytes in or out (aK: times argument K), @N the same or an offset in a bound buffer,
+# ?N as many elements of N bytes as GL writes, ! worked out in Angle.java.
+glActiveTexture v i
+glAttachShader v i i
+glBeginQuery v i i
+glBeginTransformFeedback v i
+glBindAttribLocation v i i $
+glBindBuffer v i i
+glBindBufferBase v i i i
+glBindBufferRange v i i i l l
+glBindFramebuffer v i i
+glBindRenderbuffer v i i
+glBindSampler v i i
+glBindTexture v i i
+glBindTransformFeedback v i i
+glBindVertexArray v i
+glBindVertexArrayOES v i
+glBlendColor v f f f f
+glBlendEquation v i
+glBlendEquationSeparate v i i
+glBlendFunc v i i
+glBlendFuncSeparate v i i i i
+glBlitFramebuffer v i i i i i i i i i i
+glBufferData v i l <a1 i
+glBufferSubData v i l l <a2
+glCheckFramebufferStatus i i
+glClear v i
+glClearBufferfi v i i f i
+glClearBufferfv v i i !
+glClearBufferiv v i i !
+glClearBufferuiv v i i <16
+glClearColor v f f f f
+glClearDepthf v f
+glClearStencil v i
+glClientWaitSync i y i L
+glColorMask v b b b b
+glCompileShader v i
+glCompressedTexImage2D v i i i i i i i @a6
+glCompressedTexImage3D v i i i i i i i i @a7
+glCompressedTexSubImage2D v i i i i i i i i @a7
+glCompressedTexSubImage3D v i i i i i i i i i i @a9
+glCopyBufferSubData v i i l l l
+glCopyTexImage2D v i i i i i i i i
+glCopyTexSubImage2D v i i i i i i i i
+glCopyTexSubImage3D v i i i i i i i i i
+glCreateProgram i
+glCreateShader i i
+glCullFace v i
+glDeleteBuffers v i <4*a0
+glDeleteFramebuffers v i <4*a0
+glDeleteProgram v i
+glDeleteQueries v i <4*a0
+glDeleteRenderbuffers v i <4*a0
+glDeleteSamplers v i <4*a0
+glDeleteShader v i
+glDeleteSync v y
+glDeleteTextures v i <4*a0
+glDeleteTransformFeedbacks v i <4*a0
+glDeleteVertexArrays v i <4*a0
+glDeleteVertexArraysOES v i <4*a0
+glDepthFunc v i
+glDepthMask v b
+glDepthRangef v f f
+glDetachShader v i i
+glDisable v i
+glDisableVertexAttribArray v i
+glDiscardFramebufferEXT v i i <4*a1
+glDrawArrays v i i i
+glDrawArraysInstanced v i i i i
+glDrawBuffers v i <4*a0
+glDrawElements v i i i !
+glDrawElementsInstanced v i i i ! i
+glDrawRangeElements v i i i i i !
+glEGLImageTargetTexture2DOES v i !
+glEnable v i
+glEnableVertexAttribArray v i
+glEndQuery v i
+glEndTransformFeedback v
+glFenceSync y i i
+glFinish v
+glFlush v
+glFlushMappedBufferRange v i l l
+glFramebufferRenderbuffer v i i i i
+glFramebufferTexture2D v i i i i i
+glFramebufferTextureLayer v i i i i i
+glFrontFace v i
+glGenBuffers v i >4*a0
+glGenFramebuffers v i >4*a0
+glGenQueries v i >4*a0
+glGenRenderbuffers v i >4*a0
+glGenSamplers v i >4*a0
+glGenTextures v i >4*a0
+glGenTransformFeedbacks v i >4*a0
+glGenVertexArrays v i >4*a0
+glGenVertexArraysOES v i >4*a0
+glGenerateMipmap v i
+glGetActiveAttrib v i i i >4 >4 >4 >a2
+glGetActiveUniform v i i i >4 >4 >4 >a2
+glGetActiveUniformBlockName v i i i >4 >a2
+glGetActiveUniformBlockiv v i i i ?4
+glGetActiveUniformsiv v i i <4*a1 i >4*a1
+glGetAttachedShaders v i i >4 >4*a1
+glGetAttribLocation i i $
+glGetBooleanv v i ?1
+glGetBufferParameteri64v v i i >8
+glGetBufferParameteriv v i i >4
+glGetBufferPointerv v i i !
+glGetError i
+glGetFloatv v i ?4
+glGetFragDataLocation i i $
+glGetFramebufferAttachmentParameteriv v i i i >4
+glGetInteger64i_v v i i >8
+glGetInteger64v v i ?8
+glGetIntegeri_v v i i >4
+glGetIntegerv v i ?4
+glGetInternalformativ v i i i i >4*a3
+glGetProgramBinary v i i >4 >4 >a1
+glGetProgramInfoLog v i i >4 >a1
+glGetProgramiv v i i >4
+glGetQueryObjectuiv v i i >4
+glGetQueryiv v i i >4
+glGetRenderbufferParameteriv v i i >4
+glGetSamplerParameterfv v i i >4
+glGetSamplerParameteriv v i i >4
+glGetShaderInfoLog v i i >4 >a1
+glGetShaderPrecisionFormat v i i >8 >4
+glGetShaderSource v i i >4 >a1
+glGetShaderiv v i i >4
+glGetString p i
+glGetStringi p i i
+glGetSynciv v y i i >4 >4*a2
+glGetTexParameterfv v i i >4
+glGetTexParameteriv v i i >4
+glGetTransformFeedbackVarying v i i i >4 >4 >4 >a2
+glGetUniformBlockIndex i i $
+glGetUniformIndices v i i ! !
+glGetUniformLocation i i $
+glGetUniformfv v i i ?4
+glGetUniformiv v i i ?4
+glGetUniformuiv v i i ?4
+glGetVertexAttribIiv v i i ?4
+glGetVertexAttribIuiv v i i ?4
+glGetVertexAttribPointerv v i i !
+glGetVertexAttribfv v i i ?4
+glGetVertexAttribiv v i i ?4
+glHint v i i
+glInvalidateFramebuffer v i i <4*a1
+glInvalidateSubFramebuffer v i i <4*a1 i i i i
+glIsBuffer b i
+glIsEnabled b i
+glIsFramebuffer b i
+glIsProgram b i
+glIsQuery b i
+glIsRenderbuffer b i
+glIsSampler b i
+glIsShader b i
+glIsSync b y
+glIsTexture b i
+glIsTransformFeedback b i
+glIsVertexArray b i
+glIsVertexArrayOES b i
+glLineWidth v f
+glLinkProgram v i
+glMapBufferRange p i l l i
+glPauseTransformFeedback v
+glPixelStorei v i i
+glPolygonOffset v f f
+glProgramBinary v i i <a3 i
+glProgramParameteri v i i i
+glReadBuffer v i
+glReadPixels v i i i i i i !
+glReleaseShaderCompiler v
+glRenderbufferStorage v i i i i
+glRenderbufferStorageMultisample v i i i i i
+glResumeTransformFeedback v
+glSampleCoverage v f b
+glSamplerParameterf v i i f
+glSamplerParameterfv v i i <4
+glSamplerParameteri v i i i
+glSamplerParameteriv v i i <4
+glScissor v i i i i
+glShaderBinary v i <4*a0 i <a4 i
+glShaderSource v i i ! !
+glStencilFunc v i i i
+glStencilFuncSeparate v i i i i
+glStencilMask v i
+glStencilMaskSeparate v i i
+glStencilOp v i i i
+glStencilOpSeparate v i i i i
+glTexImage2D v i i i i i i i i !
+glTexImage3D v i i i i i i i i i !
+glTexParameterf v i i f
+glTexParameterfv v i i <4
+glTexParameteri v i i i
+glTexParameteriv v i i <4
+glTexStorage2D v i i i i i
+glTexStorage3D v i i i i i i
+glTexSubImage2D v i i i i i i i i !
+glTexSubImage3D v i i i i i i i i i i !
+glTransformFeedbackVaryings v i i ! i
+glUniform1f v i f
+glUniform1fv v i i <4*a1
+glUniform1i v i i
+glUniform1iv v i i <4*a1
+glUniform1ui v i i
+glUniform1uiv v i i <4*a1
+glUniform2f v i f f
+glUniform2fv v i i <8*a1
+glUniform2i v i i i
+glUniform2iv v i i <8*a1
+glUniform2ui v i i i
+glUniform2uiv v i i <8*a1
+glUniform3f v i f f f
+glUniform3fv v i i <12*a1
+glUniform3i v i i i i
+glUniform3iv v i i <12*a1
+glUniform3ui v i i i i
+glUniform3uiv v i i <12*a1
+glUniform4f v i f f f f
+glUniform4fv v i i <16*a1
+glUniform4i v i i i i i
+glUniform4iv v i i <16*a1
+glUniform4ui v i i i i i
+glUniform4uiv v i i <16*a1
+glUniformBlockBinding v i i i
+glUniformMatrix2fv v i i b <16*a1
+glUniformMatrix2x3fv v i i b <24*a1
+glUniformMatrix2x4fv v i i b <32*a1
+glUniformMatrix3fv v i i b <36*a1
+glUniformMatrix3x2fv v i i b <24*a1
+glUniformMatrix3x4fv v i i b <48*a1
+glUniformMatrix4fv v i i b <64*a1
+glUniformMatrix4x2fv v i i b <32*a1
+glUniformMatrix4x3fv v i i b <48*a1
+glUnmapBuffer b i
+glUseProgram v i
+glValidateProgram v i
+glVertexAttrib1f v i f
+glVertexAttrib1fv v i <4
+glVertexAttrib2f v i f f
+glVertexAttrib2fv v i <8
+glVertexAttrib3f v i f f f
+glVertexAttrib3fv v i <12
+glVertexAttrib4f v i f f f f
+glVertexAttrib4fv v i <16
+glVertexAttribDivisor v i i
+glVertexAttribI4i v i i i i i
+glVertexAttribI4iv v i <16
+glVertexAttribI4ui v i i i i i
+glVertexAttribI4uiv v i <16
+glVertexAttribIPointer v i i i i !
+glVertexAttribPointer v i i i b i !
+glViewport v i i i i
+glWaitSync v y i L

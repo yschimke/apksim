@@ -33,7 +33,7 @@ import java.util.Arrays;
 public class Sounds extends Activity {
   private static final String[] WAYS = {
     "track", "wav", "mp3", "ogg", "opus", "m4a", "movie", "webm", "loop", "pause", "resume", "seek", "speed", "quiet", "stop", "next", "early",
-    "seek-fast", "slow", "source", "source-twice", "beat", "late", "hole", "cut", "seek-end", "call",
+    "seek-fast", "slow", "source", "source-twice", "source-late", "beat", "late", "hole", "cut", "seek-end", "call",
     "effect", "effect-mp3", "effects-loop", "effects-pause", "effects-resume", "effects-stop", "fast", "effects-steal",
     "effects-beat", "effects-opus", "effects-mp4", "effects-hole", "record", "memo", "memo-stop"
   };
@@ -45,6 +45,8 @@ public class Sounds extends Activity {
   private SoundPool pool;
   private int stream;
   private MediaRecorder memo;
+  private volatile boolean late;
+  private volatile int reads;  // of 400 ms, once it is prepared; the rest take no time
 
   @Override
   protected void onCreate(Bundle saved) {
@@ -112,6 +114,10 @@ public class Sounds extends Activity {
       }
       case "source" -> source(false);
       case "source-twice" -> source(true);
+      case "source-late" -> {
+        reads = 2;
+        source(false);
+      }
       case "beat" -> play(R.raw.beat, true, 1f);
       case "late" -> play(R.raw.late, false, 1f);
       case "hole" -> play(R.raw.hole, false, 1f);
@@ -304,7 +310,7 @@ public class Sounds extends Activity {
   /** The app's own reader; [twice] is one so slow that a pause and a start come while it reads. */
   private void source(boolean twice) {
     if (player != null) player.release();
-    slow = false;
+    slow = late = false;
     player = new MediaPlayer();
     try (InputStream in = getResources().openRawResource(R.raw.aac)) {
       byte[] all = in.readAllBytes();
@@ -314,6 +320,7 @@ public class Sounds extends Activity {
         @Override public void close() {}
         @Override
         public int readAt(long position, byte[] buffer, int offset, int size) {
+          if (late && reads-- > 0) SystemClock.sleep(400);
           if (slow) {
             synchronized (this) {
               most = Math.max(most, ++inside);
@@ -335,6 +342,7 @@ public class Sounds extends Activity {
     }
     player.setOnPreparedListener(p -> {
       slow = twice;
+      late = true;
       p.start();
       if (!twice) return;
       handler.postDelayed(p::pause, 50);

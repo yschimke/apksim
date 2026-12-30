@@ -16,7 +16,7 @@ final class ArmCRuntimeTest {
     Vm vm = new Vm(List.of(), "test.libc");
     vm.network = false;
     try (var threads = vm.threads) {
-      vm.natives.enable(apk, true);
+      NativeWay.enable(vm, apk);
       ArmCRuntimeTest test = new ArmCRuntimeTest(vm.natives.armRuntime());
       test.text();
       test.numbers();

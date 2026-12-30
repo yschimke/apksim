@@ -511,6 +511,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   registers a timer callback under the worker lock before it enters guest code, so a task
   taken from the queue just before shutdown cannot slip into a replacement guest.
   `ThreadTest` blocks inside a task and checks interruption, cancellation and late dispatch.
+- **ART launcher with declared processes**. The main process owns the launcher. Commands keeps Home
+  and the watch crown there even when the top activity belongs to a child. While the launcher is
+  visible, inspection and input follow its rendered frame. Permission requests still go to the owning
+  process. A relaunch delivers onNewIntent in the child's VM. After the last child activity finishes,
+  the parent handles prompt cleanup and shows the launcher. `remote_launcher` in scripts/art-processes-check.py
+  checks Home, nodes, Resume and Back.
 - **ART app restart** (`AppRestarts`, `Main.launch`, [limits](../restart.md#opt-in-art-engine)). A main-thread
   kill from ProcessPhoenix with the current PID and a launcher intent, or an exit after a pending explicit
   launcher task reset, unwinds past the guest exception bridge. The main loop builds a fresh VM from the

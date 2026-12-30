@@ -122,7 +122,7 @@ final class ArmLibc {
   /** The kernel's auxiliary vector. 0 for a kind it does not have. */
   synchronized long auxiliary(int kind) {
     return switch (kind) {
-      case 6 -> 4096; // AT_PAGESZ
+      case 6 -> rt.host != null ? 16384 : 4096; // AT_PAGESZ
       case 11, 12, 13, 14 -> 10000; // AT_UID and its like
       case 16 -> 1 | 2 | 8 | 16 | 32 | 64 | 128 | 256; // FP, ASIMD, AES, PMULL, SHA1, SHA2, CRC32, atomics
       case 17 -> 100; // AT_CLKTCK
@@ -273,20 +273,22 @@ final class ArmLibc {
     };
   }
 
+  /**
+   * A system property as Java reads it (android.os.SystemProperties: --prop's and --build's, else the Build field's), so that
+   * the two agree: Dart takes no ro.build.display.id for an error (issue 1672). The API level and the codename are asked
+   * for by the NDK's own checks, anywhere, and the ABI is this processor's: neither runs the app's Java.
+   */
   private String property(String key) {
     String configured = ArtProps.of(rt.vm).get(rt.vm, key);
-    if (configured == null && rt.vm.framework != null) configured = rt.vm.framework.context.buildProperties.get(key);
     if (configured != null) return configured;
     return switch (key) {
       case "ro.build.version.sdk" -> "37";
-      case "ro.build.version.release" -> "17";
       case "ro.build.version.codename" -> "REL";
       case "ro.product.cpu.abi", "ro.product.cpu.abilist", "ro.product.cpu.abilist64" -> "arm64-v8a";
-      case "ro.product.model" -> "apksim Phone";
-      case "ro.product.brand" -> "google";
-      case "ro.product.manufacturer" -> "Google";
-      case "ro.product.device" -> "generic_arm64";
-      default -> "";
+      default -> {
+        String value = (String) rt.vm.callStatic("Landroid/os/SystemProperties;", "get", "(Ljava/lang/String;)Ljava/lang/String;", key);
+        yield value.equals("unknown") ? "" : value;
+      }
     };
   }
 
@@ -568,6 +570,11 @@ final class ArmLibc {
     if (f == null) f = bitmaps.bind(name);
     if (f == null) f = posix.bind(name);
     return f;
+  }
+
+  /** Whether the function works on the caller's memory and threads alone, by the classes that have it. */
+  boolean pure(String name) {
+    return text.bind(name) != null || sync.has(name) || ArmMath.bind(name) != null || ArmJump.is(name) || zlib.bind(name) != null;
   }
 
   private ArmImport own(String name) {

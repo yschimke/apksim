@@ -90,11 +90,30 @@ TARGETS = (
         ("-O2", "-Wno-deprecated-declarations"),
         ("-lresolv", "-framework", "AudioToolbox"),
     ),
+    # The same loader and C library for the ART engine (native.md "The ART engine"): JNI, files and windows are its Java's.
+    Target(
+        "libartelf.dylib",
+        (
+            "artbridge.c", "elfloader.c", "bionic.c", "bionic_common.c", "bionic_signals.c",
+            "bionic_libc.c", "bionic_fts.c", "bionic_sys.c", "bionic_wchar.c", "bionic_net.c",
+            "bionic_events.c", "bionic_inotify.c", "crashnotes.c", "rawsyscalls.c",
+        ),
+        ("-O2", "-Wno-deprecated-declarations", "-DAPKSIM_STANDALONE_ART", "-DAPKSIM_ART_BRIDGE"),
+        ("-lresolv",),
+    ),
     Target(
         "libgpushader.dylib",
         ("gpushader.m",),
         ("-O2", "-fobjc-arc"),
         ("-framework", "Metal", "-framework", "Foundation"),
+    ),
+    # The ART engine's Canvas and AGSL (art/ffm/dev/apksim/art/Metal.java).
+    Target(
+        "libartmetal.dylib",
+        ("artmetal.m",),
+        ("-O2", "-fobjc-arc", "-Wall", "-fvisibility=hidden"),
+        ("-framework", "Metal", "-framework", "Foundation"),
+        jni=False,
     ),
     # ANGLE's compiled shaders kept between launches: loaded with ANGLE (nativegl.c).
     Target(
@@ -154,6 +173,13 @@ TARGETS = (
             "-framework", "Carbon",
         ),
     ),
+    # android.graphics.pdf.PdfRenderer's documents (dev.apksim.ShadowSimPdfDocument): loaded when an app opens its first.
+    Target(
+        "libpdf.dylib",
+        ("pdf.m",),
+        ("-O2", "-fobjc-arc", "-Wall"),
+        ("-framework", "AppKit", "-framework", "PDFKit", "-framework", "CoreGraphics"),
+    ),
     # androidx.javascriptengine's isolates (dev.apksim.webview.JsSandbox): a process each, started when an app makes one.
     Target(
         "apksim-jsengine",
@@ -166,7 +192,7 @@ TARGETS = (
         entitlements=("com.apple.security.cs.allow-jit",),
     ),
     # Warm launches (Standby.java): the standby's socket hand-off and the launcher's client.
-    Target("libstandby.dylib", ("standby.c",), ("-O2",)),
+    Target("libstandby.dylib", ("standby.c",), ("-O2",), ("-lobjc",)),
     Target("apksim-client", ("apksim-client.c",), ("-O2",), jni=False, dylib=False),
     # Unused heap pages given back while idle (HeapTrim.java).
     Target("libheaptrim.dylib", ("heaptrim.c",), ("-O2",)),

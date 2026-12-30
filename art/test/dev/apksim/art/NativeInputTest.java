@@ -25,7 +25,7 @@ public final class NativeInputTest {
     Vm vm = new Vm(apk.files(), apk.manifest().packageName());
     vm.network = false;
     vm.resources.configure(APK, "en-US");
-    vm.natives.enable(APK, true);
+    NativeWay.enable(vm, APK);
     try (var databases = vm.framework.database; var threads = vm.threads) {
       Framework app = vm.framework;
       app.manifest = apk.manifest();

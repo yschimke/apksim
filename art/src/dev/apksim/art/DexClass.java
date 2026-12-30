@@ -15,7 +15,7 @@ final class DexClass {
   static final Object[] NO_REFS = {};
 
   /** A field's place: a slot of prims or refs, in each instance or in the class for a static one. */
-  record Field(DexClass owner, int access, String type, int slot) {
+  record Field(DexClass owner, int access, String name, String type, int slot) {
     boolean isStatic() { return (access & 8) != 0; }
     boolean isVolatile() { return (access & 0x40) != 0; }
   }
@@ -29,7 +29,7 @@ final class DexClass {
   final DexLinks links;
   final TestDependencies.Probe probe;
   final Methods methods;
-  private final Map<String, Field> fields = new HashMap<>();
+  private final Fields fields;
   /** The first ancestor outside the APK: the class whose methods an inherited platform call names. */
   final String platformParent;
   /** Slots of an instance, including inherited ones. */
@@ -47,10 +47,49 @@ final class DexClass {
   volatile boolean ready;
   Throwable failure;
 
+  /** A method that every loaded subclass inherits. Compiled code which went straight to it asks first whether that still holds. */
+  static final class Sole {
+    boolean holds = true;
+  }
+  // Both are guarded by vm.hierarchy.
+  private List<DexClass> below;
+  private Map<MethodKey, Sole> soles;
+
+  /** Null when a loaded subclass declares the method too. */
+  Sole sole(MethodKey key) {
+    synchronized (vm.hierarchy) {
+      Sole known = soles == null ? null : soles.get(key);
+      if (known != null) return known;
+      if (declaredBelow(key)) return null;
+      if (soles == null) soles = new HashMap<>();
+      soles.put(key, known = new Sole());
+      return known;
+    }
+  }
+
+  private boolean declaredBelow(MethodKey key) {
+    if (below != null) for (DexClass c : below) if (c.methods.containsKey(key) || c.declaredBelow(key)) return true;
+    return false;
+  }
+
+  /** Tells the classes above of this one before anybody can have an instance of it. */
+  private void join() {
+    if (superclass == null) return;
+    synchronized (vm.hierarchy) {
+      if (superclass.below == null) superclass.below = new ArrayList<>(2);
+      superclass.below.add(this);
+      for (DexClass d = superclass; d != null; d = d.superclass) if (d.soles != null) d.soles.entrySet().removeIf(e -> {
+        if (!methods.containsKey(e.getKey())) return false;
+        e.getValue().holds = false;
+        return true;
+      });
+    }
+  }
+
   /** Method lookups by call site, for sites that see several classes. A slot is replaced on collision. */
-  MethodLink.Cached[] lookups = new MethodLink.Cached[8];
-  /** Types this class was found to be, and not to be, an instance of. A slot is replaced on collision. */
-  final TypeLink[] is = new TypeLink[8], isNot = new TypeLink[8];
+  MethodLink.Cached[] lookups = MethodLink.EMPTY;
+  /** Types this class was found to be, and not to be, an instance of. TypeLink grows them. */
+  TypeLink[] is = TypeLink.EMPTY, isNot = TypeLink.EMPTY;
   /** Links whose answer depends on the calling class: invoke-super and caller-sensitive platform methods. */
   private Map<Integer, MethodLink> own;
   private String absent;
@@ -83,7 +122,8 @@ final class DexClass {
       int values = file.i32(offset + 28);
       DexFile.Cursor encoded = file.new Cursor(values);
       int count = values == 0 ? 0 : encoded.uleb();
-      int nsp = 0, nsr = 0;
+      int nsp = 0, nsr = 0, declared = 0;
+      fields = new Fields((long) sf + inf);
       sp = sf == 0 ? NO_PRIMS : new long[sf];
       sr = sf == 0 ? NO_REFS : new Object[sf];
       for (int n : new int[]{sf, inf}) {
@@ -91,11 +131,11 @@ final class DexClass {
         for (int i = 0; i < n; i++) {
           field += cur.uleb();
           int flags = cur.uleb();
-          FieldRef f = file.field(field);
-          boolean stat = (flags & 8) != 0, ref = Vm.reference(f.type());
+          char kind = file.fieldKind(field);
+          boolean stat = (flags & 8) != 0, ref = kind == 'L' || kind == '[';
           finals |= !stat && (flags & 16) != 0;
           int slot = stat ? ref ? nsr++ : nsp++ : ref ? r++ : p++;
-          fields.put(key(f.name(), f.type()), new Field(this, flags, f.type(), slot));
+          fields.set(declared++, field, flags, slot);
           if (stat && i < count) {
             Object value = constant(encoded);
             if (ref) sr[slot] = value;
@@ -114,7 +154,10 @@ final class DexClass {
           defaults |= isInterface && (flags & 8) == 0 && code != 0;
         }
       }
-    } else methods = new Methods(0);
+    } else {
+      methods = new Methods(0);
+      fields = new Fields(0);
+    }
     prims = p;
     refs = r;
     staticPrims = sp;
@@ -127,7 +170,47 @@ final class DexClass {
         || methods.containsKey(vm.equalsKey) || methods.containsKey(vm.hashKey)
         || methods.containsKey(vm.key("toString", "()Ljava/lang/String;"))
         || methods.containsKey(vm.key("compareTo", "(Ljava/lang/Object;)I"));
+    join();
   }
+
+  /** The declared fields, each as three numbers until somebody asks for it. Set before publication, but for the resolved ones. */
+  final class Fields {
+    private static final int STRIDE = 3; // field index, access flags, slot
+    private final int[] table;
+    private final Field[] resolved;
+
+    Fields(long n) {
+      if (n < 0 || n > file.fieldIdsSize() || n > 65536) throw new IllegalArgumentException("bad DEX field count");
+      table = n == 0 ? NO_FIELDS : new int[(int) n * STRIDE];
+      resolved = n == 0 ? NONE_RESOLVED : new Field[(int) n];
+    }
+
+    private void set(int i, int index, int flags, int slot) {
+      table[i * STRIDE] = index;
+      table[i * STRIDE + 1] = flags;
+      table[i * STRIDE + 2] = slot;
+    }
+
+    int count() { return resolved.length; }
+
+    /** Threads may race to make equal records. */
+    Field at(int i) {
+      Field f = resolved[i];
+      if (f != null) return f;
+      FieldRef ref = file.field(table[i * STRIDE]);
+      return resolved[i] = new Field(DexClass.this, table[i * STRIDE + 1], ref.name(), ref.type(), table[i * STRIDE + 2]);
+    }
+
+    Field get(String name, String type) {
+      for (int i = 0; i < resolved.length; i++) {
+        Field f = resolved[i];
+        if (f != null ? f.name.equals(name) && f.type.equals(type) : file.fieldIs(table[i * STRIDE], name, type)) return at(i);
+      }
+      return null;
+    }
+  }
+  private static final int[] NO_FIELDS = {};
+  private static final Field[] NONE_RESOLVED = {};
 
   /**
    * Index declarations without retaining a parsed signature, call target and compiler state for every
@@ -154,8 +237,7 @@ final class DexClass {
     private int next(int i) { return i + STRIDE == table.length ? 0 : i + STRIDE; }
 
     private void add(int index, int flags, int code) {
-      MethodRef ref = file.method(index);
-      int h = hash(ref.name(), ref.descriptor());
+      int h = file.methodHash(index) & Integer.MAX_VALUE;
       int i = h % resolved.length() * STRIDE;
       while (table[i + 1] != 0) i = next(i);
       table[i] = h;
@@ -189,6 +271,14 @@ final class DexClass {
       return resolved.compareAndSet(slot, null, m) ? m : resolved.get(slot);
     }
 
+    /** Drops the copies of code units, which most methods never need again and the next call makes anew. */
+    void trim() {
+      for (int i = 0; i < resolved.length(); i++) {
+        DexMethod m = resolved.get(i);
+        if (m != null && !(m instanceof DexMethod.Observed)) m.insns = null; // those have markers in theirs
+      }
+    }
+
     long executed() {
       long sum = 0;
       for (int i = 0; i < resolved.length(); i++) {
@@ -201,7 +291,7 @@ final class DexClass {
     void collect(Map<String, Integer> out, boolean includeCode) {
       for (int i = 0; i < table.length; i += STRIDE) {
         int flags = table[i + 2];
-        if ((flags & 0x100) != 0 || includeCode && table[i + 3] != 0) out.put(resolve(i).key.key, flags);
+        if ((flags & 0x100) != 0 || includeCode && table[i + 3] != 0) out.put(resolve(i).key.text(), flags);
       }
     }
 
@@ -222,8 +312,6 @@ final class DexClass {
       return loose;
     }
   }
-
-  private static String key(String name, String type) { return name + ":" + type; }
 
   private Object constant(DexFile.Cursor cur) {
     int tag = cur.u1(), kind = tag & 31, width = (tag >> 5) + 1;
@@ -255,24 +343,32 @@ final class DexClass {
 
   /** This class's own instance fields, in the order the file has them. */
   void instanceFields(java.util.function.BiConsumer<String, Field> each) {
-    fields.entrySet().stream().filter(e -> !e.getValue().isStatic())
-        .sorted(java.util.Comparator.comparing((Map.Entry<String, Field> e) -> !Vm.reference(e.getValue().type)).thenComparing(e -> e.getValue().slot))
-        .forEach(e -> each.accept(e.getKey().substring(0, e.getKey().lastIndexOf(':')), e.getValue()));
+    java.util.stream.IntStream.range(0, fields.count()).mapToObj(fields::at).filter(f -> !f.isStatic())
+        .sorted(java.util.Comparator.comparing((Field f) -> !Vm.reference(f.type)).thenComparing(f -> f.slot))
+        .forEach(f -> each.accept(f.name, f));
   }
 
   /** Field resolution as the class file format defines it: this class, its superinterfaces, then its superclass. */
-  Field field(String name, String type, boolean isStatic) { return field(key(name, type), isStatic); }
+  Field field(String name, String type, boolean isStatic) {
+    for (DexClass d = this; d != null; d = d.superclass) {
+      Field f = d.fields.get(name, type);
+      if (f != null && f.isStatic() == isStatic) return f;
+      if (isStatic) for (String above : d.interfaces) {
+        DexClass iface = vm.definition(above);
+        if (iface != null && (f = iface.field(name, type, true)) != null) return f;
+      }
+    }
+    return null;
+  }
 
   /** The field this class declares itself, or null. */
-  Field own(String name, String type) { return fields.get(key(name, type)); }
+  Field own(String name, String type) { return fields.get(name, type); }
 
   /** First non-static field with this name in this class or its superclasses, regardless of type. */
   Field findInstanceField(String name) {
-    String prefix = name + ":";
-    for (DexClass d = this; d != null; d = d.superclass) {
-      for (Map.Entry<String, Field> e : d.fields.entrySet()) {
-        if (!e.getValue().isStatic() && e.getKey().startsWith(prefix)) return e.getValue();
-      }
+    for (DexClass d = this; d != null; d = d.superclass) for (int i = 0; i < d.fields.count(); i++) {
+      Field f = d.fields.at(i);
+      if (!f.isStatic() && f.name.equals(name)) return f;
     }
     return null;
   }
@@ -299,23 +395,11 @@ final class DexClass {
     return null;
   }
 
-  private Field field(String key, boolean isStatic) {
-    for (DexClass d = this; d != null; d = d.superclass) {
-      Field f = d.fields.get(key);
-      if (f != null && f.isStatic() == isStatic) return f;
-      if (isStatic) for (String name : d.interfaces) {
-        DexClass iface = vm.definition(name);
-        if (iface != null && (f = iface.field(key, true)) != null) return f;
-      }
-    }
-    return null;
-  }
-
   /** The value of this class's own static field of any type, or null. */
   Object staticValue(String name) {
-    for (Map.Entry<String, Field> field : fields.entrySet()) {
-      Field f = field.getValue();
-      if (!f.isStatic() || !Vm.reference(f.type()) || !field.getKey().startsWith(name + ":")) continue;
+    for (int i = 0; i < fields.count(); i++) {
+      Field f = fields.at(i);
+      if (!f.isStatic() || !Vm.reference(f.type()) || !f.name.equals(name)) continue;
       initialize();
       return staticRefs[f.slot()];
     }

@@ -66,6 +66,7 @@ final class DisplayControls {
           Vibrations.deviceChanged(app.vm);
           ArtFold.of(app.vm).notifyExtensions(app.vm);
           app.windows.touchMode = !app.tv;
+          app.launcher.deviceChanged();
         }
         case "rotate" -> {
           int turn = switch (arg) {

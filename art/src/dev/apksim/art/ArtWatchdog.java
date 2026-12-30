@@ -108,7 +108,7 @@ final class ArtWatchdog {
       } catch (InterruptedException e) {
         return;
       }
-      Runtime.getRuntime().halt(ANR);
+      Standby.halt(ANR);
     }, "apksim-art-watchdog-halt");
     guard.setDaemon(true);
     guard.start();
@@ -152,7 +152,7 @@ final class ArtWatchdog {
     if (current != null && current.processes != null) {
       try { current.processes.close(); } catch (Throwable ignored) {}
     }
-    Runtime.getRuntime().halt(ANR);
+    Standby.halt(ANR);
   }
 
   private static void appendHostStack(StringBuilder out, Thread t, StackTraceElement[] st) {

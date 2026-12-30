@@ -315,7 +315,7 @@ public final class ApksimInstance implements AutoCloseable {
    * @throws IOException if the instance has ended or did not answer in time
    */
   public ApksimFrames frames(int quality, boolean bars) throws IOException {
-    return new ApksimFrames(feed("stream " + quality + (bars ? " bars" : "")), this::ending);
+    return new ApksimFrames(feed("stream " + quality + (bars ? " bars" : "")), () -> ending("frame"));
   }
 
   /**
@@ -326,7 +326,7 @@ public final class ApksimInstance implements AutoCloseable {
    */
   public ApksimRawFrames rawFrames() throws IOException {
     Path file = folder.resolve("frames-" + shots.incrementAndGet());
-    return new ApksimRawFrames(feed("framewatch " + file), file, this::ending);
+    return new ApksimRawFrames(feed("framewatch " + file), file, () -> ending("frame"));
   }
 
   /**
@@ -336,7 +336,7 @@ public final class ApksimInstance implements AutoCloseable {
    * @throws IOException if the instance has ended or did not answer in time
    */
   public ApksimAudio audio() throws IOException {
-    return new ApksimAudio(feed("audiowatch"), this::ending);
+    return new ApksimAudio(feed("audiowatch"), () -> ending("audio"));
   }
 
   /** A connection of its own that {@code line} has made a feed: commands go on beside it. */
@@ -359,11 +359,11 @@ public final class ApksimInstance implements AutoCloseable {
   }
 
   /** Why a feed's connection closed. It does so a moment before the process is gone. */
-  private String ending() {
+  private String ending(String kind) {
     try {
       return "the app has ended (" + exit.get(5, TimeUnit.SECONDS) + ")";
     } catch (InterruptedException | java.util.concurrent.ExecutionException | TimeoutException e) {
-      return "the stream ended";
+      return "the " + kind + " stream ended";
     }
   }
 

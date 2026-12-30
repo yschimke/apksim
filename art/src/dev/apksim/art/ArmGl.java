@@ -7,7 +7,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Native libEGL and libGLESv2/v3 bridged to SoftwareEgl, plus Vulkan's incompatible-driver stub.
+ * Native libEGL and libGLESv2/v3 bridged to SoftwareEgl's contexts, on the GPU or in software, plus Vulkan's incompatible-driver stub.
  * ARM64 native code can initialize EGL, create ES 2/3 contexts and window/pbuffer surfaces,
  * draw with shaders/VBOs/textures/depth/blending/culling, read pixels, and swap to ANativeWindow.
  */
@@ -74,10 +74,13 @@ final class ArmGl {
 
   ArmImport bind(String name) {
     if (name.startsWith("egl") && name.length() > 3 && Character.isUpperCase(name.charAt(3))) return egl(name);
-    if (GL_PROCS.contains(name)) return (cpu, s) -> {
+    if (GL_PROCS.contains(name) || name.startsWith("gl") && Gles.offers(name)) return (cpu, s) -> {
       GuestGraphics graphics = rt.vm.framework.graphics;
       SoftwareEgl display = graphics.egl.current() ? graphics.egl : graphics.legacyEgl.current() ? graphics.legacyEgl : null;
-      if (display != null) return gl(display, name, cpu);
+      if (display != null) {
+        Gles.Context gpu = display.currentContext().gpu;
+        return gpu == null || name.equals("glEGLImageTargetTexture2DOES") ? gl(display, name, cpu) : gpu.gl(name, cpu, mem, libc);
+      }
       boolean[] once = told.get();
       if (!once[0]) {
         once[0] = true;
@@ -140,7 +143,7 @@ final class ArmGl {
       case "eglGetProcAddress" -> (cpu, s) -> {
         String wanted = mem.string(cpu.x[0], 256);
         if (wanted.startsWith("egl")) return egl(wanted) == null ? 0 : rt.system(wanted);
-        return GL_PROCS.contains(wanted) ? rt.system(wanted) : 0;
+        return GL_PROCS.contains(wanted) || Gles.offers(wanted) ? rt.system(wanted) : 0;
       };
       case "eglGetCurrentDisplay" -> (cpu, s) -> toNative(egl().call(rt.vm, "eglGetCurrentDisplay", DISP, new Object[0]));
       case "eglGetCurrentContext" -> (cpu, s) -> toNative(egl().call(rt.vm, "eglGetCurrentContext", CTX, new Object[0]));

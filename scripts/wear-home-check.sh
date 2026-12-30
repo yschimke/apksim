@@ -126,7 +126,7 @@ if [[ -n "${WEAR_TILES:-}" ]]; then
   expect 'Back to the app' 'launcher -> app' back 'settle 10000 300' launcher
   drive back 'settle 10000 300' >/dev/null
   tile 'the widget after Back' 'Type 2 187x72'
-  for widget in CounterWidget LateWidget RefusedWidget; do
+  for widget in CounterWidget LateWidget NestedCardWidget PairedButtonsWidget RefusedWidget; do
     expect "taking $widget away" 'launcher -> face' "tile show .${widget}Service" 'wait 500' 'tile remove' 'settle 10000 300' launcher
   done
   # The last tile has none after it, and the face is before the first one.

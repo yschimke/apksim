@@ -13,7 +13,8 @@ public interface ActivityHandler {
    */
   void onStart(Activity from, Intent intent, Result result);
 
-  /** Where the answer goes. A start without a result has one too, which leads nowhere. */
+  /** Where the answer goes. A start without a result has one too, which leads nowhere, and so does one in a new
+   * task (FLAG_ACTIVITY_NEW_TASK), whose request is cancelled at once, as on a device. */
   @FunctionalInterface
   interface Result {
     /** Activity.RESULT_OK, RESULT_CANCELED or a code of the activity's, and its data or null. From any thread, now or later. The first call counts. */

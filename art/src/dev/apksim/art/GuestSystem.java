@@ -38,7 +38,7 @@ final class GuestSystem {
   volatile java.util.function.IntConsumer exit = status -> {
     System.out.flush();
     System.err.println("[apksim] the app called System.exit(" + status + ")");
-    Runtime.getRuntime().exit(status);
+    Standby.exit(status);
   };
 
   // Null until the app chooses one, then independent of the resource configuration.

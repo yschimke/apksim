@@ -41,6 +41,12 @@ final class MediaSound {
     this.player = player;
   }
 
+  /** Whether two places are next to each other; in a loop of [turn] ms, 0 for none, however many turns are between them. */
+  static boolean near(double a, double b, long turn) {
+    double apart = a - b;
+    return Math.abs(turn > 0 ? Math.IEEEremainder(apart, turn) : apart) < NEAR_MS;
+  }
+
   synchronized void play(long ms) {
     if (closed || unreadable) return;
     if (voice != null && voice.on() && !voice.last && voice.near(ms)) return;
@@ -114,8 +120,7 @@ final class MediaSound {
         late = true;
         return true;
       }
-      double apart = Math.abs(place - o.pendingMs() * player.speed() - ms);
-      return apart < NEAR_MS || player.looping() && Math.abs(player.durationMs() - apart) < NEAR_MS;
+      return MediaSound.near(place - o.pendingMs() * player.speed(), ms, player.looping() ? player.durationMs() : 0);
     }
 
     @Override
@@ -123,11 +128,11 @@ final class MediaSound {
       long asked = System.nanoTime();
       synchronized (turn) {
         if (System.nanoTime() - asked > 50_000_000) late = true;
-        sound();
+        sound(asked);
       }
     }
 
-    private void sound() {
+    private void sound(long asked) {
       SoundReader reader = null;
       try {
         long from = start;
@@ -148,6 +153,8 @@ final class MediaSound {
             }
           }
           if (out == null) {
+            // It took long to open. At the player's end already: a short sound is still heard, from its beginning.
+            if (!last && System.nanoTime() - asked > NEAR_MS * 1_000_000L) late = true;
             // Placed again: at the start asked for, or where the player is now when nobody was listening until now.
             if (from < 0 || late) from = player.positionMs();
             late = false;

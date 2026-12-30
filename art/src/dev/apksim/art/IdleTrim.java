@@ -18,9 +18,13 @@ final class IdleTrim {
   /** Garbage that is worth a collection. */
   static final long WORTH = 3 << 20, BUSY_WORTH = 16 << 20;
 
+  /** Nothing has moved for this long: between two swipes a collection for BUSY_WORTH stops nobody's scrolling. */
+  static final long GAP = TimeUnit.MILLISECONDS.toNanos(150);
+
   interface Heap {
     long used();
-    void collect();
+    /** rest: nothing was drawn for a moment, so the heap's empty pages can go back to the system too. */
+    void collect(boolean rest);
   }
 
   private final Heap heap;
@@ -53,21 +57,29 @@ final class IdleTrim {
       // Preserve the normal rate up to 32 MiB. Ramp from there to the quiet-app
       // budget at 64 MiB, even if a periodic timer leaves no 100 ms idle window.
       double weight = Math.min(10, garbage + 3 * Math.max(0, garbage - 2));
-      if (live < 0 || garbage >= 1 && (now - last) * weight >= 500.0 * took) collect(now);
+      if (live < 0 || garbage >= 1 && (now - last) * weight >= 500.0 * took) collect(now, false);
       else busy = now + TimeUnit.SECONDS.toNanos(1);
+    } else if (idle > 100 && now - gap() >= 0 && heap.used() - live >= BUSY_WORTH) {
+      collect(now, true);
     } else if (now - at >= 0 && idle > 100) {
-      if (live < 0 || heap.used() - live >= WORTH) collect(now);
+      if (live < 0 || heap.used() - live >= WORTH) collect(now, true);
       else {
         // Background threads can still allocate. Look again, less and less often.
         at = now + pause;
         pause = Math.min(LONGEST, pause * 2);
       }
     }
-    return idle <= 100 ? idle : Math.min(idle, TimeUnit.NANOSECONDS.toMillis(Math.max(0, at - clock.getAsLong())) + 1);
+    if (idle <= 100) return idle;
+    now = clock.getAsLong();
+    long due = now - gap() < 0 && heap.used() - live >= BUSY_WORTH ? Math.min(at, gap()) : at;
+    return Math.min(idle, TimeUnit.NANOSECONDS.toMillis(Math.max(0, due - now)) + 1);
   }
 
-  private void collect(long now) {
-    heap.collect();
+  /** No earlier than any quiet app's next collection, and not before the first one has said what stays. */
+  private long gap() { return live < 0 ? at : Math.max(next, frame + GAP); }
+
+  private void collect(long now, boolean rest) {
+    heap.collect(rest);
     live = heap.used();
     last = clock.getAsLong();
     took = last - now;

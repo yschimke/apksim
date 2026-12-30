@@ -10,6 +10,21 @@ public final class FramePacingTest {
 
   private static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
 
+  private static void pace() {
+    FramePace pace = new FramePace();
+    long ms = 1_000_000, period = 8_333_333, at = 0;
+    check(pace.read(period).equals("no frames in a row"), "frames before any");
+    for (int i = 0; i <= 98; i++, at += period) pace.turn(at, at + 2 * ms, true);
+    pace.turn(at, at + 3 * ms, false); // a message before the next frame is that frame's work
+    pace.turn(at + 25 * ms, at + 32 * ms, true); // one frame is late, and took 10 ms in all
+    pace.idle();
+    pace.turn(at + 900 * ms, at + 902 * ms, true); // the first after a pause is not late
+    String said = pace.read(period);
+    check(said.startsWith("in a row 99: ") && said.contains("p50=8.3ms p95=8.3ms p99=33.3ms max=33.3ms, on 120 Hz pace: 98%")
+        && said.contains("work p50=2.0ms p95=2.0ms p99=10.0ms, within a frame: 98%"), said);
+    check(pace.read(period).equals("no frames in a row"), "the count starts again");
+  }
+
   private static void pacing(Framework app) throws Exception {
     app.turn();
     now += 500;
@@ -149,6 +164,7 @@ public final class FramePacingTest {
   }
 
   public static void main(String[] args) throws Exception {
+    pace();
     Path file = Path.of("testapks/graphics-fixture/graphics-fixture.apk");
     var apk = Apk.read(file);
     Vm vm = new Vm(apk.files(), apk.manifest().packageName());

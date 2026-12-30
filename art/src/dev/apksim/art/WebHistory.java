@@ -177,7 +177,17 @@ final class WebHistory {
 
   static String title(String title, String url) {
     if (title != null && !title.isEmpty()) return title;
-    return url == null ? "" : url.replaceFirst("^https?://", "");
+    if (url == null) return "";
+    if (url.regionMatches(true, 0, "file:", 0, 5)) {
+      String path = url;
+      int q = path.indexOf('?');
+      if (q >= 0) path = path.substring(0, q);
+      int h = path.indexOf('#');
+      if (h >= 0) path = path.substring(0, h);
+      int slash = path.lastIndexOf('/');
+      if (slash >= 0 && slash + 1 < path.length()) return path.substring(slash + 1);
+    }
+    return url.replaceFirst("^https?://", "");
   }
 
   record Snapshot(String url, String original, String title) {}

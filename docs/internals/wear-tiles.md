@@ -140,3 +140,20 @@ every rounded button was square.
   `ProcessLifecycleOwner` calls the app visible, which on a watch they do not. A state the tile was given by a click is lost
   when the activity is made again (a new locale, font scale).
 - `tile` in a test run (`--instrument`), which has no control channel of its own.
+
+### ART renderer plugins
+
+With a plugin installed, the watch's `Sdk.getWearManager` can return a TilesManager. The adapter
+snapshots the ids, providers and containers the app has been told were added and returns those
+through the caller's executor. Closing a view preserves its entry. Removing the tile drops it.
+`scripts/art-renderer-check.py` uses a renderer that has yet to request a widget document. Glance finds no cached
+container and requests a refresh through TileUpdateRequesterService. The check also sends a widget
+update through the renderer's Binder.
+See external-binders.md for the supported view API.
+
+## ART launcher
+
+ART's `ArtWearWidgets` binds the Glance service and reads the Remote Compose document.
+The built-in player draws container backgrounds, rounded corners and text, and dispatches
+pending-intent taps. More complex canvas, vector and bitmap operations need a plugin renderer.
+Build the Wear APK before running `LauncherTest` to exercise the widget fixture.

@@ -8,7 +8,7 @@ public final class IdleTrimTest {
 
   private final IdleTrim trim = new IdleTrim(new IdleTrim.Heap() {
     @Override public long used() { return used; }
-    @Override public void collect() { collected++; used = live; now += cost; }
+    @Override public void collect(boolean rest) { collected++; used = live; now += cost; }
   }, () -> now);
 
   private static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
@@ -46,7 +46,7 @@ public final class IdleTrimTest {
     check(collected == 2, "a screen's garbage stays: " + collected);
     trim.drawn();
     used += 20 * MB;
-    quiet(3000);
+    quiet(2000);
     check(collected == 2, "collections follow each other too closely");
     quiet(4000);
     check(collected == 3, "the second screen's garbage stays: " + collected);
@@ -72,6 +72,27 @@ public final class IdleTrimTest {
     check(collected - before >= 5 && collected - before <= 8, "much garbage, collected too often or late: " + (collected - before));
   }
 
+  // Swipes with a pause between them: the pause takes the collection, not the scrolling after it.
+  private void swipes() {
+    quiet(3000);
+    check(collected == 1, "missing first collection");
+    for (int i = 0; i < 20; i++) {
+      draw(900, MB / 3);
+      int before = collected;
+      draw(16, 0);
+      check(collected == before, "a scroll was stopped");
+      quiet(400);
+    }
+    check(collected >= 4 && collected <= 7, "between swipes: " + collected);
+    quiet(8000);
+    draw(700, MB); // enough garbage, but its scroll goes on
+    int before = collected;
+    quiet(100);
+    check(collected == before, "collected before the screen was still");
+    quiet(100);
+    check(collected == before + 1, "a pause without a collection");
+  }
+
   // A costly first collection during startup followed by recreation and a continuous animation.
   // Reclaim a large burst at the next opportunity, with the same 2% pause budget as a quiet app.
   private void burst() {
@@ -88,6 +109,7 @@ public final class IdleTrimTest {
   }
 
   public static void main(String[] args) {
+    new IdleTrimTest().swipes();
     new IdleTrimTest().burst();
     new IdleTrimTest().run();
     System.out.println("idle trim checks passed");

@@ -154,6 +154,7 @@ final class Platform {
           "Landroid/content/res/AssetFileDescriptor$AutoCloseOutputStream;" -> Descriptors.call(vm, owner, method, self, args);
       case Broadcasts.TYPE, Broadcasts.RESULT -> Broadcasts.call(vm, owner, method, self, args);
       case Services.TYPE, Services.WORK, "Landroid/content/Context$BindServiceFlags;" -> Services.call(vm, owner, method, self, args);
+      case "Landroid/view/ScrollFeedbackProvider;" -> method.startsWith("createProvider(") ? vm.allocate(owner) : null;
       case PendingIntents.TYPE, PendingIntents.SENDER -> PendingIntents.call(vm, owner, method, self, args);
       case GuestAlarms.MANAGER, GuestAlarms.INFO -> GuestAlarms.call(vm, owner, method, self, args);
       case Processes.MANAGER, Processes.POWER, Processes.MEMORY, Processes.PROCESS, Processes.LOCK, Processes.OPS, Processes.USER, Processes.USAGE,

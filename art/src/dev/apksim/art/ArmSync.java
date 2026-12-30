@@ -208,6 +208,8 @@ final class ArmSync {
     }
   }
 
+  boolean has(String name) { return bind(name) != null; }
+
   ArmImport bind(String name) {
     ArmMemory m = mem;
     return switch (name) {

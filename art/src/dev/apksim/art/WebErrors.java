@@ -16,6 +16,7 @@ record WebErrors(int code, String text) {
   static final int FILE_DENIED = 1, FILE_NOT_FOUND = 2, FILE_BROKEN = 3;
 
   static final WebErrors OFFLINE = new WebErrors(-2, "net::ERR_INTERNET_DISCONNECTED");
+  static final WebErrors BLOCKED = new WebErrors(-1, "net::ERR_CACHE_MISS");
   static final WebErrors FAILED = new WebErrors(-1, "net::ERR_FAILED");
 
   private static Map<String, String> titles;

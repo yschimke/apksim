@@ -174,9 +174,9 @@ final class InstrumentationApi {
   Object invoke(Vm vm, String owner, MethodKey k, Object receiver, Object[] args) {
     Framework app = vm.framework;
     // ExternalResource has an empty constructor and empty default hooks. Guest overrides run in the VM.
-    if (owner.equals(RESOURCE) && (k.key.equals("before()V") || k.key.equals("after()V"))) return null;
+    if (owner.equals(RESOURCE) && (k.text().equals("before()V") || k.text().equals("after()V"))) return null;
     if (owner.equals("Lorg/junit/Assert;") || owner.equals("Lorg/junit/Assume;")) return assertion(vm, k, args);
-    switch (k.key) {
+    switch (k.text()) {
       case "<init>()V" -> { return null; }
       case "addMonitor(" + MONITOR + ")V" -> { monitors.add((Obj) args[0]); return null; }
       case "removeMonitor(" + MONITOR + ")V" -> { monitors.remove(args[0]); return null; }
@@ -225,7 +225,7 @@ final class InstrumentationApi {
         }
         return null;
       }
-      default -> throw new UnsupportedOperationException(owner + "." + k.key);
+      default -> throw new UnsupportedOperationException(owner + "." + k.text());
     }
   }
 
@@ -345,10 +345,10 @@ final class InstrumentationApi {
         ok = equal == k.name.equals("assertEquals");
       }
       case "assertArrayEquals" -> {
-        if (a.length != at + 2) throw new UnsupportedOperationException(k.key);
+        if (a.length != at + 2) throw new UnsupportedOperationException(k.text());
         ok = Objects.deepEquals(first, second);
       }
-      default -> throw new UnsupportedOperationException(k.key);
+      default -> throw new UnsupportedOperationException(k.text());
     }
     if (!ok) {
       if (k.name.startsWith("assume")) throw new Assumption(why + "assumption failed");

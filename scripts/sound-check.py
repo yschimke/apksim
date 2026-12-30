@@ -202,6 +202,10 @@ def ways(d):
     d.heard(2)
     m = [int(x[1]) for line in list(log) if (x := re.search(r"readers (\d+)", line))]
     check("one thread at a time in the app's MediaDataSource", bool(m) and max(m) == 1, f"{max(m, default=0)} at once")
+    d.heard(5)  # until that one is silent
+    d.play("source-late")
+    length = d.heard(4.5)[2]
+    check("a sound whose file is slow to open keeps to the player's clock", 1.5 < length < 2.5, f"{length:.2f} s of 3 are left after 0.8 s")
     d.play("next")
     first, second = d.heard(0.5)[0], d.heard(3, 1.3)
     check("setNextMediaPlayer", abs(first - 1100) < 60 and abs(second[0] - 600) < 20 and second[1] > 5000, f"{first:.0f} Hz, then {second[0]:.0f} Hz")

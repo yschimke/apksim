@@ -43,6 +43,9 @@ final class ShaderCode {
   final int[] in; // registers of main's parameters
   final int[] out;
   int registers;
+  /** What {@link #each} was made of, for the GPU: its operations, and the literals by register, null elsewhere. */
+  final List<Op> pixel;
+  final Float[] constants;
 
   private final ShaderSyntax syntax;
   private final Map<Float, Integer> literals = new HashMap<>();
@@ -252,6 +255,9 @@ final class ShaderCode {
     once = early.isEmpty() ? null : ShaderProgram.compile(early, constant, new BitSet(), fixed.stream().toArray());
     for (int i : in) fixed.set(i);
     each = ShaderProgram.compile(late, constant, fixed, out);
+    boolean gpu = Gpu.chosen() != Gpu.Renderer.SOFTWARE;
+    pixel = gpu ? ShaderProgram.useful(new ArrayList<>(late), out) : null;
+    constants = gpu ? constant.toArray(new Float[0]) : null;
     early.clear();
     late.clear();
     scope = null;

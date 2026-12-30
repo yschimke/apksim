@@ -3,6 +3,7 @@
 # compiled and run with only apksim-launcher.jar on its class path, against a real launcher.
 # Usage: scripts/client-check.sh [LAUNCHER [APK]]   (default: this checkout's, and testapks/gaps-fixture, which can be turned)
 #        scripts/client-check.sh --image IMAGE      the launcher in the Linux image, on the image's JRE (ci-smoke's app leg)
+#        scripts/client-check.sh --art-audio     headless ART on a Mac with the debug composeapp APK
 #        scripts/client-check.sh --no-launch        only what needs no app: it compiles, and launchers that cannot start one
 #                                                   (the CI quick check: that job has the jars, not the native runtime)
 # LAUNCHER may be an unpacked release's.
@@ -15,6 +16,12 @@ CLIP="$ROOT/testapks/media-fixture/clip.aac"
 JAR="$ROOT/work/dist/apksim-launcher.jar"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+if [[ "${1:-}" == --art-audio ]]; then
+  "$JDK/bin/javac" --release 17 -cp "$JAR" -d "$TMP" "$ROOT/scripts/client-check/ArtAudioCheck.java"
+  APKSIM_NO_DEFAULTS=1 "$JDK/bin/java" -cp "$JAR:$TMP" ArtAudioCheck "$ROOT/apksim" \
+    "$ROOT/testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
+  exit 0
+fi
 "$JDK/bin/javac" --release 17 -cp "$JAR" -d "$TMP" "$ROOT/scripts/client-check/ClientCheck.java"
 # The example in docs/jvm-client.md. It needs a screen, so it is only compiled.
 mkdir "$TMP/example"

@@ -42,14 +42,14 @@ final class Interpreter {
     try {
       return vm.stack.interpret(vm, m, p, r);
     } catch (UnsupportedOperationException e) {
-      e.addSuppressed(new IllegalStateException("in " + m));
+      vm.stack.where(e, m);
       throw e;
     }
   }
 
   /** One frame of this name per interpreted method: GuestStack counts them. */
   static Object interpret(Vm vm, DexMethod m, long[] p, Object[] r) {
-    return run(vm, m, m.owner.links, m.code, m.insns, p, r);
+    return run(vm, m, m.owner.links, m.code, m.insns(), p, r);
   }
 
   private static Object run(Vm vm, DexMethod m, DexLinks links, int code, char[] c, long[] p, Object[] r) {
@@ -352,7 +352,7 @@ final class Interpreter {
     if (link.kind == MethodLink.STATIC) m = link.findStatic();
     else {
       Object receiver = r[register(range, aa, arg, 0)];
-      if (receiver == null) throw new NullPointerException("Attempt to invoke '" + link.ref.owner() + "." + link.ref.name() + link.ref.descriptor() + "' on a null object reference");
+      if (receiver == null) throw new NullPointerException("Attempt to invoke '" + link.owner + "." + link.key + "' on a null object reference");
       m = receiver instanceof Inst o ? link.find(o).method() : null;
       at = 1;
     }
@@ -617,12 +617,15 @@ final class Interpreter {
       if (index < 0 || index >= a.length) throw new ArrayIndexOutOfBoundsException(index);
       Object obj = Vm.ref(value);
       if (obj != null) {
-        String component = vm.arrayType(array).substring(1);
-        if (!vm.isInstance(obj, component)) throw new ArrayStoreException(component);
+        // Null for a plain Object[], which most stores are into and which takes anything.
+        TypeLink component = vm.component(a);
+        if (component != null && !component.accepts(obj)) throw new ArrayStoreException(component.descriptor);
         // Varargs pass the array itself to library code (String.format, Arrays.asList, ...).
         // Keep boxed library references in their native representation until aget-object.
-        Object peer = identity(obj);
-        if (a.getClass().componentType().isInstance(peer)) obj = peer;
+        if (!(obj instanceof Inst)) {
+          Object peer = identity(obj);
+          if (a.getClass() == Object[].class || a.getClass().componentType().isInstance(peer)) obj = peer;
+        }
       }
       a[index] = obj;
     } else putBits(array, index, bits(value, "array element"));

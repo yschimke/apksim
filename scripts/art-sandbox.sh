@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sourced by the launcher for `--engine art` on a Mac. Its sandbox-exec profile (docs/internals/launch.md, "The ART
 # sandbox"). Later rules win. The sandbox matches real paths in the disk's own letter case, which /bin/realpath prints.
-# art_sandbox APK OPTION... reads the launcher's ROOT, STATE, JAVA, ART_WEBVIEW, NO_NET, CONTROL_TOKEN_FILE and TEST_APK.
+# art_sandbox APK OPTION... reads the launcher's ROOT, STATE, JAVA, ART_WEBVIEW, NO_NET, CONTROL_TOKEN_FILE, TEST_APK, ART_GLES and ART_RENDERER.
 # OPTIONs are the -D properties its option loop made. It sets ART_SANDBOX (the
 # command in front of java) and ART_PROPS, and moves to /.
 
@@ -77,7 +77,7 @@ art_sandbox() {
       -Dapksim.networkTrust=*) [[ "${e#*=}" == inline:* ]] || files+=("${e#*=}") ;;
       -Dapksim.experimental.gmsLocation=true) files+=("$ROOT/work/experimental/portable-fused.jar") ;;
       -Dapksim.experimental.gmsWearable=true) files+=("$ROOT/work/experimental/portable-wearable.jar") ;;
-      -Dapksim.plugin.*=*) files+=("${e#*=}") ;;
+      -Dapksim.plugin.*=*|-Dapksim.watchfaceApk=*) files+=("${e#*=}") ;;
       -Dapksim.ble.*=*)
         case "${e#*=}" in
           battery|battery:*|heart-rate|heart-rate:*|'{'*|'['*) ;;
@@ -88,6 +88,7 @@ art_sandbox() {
   [[ "$java" == */* ]] || java="$(type -P "$java")" || art_sandbox_die "no java on PATH"
   # Input files, each readable by itself. What is missing is the engine's to report.
   for e in "$apk" "${TEST_APK:-}" "${CONTROL_TOKEN_FILE:-}" "${APKSIM_ART_FFMPEG:-}" "${HEADERS_FILE:-}"; do [[ -n "$e" ]] && files+=("$e"); done
+  [[ -z "${ART_GLES:-}" ]] || files+=("$ART_GLES/libEGL.dylib" "$ART_GLES/libGLESv2.dylib")
   for i in "${!files[@]}"; do [[ -f "${files[i]}" ]] || unset "files[i]"; done
   # A new scratch folder: one that a killed launch with this PID left may hold links.
   [[ ! -L "$STATE/tmp" ]] || art_sandbox_die "$STATE/tmp is a link"
@@ -241,6 +242,20 @@ art_sandbox() {
     (require-not (subpath \"$home\")) (require-not (subpath \"$root\")) (require-not (subpath \"$state\"))))))"
   [[ -z "$rec" || -n "$control" ]] || rw="$rw
 (allow file-write* (require-all (regex #\"([.]apkrec|/[.]apksim-rec-[^/]+[.]tmp)\$\") (vnode-type REGULAR-FILE) (subpath \"$state/screenshots\")))"
+  # Metal's compiled shaders. Without them each launch compiles ANGLE's library again: seconds. macOS keeps them by the
+  # identifier inside the program, here java's, so only that folder is writable. Files and folders only, no links. Not for
+  # --renderer software, which opens no GPU. Without an identifier the launch goes on, with slow shaders.
+  local ucache="" program=""
+  if [[ "${ART_RENDERER:-}" != software ]]; then
+    ucache="$(/usr/bin/getconf DARWIN_USER_CACHE_DIR 2>/dev/null)" || ucache=""
+    program="$(LC_ALL=C /usr/bin/grep -aA1 -m1 '<key>CFBundleIdentifier</key>' "$java" 2>/dev/null)" || program=""
+    program="${program##*<string>}"; program="${program%%</string>*}"
+  fi
+  ucache="${ucache%/}"
+  [[ "$ucache" != /var/folders/* || "$ucache" == *[\"\\]* || -z "$program" || "$program" == .* || "$program" == *[!A-Za-z0-9._-]* ]] || rw="$rw
+(allow file-write-create (require-all (literal \"/private$ucache/$program\") (vnode-type DIRECTORY)))
+(allow file-write* (require-all (subpath \"/private$ucache/$program/com.apple.metal\")
+  (require-any (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))"
   # WebKit compiles the rules that keep a page offline in the user's temporary folder, whatever TMPDIR says.
   [[ -z "$ART_WEBVIEW" ]] || rw="$rw
 (allow file-read* file-write* (require-all (vnode-type REGULAR-FILE)

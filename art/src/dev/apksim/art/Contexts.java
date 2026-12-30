@@ -113,6 +113,8 @@ final class Contexts {
         if (a[0] == null) return null;
         String type = a[0] instanceof Vm.Type wanted ? wanted.descriptor() : Answers.service((String) a[0]);
         if ("layout_inflater".equals(a[0]) || "Landroid/view/LayoutInflater;".equals(type)) return Platform.MISSING; // one per context: Layouts
+        if ("Lcom/google/wear/services/tiles/TilesManager;".equals(type) && vm.framework.profile.watch() && vm.framework.plugins != null)
+          return vm.framework.plugins.tilesManager();
         if (type == null || Answers.service(Answers.serviceName(type)) == null) return null;
         // The service name is known even on a device that lacks the optional hardware.
         String feature = switch (type) {

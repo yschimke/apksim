@@ -19,7 +19,7 @@ final class Textures {
     volatile boolean released;
     volatile Listener listener;
     volatile Frame latest, current;
-    SoftwareTriangles context;
+    Gles.Target context;
     int texture;
     final List<GuestSurface> producers = new ArrayList<>();
   }
@@ -80,7 +80,7 @@ final class Textures {
       case "updateTexImage", "attachToGLContext", "detachFromGLContext" -> {
         SoftwareEgl.Context c = vm.framework.graphics.egl.currentContext();
         if (c == null) c = vm.framework.graphics.legacyEgl.currentContext();
-        if (q != null && c != null && bind(q, c.triangles, name, a)) return null;
+        if (q != null && c != null && bind(q, c.target(), name, a)) return null;
         // A detached texture (SurfaceTexture(boolean) or after detachFromGLContext) latches without a GL context,
         // matching ShadowSimSurfaceTexture even if released or its producer Surface was already released.
         if (name.equals("updateTexImage") && c == null && q != null && q.detached && q.texture == 0) {
@@ -98,7 +98,7 @@ final class Textures {
     return null;
   }
 
-  private static boolean bind(Queue q, SoftwareTriangles context, String name, Object[] args) {
+  private static boolean bind(Queue q, Gles.Target context, String name, Object[] args) {
     synchronized (q) {
       if (q.released || q.context != null && q.context != context) return false;
       if (name.equals("attachToGLContext")) {

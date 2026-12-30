@@ -7,12 +7,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.LongAdder;
 
-/** A VM-local Android/AArch64 ABI. All registers, addresses, ELF data and handles are guest values. */
+/** A VM-local Android/AArch64 ABI. All registers, addresses, ELF data and handles are guest values. With {@link #host}
+ * the processor runs the libraries' code itself, and addresses are the process's: see HostArm. */
 final class ArmRuntime {
   static final long JNI = 0x70000000L, JAVA_VM = JNI + 0x1000, IMPORTS = JNI + 0x2000, SVC = 0x70fffff0L;
   static final int STACK = 1 << 20, TLS = 64 << 10;
   final Vm vm;
-  final ArmMemory mem = new ArmMemory();
+  final ArmMemory mem;
+  /** Runs the libraries natively, or null: they are interpreted. */
+  final HostArm host;
   final ArmElf elf;
   final ArmFonts fonts = new ArmFonts();
   final ArmLibc libc;
@@ -54,11 +57,18 @@ final class ArmRuntime {
     int depth;
     // One CPU for each nested call, kept for the next.
     private final List<ArmCpu> cpus = new ArrayList<>();
+    private final List<Long> frames = new ArrayList<>(); // HostArm.frame, one for each nested call
+
+    long frame() {
+      while (frames.size() <= depth) frames.add(host.frame());
+      return frames.get(depth);
+    }
 
     State() { this(STACK); }
     State(int stack) {
       this.stack = stack;
-      tls = mem.allocate(TLS + stack);
+      tls = mem.allocate(host != null ? 256 : TLS + stack); // native code has its thread's own stack and TLS
+      if (host != null) mem.fill(tls, 256, 0);
       env = tls + 128;
       mem.write(tls, 8, tls);
       mem.write(tls + 40, 8, 0x4b3c3a260079c100L); // Bionic TLS_SLOT_STACK_GUARD
@@ -79,21 +89,25 @@ final class ArmRuntime {
     long strtok() { return tls + 152; }
   }
 
-  ArmRuntime(Vm vm, Path apk) {
+  ArmRuntime(Vm vm, Path apk, HostArm host) {
     this.vm = vm;
+    this.host = host;
+    mem = new ArmMemory(host == null ? null : host.bridge);
+    if (host != null) host.attach(this);
     envTable = table(JNI, 234);
     javaVM = mem.allocate(8);
     mem.write(javaVM, 8, table(JAVA_VM, 8));
     jni = new ArmJni(this);
     libc = new ArmLibc(this);
-    elf = new ArmElf(mem, apk, this::resolve, address -> execute(address, false, null, null));
+    elf = host != null ? new HostArm.Elf(host, mem, apk)
+        : new ArmElf(mem, apk, this::resolve, address -> execute(address, false, null, null));
     elf.install = vm.framework.context.sourceDir();
   }
 
   String packageName() { return vm.framework.context.packageName(); }
 
   String stats() {
-    return " arm64Calls=" + calls.sum() + " arm64Instructions=" + instructions.sum() + " arm64Bytes=" + mem.used();
+    return (host != null ? " arm64Native=1" : "") + " arm64Calls=" + calls.sum() + " arm64Instructions=" + instructions.sum() + " arm64Bytes=" + mem.used();
   }
 
   private final Map<Long, Vm.Obj> attachedPeers = new java.util.concurrent.ConcurrentHashMap<>();
@@ -127,19 +141,20 @@ final class ArmRuntime {
       libc.looper.detach(s.tls);
       signals.finished(s);
       mem.free(s.tls);
+      for (long frame : s.frames) mem.free(frame);
       threads.remove();
     }
   }
 
   private long table(long address, int count) {
     long table = mem.allocate(count * 8);
-    for (int i = 3; i < count; i++) mem.write(table + 8L * i, 8, address + i * 4L);
+    for (int i = 3; i < count; i++) mem.write(table + 8L * i, 8, host != null ? host.stub(address + i * 4L) : address + i * 4L);
     return table;
   }
 
   // A missing library function may only be used in a feature the app never enters.
   // Give it a trap that names it. No fallback to the host C library or kernel.
-  private long resolve(String name) {
+  long resolve(String name) {
     synchronized (traps) {
       Long known = traps.get(name);
       if (known != null) return known;
@@ -147,12 +162,14 @@ final class ArmRuntime {
       if (address == 0) {
         address = IMPORTS + 4L * imports.size();
         if (address >= SVC) throw new UnsatisfiedLinkError("ARM64 import limit");
+        long stub = host != null ? host.stub(address) : address;
         ImportSlot slot = new ImportSlot(name);
         ImportSlot[] all = Arrays.copyOf(slots, Math.max(slots.length, imports.size() + 256));
         all[imports.size()] = slot;
         imports.add(slot);
         slots = all;
         if (ArmJump.is(name)) mem.blocks.jumps.add(address);
+        address = stub;
       }
       traps.put(name, address);
       return address;
@@ -187,6 +204,29 @@ final class ArmRuntime {
     answer(cpu, s, pc);
     signals.enter(s);
   }
+
+  /**
+   * The state of a thread whose native code calls. One that the libraries made themselves has none yet, and no call of
+   * Java's below it: its frame of local references stays until it ends, as an attached thread's does.
+   */
+  State upcall() {
+    State s = threads.get();
+    if (s == null) {
+      if (vm.threads.closed) throw new java.util.concurrent.CancellationException("guest VM has closed");
+      s = new State();
+      s.nativeThread = true;
+      attach(s);
+    }
+    if (s.current == null) {
+      s.current = s.cpu();
+      s.depth++;
+      s.refs.callFrame = s.refs.push();
+    }
+    return s;
+  }
+
+  /** A thread the libraries made ends with an exception that nothing of theirs handles. */
+  void died(Throwable error) { vm.threads.died(error); }
 
   void answer(ArmCpu cpu, State s, long pc) {
     if (pc == SVC) {
@@ -372,7 +412,7 @@ final class ArmRuntime {
     boolean critical = isCriticalNative(owner, key, flags);
     Object receiver = Modifier.isStatic(flags) ? vm.classObject(owner) : null;
     calls.increment();
-    return execute(address, false, new Call(receiver, key.substring(key.indexOf('(')), critical), SoftwareEngines.words(owner, key, words));
+    return execute(address, false, new Call(receiver, key.substring(key.indexOf('(')), critical), SoftwareEngines.words(owner, key, words, vm));
   }
 
   private record Call(Object type, String signature, boolean critical) {}
@@ -401,8 +441,9 @@ final class ArmRuntime {
     ArmCpu parent = state.current;
     if (state.depth >= 512) throw new StackOverflowError("ARM64 callback depth");
     ArmCpu cpu = state.cpu();
-    long top = parent == null ? state.tls + TLS + state.stack : parent.x[31] - 256 & -16;
-    if (top < state.tls + TLS + 4096 || top > state.tls + TLS + state.stack) throw new StackOverflowError("ARM64 stack");
+    long frame = host != null ? state.frame() : 0;
+    long top = host != null ? HostArm.stack(frame) : parent == null ? state.tls + TLS + state.stack : parent.x[31] - 256 & -16;
+    if (host == null) if (top < state.tls + TLS + 4096 || top > state.tls + TLS + state.stack) throw new StackOverflowError("ARM64 stack");
     cpu.x[31] = top;
     cpu.depth = parent == null ? 0 : parent.depth; // they share a Java stack
     elf.initTls(cpu.tls);
@@ -438,8 +479,11 @@ final class ArmRuntime {
           else mem.write(cpu.x[31] + 8L * spill++, 8, bits);
         }
       }
-      signals.enter(state);
-      cpu.run(address, trap);
+      if (host != null) host.run(cpu, address, frame);
+      else {
+        signals.enter(state);
+        cpu.run(address, trap);
+      }
       if (onLoad && onLoadPending != null) {
         onLoadPending[0] = refs.pending;
         return (int) cpu.x[0];
@@ -452,7 +496,7 @@ final class ArmRuntime {
     } catch (java.util.concurrent.CancellationException closed) { throw closed;
     } catch (IllegalArgumentException | IllegalStateException | IndexOutOfBoundsException | UnsupportedOperationException e) { throw crash(cpu, e);
     } finally {
-      signals.leave(state);
+      if (host == null) signals.leave(state);
       instructions.add(cpu.instructions);
       refs.pending = previous;
       refs.pop(mark);
@@ -468,11 +512,12 @@ final class ArmRuntime {
   }
 
   /** Translated code keeps registers of its own, so the first line is where that piece of code began or later. */
-  private RuntimeException crash(ArmCpu cpu, RuntimeException e) {
+  RuntimeException crash(ArmCpu cpu, RuntimeException e) {
     if (e instanceof Crash || e instanceof Vm.Thrown) return e;
     String message = String.valueOf(e.getMessage());
-    if (!message.contains("\n    at ")) message += "\n    at " + elf.where(cpu.at()) + elf.backtrace(cpu);
+    if (!message.contains("\n    at ")) message += (host != null ? "" : "\n    at " + elf.where(cpu.at())) + elf.backtrace(cpu);
     Crash crash = new Crash(message, e);
+    vm.stack.where(e, null);
     for (Throwable frame : e.getSuppressed()) crash.addSuppressed(frame); // the app's Java that a nested call came through
     return crash;
   }

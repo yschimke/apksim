@@ -126,7 +126,13 @@ final class AccessPrompts {
     if (r == null || question != null || away != null) return;
     Screen screen = r.screen;
     String[] names = screen.permissionRequest;
-    if (r.groups == null) r.groups = new ArrayDeque<>(fw.context.permissions.questions(names).entrySet());
+    if (r.groups == null) {
+      Permissions permissions = fw.context.permissions;
+      int count = vm.processes == null ? 0 : permissions.granted().size();
+      r.groups = new ArrayDeque<>(permissions.questions(names).entrySet());
+      // A previously granted permission in this group can grant another without a prompt.
+      if (vm.processes != null && permissions.granted().size() != count) vm.processes.permissionsChanged();
+    }
     boolean alive = fw.stack.contains(screen) && !screen.finishing;
     if ("grant".equals(policy) || "deny".equals(policy)) {
       while (!r.groups.isEmpty()) fw.context.permissions.answer(r.groups.remove().getValue(), "grant".equals(policy));
@@ -179,6 +185,7 @@ final class AccessPrompts {
     if (screen != fw.stack.peek() || screen.finishing) { returned(screen); return; }
     java.util.function.Consumer<Boolean> answer = allow -> {
       fw.context.specialAccess(permission, allow);
+      if (vm.processes != null) vm.processes.permissionsChanged();
       returned(screen);
       // Settings returns RESULT_CANCELED. The caller queries the updated access itself.
       if (request >= 0)

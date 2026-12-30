@@ -195,6 +195,7 @@ public class Client extends Activity {
         throw new IllegalStateException(e);
       }
       startActivityForResult(new Intent(SCREEN).putExtra("never", true), 10);
+      startActivityForResult(new Intent(SCREEN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), 19);  // cancelled, as a new task answers nobody
       startActivityForResult(new Intent(SCREEN).putExtra("ticket", new Ticket("there")), 14);
       requestPermissions(new String[] {android.Manifest.permission.CAMERA}, 13);  // an activity start too, but not another app's
       // The app's own, though a plugin's matcher would take it.
@@ -216,6 +217,8 @@ public class Client extends Activity {
       super.onActivityResult(request, result, data);
       add("activity", request, result, data);
       if (request == 11) startActivityForResult(new Intent(this, Forward.class), 16);  // a test run has no 11
+      if (request == 16) startActivityForResult(new Intent(this, Forward.class).putExtra("after", true), 18);
+      if (request == 18) startActivityForResult(new Intent(this, Forward.class).putExtra("task", true), 21);
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -233,13 +236,20 @@ public class Client extends Activity {
   public static class Forward extends Activity {
     @Override protected void onCreate(Bundle saved) {
       super.onCreate(saved);
-      startActivity(new Intent(Outside.SCREEN).putExtra("later", 500).addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT));
+      if (getIntent().hasExtra("after")) startActivityForResult(new Intent(this, Page.class).putExtra("page", 4), 17);
+      else handOn();
+    }
+
+    private void handOn() {
+      startActivity(new Intent(Outside.SCREEN).putExtra("later", 500).addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT
+          | (getIntent().hasExtra("task") ? Intent.FLAG_ACTIVITY_NEW_TASK : 0)));
       finish();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
       super.onActivityResult(request, result, data);
-      Outside.add("forward", request, result, data);  // never
+      if (request == 17) handOn();
+      else Outside.add("forward", request, result, data);  // never
     }
   }
 

@@ -56,6 +56,18 @@ public interface PluginContext {
     addBoundService(matcher, handler);
   }
 
+  /** Optional ART extension. Built-in commands take precedence. The handler receives the argument string. */
+  default void addControlCommand(String verb, java.util.function.Function<String, String> handler) {
+    throw new UnsupportedOperationException("custom control commands");
+  }
+
+  record ActivityReply(int code, Intent data) {}
+
+  /** Optional ART extension. Answer an unresolved external startActivityForResult. Return null to decline. */
+  default void addActivityResultHandler(java.util.function.Function<Intent, ActivityReply> handler) {
+    throw new UnsupportedOperationException("external activity results");
+  }
+
   /** Registers a handler for activities outside the app that it starts, for a result or not. */
   default void addActivityResultHandler(ActivityResultHandler handler) {
     throw new UnsupportedOperationException("addActivityResultHandler");
@@ -190,5 +202,10 @@ public interface PluginContext {
   /** Engine-backed portable registry with full Parcel, lifecycle, and host support. */
   default PortablePlugin.Registry portable() {
     return new PortableRegistry(this);
+  }
+
+  /** Optional ART host for a plugin that renders a Watch Face Format resource package. */
+  default void addWatchFaceRenderer(WatchFaceRenderer renderer) {
+    throw new UnsupportedOperationException("watch face renderer");
   }
 }

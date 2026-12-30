@@ -182,6 +182,10 @@ final class Keys implements Hosts.Attached {
       case 62 -> "KEYCODE_SPACE";
       case 66 -> "KEYCODE_ENTER";
       case 67 -> "KEYCODE_DEL";
+      case 264 -> "KEYCODE_STEM_PRIMARY";
+      case 265 -> "KEYCODE_STEM_1";
+      case 266 -> "KEYCODE_STEM_2";
+      case 267 -> "KEYCODE_STEM_3";
       default -> code >= 7 && code <= 16 ? "KEYCODE_" + (code - 7) : code >= 29 && code <= 54 ? "KEYCODE_" + (char) ('A' + code - 29) : Integer.toString(code);
     };
   }

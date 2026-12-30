@@ -144,7 +144,7 @@ final class GuestSurface {
     } else {
       for (int y = 0; y < h; y++) System.arraycopy(argb, y * stride, out, y * w, w);
     }
-    if (sink instanceof Surfaces.Texture view) view.posted(frame, pictures);
+    if (sink instanceof Surfaces.Texture view) { POSTED.increment(); view.posted(frame, pictures); }
     else posted(frame, timestamp);
   }
 
@@ -177,7 +177,11 @@ final class GuestSurface {
     posted(image, vm.framework.nowNanos());
   }
 
+  /** Buffers that surfaces have taken: the frames of code that draws by itself, which {@code frames} leaves out. */
+  static final java.util.concurrent.atomic.LongAdder POSTED = new java.util.concurrent.atomic.LongAdder();
+
   private void posted(BufferedImage frame, long timestamp) {
+    POSTED.increment();
     if (sink != null) sink.accept(frame, timestamp);
     else vm.framework.surfacePosted();
   }
@@ -191,7 +195,7 @@ final class GuestSurface {
     int[] to = pixels(back);
     if (hardware || image == null) java.util.Arrays.fill(to, 0);
     else System.arraycopy(pixels(image), 0, to, 0, to.length);
-    locked = hardware ? GuestCanvas.window(GuestCanvas.graphics(back), width, height) : new GuestCanvas(GuestCanvas.graphics(back), width, height, null);
+    locked = hardware ? GuestCanvas.window(back) : new GuestCanvas(GuestCanvas.graphics(back), width, height, null);
     if (dirty != null) {
       if (image == null) vm.call(dirty, "set", "(IIII)V", 0, 0, width, height); // there is no last frame around it
       vm.call(locked.peer, "clipRect", "(Landroid/graphics/Rect;)Z", dirty);
@@ -203,7 +207,13 @@ final class GuestSurface {
   synchronized void unlock(Object canvas, long timestamp) {
     if (locked == null || locked.peer != canvas)
       throw new Vm.Thrown(new IllegalArgumentException("canvas object must be the same instance that was previously returned by lockCanvas"));
-    locked.close();
+    try { locked.close(); }
+    catch (Gpu.Failed e) {
+      // Only the app can draw it again: this frame is dropped, and the next one is drawn in software.
+      Gpu.failed(e);
+      locked = null;
+      return;
+    }
     locked = null;
     BufferedImage drawn = back;
     // follow() retires both buffers on resize, even if a canvas is still locked.

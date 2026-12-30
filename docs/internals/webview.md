@@ -39,7 +39,15 @@ When `runtime/libwebview.dylib` is installed on macOS (or `--webview offline|on`
 reports the adapter as `com.android.webview` version `1.0-apksim` and `android.software.webview`.
 `--webview on` routes `http`/`https` `WKURLSchemeTask` requests and RFC 6455 WebSockets through
 `WebTransport`/`WebRequests`/`WebSockets` while keeping WebKit's direct network proxy closed.
-`WebControllers` keeps service worker settings and a client for each VM. Workers never run.
+ART answers a pending WebKit navigation decision with a refusal if the guest view has been
+collected before delivery or while the decision waits on the main queue.
+Each secure document checks for a worker at startup. WebKit supplies the frame origin for every
+operation. Script, scope and fetch URLs must match it because the adapter does not implement CORS.
+`WebServiceWorkers` keeps registrations in the VM by profile and origin and selects the longest
+matching scope. WebKit's scheme handler supplies the page, so a script in that page implements
+registration and dispatches fetch events. Worker script requests use the guest's service worker
+client and transport. There is no separate worker thread or interception of HTML resource tags.
+`WebViewTest` and `WebOnlineTest` exercise the adapter and its transport.
 Tracing records at most 1,024 local navigation timestamps, without URLs or page contents.
 There are no Chromium events. The plain markup renderer advertises no browser package.
 AndroidX loads the kit's `SupportLibReflectionUtil` in the guest. In offline mode the converter
@@ -194,11 +202,20 @@ page, not next to nothing. The next page that is committed, and a view that beco
 stay longer than the view for good (`aPageAfterALongOneIsAsHighAsAFirstOne`). A page that is longer than the view in the one
 layout and fits in the other (`@media (min-height)`) keeps the view's height, or it would switch with every picture
 (`stays_giant`, `aPageThatFitsAtOneHeightOnlyKeepsItsLayout`), until the next page or another size of the view; in a
-HorizontalScrollView it keeps the 1 CSS pixel instead and is pictured whole (`aPageOfTwoWidthsKeepsItsLayout`). Not done: a
-page wider than the display in a HorizontalScrollView is still one picture from its top up to 16000 pixels, as its right side
-would be missing otherwise (`aWideAndLongPageKeepsItsRightSide`); a page that loses its long part by script, without a load,
-and keeps such a `100vh` part stays as long as that; a `wrap_content` page that fits in height but is wider than its view is
-still drawn from its left edge.
+HorizontalScrollView it keeps the 1 CSS pixel instead and is pictured whole (`aPageOfTwoWidthsKeepsItsLayout`). So is one in a
+view wider or higher than its window can be, 4096 pixels (`aVeryLargeViewIsDrawnToItsEnd`): such a view does not show what the
+page has scrolled to. Not done: a page wider than the display in a HorizontalScrollView is still one picture from its top up
+to 16000 pixels, as its right side would be missing otherwise (`aWideAndLongPageKeepsItsRightSide`); a page that loses its
+long part by script, without a load, and keeps such a `100vh` part stays as long as that; a `wrap_content` page that fits in
+height but is wider than its view is still drawn from its left edge. A page whose height is partly the view's is asked for its
+own again when there is more room (`aViewThatGetsMoreRoomIsMeasuredAgain`), and every page longer than its view at another
+width (`aViewOfAnotherWidthIsMeasuredAgain`), and while the window is higher for a tap nothing is measured
+(`aTapDoesNotChangeTheLayout`). A page that keeps switching, as its script answers a new height a while later, is pictured
+whole from its top after three switches within five seconds of each other, until the next page or another width
+(`aPageThatChangesLateKeepsItsLayout`). Not done: a page that had been scrolled in a view that then shows all of it keeps its
+own scroll position. A page that grows is longer than its view until the next layout, also where there is room or no end to it
+(a ScrollView): `Page.room` tells whether the last layout gave the view the page's height, and only where it did not is the
+page laid out for the view's (`aPageThatAddsToItselfIsNotResized`). What the user does starts the count of switches again.
 
 ## Input
 What a view gets as a MotionEvent or KeyEvent goes to the page, so control commands, the window, Espresso, UiAutomator and
@@ -485,9 +502,12 @@ cancelled. `answerBridge` takes the answer back, as for a `@JavascriptInterface`
   destroyed answers what is open. An answer for a call that is over does nothing.
 - **Robolectric's shadows** of `JsResult` and `JsPromptResult` tell nobody of `cancel()`: `ShadowSimJsResult` is empty, so the framework's own code runs.
 - **While one is open** the page's scripts stand still, and with them `evaluateJavascript`, input and pictures, so `settle` does not wait for the page.
-- **A load of the app's cancels it** (`dismiss`), and those the page opens before that load has begun: WebKit would not begin it before the answer. The framework's AlertDialog stays on screen, and its answer is for nobody.
+- **A load of the app's cancels it** (`dismiss`), and those the page opens before that load has begun: WebKit would not begin it before the answer. The framework's AlertDialog stays on screen, and its answer is for nobody. Not a load that stays
+  in the document (`within`: an entry of the same one, or a `#place`, but not one over a text): WebKit runs `popstate` before it tells of the move, so that dialog is the app's, and the move waits for its answer.
+- The page WebKit keeps behind an error page asks nobody: its dialogs are cancelled (`gone`), as they would have the failed address.
+- A tree asked for while one is open comes after the answer, and nothing waits for it before (`looking`).
 - **The address** is the page's (a text's base address). For a frame it is the frame's on a Mac; WebKitGTK does not say which frame asked, so there it is the page's.
-- `WebViewDialogsTest` (7 tests, only with `-e webview true`). Not compared with a device. The interpreter (`--engine art`) still answers each as dismissed.
+- `WebViewDialogsTest` (11 tests, only with `-e webview true`). Not compared with a device. The interpreter (`--engine art`) asks the client too, and dismisses what it leaves alone.
 
 ## Back and forward
 `PageHistory` is the list (`canGoBack`, `goBack`, `copyBackForwardList`, `clearHistory`, `saveState`...). WebKit's own is not enough: it has no item for
@@ -601,7 +621,8 @@ Each profile has one set of cookies: what it gives `CookieManager` is in its pag
 `shouldInterceptRequest` (`PageRequests`, `SimWebView.intercept`), either form of it. WebKit has no such question for http(s). The proxy reads the requests in its place
 (network.md "Read, once somebody asks"), from the first page of a client whose class has such a method of its own (`asks`) until the test's reset. An app without one is as before: a pipe, HTTP/2.
 A client with a public method that names a class the app lacks counts as having one: the JVM resolves the types of all public methods to answer, and throws
-(`aClientMayNameAClassTheAppLacks`).
+(`aClientMayNameAClassTheAppLacks`). An object given to `addJavascriptInterface` may be of such a class too: its methods are then read in the DEX file
+(`AnnotatedMethods`, `anObjectMayNameAClassTheAppLacks`). A method that a class (of the framework too) or a lower interface overrides in public without the annotation is not one of them. One that itself takes or gives the missing class is not offered to the page, and the log says so.
 - **Whose request it is:** all pages share the one proxy, so each view's rule list has one more rule, which puts the header `X-Apksim-View` with the view's random number on every request
   (`modify-headers`, whose patterns `_setActiveContentRuleListActionPatterns:` allows; private). Workers, `srcdoc` frames and synchronous requests have it as well. The proxy takes it out again.
   `PageRequests` checks that the marked view belongs to the connection's profile before calling its client.
@@ -706,6 +727,10 @@ elements without knowing of pages. It was one empty view before.
   WebKit's list, so it passes over texts and failed pages; `history.length` counts none of them either. Entries a page made without a touch are not
   skipped, as Chromium may do. Moves within a text, and of a frame, are not entries. WebKit's list is in the order pages came: after a restored entry was gone back to,
   the page's own `history.back()` may lead to one ahead of it. None of it was compared with a device.
+- On macOS 15 (15.8.3) WebKit's list loses pages after a text's `#place`: with a text loaded over an item, then `#place`, then
+  `about:blank`, the last two each took the place of the one before, and so did what came next. macOS 26.1 keeps the place and what
+  follows. Without the `#place` both replace. A page's own `history.back()` then goes past them, to a `blob:` that is gone in one
+  case (`net::ERR_FAILED`). Seen in a plain WKWebView as well, so nothing here causes it. A page with an address in between ends it.
 - A `Secure` cookie of `http://localhost` is there for `getCookie`, as in Chromium, but WebKit sends it to `https:` only.
 - `setAcceptThirdPartyCookies` does nothing: WebKit keeps cookies of others from a page, as Android does by default, and can be told otherwise only for all
   pages at once. A cookie that does not say `SameSite` goes along from other sites; Chromium takes it for `Lax` in an app that targets Android 12.
@@ -760,7 +785,7 @@ In the Linux Docker image (`docker/Dockerfile`, `ARG ENABLE_WEBVIEW=1`), `SimRun
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in; `skipped` elsewhere, so CI does not run it), over
 `WebViewPageTest` (28 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
-`WebViewInterceptTest` (17, the same), `WebViewLocalhostTest` (18, the same), `WebViewTreeTest` (12, the same), `WebViewNetworkTest` (63, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
+`WebViewInterceptTest` (19, the same), `WebViewLocalhostTest` (18, the same), `WebViewTreeTest` (12, the same), `WebViewNetworkTest` (63, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
 A page from memory is there at once, so 8 of `WebViewNavigationTest`'s cases need pages that take their time: with

@@ -11,6 +11,7 @@ public abstract class PackageManager {
     public NameNotFoundException(String name) { super(name); }
   }
 
+  public abstract PackageInfo getPackageArchiveInfo(String path, int flags);
   public abstract PackageInfo getPackageInfo(String pkg, int flags) throws NameNotFoundException;
   public ApplicationInfo getApplicationInfo(String pkg, int flags) throws NameNotFoundException {
     return getPackageInfo(pkg, flags).applicationInfo;

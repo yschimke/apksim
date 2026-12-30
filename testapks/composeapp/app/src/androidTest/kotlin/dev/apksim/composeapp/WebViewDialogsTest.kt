@@ -25,6 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONTokener
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -182,6 +183,107 @@ class WebViewDialogsTest {
     }
   }
 
+  /** The page stays, so its dialog is the app's to answer: WebKit runs `popstate` before it tells of the move. */
+  @Test fun aMoveWithinThePageKeepsItsDialogs() {
+    val waits = AtomicReference<JsResult>()
+    screen(page, object : WebChromeClient() {
+      override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+        waits.set(result)
+        return true
+      }
+    }) {
+      load("$AT/page")
+      js("window.said = 'nothing'; history.pushState(1, '', '/two'); addEventListener('popstate', () => { window.said = String(confirm('leave?')) }); 0")
+      waitFor("the entry") { onMain { web.canGoBack() } }
+      onMain { web.goBack() }
+      waitFor("the confirm of goBack") { waits.get() != null }
+      onMain { waits.getAndSet(null).confirm() }
+      said("true")
+      waitFor("the move back") { onMain { web.url } == "$AT/page" }
+      js("window.said = 'nothing'; 0")
+      onMain { web.loadUrl("$AT/page#place") }
+      waitFor("the confirm of loadUrl") { waits.get() != null }
+      onMain { waits.getAndSet(null).confirm() }
+      said("true")
+      assertEquals("/page#place", js("location.pathname + location.hash"))
+      // One that is open already is still the app's to answer, and the move waits for it.
+      js("setTimeout(() => { window.first = confirm('open') }); 0")
+      waitFor("the open one") { waits.get() != null }
+      val open = waits.getAndSet(null)
+      onMain { web.loadUrl("${AT.replace("dialogs", "DIALOGS")}/page#other") }
+      onMain { open.confirm() }
+      waitFor("the next confirm") { waits.get() != null }
+      onMain { waits.getAndSet(null).confirm() }
+      waitFor("the move") { js("location.hash") == "#other" }
+      assertEquals(true, js("window.first"))
+      // From one load within the page to another away from it.
+      load("$AT/next")
+      assertEquals("/next", js("location.pathname"))
+    }
+  }
+
+  /** WebKit loads a page of its own there, though the address is that of the text and a place in it. */
+  @Test fun aPlaceOverATextLeavesTheDialogBehind() {
+    val waits = AtomicReference<JsResult>()
+    screen(page, object : WebChromeClient() {
+      override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+        waits.set(result)
+        return true
+      }
+    }) {
+      onMain { web.loadDataWithBaseURL("$AT/base", "<body>a text</body>", "text/html", "utf-8", null) }
+      waitFor("the text") { heard.any { it.startsWith("finished") } }
+      later("confirm('wait')")
+      waitFor("the confirm") { waits.get() != null }
+      load("$AT/base#place")
+      assertEquals("a page", js("document.body.textContent"))
+    }
+  }
+
+  /** goBackOrForward(0) is a reload, not a move within the page. */
+  @Test fun aReloadLeavesTheDialogBehind() {
+    val waits = AtomicReference<JsResult>()
+    screen(page, object : WebChromeClient() {
+      override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+        waits.set(result)
+        return true
+      }
+    }) {
+      load("$AT/page")
+      later("confirm('wait')")
+      waitFor("the confirm") { waits.get() != null }
+      onMain { web.goBackOrForward(0) }
+      waitFor("the page again") { heard.count { it == "finished $AT/page" } == 2 }
+      assertEquals("undefined", js("typeof window.said"))
+    }
+  }
+
+  /** WebKit keeps the page before behind an error page, and its scripts: what they ask is not of the address that failed. */
+  @Test fun thePageBehindAnErrorPageAsksNobody() {
+    val failing = object : WebViewClient() {
+      override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+        if (request.url.path == "/none") null else page.shouldInterceptRequest(view, request)
+      override fun onPageFinished(view: WebView, url: String) { heard += "finished $url" }
+      override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) { heard += "failed ${request.url}" }
+    }
+    screen(failing, object : WebChromeClient() {
+      override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+        heard += "confirm $url"
+        result.confirm()
+        return true
+      }
+    }) {
+      load("$AT/page")
+      js("const at = Date.now() + 2000; setInterval(() => { if (Date.now() > at) confirm('still here?') }, 50); 0")
+      load("$AT/none")
+      assertTrue("$heard", "failed $AT/none" in heard)
+      Thread.sleep(2500)
+      assertEquals(listOf<String>(), heard.filter { it.startsWith("confirm") })
+      load("$AT/next")
+      assertEquals("/next", js("location.pathname"))
+    }
+  }
+
   /** The page's script goes on to its next dialog, which must not hold up the load either. */
   @Test fun aLoadLeavesTheNextDialogBehindToo() {
     val waits = AtomicReference<JsResult>()
@@ -216,6 +318,23 @@ class WebViewDialogsTest {
       onMain { waits.get().confirm() }
       waitFor("the page's end") { heard.any { it.startsWith("finished") } }
       said("true")
+      // Whatever address the app gives it for the history.
+      for (history in listOf("$AT/history", "data:text/html,history")) {
+        waits.set(null)
+        heard.clear()
+        onMain { web.loadDataWithBaseURL("$AT/base", "<body><script>confirm('go on?')</script>", "text/html", "utf-8", history) }
+        waitFor("the confirm, history $history") { waits.get() != null }
+        assertEquals(listOf("confirm $AT/base"), heard)
+        onMain { waits.get().confirm() }
+        waitFor("its end") { heard.any { it.startsWith("finished") } }
+      }
+      waits.set(null)
+      heard.clear()
+      onMain { web.loadData("<body><script>confirm('go on?')</script>", "text/html", "utf-8") }
+      waitFor("the confirm of data") { waits.get() != null }
+      assertTrue("$heard", heard.single().startsWith("confirm data:text/html,"))
+      onMain { waits.get().confirm() }
+      waitFor("its end") { heard.any { it.startsWith("finished") } }
     }
   }
 
