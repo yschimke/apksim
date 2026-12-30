@@ -436,11 +436,6 @@ final class ServicePlugins {
       TileRenderers.add(renderer);
     }
 
-    @Override public void addTileRenderer(TileRenderer renderer) {
-      checkInstall();
-      TileRenderers.add(renderer);
-    }
-
     @Override public void addActivity(Predicate<Intent> matcher, ActivityHandler handler) {
       checkInstall();
       activities.add(new Outside(Objects.requireNonNull(matcher), Objects.requireNonNull(handler)));

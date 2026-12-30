@@ -171,12 +171,6 @@ public interface PluginContext {
   }
 
   /**
-   * Draws the app's tiles and Wear widgets in place of apksim's own renderer. Renderers are asked in the order they were added, those of
-   * all the launch's plugins.
-   */
-  void addTileRenderer(TileRenderer renderer);
-
-  /**
    * Answers the app's starts of an activity that is not its own, with startActivityForResult or without a result. The matcher sees every
    * such start but permission requests and those that a test blocks or stubs, and the first handler that matches has it. A matcher that throws doesn't
    * match. For PackageManager to know the activity, name it in {@link PackageInfo#activities} of a package added.

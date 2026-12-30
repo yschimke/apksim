@@ -56,7 +56,7 @@ public class Sounds extends Activity {
     column.addView(state);
     LinearLayout row = null;
     for (String way : WAYS) {
-      if (row == null || row.getChildCount() == 2) {  // all of them on a phone's screen: `tap-text` does not scroll
+      if (row == null || row.getChildCount() == 3) {  // all of them on a phone's screen: `tap-text` does not scroll
         row = new LinearLayout(this);
         column.addView(row);
       }
