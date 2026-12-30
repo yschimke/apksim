@@ -805,7 +805,7 @@ public final class TestActivities {
     }
 
     /** The activity in startIntentSenderForResult: Robolectric's start of the PendingIntent does not name it. */
-    static Activity sending;
+    static final ThreadLocal<Activity> sending = new ThreadLocal<>();
 
     /**
      * With the sender's fill-in intent, which Robolectric keeps for a test to read and does not send: a widget's or a
@@ -815,8 +815,8 @@ public final class TestActivities {
     @Override
     public void startIntentSenderForResult(android.content.IntentSender sender, int requestCode, Intent fillIn, int flagsMask,
         int flagsValues, int extraFlags, Bundle options) throws android.content.IntentSender.SendIntentException {
-      Activity before = sending;
-      sending = realActivity;
+      Activity before = sending.get();
+      sending.set(realActivity);
       try {
         if (fillIn != null && sender instanceof org.robolectric.fakes.RoboIntentSender robo) {
           sendFilledIn(robo, fillIn, requestCode, options);
@@ -824,7 +824,7 @@ public final class TestActivities {
           super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
         }
       } finally {
-        sending = before;
+        sending.set(before);
       }
     }
 
@@ -2308,7 +2308,7 @@ public final class TestActivities {
     @Override
     protected Instrumentation.ActivityResult execStartActivity(Context who, IBinder contextThread, IBinder token,
         Activity target, Intent intent, int requestCode, Bundle options) {
-      Activity from = target != null ? target : ShadowSimActivity.sending;
+      Activity from = target != null ? target : ShadowSimActivity.sending.get();
       if (Main.HAS_PLUGINS && !testRun()) {
         Cameras.checkCapturePermission(who, intent);
         if (ServicePlugins.startActivity(who, from, null, intent, requestCode)) return null;
@@ -2325,7 +2325,7 @@ public final class TestActivities {
       if (Glasses.on()) Glasses.asked(intent, who);  // before Host can take the start
       // Robolectric sends a PendingIntent.getActivity's start with request code 0 and no activity to answer: that is no start
       // for a result, but for startIntentSenderForResult's. Tests see the start as Robolectric records it.
-      int asked = target == null && ShadowSimActivity.sending == null && !testRun() ? -1 : requestCode;
+      int asked = target == null && ShadowSimActivity.sending.get() == null && !testRun() ? -1 : requestCode;
       Instrumentation.ActivityResult r = Main.HAS_PLUGINS && testRun()
           ? ServicePlugins.afterMonitors(self, () -> super.execStartActivity(who, contextThread, token, target, intent, asked, options),
               () -> ServicePlugins.startActivity(who, from, null, intent, requestCode))
