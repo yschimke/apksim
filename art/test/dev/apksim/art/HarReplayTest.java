@@ -52,7 +52,10 @@ public final class HarReplayTest {
       expect(true, Connectivity.online(vm));
       HttpsURLConnection post = (HttpsURLConnection) open(vm, "/a?a=3&z=1&a=3");
       post.setDoOutput(true);
-      try (OutputStream out = post.getOutputStream()) { out.write("ping".getBytes(UTF_8)); }
+      try (var out = (OutputStream) vm.call(post, "getOutputStream", "()Ljava/io/OutputStream;")) {
+        out.write("ping".getBytes(UTF_8));
+      }
+      expect(4L, vm.callStatic("Landroid/net/TrafficStats;", "getTotalTxBytes", "()J"));
       expect(201, post.getResponseCode());
       expect("Created", post.getResponseMessage());
       expect("hello", new String(post.getInputStream().readAllBytes(), UTF_8));
@@ -99,6 +102,11 @@ public final class HarReplayTest {
       Vm locked = start(template, Connectivity.Profile.BLOCKED);
       expect(true, Connectivity.command(locked, "online").startsWith("error:"));
       try { open(locked, "/").getResponseCode(); throw new AssertionError("bypassed --no-network"); }
+      catch (UnknownHostException expected) { }
+      Vm visible = start(template, Connectivity.Profile.ONLINE.blockedLaunch());
+      expect(true, Connectivity.active(visible) != null);
+      expect(false, visible.network);
+      try { open(visible, "/").getResponseCode(); throw new AssertionError("allowed replay on a blocked launch"); }
       catch (UnknownHostException expected) { }
       System.out.println("ART network replay passed");
     } finally {

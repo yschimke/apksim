@@ -29,7 +29,7 @@ final class AwayActivities {
   /** What a stand-in asks. */
   static final int START = 1, STATE = 2, NEW_INTENT = 3, RESULT = 4, INPUT = 5, LEAVE = 6, FINISH = 7, ARRANGE = 8, COMMAND = 9, ANSWER_PERMISSIONS = 10, DIM = 11, FOCUS = 12;
   /** What goes back. */
-  static final int FRAME = 20, FINISHED = 21, BACK = 22, ANSWER = 23, BARS = 24, PERMISSIONS = 25, PAUSED = 26;
+  static final int FRAME = 20, FINISHED = 21, BACK = 22, ANSWER = 23, BARS = 24, PERMISSIONS = 25, PAUSED = 26, TASK = 27;
 
   /** {@code a}, {@code b}: a STATE's state and the number of the pause it is, a RESULT's request and code, a COMMAND's number, an ANSWER_PERMISSIONS' number. {@code order}: an ARRANGE's stand-ins, bottom first, each before its state, 1 for a RESULT if the activity comes back with it, 1 for a DIM if a window of another process above it dims, or an ANSWER_PERMISSIONS' results; for a FOCUS, 1 if its stand-in has it. */
   record Ask(int what, int token, Intent intent, int a, int b, SimWindow.Event input, int[] order, String[] command) {}

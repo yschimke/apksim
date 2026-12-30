@@ -36,6 +36,13 @@ final class GuestMember implements Dynamic.Target {
   // Reflectable boot signatures are explicit. Never turn the DEX query into a host method lookup.
   private static final List<GuestMember> BOOT = List.of(
       new GuestMember(Modifier.PUBLIC | Modifier.STATIC, Loopers.HANDLER, "createAsync", Loopers.HANDLER, Loopers.LOOPER),
+      // UiAutomator selects the target display through the event's hidden accessors.
+      new GuestMember(Modifier.PUBLIC, Motion.TYPE, "setDisplayId", "V", "I"),
+      new GuestMember(Modifier.PUBLIC, Motion.TYPE, "getDisplayId", "I"),
+      new GuestMember(Modifier.PUBLIC | Modifier.FINAL, Keys.TYPE, "setDisplayId", "V", "I"),
+      new GuestMember(Modifier.PUBLIC | Modifier.FINAL, Keys.TYPE, "getDisplayId", "I"),
+      // API 31's hidden overload lets a test driver skip the animation wait.
+      new GuestMember(Modifier.PUBLIC, "Landroid/app/UiAutomation;", "injectInputEvent", "Z", "Landroid/view/InputEvent;", "Z", "Z"),
       // Not public API, but every device answers it and native library loaders ask.
       new GuestMember(Modifier.PUBLIC, "Ldalvik/system/BaseDexClassLoader;", "getLdLibraryPath", STRING),
       new GuestMember(Modifier.PUBLIC, "Landroid/content/pm/ApplicationInfo;", "isOnBackInvokedCallbackEnabled", "Z"),
@@ -43,7 +50,11 @@ final class GuestMember implements Dynamic.Target {
       new GuestMember(Modifier.PUBLIC | Modifier.STATIC, CLASS, "forName", CLASS, STRING),
       new GuestMember(Modifier.PUBLIC | Modifier.STATIC, CLASS, "forName", CLASS, STRING, "Z", LOADER),
       new GuestMember(Modifier.PUBLIC, LOADER, "loadClass", CLASS, STRING),
-      new GuestMember(Modifier.PROTECTED, LOADER, "loadClass", CLASS, STRING, "Z"));
+      new GuestMember(Modifier.PROTECTED, LOADER, "loadClass", CLASS, STRING, "Z"),
+      new GuestMember(Modifier.PUBLIC | Modifier.STATIC, Compat.CHANGES, "isChangeEnabled", "Z", "J"),
+      new GuestMember(Modifier.PUBLIC | Modifier.STATIC, Compat.CHANGES, "isChangeEnabled", "Z", "J", STRING, "Landroid/os/UserHandle;"),
+      new GuestMember(Modifier.PUBLIC | Modifier.STATIC, Compat.CHANGES, "isChangeEnabled", "Z", "J", "I"),
+      new GuestMember(Modifier.PUBLIC | Modifier.STATIC, Compat.COMPAT, "isChangeEnabled", "Z", "J"));
 
   // Calls on these answer for the guest. Other library members are listed from the JDK's public API.
   private static List<GuestMember> library(String owner, String target, boolean declared) {

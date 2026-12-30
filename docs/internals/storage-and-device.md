@@ -3,6 +3,19 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## ART settings
+
+DeviceSettings applies validated launch seeds after slot restoration and before application startup.
+Each instrumentation VM starts from the launch seeds. A secondary process receives the parent's
+current snapshot, including live overrides. Its own launch must not replay stale seeds.
+A named slot saves ordinary settings after the GuestFiles stream in image version 2. The checksum
+covers both sections and must match before any settings are applied. Images with no settings use
+version 1. Older builds cannot open version 2. An unslotted app restart carries just a map of
+strings with its transient file image. AppRestarts distinguishes a restart from a new launch
+so Main reapplies only live settings to the restored VM. DeviceSettings checks each update
+against the slot row and byte limits before publishing the batch. DeviceSettingsTest checks scale precedence, observers and
+live changes. DataSlotTest covers both restarts, repeated opens, corrupt images and fresh slots.
+
 ## Code notes
 - `Storage`: per-PID scratch under `work/tmp` (swept on next launch) and persistent app data under
   `work/cache/data/<pkg>/default` (or `instance-N` when several run); `--fresh` empties the slot it takes first.
@@ -435,6 +448,11 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
   task, where a device keeps the entry until it is removed; none in Application.onCreate before the first activity; `moveTaskTo` and
   `requestWindowingLayer` never call back; `getRunningTasks` and `getRecentTasks` are still empty; `Activity.finishAndRemoveTask` finishes
   only the caller (a device takes the rest of its task too; in a test run it is destroyed as finish() does, `FinishLifecycleTest`), and `isTaskRoot` is Robolectric's (true).
+- ART keeps a full battery on mains power. Broadcasts resolves the charging drawable when
+  the battery sticky is first requested and checks protected actions before any sticky change.
+  A rejected send or removal leaves the original intact. DeviceStateTest checks the resource,
+  charge and status against BatteryManager. Unsupported integer properties return zero for
+  targets below 28 and Integer.MIN_VALUE for newer ones.
 - `ShadowSimBatteryManager`: the properties come from the sticky ACTION_BATTERY_CHANGED (`SystemBroadcasts.battery`: full, discharging, as before, until the `battery` command (control-commands.md); now with its
   icon, cycle count and charging status), so the two agree, also after a sticky broadcast a test sends. 4,000 mAh when full; the current is negative while
   discharging. The energy counter stays `Long.MIN_VALUE`, as on the emulator.

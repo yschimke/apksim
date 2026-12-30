@@ -2,6 +2,7 @@ package check;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Looper;
 import android.view.MotionEvent;
@@ -15,8 +16,10 @@ import java.lang.reflect.Proxy;
 public final class Commands implements ApksimPlugin {
   private int calls;
   private int lifts;
+  private Application app;
 
   @Override public void onInstall(PluginContext context) {
+    app = context.application();
     context.addCommand(this::answer);
     try {
       context.addCommand(args -> null);
@@ -34,8 +37,13 @@ public final class Commands implements ApksimPlugin {
       case "null" -> null;
       case "fail" -> "error: on purpose";
       case "throw" -> throw new IllegalStateException("on purpose");
+      case "number" -> "number " + Integer.parseInt(args[1]);
+      case "open" -> {
+        app.startActivity(new Intent().setClassName(app, args[1]).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        yield null;
+      }
       case "missing" -> throw new NoClassDefFoundError("on purpose");
-      default -> "usage: calls|lifts|null|fail|throw|missing";
+      default -> "usage: calls|lifts|null|fail|throw|number|open|missing";
     };
   }
 

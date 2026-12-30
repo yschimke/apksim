@@ -42,7 +42,7 @@ enum {                 // the same numbers in Mac.java
   EV_EVAL = 8,         // callback | json
   EV_FRAME = 9,        // width, height, EV_INPUT's count when it was taken (pixels: BGRA premultiplied, freed by nativeFree)
   EV_SIZE = 10,        // content width, height (CSS px)
-  EV_DIALOG = 11,      // | alert, confirm or prompt
+  EV_DIALOG = 11,      // call | alert, confirm or prompt, message, default text, a frame's address
   EV_CRASHED = 12,      // 1: no page could be made | why
   EV_BLOCKED = 13,      // | url
   EV_STOPPED = 14,      // nativeStop's token | url
@@ -228,6 +228,7 @@ static PageStore *storeFor(jlong profile) {
 static NSString *proxyPort, *proxyUser, *proxyPassword;  // nil while the network is closed
 static WKContentRuleList *ruleList;
 static NSString *rulesFolder;
+static BOOL artTasks;                    // HTTP(S) goes to the guest only, never to a WebKit connection
 static BOOL webOpen;                      // pages reach the web, by PageProxy
 static BOOL noNetwork;                    // --no-network, set with it, or:
 static BOOL namesAlone;                   // the app has no INTERNET permission, and answers some requests itself: they go by PageProxy
@@ -552,8 +553,123 @@ static long long clipboardView;  // the page that last had input: who else could
 static NSString *copied;  // the last text a page copied, and how often one has
 static uint64_t copies;
 
+// In-memory NSPasteboard stand-in when the macOS sandbox denies com.apple.pasteboard.1.
+@interface LocalPasteboard : NSObject {
+ @public
+  NSMutableDictionary<NSPasteboardType, NSData *> *store;
+  NSMutableArray<NSPasteboardType> *order;
+  NSInteger count;
+}
+@end
+@implementation LocalPasteboard
+- (instancetype)init {
+  if ((self = [super init])) { store = [NSMutableDictionary dictionary]; order = [NSMutableArray array]; }
+  return self;
+}
+- (NSPasteboardName)name { return @"dev.apksim.local-pasteboard"; }
+- (NSInteger)changeCount { return count; }
+- (NSInteger)clearContents { [store removeAllObjects]; [order removeAllObjects]; return ++count; }
+- (NSArray<NSPasteboardType> *)types { return [order copy]; }
+- (NSPasteboardType)availableTypeFromArray:(NSArray<NSPasteboardType> *)wanted {
+  for (NSPasteboardType t in wanted) if (store[t]) return t;
+  return nil;
+}
+- (NSInteger)declareTypes:(NSArray<NSPasteboardType> *)newTypes owner:(id)owner {
+  [store removeAllObjects];
+  [order removeAllObjects];
+  for (NSPasteboardType t in newTypes) if (![order containsObject:t]) [order addObject:t];
+  return ++count;
+}
+- (NSInteger)addTypes:(NSArray<NSPasteboardType> *)newTypes owner:(id)owner {
+  for (NSPasteboardType t in newTypes) if (![order containsObject:t]) [order addObject:t];
+  return ++count;
+}
+- (BOOL)setData:(NSData *)data forType:(NSPasteboardType)type {
+  if (!type) return NO;
+  if (![order containsObject:type]) [order addObject:type];
+  if (data) store[type] = [data copy]; else [store removeObjectForKey:type];
+  count++;
+  return YES;
+}
+- (BOOL)setString:(NSString *)string forType:(NSPasteboardType)type {
+  if (!type || !string) return NO;
+  NSData *d = [string dataUsingEncoding:NSUTF8StringEncoding];
+  BOOL ok = [self setData:d forType:type];
+  if ([type isEqualToString:NSPasteboardTypeString]) [self setData:d forType:@"NSStringPboardType"];
+  else if ([type isEqualToString:@"NSStringPboardType"]) [self setData:d forType:NSPasteboardTypeString];
+  return ok;
+}
+- (NSData *)dataForType:(NSPasteboardType)type { return type ? store[type] : nil; }
+- (NSString *)stringForType:(NSPasteboardType)type {
+  NSData *d = [self dataForType:type];
+  if (!d && [type isEqualToString:NSPasteboardTypeString]) d = store[@"NSStringPboardType"];
+  if (!d && [type isEqualToString:@"NSStringPboardType"]) d = store[NSPasteboardTypeString];
+  return d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+}
+- (BOOL)writeObjects:(NSArray<id<NSPasteboardWriting>> *)objects {
+  for (id obj in objects) {
+    if ([obj isKindOfClass:[NSString class]]) [self setString:(NSString *)obj forType:NSPasteboardTypeString];
+    else if ([obj isKindOfClass:[NSPasteboardItem class]]) {
+      NSPasteboardItem *item = (NSPasteboardItem *)obj;
+      for (NSPasteboardType t in item.types) {
+        NSData *d = [item dataForType:t];
+        if (d) [self setData:d forType:t];
+        else { NSString *s = [item stringForType:t]; if (s) [self setString:s forType:t]; }
+      }
+    }
+  }
+  return YES;
+}
+- (NSArray<NSPasteboardItem *> *)pasteboardItems {
+  if (!store.count) return @[];
+  NSPasteboardItem *item = [NSPasteboardItem new];
+  for (NSPasteboardType t in order) {
+    NSData *d = store[t];
+    if (d) [item setData:d forType:t];
+  }
+  return @[item];
+}
+- (NSArray *)readObjectsForClasses:(NSArray<Class> *)classes options:(NSDictionary<NSPasteboardReadingOptionKey, id> *)options {
+  for (Class c in classes) {
+    if (c == [NSString class]) {
+      NSString *s = [self stringForType:NSPasteboardTypeString];
+      return s ? @[s] : @[];
+    }
+  }
+  return @[];
+}
+- (BOOL)canReadObjectForClasses:(NSArray<Class> *)classes options:(NSDictionary<NSPasteboardReadingOptionKey, id> *)options {
+  return [self readObjectsForClasses:classes options:options].count > 0;
+}
+- (BOOL)canReadItemWithDataConformingToTypes:(NSArray<NSString *> *)types {
+  for (NSString *t in types) if (store[t]) return YES;
+  return NO;
+}
+- (BOOL)isKindOfClass:(Class)aClass { return aClass == [NSPasteboard class] || [super isKindOfClass:aClass]; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)s { return [super methodSignatureForSelector:s] ?: [NSPasteboard instanceMethodSignatureForSelector:s]; }
+- (void)forwardInvocation:(NSInvocation *)call {
+  NSUInteger n = call.methodSignature.methodReturnLength;
+  if (!n) return;
+  char zero[n];
+  memset(zero, 0, n);
+  [call setReturnValue:zero];
+}
+@end
+
+static NSPasteboard *makePageClipboard(void) {
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+  if (pb) {
+    [pb clearContents];
+    if ([pb setString:@"x" forType:NSPasteboardTypeString] && [[pb stringForType:NSPasteboardTypeString] isEqualToString:@"x"]) {
+      [pb clearContents];
+      return pb;
+    }
+  }
+  return (NSPasteboard *)[LocalPasteboard new];
+}
+
 static void setPageClipboard(NSString *text) {
-  if (!pageClipboard) pageClipboard = [NSPasteboard pasteboardWithUniqueName];
+  if (!pageClipboard) pageClipboard = makePageClipboard();
   [pageClipboard clearContents];
   if (text.length) [pageClipboard setString:text forType:NSPasteboardTypeString];
   clipboardSeen = pageClipboard.changeCount;
@@ -788,6 +904,21 @@ static void endTask(long long key) {
   }
 }
 
+static void cancelPageTasks(long long view) {
+  NSArray<NSNumber *> *keys;
+  @synchronized(tasks) { keys = tasks.allKeys; }
+  for (NSNumber *k in keys) {
+    PageTask *t = taskOf(k.longLongValue);
+    if (!t || t->view != view || !t->page) continue;
+    endTask(k.longLongValue);
+    emit(EV_TASK_GONE, view, k.longLongValue, 0, 0, nil);
+    @try {
+      [t->task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled
+          userInfo:t->url ? @{NSURLErrorFailingURLErrorKey: t->url} : nil]];
+    } @catch (NSException *ignored) {}
+  }
+}
+
 // Runs `what` on this thread if WebKit still wants the task then: it raises for one it has stopped.
 static void toTask(long long key, void (^what)(PageTask *t), dispatch_semaphore_t after) {
   onMain(^{
@@ -963,6 +1094,9 @@ typedef void (^Answer)(NSString *answer);
   dispatch_block_t held;        // the load that takes its place once it has done either
   uint64_t waits;               // how often one has waited for that
   NSMutableDictionary<NSNumber *, void (^)(BOOL allow)> *decisions;  // navigations WebKit holds until Java has answered
+  NSMutableDictionary<NSNumber *, WKFrameInfo *> *bridgeFrames;  // frames that spoke over the bridge in the current document
+  NSMutableArray<NSNumber *> *bridgeFrameOrder;
+  long long nextBridgeFrame;
   int openWidth;    // pixels to lay the page out for where the view's width is the page's own; 0: the view's
   BOOL openHeight;  // the view's height is the page's own
   BOOL shown, snapshotting, frameOut, timerArmed, forceFrame;
@@ -1041,9 +1175,13 @@ typedef void (^Answer)(NSString *answer);
   NSString *on = featureLeftOn(cfg.preferences);
   if (on) return [NSString stringWithFormat:@"this macOS's WebKit cannot be told to turn %@ off", on];
   if (![WKWebView instancesRespondToSelector:evaluateSelector()]) return @"this macOS's WebKit runs an app's scripts only as if the user had touched the page";
+  if (artTasks) handled = @[@"http", @"https"];
   if (handled.count) {
     // A service worker would ask past the handler, directly.
-    if (!turnOff(cfg.preferences, @"ServiceWorkersEnabled")) fprintf(stderr, "[apksim] webview: this macOS's WebKit cannot be told to turn service workers off: what one asks for goes past shouldInterceptRequest\n");
+    if (!turnOff(cfg.preferences, @"ServiceWorkersEnabled")) {
+      if (artTasks) return @"WebKit cannot disable service workers";
+      fprintf(stderr, "[apksim] webview: this macOS's WebKit cannot be told to turn service workers off: what one asks for goes past shouldInterceptRequest\n");
+    }
     WebTasks *all = [WebTasks new];
     all->view = ident;
     webIsOurs = YES;
@@ -1054,6 +1192,9 @@ typedef void (^Answer)(NSString *answer);
       handled = nil;
     }
     webIsOurs = NO;
+    if (artTasks && (!handled || [cfg urlSchemeHandlerForURLScheme:@"http"] != all ||
+                     [cfg urlSchemeHandlerForURLScheme:@"https"] != all))
+      return @"WebKit cannot delegate HTTP and HTTPS to the guest";
   }
   [cfg.userContentController addContentRuleList:ruleList];
   rules = ruleList;
@@ -1079,6 +1220,8 @@ typedef void (^Answer)(NSString *answer);
   pageLoads = [NSMapTable weakToStrongObjectsMapTable];
   waitingLinks = [NSMutableArray array];
   decisions = [NSMutableDictionary dictionary];
+  bridgeFrames = [NSMutableDictionary dictionary];
+  bridgeFrameOrder = [NSMutableArray array];
   forms = [NSMutableDictionary dictionary];
   formOrder = [NSMutableArray array];
   [self applyDensity];
@@ -1149,6 +1292,8 @@ typedef void (^Answer)(NSString *answer);
     done(nil);
   }
   [self decideAll];
+  [bridgeFrames removeAllObjects];
+  [bridgeFrameOrder removeAllObjects];
   if (web) {
     [web removeObserver:self forKeyPath:@"estimatedProgress"];
     [web removeObserver:self forKeyPath:@"title"];
@@ -1431,6 +1576,7 @@ static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
   if (!withHeaders || sameSite(withHeaders, url)) return NO;
   if (held) return YES;  // the app wants another by now
   withHeaders = nil;
+  if (artTasks) cancelPageTasks(ident);
   __weak SimWebView *me = self;  // which keeps the blocks
   held = ^{
     SimWebView *v = me;
@@ -1521,7 +1667,10 @@ static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
   BOOL first = !held;
   held = next;
   if (!first) return;
-  if (begun) [web stopLoading];
+  if (begun) {
+    if (artTasks) cancelPageTasks(ident);
+    [web stopLoading];
+  }
   [self release:20 of:++waits];
 }
 
@@ -1540,6 +1689,7 @@ static BOOL flag(WKNavigationAction *action, NSString *name) {  // a private one
     }
     v->unsaid = nil;
     emit(EV_STOPPED, v->ident, token, 0, 0, @[urlString(v.there)]);
+    if (artTasks) cancelPageTasks(v->ident);
     [v->web stopLoading];
     [v facts:^(NSString *title, long long cw, long long ch) {  // its title too: no end of the page's own tells it now
       SimWebView *v = me;
@@ -1625,7 +1775,7 @@ static BOOL onlyWebKitShows(NSString *type) {
 }
 
 - (void)fetches:(NSURLRequest *)request {
-  if ([handled containsObject:request.URL.scheme.lowercaseString] && [request.URL.host.lowercaseString isEqualToString:@"localhost"]) {  // WebKit would go there itself
+  if (artTasks || ([handled containsObject:request.URL.scheme.lowercaseString] && [request.URL.host.lowercaseString isEqualToString:@"localhost"])) {  // WebKit would go there itself
     emit(EV_FETCH, ident, 0, 0, 0, asks(request));
     return;
   }
@@ -1736,6 +1886,8 @@ static NSString *methodOf(id load) {
 }
 
 - (void)webView:(WKWebView *)w didCommitNavigation:(WKNavigation *)navigation {
+  [bridgeFrames removeAllObjects];
+  [bridgeFrameOrder removeAllObjects];
   if (openWidth > 0 || openHeight) [self applyLayout];
   BOOL old = [self superseded:navigation], ofApp = navigation && [appLoads objectForKey:navigation];
   NSString *at = ofApp && place ? address : urlString(w.URL);
@@ -1819,28 +1971,66 @@ static NSString *methodOf(id load) {
   done(nil);
 }
 
+// The page's script waits until Java answers (nativeAnswer): nil is cancelled.
+- (void)dialog:(NSString *)type says:(NSString *)message text:(NSString *)text of:(WKFrameInfo *)frame then:(void (^)(NSString *))done {
+  long long k = nextCall++;
+  calls[@(k)] = [done copy];
+  callOwner[@(k)] = @(ident);
+  NSString *at = frame && !frame.isMainFrame ? frame.request.URL.absoluteString : nil;  // Java knows the page's own
+  emit(EV_DIALOG, ident, k, 0, 0, @[type, message ?: @"", text ?: @"", at ?: @""]);
+}
+
 - (void)webView:(WKWebView *)w runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
-  emit(EV_DIALOG, ident, 0, 0, 0, @[@"alert"]);
-  done();
+  [self dialog:@"alert" says:message text:nil of:frame then:^(NSString *answer) { done(); }];
 }
 
 - (void)webView:(WKWebView *)w runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
-  emit(EV_DIALOG, ident, 0, 0, 0, @[@"confirm"]);
-  done(NO);
+  [self dialog:@"confirm" says:message text:nil of:frame then:^(NSString *answer) { done(answer != nil); }];
+}
+
+static NSString *frameOrigin(WKFrameInfo *frame) {
+  if (!frame) return @"null";
+  WKSecurityOrigin *so = frame.securityOrigin;
+  NSString *proto = so.protocol.lowercaseString;
+  if (!([proto isEqualToString:@"http"] || [proto isEqualToString:@"https"]) || !so.host.length) return @"null";
+  NSInteger def = [proto isEqualToString:@"https"] ? 443 : 80;
+  if (so.port == 0 || so.port == def) return [NSString stringWithFormat:@"%@://%@", proto, so.host.lowercaseString];
+  return [NSString stringWithFormat:@"%@://%@:%ld", proto, so.host.lowercaseString, (long)so.port];
+}
+
+static NSString *urlOrigin(NSURL *url) {
+  if (!url) return @"null";
+  NSString *proto = url.scheme.lowercaseString;
+  NSString *host = url.host.lowercaseString;
+  if (!([proto isEqualToString:@"http"] || [proto isEqualToString:@"https"]) || !host.length) return @"null";
+  NSInteger def = [proto isEqualToString:@"https"] ? 443 : 80;
+  NSInteger port = url.port ? url.port.integerValue : 0;
+  if (port == 0 || port == def) return [NSString stringWithFormat:@"%@://%@", proto, host];
+  return [NSString stringWithFormat:@"%@://%@:%ld", proto, host, (long)port];
 }
 
 - (void)webView:(WKWebView *)w runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt defaultText:(NSString *)defaultText
     initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSString *))done {
   if (![prompt hasPrefix:bridgePrefix]) {
-    emit(EV_DIALOG, ident, 0, 0, 0, @[@"prompt"]);
-    done(nil);
+    [self dialog:@"prompt" says:prompt text:defaultText of:frame then:done];
     return;
   }
-  // A @JavascriptInterface call: the page's script waits until Java answers, this thread does not.
+  // A @JavascriptInterface or WebMessages call: carry the frame's real origin and main-frame bit from WebKit.
   long long k = nextCall++;
   calls[@(k)] = [done copy];
   callOwner[@(k)] = @(ident);
-  emit(EV_BRIDGE, ident, k, 0, 0, @[[prompt substringFromIndex:bridgePrefix.length]]);
+  long long ftok = 0;
+  if (frame) {
+    ftok = ++nextBridgeFrame;
+    bridgeFrames[@(ftok)] = frame;
+    [bridgeFrameOrder addObject:@(ftok)];
+    if (bridgeFrameOrder.count > 128) {
+      [bridgeFrames removeObjectForKey:bridgeFrameOrder[0]];
+      [bridgeFrameOrder removeObjectAtIndex:0];
+    }
+  }
+  emit(EV_BRIDGE, ident, k, frame ? (frame.isMainFrame ? 1 : 0) : 1, ftok,
+       @[[prompt substringFromIndex:bridgePrefix.length], frameOrigin(frame)]);
 }
 
 // ---------------------------------------------------------------- input
@@ -2104,6 +2294,22 @@ JNIEXPORT jboolean JNICALL Java_dev_apksim_webview_Mac_nativeInit(JNIEnv *env, j
     closeNetwork();
   });
   return JNI_TRUE;
+}
+
+// ART delegates both schemes to the JVM. Keep the closed proxy and all the feature
+// checks. No page can be created under these rules without both scheme handlers.
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeArtTasks(JNIEnv *env, jclass c) {
+  onMain(^{
+    whenReady(^{
+      if (whyNot) return;
+      ready = NO;
+      artTasks = YES;
+      useRules(@"apksim-art-tasks", @[@"data", @"blob", @"about", @"file", @"content", @"http", @"https"], @"", ^{
+        webOpen = !whyNot;
+        pagesAreReady();
+      });
+    });
+  });
 }
 
 static BOOL opening;
@@ -2810,6 +3016,26 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeEvaluate(JNIEnv *env, j
       appendJson(json, error ? nil : result);
       emit(EV_EVAL, ident, callback, 0, 0, @[json]);
     });
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeEvaluateFrame(JNIEnv *env, jclass c, jlong ident, jlong frameToken,
+                                                                        jstring jexpectedOrigin, jstring jscript) {
+  NSString *expectedOrigin = str(env, jexpectedOrigin);
+  NSString *script = str(env, jscript);
+  with(ident, ^(SimWebView *v) {
+    WKFrameInfo *frame = nil;
+    if (frameToken != 0) {
+      frame = v->bridgeFrames[@(frameToken)];
+      if (!frame) return;
+    }
+    if (expectedOrigin.length && ![expectedOrigin isEqualToString:@"*"]) {
+      NSString *actual = frame ? frameOrigin(frame) : urlOrigin(v->web.URL);
+      if (![actual.lowercaseString isEqualToString:expectedOrigin.lowercaseString]) return;
+    }
+    [v->web evaluateJavaScript:script inFrame:frame inContentWorld:WKContentWorld.pageWorld completionHandler:^(id result, NSError *error) {
+      [views[@(ident)] changed];
+    }];
   });
 }
 

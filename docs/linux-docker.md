@@ -22,10 +22,10 @@ apksim but the image. Pin a version: a new release can change how apps translate
 
 ```bash
 # A whole androidTest suite in one container, JUnit XML beside the APKs (one process per test, 4 at a time)
-docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.109.0 \
+docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.110.0 \
   app-debug.apk app-debug-androidTest.apk --isolate -j 4 --xml junit.xml
 # A library's device-test APK (KMP androidDeviceTest) instruments itself: pass it as both
-docker run --rm -v "$PWD/out:/work" ghcr.io/aglose/apksim:0.109.0 --instrument lib-androidTest.apk lib-androidTest.apk
+docker run --rm -v "$PWD/out:/work" ghcr.io/aglose/apksim:0.110.0 --instrument lib-androidTest.apk lib-androidTest.apk
 ```
 
 A GitHub Actions job (on `ubuntu-24.04`, after the Gradle build of the APKs):
@@ -34,7 +34,7 @@ A GitHub Actions job (on `ubuntu-24.04`, after the Gradle build of the APKs):
       - name: Device tests on apksim
         run: |
           mkdir -p out && cp app/build/outputs/apk/debug/*.apk app/build/outputs/apk/androidTest/debug/*.apk out/
-          docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.109.0 \
+          docker run --rm -v "$PWD/out:/work" --entrypoint instrument.py ghcr.io/aglose/apksim:0.110.0 \
             app-debug.apk app-debug-androidTest.apk --xml junit.xml
       - uses: actions/upload-artifact@v4
         if: always()
@@ -283,8 +283,8 @@ empty leaves it out and MediaCodec lists none); the build stage encodes a tone a
 (`avaudio_check --encode`, `--opus`). The H.264 encoder (`apksim.avc.encoder`) is the one serve's stream uses: OpenH264, so
 baseline profile only, or x264's High in an image built with it. All three do what the Mac's do otherwise (docs/internals/media.md "Encoders").
 
-The framework's MediaPlayer and SoundPool are heard the same way, Ogg Vorbis included (docs/internals/media.md "Sound of
-MediaPlayer and SoundPool"); `scripts/sound-check.py` listens to each format.
+The framework's MediaPlayer and SoundPool are heard the same way, Ogg Vorbis included (docs/internals/media.md "Sound of MediaPlayer and SoundPool");
+`scripts/sound-check.py` listens to each format.
 
 A serve tab whose browser decodes Opus gets the sound as Opus packets, about 140 kbit/s as sent for stereo where PCM is
 1.9 Mbit/s (docs/serve.md "Sound"): the image encodes with libopus (BSD-3-Clause; Ubuntu's `libopus0`, opened at run

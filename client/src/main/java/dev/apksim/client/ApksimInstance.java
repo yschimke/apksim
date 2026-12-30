@@ -182,8 +182,8 @@ public final class ApksimInstance implements AutoCloseable {
    * ends it before it can answer, so sent from here it throws as for an app that has ended.
    *
    * @throws IOException if the app has ended, with how, or did not answer in time
-   * @throws IllegalArgumentException for a command that answers with a feed ({@code stream}, which is {@link #frames()}, {@code netwatch} and the
-   *     other {@code ...watch} ones), which one line cannot return
+   * @throws IllegalArgumentException for a command that answers with a feed ({@code stream}, which is {@link #frames()}, {@code audiowatch},
+   *     which is {@link #audio()}, {@code netwatch} and the other {@code ...watch} ones), which one line cannot return
    */
   public String command(String line) throws IOException {
     name(line);
@@ -329,6 +329,16 @@ public final class ApksimInstance implements AutoCloseable {
     return new ApksimRawFrames(feed("framewatch " + file), file, this::ending);
   }
 
+  /**
+   * What the app plays, as 16-bit samples. The computer plays it too, unless the app was launched with {@code --audio mute};
+   * with {@code --audio off} there is none.
+   *
+   * @throws IOException if the instance has ended or did not answer in time
+   */
+  public ApksimAudio audio() throws IOException {
+    return new ApksimAudio(feed("audiowatch"), this::ending);
+  }
+
   /** A connection of its own that {@code line} has made a feed: commands go on beside it. */
   private Channel feed(String line) throws IOException {
     int timeoutMs = (int) Math.min(Integer.MAX_VALUE, commandTimeout.toMillis());
@@ -336,7 +346,7 @@ public final class ApksimInstance implements AutoCloseable {
     Channel stream = null;
     try {
       stream = connect(timeoutMs);
-      String name = line.substring(0, line.indexOf(' '));
+      String name = line.split(" ")[0];
       String answer = stream.exchange(line, timeoutMs);
       if (!answer.equals("ok " + name)) throw new IOException(name + ": " + answer);
       return stream;
@@ -353,7 +363,7 @@ public final class ApksimInstance implements AutoCloseable {
     try {
       return "the app has ended (" + exit.get(5, TimeUnit.SECONDS) + ")";
     } catch (InterruptedException | java.util.concurrent.ExecutionException | TimeoutException e) {
-      return "the frame stream ended";
+      return "the stream ended";
     }
   }
 

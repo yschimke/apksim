@@ -1399,6 +1399,8 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
       format="${format/watchface\/build/formatface/build}"
       WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-watch-face-check.sh" "$face" "$format" "$OUT/wear-watch-face" "$IMAGE"
       WEAR_HOME=1 WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-watch-face-check.sh" "$face" "$format" "$OUT/wear-watch-face-home" "$IMAGE"
+      WEAR_TILE_HOST="$tiles" "$ROOT/scripts/format-runtime-plugin-check.sh" "$wear" "$face" "$format" "$OUT/wear-format-runtime" "$IMAGE"
+      WEAR_TILE_HOST="$tiles" "$ROOT/scripts/format-runtime-plugin-check.sh" "$format" "$face" "$format" "$OUT/wear-format-runtime-itself" "$IMAGE"
       if command -v adb >/dev/null; then  # not in the arm64 job
         WEAR_TILE_HOST="$tiles" "$ROOT/scripts/wear-debug-surface-check.sh" "$wear" "$face" "$OUT/wear-debug-surface" "$IMAGE"
       elif [[ "${SMOKE_WEAR:-}" == required && "$(uname -m)" == x86_64 ]]; then
@@ -1406,8 +1408,6 @@ if [[ -f "$wear" || "${SMOKE_WEAR:-}" == required ]]; then  # CI: a lost artifac
       else
         echo "wear-debug-surface-check: skipped (no adb)"
       fi
-      WEAR_TILE_HOST="$tiles" "$ROOT/scripts/format-runtime-plugin-check.sh" "$wear" "$face" "$format" "$OUT/wear-format-runtime" "$IMAGE"
-      WEAR_TILE_HOST="$tiles" "$ROOT/scripts/format-runtime-plugin-check.sh" "$format" "$face" "$format" "$OUT/wear-format-runtime-itself" "$IMAGE"
     fi
   else
     echo "wear-tile-check, wear-watch-face-check: skipped (no $tiles: scripts/build-tile-host.sh builds it)"
@@ -1449,6 +1449,10 @@ echo "Capped at $cap fps: $capped"
 cp "$ROOT/testapks/media-fixture/clip.h264" "$ROOT/testapks/media-fixture/clip.h265" "$OUT/"
 python3 "$ROOT/scripts/video-check.py" "$PORT" --clips /work ${VIDEO_CHECK_ARGS:-} | tee "$OUT/video-check.log"
 drive 'tap 130 1690' 'wait 500' >/dev/null
+# A listener of `audiowatch` hears a long AudioTrack write as it plays, not once the call has returned.
+heard="$(drive 'selftest long-write')"
+echo "$heard"
+[[ "$heard" == *" ok"* ]] || { echo "a long AudioTrack write did not reach the listener as it played" >&2; exit 1; }
 # Touch moves and wheel events that queue up are merged at dispatch; downs, ups and typed text are not (issue 450).
 python3 "$ROOT/scripts/input-merge-check.py" "$PORT"
 # Back, keys and text sent before and after an `open` reach the screen they were sent to (issue 1178).

@@ -28,6 +28,9 @@ final class AndroidContext {
   private static final String ACCESSIBILITY = "Landroid/view/accessibility/AccessibilityManager;";
   private static final int UID = Processes.UID;
   private final Vm vm;
+  DeviceIdentity identity = DeviceIdentity.DEFAULT;
+  Map<String, Object> buildFields = Map.of();
+  Map<String, String> buildProperties = Map.of();
   final GuestContent content = new GuestContent();
   final String pkg;
   final Permissions permissions;
@@ -58,7 +61,19 @@ final class AndroidContext {
   synchronized Obj instance(String descriptor) {
     Obj known = objects.get(descriptor);
     if (known != null) return known;
-    objects.put(descriptor, known = vm.allocate(descriptor));
+    if (descriptor.equals(SensorControls.MANAGER)) {
+      known = vm.construct("Landroid/hardware/SystemSensorManager;");
+      objects.put(descriptor, known);
+      return known;
+    }
+    if (descriptor.equals("Landroid/hardware/lights/LightsManager;")) {
+      // Use a framework context for the privileged device-light service, independent of
+      // the app's ContextWrapper overrides and the unprivileged input-device manager.
+      known = vm.construct("Landroid/hardware/lights/SystemLightsManager;", CONTEXT_ONLY, vm.allocate(Contexts.TYPE));
+      objects.put(descriptor, known);
+      return known;
+    }
+    objects.put(descriptor, known = vm.allocate(SystemManagers.implementation(descriptor)));
     if (Kit.has(descriptor) && known.type.equals(descriptor)) { // DEX code, made with the application or with nothing
       if (vm.definition(descriptor).methods.containsKey(vm.key("<init>", CONTEXT_ONLY)))
         vm.call(known, "<init>", CONTEXT_ONLY, vm.framework.app != null ? vm.framework.app : vm.allocate("Landroid/content/Context;"));
@@ -81,6 +96,13 @@ final class AndroidContext {
   }
 
   static Object field(Vm vm, FieldRef f, Object receiver) {
+    if (receiver == null && (f.owner().equals("Landroid/os/Build;") || f.owner().equals("Landroid/os/Build$VERSION;"))) {
+      AndroidContext context = vm.framework.context;
+      String name = f.owner().equals("Landroid/os/Build;") ? f.name() : "VERSION." + f.name();
+      if (name.equals("SERIAL") && context.identity.serial() != null) return context.identity.serial();
+      Object override = context.buildFields.get(name);
+      if (override != null) return override;
+    }
     Object own = Hosts.get(f.owner(), receiver instanceof Obj o ? o : null, f.name());
     if (own != Hosts.NONE) return own;
     if (receiver == null && f.type().equals("Landroid/util/Property;") && f.owner().equals("Landroid/view/View;"))
@@ -434,8 +456,20 @@ final class AndroidContext {
         if (method.startsWith("has")) return extension == null ? 0 : 1;
         return extension;
       }
-      case "Landroid/os/Build;.getSerial()Ljava/lang/String;" ->
-          throw new Vm.Thrown(new SecurityException("no privileged phone state permission"));
+      case "Landroid/os/Build;.getRadioVersion()Ljava/lang/String;" -> { return buildFields.get("RADIO"); }
+      case "Landroid/os/Build;.getFingerprintedPartitions()Ljava/util/List;" -> {
+        String fp = String.valueOf(buildFields.getOrDefault("FINGERPRINT", "apksim/standalone/generic:17/ART/1:user/test-keys"));
+        long time = (long) buildFields.getOrDefault("TIME", 1_700_000_000_000L);
+        java.util.List<Obj> list = new java.util.ArrayList<>(3);
+        for (String part : new String[]{"system", "vendor", "product"}) {
+          list.add(Beans.make(vm, "Landroid/os/Build$Partition;", "name", part, "fingerprint", fp, "timeMillis", time));
+        }
+        return list;
+      }
+      case "Landroid/os/Build;.getSerial()Ljava/lang/String;" -> {
+        if (identity.serial() != null) return identity.serial();
+        throw new Vm.Thrown(new SecurityException("no privileged phone state permission"));
+      }
       case "Landroid/view/inspector/WindowInspector;.getGlobalWindowViews()Ljava/util/List;" -> {
         var views = new java.util.ArrayList<Obj>();
         for (Win window : vm.framework.windows.all) if (!window.removed) views.add(window.root.peer);
@@ -514,6 +548,32 @@ final class AndroidContext {
       case "Landroid/os/Environment;.getExternalStorageDirectory()Ljava/io/File;" -> {
         return vm.storage.file("/storage/emulated/0");
       }
+      case "Landroid/app/usage/NetworkStatsManager;.querySummaryForDevice(ILjava/lang/String;JJ)Landroid/app/usage/NetworkStats$Bucket;",
+           "Landroid/app/usage/NetworkStatsManager;.querySummaryForUser(ILjava/lang/String;JJ)Landroid/app/usage/NetworkStats$Bucket;" -> {
+        return vm.allocate("Landroid/app/usage/NetworkStats$Bucket;");
+      }
+      case "Landroid/app/usage/NetworkStatsManager;.querySummary(ILjava/lang/String;JJ)Landroid/app/usage/NetworkStats;",
+           "Landroid/app/usage/NetworkStatsManager;.queryDetails(ILjava/lang/String;JJ)Landroid/app/usage/NetworkStats;",
+           "Landroid/app/usage/NetworkStatsManager;.queryDetailsForUid(ILjava/lang/String;JJI)Landroid/app/usage/NetworkStats;",
+           "Landroid/app/usage/NetworkStatsManager;.queryDetailsForUidTag(ILjava/lang/String;JJII)Landroid/app/usage/NetworkStats;",
+           "Landroid/app/usage/NetworkStatsManager;.queryDetailsForUidTagState(ILjava/lang/String;JJIII)Landroid/app/usage/NetworkStats;" -> {
+        return vm.allocate("Landroid/app/usage/NetworkStats;");
+      }
+      case "Landroid/app/usage/NetworkStats;.hasNextBucket()Z",
+           "Landroid/app/usage/NetworkStats;.getNextBucket(Landroid/app/usage/NetworkStats$Bucket;)Z" -> { return 0; }
+      case "Landroid/app/usage/NetworkStats;.close()V" -> { return null; }
+      case "Landroid/app/usage/NetworkStats$Bucket;.getRxBytes()J",
+           "Landroid/app/usage/NetworkStats$Bucket;.getTxBytes()J",
+           "Landroid/app/usage/NetworkStats$Bucket;.getRxPackets()J",
+           "Landroid/app/usage/NetworkStats$Bucket;.getTxPackets()J",
+           "Landroid/app/usage/NetworkStats$Bucket;.getStartTimeStamp()J",
+           "Landroid/app/usage/NetworkStats$Bucket;.getEndTimeStamp()J" -> { return 0L; }
+      case "Landroid/app/usage/NetworkStats$Bucket;.getUid()I",
+           "Landroid/app/usage/NetworkStats$Bucket;.getTag()I",
+           "Landroid/app/usage/NetworkStats$Bucket;.getState()I",
+           "Landroid/app/usage/NetworkStats$Bucket;.getMetered()I",
+           "Landroid/app/usage/NetworkStats$Bucket;.getRoaming()I",
+           "Landroid/app/usage/NetworkStats$Bucket;.getDefaultNetworkStatus()I" -> { return 0; }
     }
     throw new UnsupportedOperationException(owner + "." + method);
   }

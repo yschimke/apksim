@@ -15,6 +15,10 @@ Run `apksim --engine art --headless --no-network APP.apk` with a trusted APK. Th
 builds a class archive in `cache/cds/art.jsa` under apksim's user state folder. Later launches reuse it.
 Moving or upgrading the installation causes the archive to be rebuilt.
 
+A resource-only APK with `android:hasCode="false"` can launch `android.app.Activity` directly or
+through an activity alias. A custom activity still needs its class in the APK. Launching
+`android.app.NativeActivity` without DEX requires `--allow-native --translate-arm64`.
+
 For a source checkout, use a HotSpot JDK 17 or newer. No Android SDK, Gradle build or apksim setup is needed.
 On macOS and Linux, the build and launcher prefer a JDK 22+ installation for SQLite. Set
 `APKSIM_JDK` to a JDK home to pin a specific version. Run
@@ -58,7 +62,7 @@ static `@ClassRule` field declared as `ExternalResource`. Other rules require bu
 Discovery alone does not exercise a test. Unsupported calls and failed assertions
 fail the run. A fresh guest normally starts for each method. Tests with class fixtures can share a guest.
 The main looper can be driven by Espresso. UiAutomator can inspect views and virtual
-nodes, rotate the display, and send keys and gestures. Espresso can inject Back while it drives
+nodes, rotate the display, set text and send keys and gestures. Espresso can inject Back while it drives
 the main looper. UiAutomation can capture the display and returns null if a secure window is visible.
 Gaps remain in AndroidX test APIs and accessibility events. Instrumentation takes seed files but
 does not write to a persistent slot.
@@ -80,12 +84,40 @@ ART instrumentation supports the following reporting and scheduling options.
   so a listener usually hears a run start and finish around every test, as under Android Test Orchestrator.
   A missing or throwing listener cancels the run with `INSTRUMENTATION_CODE: 0` and a diagnostic.
   Tests keep their individual results.
+- `--record-deps FILE` and `--affected-by FILE` for [affected tests](affected-tests.md). Record
+  separately from coverage. Selected methods run interpreted.
+- `--exit-marks` and `--reap-early SEC` for isolated tests. The exit report includes watchdog shutdown,
+  output flushing and any remaining non-daemon threads.
+- `--record failed|all --record-dir DIR` for headless test movies. Use `--record-fps N` and
+  `--record-size WxH` to limit the rate and size. ART saves Motion-JPEG AVI even when asked for MP4.
+  The JUnit XML links the movie and reports its start time. Secure windows suppress capture.
+  Some platform effects, overlays and animated drawables can be absent. Each movie is limited to
+  30 minutes and 256 MiB.
 
-`bundle-check.py`, `coverage-check.py`, `workers-check.py` and `observer-gate.py` take `--engine art`. Test movies,
-`--record-deps`, exit marks, early reaping and `--rec` need the default engine, and an ART run with one of them stops
-with an error. A bundle's `looper.txt` lists the activity stack without the queued messages.
+`bundle-check.py`, `coverage-check.py`, `record-check.py`, `workers-check.py` and `observer-gate.py` take `--engine art`.
+The flight recorder (`--rec`, `--rec-window`, `--rec-checkpoint`, `--rec-crash-dir`, `--rec-crash-id`, `rec`) runs on ART, saving `.apkrec` archives with passive `input`, `logcat`, `net`, `db`/`db+values` and `screen` channels. A bundle's `looper.txt` lists the activity stack without the queued messages.
+`--snapshot` waits for the app to settle before `--shot`, `--anr-timeout SEC` (default 5, 0 off) runs an ANR watchdog (exit 11 with guest and host thread stacks), `--debug PORT` attaches JDWP (disabling the watchdog), `--trace FILE` and `adb shell perfetto` / `atrace` record Perfetto traces (`--trace-samples` adds stack samples), and `--ui-inspect` / `ui tree|at|node|find` inspect View and Compose hierarchies.
+`--fold`, `--skin` (`shot --skin`), `--status-bar`, `--nav-bar`, `--device-profile`, `--device-kind`, `--window`/`--window-x`/`--float-on-top`, `--prop`, `--sysfs` and `--skip-library` work on ART.
 When a redaction pattern matches the reproduction command, `repro.sh` omits the command and exits 1.
 Redaction covers text, so check screenshots separately before sharing a bundle.
+
+Set device declarations before app startup with `--feature NAME`, `--feature NAME=false` and
+`--build MODEL=SimPhone`. Repeat options to set other fields, including `TIME` in milliseconds
+and `VERSION.SECURITY_PATCH`. The last value wins. The API level stays fixed. Use `--serial VALUE`
+for a simulated serial. Without it, unprivileged calls to `Build.getSerial()` raise a security
+exception. Declaring a feature does not provide physical hardware. Explicit identity values
+also feed guest system property reads and `adb shell getprop`. Native property reads and
+the adb connection banner keep their defaults.
+
+Use `--setting global:KEY=VALUE`, `secure:KEY=VALUE` or `system:KEY=VALUE` to initialize
+Settings before the application starts. Repeat the option for more keys. Explicit
+`--font-scale` and `--anim-scale` take precedence over scale settings. Use `--bluetooth`
+to set Bluetooth state. Named slots retain ordinary settings across launches. Live values
+such as radio state and display scales follow the current device. Test runs get their own
+settings. Use the simulated shell for privileged writes. An app-requested restart preserves
+ordinary settings changed or deleted through the shell. A slot stores up to 4,096 settings
+and 4 MiB of combined key and value bytes. Older ART builds cannot open a slot saved with
+settings.
 
 Use `--location LAT,LNG` for a simulated fix before application startup. Over control, use
 `location LAT LNG`, `location run`, `location bike`, `location drive`, `location` or `location none`.
@@ -93,7 +125,10 @@ The phone starts with GPS and passive providers enabled and no coordinates. A re
 current location can wait up to 30 seconds for the first simulated fix. Supplying coordinates
 also enables the network and fused providers. The app still needs location permission.
 Use `location none` to disable updates and discard the previous fix.
-GPX files, Play services and pending-intent subscriptions are outside this implementation.
+Moving routes include speed and bearing in framework and plugin fixes. Listener requests
+can set a duration, minimum distance, minimum interval and update limit. A flush queues
+completion on the listener's executor. GPX files, hardware batching, Criteria and PendingIntent
+subscriptions are unsupported.
 
 Run `sensor list` to see the simulated hardware and current values. Try `sensor tilt -45 0`,
 `sensor light 300`, `sensor proximity near` or `sensor reset`. Set initial values with
@@ -123,12 +158,18 @@ Try `adb shell input tap 100 200`, `adb exec-out screencap -p`, `adb shell uiaut
 `adb pull /sdcard/window_dump.xml`. Use `adb forward tcp:0 tcp:PORT` or
 `adb forward tcp:0 localabstract:NAME` to reach a guest Java or translated ARM64 stream listener.
 This also works offline. It cannot reach a host port. Filesystem sockets and reverse forwarding are unavailable.
+Use `adb push` and `adb pull` with `/sdcard` for files the app can see or `/data/local/tmp` for temporary
+files that stay inside this adb server. The app's private data folder is unavailable through adb.
 
 With Android SDK Build Tools under `ANDROID_HOME` or `ANDROID_SDK_ROOT`, `adb install -t TEST.apk`
 can install one instrumentation package up to 128 MiB. The SDK's `lib/apksigner.jar` must verify both
 packages with the same signers and the test manifest must target the running package.
-`adb shell am instrument -w [-r] [-e KEY VALUE] PACKAGE/RUNNER` runs a separate offline guest with
-a 90 second timeout. The original activity stays open. The runner starts with fresh data and has
+`adb install --no-streaming -t TEST.apk` stages the same verified install in `/data/local/tmp`.
+`adb shell am instrument -w [-r] [-e KEY VALUE] PACKAGE[/RUNNER]` runs a separate guest with
+a 90 second timeout. Each run inherits the current Bluetooth, Wi-Fi and cellular state,
+the device identity, launch settings and initial scales.
+Settings written later by the app or shell stay with the running device. Host network access stays blocked.
+The original activity stays open. The runner starts with fresh data and has
 no native access or plugins. Ordinary app installs and split packages are unsupported.
 
 ADB has no authentication.
@@ -186,11 +227,16 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
 - Text larger than its view is scrolled to its cursor or its start, with or without focus. Taps and selection
   use the same scroll position as the text. Icons tinted from a color selector use its themed default color
   when the app requests a single color.
+- An attached view and its window share a root surface control. It reports rotation hints,
+  supports touch regions and clips child surfaces. Arbitrary layer transactions and input
+  transfer between processes are unsupported.
 - The [device probe](conformance.md) checks 4,105 answers from the app and activity against
-  an API 37 emulator. On the Mac, 3,580 matched exactly, up from 3,558 with the addition of
-  built-in display product metadata. Differences fell from 503 to 499.
-  There were 26 missing and 36 extra child getters because the parent object
-  was unavailable on one side. These count toward neither matches nor differences. The reasons are in
+  an API 37 emulator. On the Mac, 3,731 matched exactly and 374 differed. Modem reporting,
+  Bluetooth capabilities and permission-aware Wi-Fi scans added 40 matches. Static wallpapers and
+  vibration added another 28. Blob storage, contact keys and SDK sandbox queries added 20 more.
+  Lights, voice interaction, web apps and Protected Audience added 22 matches. All expected
+  getters answered. Another 36 child getters belonged to objects unavailable on the reference
+  device and count toward neither matches nor differences. The reasons are in
   `testapks/composeapp/device-probe-art-known.tsv`. This is a separate comparison from
   `scripts/art-parity.py`, which compares ART directly with the default engine. Run the comparison
   again with `--network-profile offline` to see which differences depend on the reported network.
@@ -200,8 +246,13 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   each instrumentation guest. Other profiles are `online`, `3g`, `lossy`, `latency:MS` and
   `bandwidth:KBPS`. Guest Java sockets and URL connections follow the delay and bandwidth
   settings. UDP, NIO channels and native sockets do not. Use `--no-network`
-  for a run that must stay offline. It takes precedence over either profile and disables the radios.
-  The default engine still reports a network under `--no-network` unless its profile is also `offline`.
+  to block host traffic. Like the default engine, ART can still report a connected network to the app.
+  Combine `--no-network` with `--network-profile offline` to also start in airplane mode.
+  Radio commands cannot restore host access. Link properties report the simulated router as
+  the sole DNS server. This does not run a DNS server or expose the host resolver settings.
+  `TrafficStats` counts bytes from Java TCP streams and HTTP bodies, including replayed data.
+  Packet counts are estimates. Each guest starts at zero. Native sockets, UDP, NIO and other
+  processes do not contribute.
   JobScheduler, and with it WorkManager, handles latency, deadlines, periods, back-off, content triggers
   and work queues while the app is open. A job
   that needs a network waits when there is none, and one that needs an idle device waits for good.
@@ -214,7 +265,14 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   Overlays above other apps are refused, as without the permission on a phone.
 - The built-in keyboard offers one layout for the device locale. A focused window can have an active
   input method without a text editor. Dialogs can request the soft keyboard before they open.
-  The battery broadcast and BatteryManager report a full battery on mains power.
+  The shortcut map lists the current keyboard layout. The keyboard advertises settings metadata
+  but does not open a settings screen.
+- The battery broadcast and BatteryManager report a full battery on mains power.
+  Use `thermal` to read the simulated thermal state and `thermal severe` to change it.
+  The status, headroom and listener callbacks follow the same state. Each test starts at `none`.
+- A phone or foldable can route calls between the earpiece and speaker. AudioManager reports
+  route changes to registered listeners. The simulated output mixer runs at 48 kHz with
+  512 frames per buffer. This describes the guest API and does not enable host playback.
 - Like the default engine, ART treats a requested permission from another app as granted at install time
   when its protection level is unknown. The other app and its data remain unavailable. Unknown Android
   permissions stay denied.
@@ -247,7 +305,7 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   larger than 8 MiB as a Parcel or 16 MiB with encoded attachments stays in the posting process.
   Smaller posts transfer separately at startup.
   The default is `--processes one`. With `--processes declared --instrument TEST.apk`, each test guest starts its own child processes. Only the target APK
-  loads in a child. Test runs use isolated data. For apps declaring secondary processes, coverage and
+  loads in a child. Test runs use isolated data. For apps declaring secondary processes, coverage, dependency recording and
   network replay require `--processes one` because the runner cannot combine child results.
   See the [process implementation and limits](internals/app-processes.md#the-art-engine-devapksimartartprocesses).
 - Activities go through their manifest: aliases, launch modes, results, stacks, saved state, configuration changes and
@@ -261,26 +319,72 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   platform's preferences (`android.preference`: settings activities with headers, fragments, dialogs, nested screens).
   Equalizers and the other audio effects keep their settings, as nothing plays through them.
 - Notifications have channels, groups, styles and actions, and the app can read its active ones. Alarms, clipboard, shortcuts,
-  app settings, storage volumes, media routes, HTML text and cookies answer as on a phone. There is no home screen to show or pin shortcuts on.
+  app settings, storage volumes, media routes, HTML text and cookies answer as on a phone. A simulated launcher accepts
+  shortcut pins for the current guest and sends the success callback. The app can query and
+  update pinned shortcuts. There is no visible home screen or persistent launcher database.
 - A game or player can draw with `lockCanvas` on a `SurfaceView`, a `TextureView` or a `Surface` from a thread of its own.
-  `ImageReader` accepts RGBA_8888, RGBX_8888 and RGB_565 frames. `ImageWriter` writes RGBA or RGBX frames.
-  `PixelCopy` reads a window or a surface.
+  `ImageReader` accepts RGBA_8888, RGBX_8888, RGB_565 and PRIVATE frames. PRIVATE images have no CPU
+  planes. Their `HardwareBuffer` contains RGBA pixels. Closing the reader invalidates acquired images.
+  `ImageWriter` writes RGBA or RGBX frames. `PixelCopy` reads a window or a surface.
+  Java `HardwareBuffer.create` supports one unprotected layer of RGBA8, RGBX8, RGB8 or RGB565 up to
+  4096 pixels per side. `Bitmap.wrapHardwareBuffer` needs GPU sampling usage and takes an immutable snapshot.
+  Translated ARM64 code can bind a guest buffer through an EGL image. The texture captures the pixels
+  at bind time and survives destruction of the image. YUV texture sampling is unavailable.
 - Content providers take batches of operations. `DownloadManager` downloads while the network is on, and waits with
   `--no-network`. Phone numbers are formatted by the North American plan; another country's plan is refused with its name.
+- Phone and foldable profiles report one GSM modem without a SIM or carrier. A phone-state grant
+  cannot expose device identifiers. Carrier settings return independent copies of unbranded
+  defaults. There are no carrier MMS settings. Cached managers recheck phone permissions.
+  IMS reports no registration. With `--feature android.hardware.telephony.euicc`, the eSIM
+  manager reports a disabled card and returns errors to in-process broadcast callbacks.
+  The simulated device has no administrator or managed profile.
+- With `--feature android.hardware.wifi.aware` or `--feature android.hardware.wifi.rtt`, apps can
+  check the corresponding manager and find the radio unavailable. Discovery and ranging are unsupported.
+  Wi-Fi scans and identifying details require access to Wi-Fi state, fine location and enabled
+  location services. They describe a simulated access point.
+- Phones, foldables and watches have one simulated on/off vibrator. Apps can play timed effects,
+  repeat and cancel them. The simulator has no individual motor IDs, amplitude or frequency controls.
+  No vibration reaches the host.
+- Apps can set static home and lock screen wallpapers and receive change notifications. The images
+  live in memory in one guest process. Reading the current image requires all-files or internal
+  wallpaper access for apps targeting API 34 or later. Older callers without access see the built-in
+  image. There is no live wallpaper, backup or drawing behind windows. Host wallpaper is untouched.
+- [Health Connect](health-connect.md) keeps records in memory for one guest. Use `--health week`
+  for sample steps, heart rates, sleep and weight, or supply inline JSON. The app must still
+  request the appropriate read or write permissions. The control commands `health types`,
+  `health list steps`, `health add week` and `health clear steps` work in instrumentation too.
+  There is no host file access or sharing across processes for this service.
+- Blob sessions support offset writes, digest checks at commit, read-only snapshots and leases.
+  Contact keys are opaque app data with Android contact permission checks. Both services keep data
+  only in the current guest process. They cannot share data with other apps or access host contacts.
+- An app can register SDK sandbox interfaces and preference key names. Loading an SDK reports
+  that the sandbox is disabled. No third-party SDK process starts or receives app data.
 - Credential Manager has no provider: a sign-in request hears that there are no credentials. `HttpEngine` sends its requests
   over HTTP/1.1, without a cache or two-way streams. A `PdfDocument` is written with each page as a picture.
-- `--network replay FILE.har` serves recorded HTTP and HTTPS responses to URLConnection and
-  HTTP/1 clients including OkHttp. Replay uses no external connections. A missing request returns
-  HTTP 599 and fails the test unless the test checks and clears it with `network unmatched clear`.
-  Use the online profile to make recorded responses reachable. Recording, HTTP/2, WebSockets,
-  native traffic replay and custom matching options remain unsupported.
+- `--network record FILE.har`, `--network replay FILE.har`, `--network-inspect`, `--network-host` and
+  `--network-trust` work across `HttpURLConnection`, OkHttp, raw sockets, native sockets and `--webview on`.
+  Replay supports `--network-match`, `--network-loose`, `--network-redact`, `--network-ignore-header`,
+  `--network-ignore-query`, `--network-replay-mark`, `--network-replay-timing`, and
+  `--network-unmatched fail|respond|fetch:OUT` (with `.secrets`), plus live inspector rules
+  (`network rule add|set|remove|clear|list|max`, `network detail ID`) and radio controls (`--wifi`,
+  `--wifi-signal`, `--cellular`). HTTP/2 tapping remains unsupported.
 - The simulated Bluetooth adapter starts on. Use `--bluetooth off`, then `bluetooth on`, `off`
-  or `toggle`. Add a peripheral with `--ble heart-rate` or `--ble battery`. The control commands
-  are `ble add PRESET[:ADDRESS]`, `ble remove ADDRESS|all` and `ble rssi ADDRESS DBM`.
-  Guest legacy advertisements are visible to simulated scans. A2DP service listeners receive
-  callbacks on the main looper when the adapter switches on or off. Closing the proxy cancels
-  pending callbacks. There are no paired audio devices, host radio access,
-  GATT connection, extended advertising, manufacturer data or PendingIntent scan delivery.
+  or `toggle`. Add [scripted peripherals](ble.md) with `--ble heart-rate`, `--ble battery`
+  or `--ble FILE` (JSON, up to 1 MiB). Repeat the option for more devices.
+  Use `ble add PRESET[:ADDRESS]` or `ble add JSON` during a run, then `ble remove ADDRESS|all`
+  or `ble rssi ADDRESS DBM`. The control socket accepts inline JSON only for custom devices.
+  Simulated scans see legacy advertisements by default. Use `setLegacy(false)` to include
+  extended advertising sets with service and manufacturer data. Five sets can be registered
+  at once. Disabling a set keeps its slot until the app stops it.
+  Scans support masked UUID, manufacturer and service data filters, batching, first match,
+  match lost and delivery to a PendingIntent.
+  A2DP service listeners receive callbacks on the main looper when the adapter switches on or off.
+  Closing the proxy cancels pending callbacks. Central GATT clients can connect, discover services,
+  read and write characteristics, subscribe to notifications and request MTU, RSSI and PHY changes.
+  `requestConnectionPriority` reports simulated connection parameters asynchronously on a live link.
+  Use `ble notify ADDRESS CHAR HEX`, `ble set ADDRESS CHAR HEX` and `ble disconnect ADDRESS`
+  to drive a connection. Pairing simulates bond state and interruptions without PIN exchange.
+  Host radio access, GATT server mode and periodic advertising remain unavailable.
 - `MediaExtractor` reads local MP4, M4A, 3GP, WebM and Ogg Opus samples. `MediaMuxer` writes
   encoded H.264, HEVC, MPEG-4 video and AAC samples into guest MP4 and 3GP files.
   Writing through a file descriptor preserves the caller's file position.
@@ -294,30 +398,47 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   `IllegalStateException`. Video preparation also fails without a decoder.
   `MediaPlayer` and `VideoView` play local video silently. Playback decodes batches scaled to
   fit within 640 by 640 pixels. Seeking and frame timing are approximate. Slow decoding can skip frames.
-  With FFmpeg enabled, `MediaCodecList` lists software H.264 and HEVC decoders. Synchronous
-  `MediaCodec` sends pictures to a Surface once it receives the next key frame or end of stream.
-  It needs closed groups of pictures. There is no encoder, DRM, asynchronous codec or raw output buffer support.
-  The device has no camera, microphone, sound output, NFC or fingerprint reader.
+  On Apple Silicon Macs, `MediaCodecList` and `MediaCodec` use VideoToolbox and AudioToolbox directly
+  (no FFmpeg required) for H.264 decode and encode (buffer, `Surface` and persistent `Surface` input, sync
+  and async callbacks), HEVC decode, VP9 decode, AAC decode and encode, and Opus decode. On Linux and
+  Windows, optional FFmpeg enables software H.264 and HEVC `Surface` decoding. `MediaRecorder` records
+  MP4 and 3GP video (from a `Surface` or persistent `Surface` with H.264) and timed AAC silence tracks
+  (DRM remains unavailable; `MediaRecorder` does not yet encode live microphone audio into the AAC track).
+  Pass `--camera fake` or `--camera fake=IMAGE` (with optional `--camera-sizes`) for simulated back and
+  front Camera2 devices (30 fps frames to `ImageReader`, `SurfaceTexture`, previews and encoder surfaces,
+  controlled with `camera` commands; under the macOS sandbox `camera image PATH` only reads files allowed
+  by the launch profile). Pass `--mic synthetic` or `--mic FILE.wav` (and `mic` commands) for a simulated
+  microphone (`PackageManager.FEATURE_MICROPHONE`, `AudioRecord`, `Visualizer`); `--audio on|mute|off`
+  controls audio codec availability. The device has no host audio output or NFC.
+  A phone includes one simulated strong fingerprint reader (`PackageManager.FEATURE_FINGERPRINT`)
+  backed by `BiometricManager`, `BiometricPrompt`, `FingerprintManager` and `KeyguardManager`,
+  configured with `--biometrics enrolled|auto` and driven with `biometrics` control or adb commands.
   An `AudioTrack` plays in silence at the right speed.
 - Java EGL10, EGL14 and translated ARM64 EGL use software rendering. The reported OpenGL ES
   version is 3.0. ES 2 and 3 contexts support a subset of the API. Pbuffers, windows and textures
   are limited to 4096 pixels per side. `GLSurfaceView` runs its renderer on its own thread.
+  A native window can request a fixed buffer size. ART scales that buffer to the window.
+  A SurfaceTexture receives the buffer at the size the app drew.
   The CPU renderer draws indexed and non-indexed triangles, strips and fans, with matrix transforms,
-  vertex colors, a 2D or external texture, depth testing, culling and blending. Java EGL can set
-  presentation timestamps for an `ImageReader` or standalone `SurfaceTexture`. Readback and window swaps
-  include these draws. Unsupported shader syntax fails compilation with a diagnostic.
-  Offscreen rendering supports RGBA8 color and depth buffers with up to four samples, and
-  nearest-neighbor color resolves. Framebuffers can attach level-zero RGBA8 array layers and follow
-  changes to their storage. A failed read from an incomplete or multisampled framebuffer leaves the
-  destination unchanged. General GLSL, stencil tests, ES 1 contexts and Vulkan are unavailable.
+  vertex colors, depth testing, culling and blending. Java and native EGL can set presentation
+  timestamps for an `ImageReader` or standalone `SurfaceTexture`. The GLSL ES 1.00 and 3.00 subset
+  handles simple conditional directives and object macros. Fragment shaders can combine several
+  2D and external texture samples using one set of texture coordinates, including constant indices
+  into sampler arrays. Unsupported expressions fail compilation with a diagnostic.
+  Offscreen rendering supports RGBA8 texture attachments at level zero, color and depth renderbuffers
+  with up to four samples, and nearest-neighbor color resolves. Array layers track changes
+  to texture storage. A failed read from an incomplete or multisampled framebuffer leaves
+  the destination unchanged. The stencil buffer has eight bits
+  per sample and supports separate front and back operations. General GLSL, ES 1 contexts and
+  Vulkan are unavailable.
 - The public `java.*` and `javax.*` API of the JDK that Android has too is there for the app: its classes can extend
   and implement library types, and both sides see one object. Reflection, `Proxy`, method handles, `VarHandle`,
   atomics, `Unsafe` fields and serialization work on the app's own classes. A type Android lacks (`java.awt`, for one)
   is missing for the app as well. Files, processes, properties, threads, class loading and `System.exit` stay inside
   the app: it cannot start a host program or read a host file. Stack traces name the app's methods without line numbers.
-- `java.io`, `java.nio.file`, `android.system.Os` and `ParcelFileDescriptor` share one set of files with modes, pipes
-  and the `/proc` files apps read. Symbolic links, `mmap` and sockets through `Os`, file watching and
-  `FileStore` are refused with their name.
+- `java.io`, `java.nio.file`, `android.system.Os` and `ParcelFileDescriptor` share one set of files with modes,
+  symbolic links, FIFOs, pipes, in-VM `mmap`/`SharedMemory`, Linux `inotify` (for translated ARM64 code) and
+  the `/proc` and `/sys` files apps read. `Os` sockets and `FileStore` are refused with their name.
 - SQLite is the host's own library through `java.lang.foreign`, so it needs a JDK 22 or newer. Transactions,
   write-ahead logging, cursor windows, triggers, bound types and Android's exceptions work as Room and SQLDelight use
   them. Functions written in Java for SQL and `SQLiteRawStatement` do not.
@@ -347,20 +468,34 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   reaches the view with focus, the screen and then the options menu. `viewtree`
   prints the views with their sizes in the default engine's format. A web page or a contact that an app hands to another
   app gets a notice on the screen, since no such app is installed.
-- The APK stays open while the app runs, and can still be replaced or deleted, on Windows too. Layouts, drawables and
-  assets read after a rebuild come from the new file, as code and the resource table do not: start the app again.
+- The APK stays open while the app runs; replacing it by rename (atomic swap) keeps mapped `STORED` DEX
+  and `resources.arsc` intact, while modifying or truncating the file in place can affect running reads
+  (matching the default engine). Layouts, drawables and assets read after a rebuild come from the new file.
 - By default a `WebView` shows plain local markup, links and pictures. On an Apple Silicon Mac with
   macOS 14 or newer and a login session, `--webview offline` uses the installed WebKit adapter for
-  local HTML, including in instrumentation. It supports taps, scrolling, basic keyboard and input
-  method editing, script evaluation and public guest methods annotated with `@JavascriptInterface`.
+  local HTML, and `--webview on` enables online HTTP/HTTPS and WebSocket pages routed through the
+  JVM's transport (keeping WebKit's direct network proxy closed and honoring `--no-network`,
+  `--network-host`, `--network-trust` and `INTERNET`). Both modes support taps, scrolling,
+  keyboard and input method editing, virtual page accessibility nodes, script evaluation,
+  `shouldInterceptRequest` and public guest methods annotated with `@JavascriptInterface`.
   Use trusted APKs and trusted page content. Any script in the document can call those methods.
-  An explicit HTTPS base with a valid host and no credentials gives in-memory HTML its origin on macOS.
-  Other bases use `about:blank`. The page cannot fetch web or file resources. Add `--no-network` to also
-  restrict the APK's own network access. Remote browsing, page accessibility, printing and PDF
-  viewing remain unsupported. The offline adapter reports its own version under
-  `com.android.webview`. It remembers service worker settings without running workers.
-  Traces include local navigation times only. `CookieManager.flush()` saves cookies in the guest's
-  data directory. The manager and WebKit have separate cookie stores.
+  On commit, the client receives the history address in `doUpdateVisitedHistory` and the page address
+  in `onPageCommitVisible`. `createWebMessageChannel()`, `postWebMessage(WebMessage, Uri)`,
+  `WebMessagePort` transfer to and from JavaScript (`window.onmessage` and `event.ports`), and
+  AndroidX `WebViewCompat.addWebMessageListener` work on macOS WKWebView pages (both offline and
+  online). `createPrintDocumentAdapter` lays out and renders the current page into a `PdfDocument`
+  via `onLayout`/`onWrite`; interactive PDF viewing and a system print spooler remain unsupported.
+  In `--webview offline`, an explicit HTTPS base with a valid host and no credentials gives in-memory
+  HTML its origin on macOS, other bases use `about:blank`, and the page cannot fetch web resources.
+  Add `--no-network` to also restrict the APK's own network access. When the macOS WebKit adapter is
+  installed, `Packages` reports `com.android.webview` and `android.software.webview`. It remembers
+  service worker settings without running workers.
+  Traces include local navigation times only. Pages with an HTTPS base share cookies with the guest's
+  `CookieManager`. A change may take a moment to appear in an open page. HttpOnly values stay in
+  the guest. Script can briefly see its own write under the same name until the manager next reads
+  the page store. `CookieManager.flush()` saves cookies in the guest's data directory.
+  AndroidX profiles isolate cookies and DOM storage. Select a profile before loading a page.
+  With a data slot, saved cookies survive a restart. DOM storage lasts for the current guest.
 - `--locale TAG` selects the device locale (default `en-US`). The resource reader handles scalar strings,
   integers, booleans and colors with default, language, region and SDK qualifiers. Asset reads are capped
   at 8 MiB per file. Try `--locale pt-BR testapks/locale-fixture/locale-fixture.apk` to see the application
@@ -373,6 +508,7 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   access to the host, on a Mac less what the sandbox denies.
   The control client can write a screenshot to a path on the host. Use a token on a shared machine.
 - Supported launch options include `--activity NAME`, `--ez KEY true|false`, `--device NAME`, `--appearance light|dark`, `--font-scale FACTOR`, `--soft-keyboard`, `--permissions ask|screen|grant|deny`, `--headless`, `--shot FILE`,
+  `--build FIELD=VALUE`, `--serial VALUE`, `--feature NAME[=false]`, `--setting TABLE:KEY=VALUE`,
   `--max-fps N`, `--processes one|declared`, `--timezone ZONE`, `--clock TIME`, `--anim-scale N`, `--no-activity`, `--broadcast INTENT`,
   `--exit-after-first-frame`, `--control PORT|auto`, `--control-token-file FILE`, `--no-sandbox` and `--timeout SEC`.
   `--no-activity` starts the application headlessly, with adb and control available on request. Commands such as `back`
@@ -618,7 +754,7 @@ that needs extras from its caller, and one from a library fixture that checks a 
 supplied only by the default runtime. The resource-only fixture now selects `.High` in the manifest check.
 In a separate offline run with `--allow-native --translate-arm64`, all three native targets drew a first
 frame. NativeSurfaceActivity's 32×24 software buffer filled the TextureView with the expected red and green
-quadrants. The native EGL producer now uses a software display and swaps a window surface.
+quadrants. The native EGL path now also draws into a TextureView in the headless `NativeEglTest` checks.
 
 ## Recent issue reproductions
 

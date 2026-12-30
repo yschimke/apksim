@@ -43,12 +43,14 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -171,7 +173,7 @@ final class AppProcesses {
     return p != null ? p : app().getPackageName();
   }
 
-  private static String self() {
+  static String self() {
     return name(defaultName());
   }
 
@@ -201,7 +203,9 @@ final class AppProcesses {
     synchronized (ProcessNotifications.ORDER) {  // another thread may be in the middle of a change, not yet pending
       for (int n = reply.readInt(); n > 0; n--) ProcessNotifications.apply(ProcessNotifications.Change.read(reply), defaultName());
     }
+    ProcessClipboard.take(reply);
     reply.recycle();
+    ProcessClipboard.follow();
   }
 
   private static IBinder hub;
@@ -263,6 +267,10 @@ final class AppProcesses {
     final CompletableFuture<IBinder> node = new CompletableFuture<>();
     volatile int pid;
     volatile Process jvm;
+    /** Another of the app's processes killed it. */
+    volatile boolean killed;
+    /** What it ended with, once {@link #status} has asked. */
+    private Integer status;
     /** Of what it changed before it attached, for it to have then; guarded by ProcessNotifications.ORDER. */
     final List<ProcessNotifications.Change> acks = new ArrayList<>();
     /** The last of the device's changes it started with (ProcessDevice). */
@@ -271,9 +279,37 @@ final class AppProcesses {
     Other(String name) {
       this.name = name;
     }
+
+    /** What it ended with, which can come a little after its binder's end; 0 when that is not known, or it was killed. */
+    synchronized int status() {
+      if (status != null) return status;
+      status = 0;
+      try {
+        if (killed) return status;
+        if (jvm != null && jvm.waitFor(pid == 0 ? 0 : 2000, TimeUnit.MILLISECONDS)) status = jvm.exitValue();
+        else if (pid == 0) status = 1;  // it never came up
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return status;
+    }
   }
 
   private static final Map<String, Other> OTHERS = new LinkedHashMap<>();
+  /** The last of each name that has ended. */
+  private static final Map<String, Other> ENDS = new ConcurrentHashMap<>();
+
+  /** The status process NAME last ended with, 0 for none. */
+  static int status(String name) {
+    Other o = ENDS.get(name);
+    return o == null ? 0 : o.status();
+  }
+
+  /** The status the process NAME that had NODE ended with, 0 while it runs. */
+  static int status(String name, IBinder node) {
+    Other o = ENDS.get(name);
+    return o == null || o.node.isCompletedExceptionally() || o.node.getNow(null) != node ? 0 : o.status();
+  }
 
   /** The node of process NAME, started if START and it does not run; null when it does not run or could not start. */
   private static IBinder started(String name, boolean start) {
@@ -324,7 +360,7 @@ final class AppProcesses {
       "cameraSizes", "location", "sensors", "ble", "biometricsEnrolled", "biometricsAutoMatch", "moveSharedData",
       "firstInstallTime", "systemLimits", "anrTimeout", "noAutofill", "statusBar", "navBar", "maxFps", "windowExtensions", "touchMode", "webview", "experimental.gmsLocation", "wear.sdkInt",
       "wear.dynamicColor", "gles", "gles.dir", "gles.sdk", "gles.installed",
-      "snapshot", "noGpu", "gpuBitmaps", "cpuLayerEffects", "agslCpu", "caretBlink", "realViewAnimations", "uiVectorAnimations");  // what is drawn, and how
+      "snapshot", "uiInspect", "noGpu", "gpuBitmaps", "cpuLayerEffects", "agslCpu", "caretBlink", "realViewAnimations", "uiVectorAnimations");  // what is drawn, and how
   private static final List<String> SHARED_GROUPS = List.of("apksim.build.", "apksim.setting.", "apksim.ble.", "apksim.sysfs.");
 
   private static void start(Other o) throws IOException {
@@ -402,7 +438,9 @@ final class AppProcesses {
   private static void gone(Other o) {
     synchronized (OTHERS) {
       if (!OTHERS.remove(o.name, o)) return;
+      ENDS.put(o.name, o);
     }
+    o.status();  // before it is made to end
     if (o.jvm != null) o.jvm.destroyForcibly();
     if (o.node.isDone() && !o.node.isCompletedExceptionally()) AwayActivity.ended(o.node.join());
     if (o.pid == 0) return;
@@ -598,6 +636,29 @@ final class AppProcesses {
     for (var e : running(null).entrySet()) tellDevice(e.getKey(), e.getValue(), c);
   }
 
+  /** What is on the clipboard here ({@link ProcessClipboard}, which is locked): to the default process, or to all others. */
+  static void tellClipboard() {
+    if (other()) {
+      Parcel data = clipboard();
+      if (data == null) return;
+      later(defaultName(), () -> call(hub(), CLIPBOARD, data).recycle());
+      return;
+    }
+    for (var e : running(null).entrySet()) {
+      Parcel data = clipboard();
+      if (data == null) return;
+      later(e.getKey(), () -> call(e.getValue(), CLIPBOARD, data).recycle());
+    }
+  }
+
+  /** Null when what is on it is too large. */
+  private static Parcel clipboard() {
+    Parcel data = request();
+    if (ProcessClipboard.write(data)) return data;
+    data.recycle();
+    return null;
+  }
+
   static void tellDevice(String process, IBinder node, String[] c) {
     later(process, () -> {
       Parcel data = request();
@@ -682,17 +743,22 @@ final class AppProcesses {
   static void sendPending() {
     if (!other()) return;
     ending = true;
+    send(List.of(BackgroundWork::tellFinished, AppProcesses::forwardActivities, Host::awayFinishing), null);
+  }
+
+  /** WHAT, and all that waits to go to process TO, or to any for null. */
+  private static void send(List<Runnable> what, String to) {
     // Any thread may end the process, with the main one in the middle of a change to what these read: it ends all the same.
-    for (Runnable each : List.<Runnable>of(BackgroundWork::tellFinished, AppProcesses::forwardActivities, Host::awayFinishing)) {
+    for (Runnable each : what) {
       try {
         each.run();
       } catch (RuntimeException e) {
-        System.err.println("[apksim] not all that this process asked of the others went out before its end: " + e);
+        System.err.println("[apksim] not all that this process asked of the others went out before the end: " + e);
       }
     }
     List<ExecutorService> all;
     synchronized (CALLS) {
-      all = new ArrayList<>(CALLS.values());
+      all = to == null ? new ArrayList<>(CALLS.values()) : List.of(calls(to));
     }
     long end = System.nanoTime() + 2_000_000_000L;
     for (ExecutorService e : all) {
@@ -1455,6 +1521,12 @@ final class AppProcesses {
     later(process == null ? defaultName() : process, startOrCall(process, what, token, away(what, token, more)));
   }
 
+  /** ActivityManager.AppTask's calls in another process: the default one has the task whole, so it is removed there, or brought to the front. */
+  static void tellTask(boolean remove) {
+    forwardActivities();  // what was started before
+    tellAway(null, AwayActivities.TASK, 0, d -> d.writeInt(remove ? 1 : 0));
+  }
+
   private static Call startOrCall(String process, int what, int token, Parcel data) {
     return what == AwayActivities.START ? () -> startAway(process, token, data) : awayCall(process, data, token);
   }
@@ -1503,6 +1575,7 @@ final class AppProcesses {
     } finally {
       start.recycle();
       IBinder in = a.node;
+      if (in != null && !in.isBinderAlive()) dead(process, in);
       // It did not start, or gone() was there before it had its node.
       if (in == null || !in.isBinderAlive() || !running(null).containsValue(in)) a.ended();
     }
@@ -1582,6 +1655,10 @@ final class AppProcesses {
         AwayActivity a = AwayActivity.of(token);
         if (a != null) Host.awayBack(a);
       });
+      case AwayActivities.TASK -> {
+        boolean remove = data.readInt() != 0;
+        main.post(() -> AppTasks.asked(remove));
+      }
       default -> throw new IllegalArgumentException("screen " + what);
     }
   }
@@ -1589,10 +1666,13 @@ final class AppProcesses {
   /** Process.killProcess of another of the app's processes: false when PID is none of them. */
   static boolean kill(int pid) {
     if (!pids.containsKey(pid) || pid == android.os.Process.myPid()) return false;
-    if (!other()) return killed(pid);
+    if (!other()) return killed(pid, null);
+    // What it has asked for by now is the system's on a device: a helper that starts the app again starts first and kills then.
+    if (defaultName().equals(pids.get(pid))) send(List.of(AppProcesses::forwardActivities, Host::awayFinishing), defaultName());
     try {
       Parcel data = request();
       data.writeInt(pid);
+      data.writeString(Restarts.pending());
       call(hub(), KILL, data).recycle();
     } catch (RemoteException e) {
       // The default process was the one: this one goes with it.
@@ -1600,9 +1680,26 @@ final class AppProcesses {
     return true;
   }
 
-  private static boolean killed(int pid) {
+  /** START: what the process that asks for it started right before, or null. */
+  private static boolean killed(int pid, String start) {
     if (pid == android.os.Process.myPid()) {
-      android.os.Process.killProcess(pid);
+      // Right behind the starts another process asked for, which the main thread has yet to take. One may have come up by
+      // then, and START makes it a restart (Restarts) all the same. At once if that thread is stuck.
+      var once = new AtomicBoolean();
+      var taken = new CountDownLatch(1);
+      Runnable end = () -> {
+        taken.countDown();
+        if (!once.compareAndSet(false, true)) return;
+        if (start != null) Restarts.pending(start);
+        android.os.Process.killProcess(pid);
+      };
+      new Handler(Looper.getMainLooper()).post(end);
+      try {
+        taken.await(1, TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      end.run();
       return true;
     }
     Other killed = null;
@@ -1610,6 +1707,7 @@ final class AppProcesses {
       for (Other o : OTHERS.values()) if (o.pid == pid) killed = o;
     }
     if (killed == null) return false;
+    killed.killed = true;
     // The process itself, not only what started it: a standby's client is not the standby.
     ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
     gone(killed);  // now: what is asked of the process next is for a new one
@@ -1620,7 +1718,7 @@ final class AppProcesses {
 
   private static final String DESCRIPTOR = "dev.apksim.IAppProcess";
   private static final int BIND = 1, UNBIND = 2, START = 3, STOP = 4, PROVIDER = 5, BROADCAST = 6, RUNNING = 7, PERMISSIONS = 8,
-      NOTIFICATIONS = 9, DEVICE = 10, OBSERVERS = 11, JOB = 12, WORK = 13, SCREEN = 14;
+      NOTIFICATIONS = 9, DEVICE = 10, OBSERVERS = 11, JOB = 12, WORK = 13, SCREEN = 14, CLIPBOARD = 15;
   /** The default process's alone. */
   private static final int ATTACH = 20, PROCESS = 21, ROUTE = 22, ACTIVITY = 23, KILL = 24;
   /** To a {@link Bound}. */
@@ -1707,6 +1805,16 @@ final class AppProcesses {
           ProcessDevice.apply(data.createStringArray());
           reply.writeNoException();
         }
+        case CLIPBOARD -> {
+          Parcel copy = Parcel.obtain();  // for the main thread, once this one's is gone
+          copy.appendFrom(data, data.dataPosition(), data.dataAvail());
+          copy.setDataPosition(0);
+          main.post(() -> {
+            ProcessClipboard.take(copy);
+            copy.recycle();
+          });
+          reply.writeNoException();
+        }
         case OBSERVERS -> {
           String from = data.readString();
           Uri uri = data.readTypedObject(Uri.CREATOR);
@@ -1753,6 +1861,7 @@ final class AppProcesses {
           var notifications = attach(data.readString(), data.readInt(), data.readStrongBinder());
           reply.writeNoException();
           writeAll(notifications, reply);
+          ProcessClipboard.write(reply);
         }
         case PROCESS -> {
           IBinder b = started(data.readString(), data.readInt() != 0);
@@ -1772,7 +1881,7 @@ final class AppProcesses {
           reply.writeNoException();
         }
         case KILL -> {
-          killed(data.readInt());
+          killed(data.readInt(), data.readString());
           reply.writeNoException();
         }
         default -> {
@@ -1797,6 +1906,7 @@ final class AppProcesses {
       notifications.addAll(ProcessNotifications.all());
       ProcessDevice.attached(name, theirs, o.changes, () -> o.node.complete(theirs));
     }
+    ProcessClipboard.follow();
     tellPermissions(name, theirs);  // it began with those of when it was started, and one may have changed since
     tellRunning();
     return notifications;

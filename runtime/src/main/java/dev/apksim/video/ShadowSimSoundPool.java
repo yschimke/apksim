@@ -25,7 +25,7 @@ import org.robolectric.util.ReflectionHelpers;
  * while any plays. As on a device: at most maxStreams at once, a new one taking the place of the oldest of the lowest
  * priority that is not above its own; the first megabyte of a sound is kept; play answers 0 for a sound not loaded yet.
  *
- * <p>Robolectric's record of what was played stays, and in a test run nothing is mixed: a stream is then only a number.
+ * <p>In a test run Robolectric's record of what was played is kept and nothing is mixed: a stream is then only a number.
  */
 @Implements(SoundPool.class)
 public class ShadowSimSoundPool extends ShadowSoundPool {
@@ -69,6 +69,7 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   private int max = 1;
   private int lastStream;
   private Thread mixer;
+  private int track;  // one for the pool's life, 0 until it is heard
   private boolean released;
 
   @Implementation
@@ -91,7 +92,7 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   protected int load(String path, int priority) {
     try {
       MediaInput in = MediaInput.path(path);
-      return load(super.load(path, priority), in);
+      return load(id(() -> super.load(path, priority)), in);
     } catch (IOException e) {
       System.err.println("[apksim] SoundPool: error loading " + path + ": " + e.getMessage());
       return 0;
@@ -106,9 +107,18 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
       in = MediaInput.uri(context, new Uri.Builder().scheme("android.resource").authority(context.getPackageName())
           .appendPath(Integer.toString(resId)).build());
     } catch (IOException | RuntimeException e) {
+      System.err.println("[apksim] SoundPool: error loading resource " + resId + ": " + e);
       context.getResources().getValue(resId, new android.util.TypedValue(), true);  // throws for no such resource, as a device does
     }
-    return load(super.load(context, resId, priority), in);
+    MediaInput found = in;
+    return load(id(() -> super.load(context, resId, priority)), found);
+  }
+
+  /** Robolectric's own number for a sound; its lists are not for several threads. */
+  private int id(java.util.function.IntSupplier load) {
+    synchronized (lock) {
+      return load.getAsInt();
+    }
   }
 
   /** load(AssetFileDescriptor) and load(FileDescriptor, long, long). */
@@ -116,8 +126,9 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   protected int _load(FileDescriptor fd, long offset, long length, int priority) {
     try {
       MediaInput in = MediaInput.descriptor(fd, offset, length);
-      return load(super.load("fd:" + offset, priority), in);
+      return load(id(() -> super.load("fd:" + offset, priority)), in);
     } catch (IOException e) {
+      System.err.println("[apksim] SoundPool: error loading a descriptor: " + e.getMessage());
       return 0;
     }
   }
@@ -153,6 +164,7 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
         System.err.println("[apksim] SoundPool: a sound that is not decoded here plays silently (docs/internals/media.md)");
         return SILENT;
       }
+      reader.packed = true;
       short[] all = new short[1 << 14];
       int n = 0, channels = 0, rate = 0;
       for (short[] pcm; n < SOUND_MAX / 2 && (pcm = reader.next()) != null; ) {
@@ -171,24 +183,23 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
   @Implementation
   protected boolean unload(int soundID) {
     boolean was = loading.remove(soundID);
-    Sound s = sounds.remove(soundID);
-    if (s != null) {
-      synchronized (lock) {
-        streams.removeIf(x -> x.sound == s && s != SILENT);
-      }
-    }
-    return was || s != null;
+    return sounds.remove(soundID) != null || was;  // a stream of it plays on, as on a device
   }
 
   // The seven-argument _play (since Android 14) calls this one.
   @Implementation
   @Override
   protected int _play(int soundID, float leftVolume, float rightVolume, int priority, int loop, float rate) {
-    super._play(soundID, leftVolume, rightVolume, priority, loop, rate);
+    if (System.getProperty("apksim.instrument") != null) {
+      synchronized (lock) {
+        super._play(soundID, leftVolume, rightVolume, priority, loop, rate);
+      }
+    }
     Sound sound = sounds.get(soundID);
     if (sound == null) return 0;
     synchronized (lock) {
       if (released) return 0;
+      if (sound.pcm.length == 0 || !SoundOut.possible()) return ++lastStream;  // takes nobody's place
       if (streams.size() >= max) {
         Stream least = streams.get(0);
         for (Stream s : streams) if (s.priority < least.priority) least = s;
@@ -203,10 +214,8 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
       s.left = leftVolume;
       s.right = rightVolume;
       s.rate = speed(rate);
-      if (sound.pcm.length > 0 && SoundOut.possible()) {
-        streams.add(s);
-        mix();
-      }
+      streams.add(s);
+      mix();
       return s.id;
     }
   }
@@ -277,6 +286,7 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
       released = true;
       streams.clear();
       lock.notifyAll();
+      if (mixer == null && track != 0) AudioTap.released(track);  // or the mixer does
     }
   }
 
@@ -294,6 +304,7 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
       lock.notifyAll();
       return;
     }
+    if (track == 0) track = SoundOut.track();
     AudioAttributes attributes = ReflectionHelpers.getField(real, "mAttributes");
     int stream = SoundOut.streamOf(attributes);
     mixer = new Thread(() -> mixing(stream), "apksim-soundpool");
@@ -309,7 +320,6 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
 
   private void mixing(int stream) {
     SoundOut out = null;
-    int track = SoundOut.track();
     float[] sum = new float[BLOCK * 2];
     long before = System.nanoTime();
     try {
@@ -324,10 +334,7 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
           if (!playing()) {
             // The output stays open for a moment: effects come one after another.
             if (!released) lock.wait(1000);
-            if (!playing()) {
-              mixer = null;
-              return;
-            }
+            if (!playing()) return;
             before = System.nanoTime();
           }
           if (heard) {
@@ -349,12 +356,19 @@ public class ShadowSimSoundPool extends ShadowSoundPool {
         if (!out.write(pcm, 2, FULL)) heardNothing(BLOCK);
       }
     } catch (InterruptedException e) {
+      // Nobody does.
+    } catch (RuntimeException | Error e) {
+      System.err.println("[apksim] SoundPool: the output ended: " + e);
       synchronized (lock) {
-        mixer = null;
+        streams.clear();
       }
     } finally {
       if (out != null) out.close();
-      AudioTap.released(track);
+      synchronized (lock) {
+        mixer = null;
+        if (released) AudioTap.released(track);
+        else mix();  // a stream that began meanwhile
+      }
     }
   }
 

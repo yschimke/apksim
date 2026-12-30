@@ -31,6 +31,7 @@ final class Bitmaps {
     boolean mutable = true, alpha = true, premultiplied = true, mipmap;
     Patch patch;
     Object space;
+    ArmBitmaps.Hardware hardware;
 
     Pixels(int w, int h) { super(w, h, TYPE_INT_ARGB_PRE); }
 
@@ -229,6 +230,7 @@ final class Bitmaps {
       case "getHeight" -> { return h; }
       case "getScaledWidth" -> { return scale(w, p.density, a[0]); }
       case "getScaledHeight" -> { return scale(h, p.density, a[0]); }
+      case "getHardwareBuffer" -> { return HardwareBuffers.fromBitmap(p); }
       case "getConfig" -> { return vm.framework.graphics.constant(CONFIG, p.config); }
       case "getDensity" -> { return p.density; }
       case "setDensity" -> p.density = (int) a[0];
@@ -418,6 +420,7 @@ final class Bitmaps {
   /** The static factories of Bitmap. */
   private static Object made(Vm vm, String name, String method, Object[] a) {
     switch (name) {
+      case "wrapHardwareBuffer" -> { return HardwareBuffers.bitmap(vm, (Obj) a[0], a[1]); }
       case "createScaledBitmap" -> {
         BufferedImage src = image(a[0]);
         int w = (int) a[1], h = (int) a[2];
@@ -429,9 +432,9 @@ final class Bitmaps {
         int i = 0;
         int density = DENSITY;
         if (a[0] instanceof Obj first && !first.type.equals(TYPE)) {
-          if (first.type.equals(RenderNodes.PICTURE)) {
+          if (vm.isInstance(first, RenderNodes.PICTURE)) {
             int w = a.length > 1 ? (int) a[1] : (int) vm.call(first, "getWidth", "()I"), h = a.length > 1 ? (int) a[2] : (int) vm.call(first, "getHeight", "()I");
-            Pixels p = (Pixels) RenderNodes.render(first, w, h);
+            Pixels p = (Pixels) RenderNodes.render(vm, first, w, h);
             p.mutable = false;
             if (a.length > 3 && !config(a[3]).equals("HARDWARE")) p.config = config(a[3]);
             return peer(vm, p);

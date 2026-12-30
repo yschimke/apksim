@@ -8,7 +8,7 @@ import java.util.Map;
 
 /** Questions about the device and the app's place on it whose answer needs a look at the engine, but no state of their own. */
 final class DeviceFacts {
-  private static final String DRAWABLE = "Landroid/graphics/drawable/Drawable;", TRANSITIONS = "Landroid/transition/TransitionManager;",
+  private static final String TRANSITIONS = "Landroid/transition/TransitionManager;",
       CALLER = "Landroid/app/ComponentCaller;", LIST = "Ljava/util/List;", CAPTIONS = "Landroid/view/accessibility/CaptioningManager$CaptionStyle;";
   private DeviceFacts() {}
 
@@ -26,12 +26,10 @@ final class DeviceFacts {
       case "getUpdateableFlags()Landroid/content/Context$BindServiceFlags;" -> {
         return vm.callStatic("Landroid/content/Context$BindServiceFlags;", "of", "(J)Landroid/content/Context$BindServiceFlags;", 0L);
       }
-      // A phone whose wallpaper is switched off gives none, with no size to fill.
-      case "getWallpaper()" + DRAWABLE -> { return null; }
-      case "getWallpaperDesiredMinimumHeight()I", "getWallpaperDesiredMinimumWidth()I" -> { return 0; }
       case "getProfiles()" + LIST, "getUserProfiles()" + LIST -> { return new ArrayList<>(List.of(vm.framework.context.instance(Processes.USER))); }
       case "getGlEsVersion()Ljava/lang/String;" -> { int gl = (int) Beans.value(self, "reqGlEsVersion", "I"); return (gl >> 16 & 0xffff) + "." + (gl & 0xffff); }
       case "getNextAutofillId()Landroid/view/autofill/AutofillId;" -> {
+        if (vm.framework.stack.isEmpty()) return null; // no activity autofill client
         return vm.call(vm.construct("Landroid/view/View;", "(Landroid/content/Context;)V", vm.framework.app), "getAutofillId", "()Landroid/view/autofill/AutofillId;");
       }
       case "getShape()Landroid/view/DisplayShape;" -> { return shape(vm); }
@@ -56,7 +54,10 @@ final class DeviceFacts {
     if (method.endsWith("()I")) {
       if (method.equals("getLoadedClassCount()I")) return java.lang.management.ManagementFactory.getClassLoadingMXBean().getLoadedClassCount();
       if (method.equals("getBinderReceivedTransactions()I") || method.equals("getBinderSentTransactions()I")) return -1;
-      if (method.matches("get(Binder(Death|Local|Proxy)ObjectCount|GlobalClassInit(Count|Time)|(Global|Thread)External(Alloc|Freed)(Count|Size)|(Global|Thread)GcInvocationCount)\\(\\)I")) return 0;
+      if (method.equals("getBinderLocalObjectCount()I")) return Math.max(1, Answers.serviceCount() / 4);
+      if (method.equals("getBinderProxyObjectCount()I")) return Answers.serviceCount();
+      if (method.equals("getBinderDeathObjectCount()I")) return 1;
+      if (method.matches("get(GlobalClassInit(Count|Time)|(Global|Thread)External(Alloc|Freed)(Count|Size)|(Global|Thread)GcInvocationCount)\\(\\)I")) return 0;
       return Platform.MISSING;
     }
     long count = 0, time = 0;

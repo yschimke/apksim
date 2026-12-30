@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Dialog;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -55,6 +57,14 @@ public class WebActivity extends Activity {
     @Override public void onReceive(Context c, Intent i) { answer(App.getProcessName()); }
   };
 
+  private ClipboardManager.OnPrimaryClipChangedListener listener;
+
+  private static String copied(ClipboardManager c) {
+    if (!c.hasPrimaryClip()) return "nothing copied";
+    String text = c.getPrimaryClip().getItemAt(0).getText().toString();
+    return "copied " + (text.length() > 100 ? text.length() + " characters" : text);
+  }
+
   private void log(String what) {
     Log.i("Processes", "WEB " + getClass().getSimpleName() + " " + what);
   }
@@ -69,6 +79,9 @@ public class WebActivity extends Activity {
     if (String.valueOf(getIntent().getStringExtra("do")).startsWith("see through")) setTheme(android.R.style.Theme_Translucent_NoTitleBar);
     super.onCreate(saved);
     todo = getIntent().getStringExtra("do");
+    ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+    log("starts with " + copied(clipboard));
+    clipboard.addPrimaryClipChangedListener(listener = () -> log("hears of " + copied(clipboard)));
     if ("redirect".equals(todo)) {
       startActivity(new Intent(this, HereDialog.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP));
       finish();
@@ -99,6 +112,10 @@ public class WebActivity extends Activity {
         }
         if (s.toString().endsWith("stuck")) SystemClock.sleep(4000);
         if (s.toString().equals("hidden")) getWindow().getDecorView().setVisibility(View.INVISIBLE);
+        if (s.toString().equals("copy")) getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("web", "from :web " + Process.myPid()));
+        if (s.toString().endsWith("much")) getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("web", "x".repeat(9 << 20)));
+        if (s.toString().endsWith("remove")) getSystemService(ActivityManager.class).getAppTasks().get(0).finishAndRemoveTask();
+        if (s.toString().equals("front")) text.postDelayed(() -> getSystemService(ActivityManager.class).getAppTasks().get(0).moveToFront(), 1500);
         if (s.toString().equals("again")) startActivity(new Intent(getIntent()).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       }
     });
@@ -323,6 +340,7 @@ public class WebActivity extends Activity {
     super.onDestroy();
     if ("wait".equals(todo)) unregisterReceiver(go);
     destroyed = number;
+    if (listener != null) getSystemService(ClipboardManager.class).removePrimaryClipChangedListener(listener);
     state("destroyed");
     new Handler(Looper.getMainLooper()).postDelayed(() -> log("is gone, importance " + importance()), 500);
   }

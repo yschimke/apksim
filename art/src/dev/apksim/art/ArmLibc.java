@@ -13,6 +13,7 @@ final class ArmLibc {
   private final ArmRuntime rt;
   private final ArmMemory mem;
   final ArmLooper looper;
+  final ArmInput input;
   final ArmSync sync;
   private final ArmThreads threads;
   private final ArmMaps maps;
@@ -25,9 +26,10 @@ final class ArmLibc {
   final ArmAssets assets;
   private final ArmPosix posix;
   final ArmWindow windows;
+  final Map<Long, NativeActivity> activities = new ConcurrentHashMap<>();
   private final ArmGl gl;
   private final ArmZlib zlib;
-  private final ArmBitmaps bitmaps;
+  final ArmBitmaps bitmaps;
   private final Map<String, Long> strings = new HashMap<>();
   private final Set<Long> locales = ConcurrentHashMap.newKeySet();
   private final Random random = new Random(1);
@@ -37,6 +39,7 @@ final class ArmLibc {
     this.rt = rt;
     mem = rt.mem;
     looper = new ArmLooper(rt);
+    input = new ArmInput(mem, looper);
     sync = new ArmSync(rt);
     threads = new ArmThreads(rt);
     maps = new ArmMaps(mem);
@@ -50,12 +53,26 @@ final class ArmLibc {
     gl = new ArmGl(rt, this);
     zlib = new ArmZlib(this, mem);
     posix = new ArmPosix(rt, this);
-    bitmaps = new ArmBitmaps(mem);
+    bitmaps = new ArmBitmaps(rt);
     environment();
   }
 
-  private void environment() { for (var pair : rt.vm.system.variables().entrySet()) variable(pair.getKey(), pair.getValue()); }
-  void variable(String name, String value) { if (value == null) environment.remove(name); else environment.put(name, literal(value)); }
+  private void environment() { for (var pair : rt.vm.system.variables().entrySet()) environment.put(pair.getKey(), literal(pair.getValue())); }
+  void variable(String name, String value) {
+    if (value == null) environment.remove(name);
+    else environment.put(name, literal(value));
+    syncEnviron();
+  }
+
+  private long environCell;
+  private synchronized void syncEnviron() {
+    if (environCell == 0) return;
+    Map<String, String> all = rt.vm.system.variables();
+    long list = mem.allocate(8L * all.size() + 8), at = list;
+    for (var pair : all.entrySet()) { mem.write(at, 8, literal(pair.getKey() + "=" + pair.getValue())); at += 8; }
+    mem.write(at, 8, 0);
+    mem.write(environCell, 8, list);
+  }
 
   /** Whether the name is a variable, whose import is its address and not a call. */
   boolean data(String name) {
@@ -79,11 +96,9 @@ final class ArmLibc {
       case "stdin" -> mem.write(cell, 8, streams.standard);
       case "stdout" -> mem.write(cell, 8, streams.standard + ArmStreams.SIZE);
       case "stderr" -> mem.write(cell, 8, streams.standard + 2 * ArmStreams.SIZE);
-      case "environ" -> { // as it was at the start: this list does not follow setenv
-        long list = mem.allocate(8L * GuestSystem.ENV.size() + 8), at = list;
-        for (var pair : GuestSystem.ENV.entrySet()) { mem.write(at, 8, literal(pair.getKey() + "=" + pair.getValue())); at += 8; }
-        mem.write(at, 8, 0);
-        mem.write(cell, 8, list);
+      case "environ" -> {
+        environCell = cell;
+        syncEnviron();
       }
       case "_ctype_" -> mem.write(cell, 8, text.classes());
       case "__progname" -> mem.write(cell, 8, literal(rt.packageName()));
@@ -242,6 +257,10 @@ final class ArmLibc {
       case 94 -> "Socket type not supported";
       case 95 -> "Operation not supported on transport endpoint";
       case 113 -> "No route to host";
+      case 35 -> "Resource deadlock avoided";
+      case 36 -> "File name too long";
+      case 40 -> "Too many symbolic links encountered";
+      case 61 -> "No data available";
       case 114 -> "Operation already in progress";
       case 101 -> "Network is unreachable";
       case 104 -> "Connection reset by peer";
@@ -254,11 +273,19 @@ final class ArmLibc {
     };
   }
 
-  private static String property(String key) {
+  private String property(String key) {
+    String configured = ArtProps.of(rt.vm).get(rt.vm, key);
+    if (configured == null && rt.vm.framework != null) configured = rt.vm.framework.context.buildProperties.get(key);
+    if (configured != null) return configured;
     return switch (key) {
       case "ro.build.version.sdk" -> "37";
       case "ro.build.version.release" -> "17";
+      case "ro.build.version.codename" -> "REL";
       case "ro.product.cpu.abi", "ro.product.cpu.abilist", "ro.product.cpu.abilist64" -> "arm64-v8a";
+      case "ro.product.model" -> "apksim Phone";
+      case "ro.product.brand" -> "google";
+      case "ro.product.manufacturer" -> "Google";
+      case "ro.product.device" -> "generic_arm64";
       default -> "";
     };
   }
@@ -373,6 +400,21 @@ final class ArmLibc {
     if ((flags & 32) != 0) { // MAP_ANONYMOUS
       if ((flags & 3) != 0) result = maps.map(a, b, prot, (flags & 16) != 0);
     } else {
+      Descriptors.SharedBlock sb = files.sharedBlock((int) x[4]);
+      if (sb != null) {
+        if ((flags & 3) == 0 || b <= 0 || x[5] < 0 || (x[5] & 4095) != 0 || x[5] + b > sb.size()) return fail(cpu, 22);
+        if ((prot & ~sb.protection()) != 0) return fail(cpu, 1);
+        if ((flags & 3) == 1 && a == 0 && x[5] == 0) {
+          result = mem.allocateShared(sb.bytes);
+          mappings.put(result, (int) b);
+          return result;
+        }
+        result = maps.map(a, b, 3, (flags & 16) != 0);
+        if (result == -1) return fail(cpu, 12);
+        mem.put(result, Arrays.copyOfRange(sb.bytes, (int) x[5], (int) (x[5] + b)));
+        if (prot != 3 && !maps.protect(result, b, prot)) { maps.release(result, b); return fail(cpu, 1); }
+        return result;
+      }
       Vm.Obj file = files.descriptor((int) x[4]);
       if (file == null && !files.regular((int) x[4])) return fail(cpu, 9);
       if ((flags & 3) == 1 && (prot & 2) != 0) {
@@ -520,6 +562,7 @@ final class ArmLibc {
     if (f == null) f = ArmMath.bind(name);
     if (f == null) f = time.bind(name);
     if (f == null) f = ArmJump.bind(name);
+    if (f == null) f = input.bind(name);
     if (f == null) f = gl.bind(name);
     if (f == null) f = zlib.bind(name);
     if (f == null) f = bitmaps.bind(name);
@@ -569,7 +612,8 @@ final class ArmLibc {
         if (mappings.remove(cpu.x[0]) != null) { m.free(cpu.x[0]); return 0; }
         return maps.release(cpu.x[0], cpu.x[1]) ? 0 : fail(cpu, 22);
       };
-      case "msync", "mlock", "munlock" -> (cpu, s) -> 0; // shared mappings are the file, and nothing is paged out
+      case "msync" -> (cpu, s) -> (cpu.x[0] & 4095) != 0 || (cpu.x[2] & 5) == 5 ? fail(cpu, 22) : 0;
+      case "mlock", "munlock" -> (cpu, s) -> 0; // shared mappings are the file, and nothing is paged out
       case "mincore" -> (cpu, s) -> {
         long at = cpu.x[0], pages = cpu.x[1] + 4095 >>> 12;
         if ((at & 4095) != 0) return fail(cpu, 22);
@@ -644,23 +688,35 @@ final class ArmLibc {
 
       case "getenv", "secure_getenv" -> (cpu, s) -> { Long value = environment.get(m.string(cpu.x[0], 4096)); return value == null ? 0 : value; };
       case "setenv" -> (cpu, s) -> {
+        if (cpu.x[0] == 0 || cpu.x[1] == 0) return fail(cpu, 22);
         String key = m.string(cpu.x[0], 4096);
         if (key.isEmpty() || key.contains("=")) return fail(cpu, 22);
         if ((int) cpu.x[2] != 0 || !environment.containsKey(key)) {
           String value = m.string(cpu.x[1], 65536);
-          variable(key, value);
           rt.vm.system.changed(key, value);
+          variable(key, value);
         }
         return 0;
       };
       case "putenv" -> (cpu, s) -> {
+        if (cpu.x[0] == 0) return fail(cpu, 22);
         String pair = m.string(cpu.x[0], 65536);
         int at = pair.indexOf('=');
-        rt.vm.system.changed(at < 0 ? pair : pair.substring(0, at), at < 0 ? null : pair.substring(at + 1));
-        if (at < 0) environment.remove(pair); else environment.put(pair.substring(0, at), cpu.x[0] + pair.substring(0, at + 1).getBytes(StandardCharsets.UTF_8).length);
+        String key = at < 0 ? pair : pair.substring(0, at);
+        if (key.isEmpty()) return fail(cpu, 22);
+        rt.vm.system.changed(key, at < 0 ? null : pair.substring(at + 1));
+        if (at < 0) environment.remove(key); else environment.put(key, cpu.x[0] + pair.substring(0, at + 1).getBytes(StandardCharsets.UTF_8).length);
+        syncEnviron();
         return 0;
       };
-      case "unsetenv" -> (cpu, s) -> { String key = m.string(cpu.x[0], 4096); environment.remove(key); rt.vm.system.changed(key, null); return 0; };
+      case "unsetenv" -> (cpu, s) -> {
+        if (cpu.x[0] == 0) return fail(cpu, 22);
+        String key = m.string(cpu.x[0], 4096);
+        if (key.isEmpty() || key.contains("=")) return fail(cpu, 22);
+        rt.vm.system.changed(key, null);
+        variable(key, null);
+        return 0;
+      };
 
       case "sched_yield" -> (cpu, s) -> { Thread.yield(); return 0; };
       case "sched_getaffinity" -> (cpu, s) -> {
@@ -777,8 +833,8 @@ final class ArmLibc {
       case "pthread_rwlock_init", "pthread_rwlock_destroy", "pthread_rwlock_unlock", "pthread_rwlock_rdlock", "pthread_rwlock_wrlock",
           "pthread_rwlock_tryrdlock", "pthread_rwlock_trywrlock", "pthread_rwlock_timedrdlock", "pthread_rwlock_timedwrlock" ->
           (cpu, s) -> threads.rwlock(name, cpu.x[0], cpu.x[1]);
-      case "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize", "pthread_attr_setdetachstate",
-          "pthread_getattr_np", "pthread_attr_getstack", "pthread_attr_getguardsize", "pthread_attr_setschedpolicy",
+      case "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize", "pthread_attr_getstacksize", "pthread_attr_setdetachstate", "pthread_attr_getdetachstate",
+          "pthread_getattr_np", "pthread_attr_getstack", "pthread_attr_setstack", "pthread_attr_getguardsize", "pthread_attr_setschedpolicy",
           "pthread_attr_setschedparam", "pthread_attr_setscope", "pthread_create", "pthread_join", "pthread_detach", "pthread_exit",
           "pthread_gettid_np", "pthread_setname_np", "pthread_getname_np", "pthread_getschedparam", "pthread_setschedparam",
           "pthread_getcpuclockid", "sem_init", "sem_wait", "sem_trywait", "sem_timedwait", "sem_post", "sem_destroy", "sem_getvalue" ->
@@ -794,13 +850,49 @@ final class ArmLibc {
       };
       case "readv", "writev", "preadv", "pwritev", "preadv64", "pwritev64" -> (cpu, s) -> vector(cpu, name);
       case "sendfile", "sendfile64" -> (cpu, s) -> copyFile(cpu, (int) cpu.x[0], (int) cpu.x[1], cpu.x[2], cpu.x[3]);
-      case "copy_file_range", "splice", "memfd_create", "close_range" -> (cpu, s) -> fail(cpu, 38); // newer than what callers can rely on
+      case "memfd_create" -> (cpu, s) -> {
+        if (cpu.x[0] == 0) return fail(cpu, 14);
+        String title = m.string(cpu.x[0], 256);
+        if (title.length() > 249) return fail(cpu, 22);
+        if ((cpu.x[1] & ~7L) != 0) return fail(cpu, 22);
+        int flags = 2 | ((cpu.x[1] & 1) != 0 ? 0x80000 : 0);
+        return files.addUnnamed(cpu, flags);
+      };
+      case "ASharedMemory_create" -> (cpu, s) -> {
+        long size = cpu.x[1];
+        if (size < 0 || size > (256L << 20)) return fail(cpu, 22);
+        return files.addShared(cpu, new Descriptors.SharedRegion((int) size), 0x80002);
+      };
+      case "ASharedMemory_getSize" -> (cpu, s) -> {
+        Descriptors.SharedBlock sb = files.sharedBlock((int) cpu.x[0]);
+        return sb == null ? 0 : sb.size();
+      };
+      case "ASharedMemory_setProt" -> (cpu, s) -> {
+        Descriptors.SharedBlock sb = files.sharedBlock((int) cpu.x[0]);
+        if (sb == null) return fail(cpu, 22);
+        int prot = (int) cpu.x[1];
+        if ((prot & ~7) != 0 || !sb.setProtect(prot)) return fail(cpu, 13);
+        return 0;
+      };
+      case "ASharedMemory_dupFromJava" -> (cpu, s) -> {
+        Object obj = s.refs.ref(cpu.x[1]);
+        if (obj == null) return -1;
+        Object pfd;
+        try { pfd = rt.vm.call(obj, "getFdDup", "()Landroid/os/ParcelFileDescriptor;"); }
+        catch (Vm.Thrown t) { return -1; }
+        if (!(pfd instanceof Vm.Obj o) || !(o.data instanceof Descriptors.Fd fd)) return -1;
+        return (int) rt.vm.call(o, "detachFd", "()I");
+      };
+      case "copy_file_range", "splice", "close_range" -> (cpu, s) -> fail(cpu, 38); // newer than what callers can rely on
       case "close" -> (cpu, s) -> close(cpu, (int) cpu.x[0]);
       case "dup", "dup2", "dup3" -> (cpu, s) -> {
-        int to = name.equals("dup") ? -1 : (int) cpu.x[1];
-        long fd = files.duplicate((int) cpu.x[0], to, 0);
+        int from = (int) cpu.x[0], to = name.equals("dup") ? -1 : (int) cpu.x[1];
+        if (name.equals("dup3")) {
+          if (from == to || (cpu.x[2] & ~0x80000L) != 0) return fail(cpu, 22);
+        }
+        long fd = files.duplicate(from, to, 0);
         if (fd >= 0) return fd;
-        return looper.duplicate((int) cpu.x[0], to, 0, cpu.tls);
+        return looper.duplicate(from, to, 0, cpu.tls);
       };
       case "fcntl", "fcntl64" -> (cpu, s) -> {
         int fd = (int) cpu.x[0];
@@ -810,6 +902,12 @@ final class ArmLibc {
       };
       case "ioctl" -> (cpu, s) -> {
         int fd = (int) cpu.x[0], request = (int) cpu.x[1];
+        if (request == 0x5451 || request == 0x5450) { // FIOCLEX / FIONCLEX (ignores 3rd argument)
+          long val = request == 0x5451 ? 1 : 0;
+          if (files.regular(fd)) return files.call("fcntl", cpu, fd, 2, val);
+          if (files.directory(fd)) return 0;
+          return looper.call("fcntl", new long[]{fd, 2, val}, cpu.tls);
+        }
         if (request == 0x5421) { // FIONBIO
           long on = m.read(cpu.x[2], 4) == 0 ? 0 : 0x800;
           return looper.call("fcntl", new long[]{fd, 4, on}, cpu.tls);
@@ -819,6 +917,12 @@ final class ArmLibc {
           if (n < 0) return fail(cpu, 9);
           m.write(cpu.x[2], 4, n);
           return 0;
+        }
+        if (request == 0x8933) { // SIOCGIFINDEX
+          if (!looper.socket(fd) && !looper.known(fd)) return fail(cpu, 9);
+          String ifname = m.string(cpu.x[2], 16);
+          if ("lo".equals(ifname)) { m.write(cpu.x[2] + 16, 4, 1); return 0; }
+          return fail(cpu, 19); // ENODEV
         }
         return fail(cpu, 25); // ENOTTY
       };
@@ -869,7 +973,7 @@ final class ArmLibc {
           "futimens", "utime", "truncate", "mkstemp", "mkstemps", "mkostemp", "statvfs", "fstatvfs", "statvfs64", "statfs",
           "statfs64", "fstatfs", "fstatfs64", "flock", "posix_fadvise", "posix_fadvise64" -> (cpu, s) -> files.call(name, cpu);
 
-      case "ALooper_pollOnce" -> (cpu, s) -> looper.poll((int) cpu.x[0], cpu.tls);
+      case "ALooper_pollOnce" -> (cpu, s) -> looper.poll((int) cpu.x[0], cpu.tls, cpu.x[1], cpu.x[2], cpu.x[3]);
       case "ALooper_forThread", "ALooper_prepare", "ALooper_acquire", "ALooper_release", "ALooper_wake", "ALooper_addFd",
           "ALooper_removeFd", "socketpair", "eventfd", "epoll_create", "epoll_create1", "epoll_ctl", "epoll_wait", "epoll_pwait",
           "pipe", "pipe2", "poll", "ppoll", "__poll_chk", "clock_gettime", "clock_getres", "timerfd_create", "timerfd_settime",
@@ -885,7 +989,13 @@ final class ArmLibc {
         try { m.write(at, 8, cpu.x[1]); return write(cpu, (int) cpu.x[0], at, 8) == 8 ? 0 : -1; } finally { m.free(at); }
       };
 
-      case "ANativeWindow_fromSurface", "ANativeWindow_acquire", "ANativeWindow_release", "ANativeWindow_getWidth",
+      case "ANativeActivity_finish", "ANativeActivity_setWindowFlags", "ANativeActivity_setWindowFormat",
+          "ANativeActivity_showSoftInput", "ANativeActivity_hideSoftInput" -> (cpu, s) -> {
+        NativeActivity activity = activities.get(cpu.x[0]);
+        if (activity != null) activity.post(name, (int) cpu.x[1], (int) cpu.x[2]);
+        return 0;
+      };
+      case "ANativeWindow_toSurface", "ANativeWindow_fromSurface", "ANativeWindow_acquire", "ANativeWindow_release", "ANativeWindow_getWidth",
           "ANativeWindow_getHeight", "ANativeWindow_getFormat", "ANativeWindow_setBuffersGeometry", "ANativeWindow_lock",
           "ANativeWindow_unlockAndPost" -> (cpu, s) -> windows.call(name, cpu.x, s);
       case "AAssetManager_fromJava", "AAssetManager_open", "AAsset_getLength", "AAsset_getLength64", "AAsset_getBuffer",
@@ -920,6 +1030,13 @@ final class ArmLibc {
         if (value.isEmpty() || cpu.x[0] != literal(key)) throw new IllegalArgumentException("invalid ARM64 property");
         rt.function(cpu.x[1], cpu.x[2], cpu.x[0], literal(value), (long) value.length() << 24);
         return 0;
+      };
+      case "__system_property_read" -> (cpu, s) -> {
+        String key = m.string(cpu.x[0], 256), value = property(key);
+        if (value.isEmpty()) return 0;
+        if (cpu.x[1] != 0) m.put(cpu.x[1], (key + "\0").getBytes(StandardCharsets.US_ASCII));
+        if (cpu.x[2] != 0) m.put(cpu.x[2], (value + "\0").getBytes(StandardCharsets.US_ASCII));
+        return value.length();
       };
       case "__system_property_get" -> (cpu, s) -> {
         String value = property(m.string(cpu.x[0], 256));
@@ -983,7 +1100,10 @@ final class ArmLibc {
       };
       case "dlsym" -> (cpu, s) -> {
         String symbol = m.string(cpu.x[1], 4096);
-        long handle = cpu.x[0], found = rt.elf.isSystem(handle) ? 0 : rt.elf.symbol(handle == -2 || handle == -1 ? 0 : handle, symbol, s.child);
+        long handle = cpu.x[0];
+        long found = rt.elf.isSystem(handle) ? 0
+            : handle == -1 ? rt.elf.symbolNext(cpu.x[30], symbol, s.child)
+            : rt.elf.symbol(handle == -2 ? 0 : handle, symbol, s.child);
         if (found == 0 && (rt.elf.isSystem(handle) || handle == -2 || handle == -1 || handle == 0)) found = rt.system(symbol);
         if (found == 0) s.dlerror = literal("undefined symbol: " + symbol);
         return found;

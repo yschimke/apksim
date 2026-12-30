@@ -42,7 +42,7 @@ final class InstrumentationRun {
     final Set<String> annotations = new HashSet<>();
     final Map<String, List<Method>> hooks = new HashMap<>();
     String error, custom;
-    boolean rules, classRule;
+    boolean rules, classRule, shareClass, nameOrder;
     DexFile.FieldRef resource;
     Object activeResource;
 
@@ -50,7 +50,7 @@ final class InstrumentationRun {
 
     boolean ignores(Method m) { return annotations.contains(IGNORE) || m.annotations.containsKey(IGNORE); }
 
-    boolean shared() { return custom == null && (classRule || hooks.containsKey(BEFORE_CLASS) || hooks.containsKey(AFTER_CLASS)); }
+    boolean shared() { return custom == null && (shareClass || classRule || hooks.containsKey(BEFORE_CLASS) || hooks.containsKey(AFTER_CLASS)); }
 
     void expand(Vm vm) {
       // JUnit's IgnoredClassRunner reports one class description with a null method name.
@@ -75,6 +75,9 @@ final class InstrumentationRun {
       if (directory != 0) {
         var tags = vm.reflection.annotations(file, file.i32(directory), 1, null);
         annotations.addAll(tags.keySet());
+        Annotation order = tags.get(JUNIT + "FixMethodOrder;");
+        if (order != null && order.values().get("value") instanceof DexFile.FieldRef sorter)
+          nameOrder = sorter.name().equals("NAME_ASCENDING");
         Annotation runWith = tags.get("Lorg/junit/runner/RunWith;");
         if (runWith != null && runWith.values().get("value") instanceof Vm.Type runner && !RUNNERS.contains(runner.descriptor()))
           custom = runner.descriptor();
@@ -258,6 +261,7 @@ final class InstrumentationRun {
       if (exclude.contains(name) || !packages.isEmpty() && !in(name, packages) || in(name, skip)) continue;
       Suite suite = new Suite(type, name);
       suite.inspect(vm, file, i, new HashSet<>());
+      suite.shareClass = Boolean.parseBoolean(args.get("apksimShareClass"));
       suite.expand(vm);
       if (!suite.methods.isEmpty() && vm.declaringDex(type) != file)
         throw new IllegalArgumentException("test class shadowed by the app: " + name);
@@ -275,7 +279,7 @@ final class InstrumentationRun {
       selected += suite.methods.size();
       suite.methods.removeIf(m -> Math.abs((m.name + "(" + m.reported(suite) + ")").hashCode() % shards) != shard);
       // JUnit 4's default MethodSorters.DEFAULT orders by the signed name hash, with the name for collisions.
-      if (suite.custom == null) suite.methods.sort(Comparator.comparingInt((Method m) -> m.name.hashCode()).thenComparing(Method::name));
+      if (suite.custom == null) suite.methods.sort(suite.nameOrder ? Comparator.comparing(Method::name) : Comparator.comparingInt((Method m) -> m.name.hashCode()).thenComparing(Method::name));
       if (!suite.methods.isEmpty()) suites.add(suite);
     }
     if (!missing.isEmpty()) throw new IllegalArgumentException("no matching test: " + missing);
@@ -286,9 +290,9 @@ final class InstrumentationRun {
 
   // Null flags keep the default single process. An empty list still requests declared processes.
   record Options(TestBundles.Config bundles, Path coverage, Path testOutputs, boolean testWorker, boolean pooled,
-                 Vm[] activeVm, boolean offlineWebView, List<String> childFlags) {
+                 Vm[] activeVm, boolean nativeWebView, List<String> childFlags, TestMovies.Config movies) {
     Options(TestBundles.Config bundles, Path coverage, Path testOutputs, boolean testWorker, boolean pooled, Vm[] activeVm) {
-      this(bundles, coverage, testOutputs, testWorker, pooled, activeVm, false, null);
+      this(bundles, coverage, testOutputs, testWorker, pooled, activeVm, false, null, null);
     }
     static final Options NONE = new Options(null, null, null, false, false, null);
   }
@@ -392,6 +396,9 @@ final class InstrumentationRun {
       Options options) throws Exception {
     Apk archive = Apk.read(apk), tests = Apk.read(testApk);
     ArtManifest manifest = archive.manifest();
+    if (Boolean.getBoolean("apksim.deps") && (options.coverage != null ||
+        options.childFlags != null && manifest.hasSecondaryProcesses()))
+      throw new IllegalArgumentException("ART dependency recording requires one process without --coverage");
     // Child VMs don't contribute coverage or report replay misses to the runner.
     if (options.childFlags != null && manifest.hasSecondaryProcesses() &&
         (options.coverage != null || environment.replay() != null))
@@ -505,7 +512,10 @@ final class InstrumentationRun {
       Main.Environment environment, Options options, TestBundles bundles, TestCoverage coverage,
       PrintStream out, boolean emitFooter) throws Exception {
     long start = System.nanoTime();
+    TestDependencies deps = Boolean.getBoolean("apksim.deps") && !Boolean.parseBoolean(args.get("log"))
+        ? new TestDependencies(manifest.packageName(), out) : null;
     Vm scanner = new Vm(files, manifest.packageName());
+    scanner.dependencies = deps;
     List<Suite> suites;
     try (Database databases = scanner.framework.database; GuestThreads threads = scanner.threads) {
       environment.initialize(scanner, profile);
@@ -513,6 +523,7 @@ final class InstrumentationRun {
       scanner.instrumentation = new InstrumentationApi(scanner, testApk, locale, tests.manifest(), args, options.testOutputs);
       suites = discover(scanner, tests, args);
     }
+    if (deps != null) deps.finish("*", null);
     InstrumentationRun report = new InstrumentationRun(runner, suites, out);
     boolean list = Boolean.parseBoolean(args.get("log"));
     boolean listIgnored = Boolean.parseBoolean(args.get("apksimListIgnored"));
@@ -532,6 +543,7 @@ final class InstrumentationRun {
       Vm vm = null;
       TestListeners listeners = null;
       String setupFailure = null;
+      boolean setupAssumption = false;
       for (Method method : suite.methods) {
         report.current++;
         report.status(suite, method, 1, null);
@@ -545,8 +557,8 @@ final class InstrumentationRun {
           continue;
         }
         if (setupFailure != null) {
-          report.failures++;
-          report.status(suite, method, -2, setupFailure);
+          if (!setupAssumption) report.failures++;
+          report.status(suite, method, setupAssumption ? -4 : -2, setupFailure);
           continue;
         }
         report.executed++;
@@ -555,7 +567,9 @@ final class InstrumentationRun {
         Vm guest = vm;
         if (options.activeVm != null) options.activeVm[0] = guest;
         guest.bundles = bundles;
+        guest.dependencies = deps;
         guest.coverage = coverage;
+        if (options.movies != null) guest.movies = new TestMovies(options.movies, method.reported(suite), method.name);
         int code = 0;
         boolean ready = !first, classStarted = !first;
         String trace = null;
@@ -568,9 +582,9 @@ final class InstrumentationRun {
         try {
           if (suite.error != null) throw new UnsupportedOperationException(suite.error);
           if (first) {
-            vm.offlineWebView = options.offlineWebView;
-            environment.initialize(vm, profile);
+            vm.nativeWebView = options.nativeWebView;
             vm.instrumentation = new InstrumentationApi(vm, testApk, locale, tests.manifest(), args, options.testOutputs);
+            environment.initialize(vm, profile);
             vm.resources.configure(apk, locale);
             Locale.setDefault(vm.resources.locale());
             Framework app = vm.framework;
@@ -584,7 +598,8 @@ final class InstrumentationRun {
               var value = resources.resolve(id, 0);
               return value == null ? 0 : value.data();
             };
-            app.device(device);
+            DisplayControls.device(app, device, environment.deviceKind());
+            ArtSkin.of(vm).launch(app, environment.skin(), environment.explicitDevice(), environment.deviceKind());
             app.prompts.policy(permissions);
             environment.apply(vm);
             if (manager != null) manager.attach(vm);
@@ -607,6 +622,7 @@ final class InstrumentationRun {
               InstrumentationApi.test(guest, () -> suite.startClass(guest));
               classStarted = true;
               InstrumentationApi.test(guest, () -> suite.before(guest, null));
+              if (deps != null) deps.finish(suite.name, null);
             }
             ready = true;
           }
@@ -615,7 +631,10 @@ final class InstrumentationRun {
             started = true;
             InstrumentationApi.test(guest, () -> told.started(described));
           }
-          InstrumentationApi.test(guest, () -> suite.test(guest, method));
+          InstrumentationApi.test(guest, () -> {
+            try { suite.test(guest, method); }
+            finally { if (Camera.enabled(guest)) Camera.of(guest).reset(); }
+          });
         } catch (GuestJUnit.Ignored ignored) {
           code = -3;
         } catch (RuntimeException | AssertionError e) {
@@ -639,9 +658,11 @@ final class InstrumentationRun {
           failure = e;
           if (!ready && suite.shared()) {
             setupFailure = trace;
+            setupAssumption = assumption;
             last = true;
           }
         } finally {
+          if (deps != null && suite.shared() && last && ready) deps.defer(method.reported(suite), method.name);
           // Teardown can still fail or leave an unmatched request. Settle the outcome while the
           // guest can still deliver testFailure before testFinished and JUnit's final Result.
           try (Database databases = last ? guest.framework.database : null;
@@ -690,19 +711,29 @@ final class InstrumentationRun {
             if (bundles != null) bundles.listenerFailure(guest, e);
           } finally {
             if (last) {
+              guest.net.flush();
               if (options.activeVm != null && options.activeVm[0] == guest) options.activeVm[0] = null;
-              if (guest.offlineWebView) dev.apksim.webview.Mac.reset();
+              if (guest.nativeWebView) dev.apksim.webview.Mac.reset();
               if (manager != null) manager.reset();
               vm = null;
               if (listeners != null) brokenListeners += listeners.failures;
               listeners = null;
             }
           }
+          guest.framework.windows.flushMovie();
+          TestMovies movies = guest.movies;
+          guest.movies = null;
+          if (movies != null) movies.finish(code == -2);
           if (code == -3) report.executed--;
           if (bundles != null) bundles.testFinished(guest, code == 0, code == -2);
         }
         if (code == -2) report.failures++;
         report.status(suite, method, code, trace);
+        if (deps != null) {
+          if (!suite.shared()) deps.finish(method.reported(suite), method.name);
+          else if (last) deps.finish(suite.name, null);
+          else deps.defer(method.reported(suite), method.name);
+        }
       }
     }
     if (emitFooter) {

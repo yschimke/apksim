@@ -198,7 +198,48 @@ final class ArmNativeLibsTest {
     check(0, call("AHardwareBuffer_lock", buffer, 0x33, -1, 0, out));
     mem.write(mem.read(out, 8) + 5 * 4 * 4 - 4, 4, 1);
     check(0, call("AHardwareBuffer_unlock", buffer, 0));
+    long ref = call("AHardwareBuffer_toHardwareBuffer", state.env, buffer);
     call("AHardwareBuffer_release", buffer);
+    // The wrapper retains the native allocation. Converting back only borrows its reference.
+    check(buffer, call("AHardwareBuffer_fromHardwareBuffer", state.env, ref));
+    check(0, call("AHardwareBuffer_getId", buffer, out));
+    Object java = state.refs.ref(ref);
+    check(mem.read(out, 8), (long) vm.call(java, "getId", "()J"));
+    vm.call(java, "close", "()V");
+    vm.call(java, "close", "()V");
+    check(0, call("AHardwareBuffer_fromHardwareBuffer", state.env, ref));
+    check(-22, call("AHardwareBuffer_getId", buffer, out));
+
+    // A guest CPU write is visible in the immutable hardware bitmap, even after closing the buffer.
+    Object made = vm.callStatic(HardwareBuffers.TYPE, "create", "(IIIIJ)" + HardwareBuffers.TYPE, 2, 1, 1, 1, 0x130L);
+    long handle = call("AHardwareBuffer_fromHardwareBuffer", state.env, state.refs.local(made));
+    check(0, call("AHardwareBuffer_lock", handle, 0x30, -1, 0, out));
+    mem.write(mem.read(out, 8) + 4, 4, 0xff563412L);
+    check(0, call("AHardwareBuffer_unlock", handle, 0));
+    Object copy = vm.callStatic(Bitmaps.TYPE, "wrapHardwareBuffer",
+        "(" + HardwareBuffers.TYPE + "Landroid/graphics/ColorSpace;)" + Bitmaps.TYPE, made, null);
+    vm.call(made, "close", "()V");
+    check(0xff123456, Bitmaps.pixels(Bitmaps.image(copy))[1]);
+    check(-22, call("AHardwareBuffer_getId", handle, out));
+
+    // PRIVATE has no public planes. Each wrapper keeps the same frame alive after reader closure.
+    String readerType = "Landroid/media/ImageReader;";
+    Object reader = vm.callStatic(readerType, "newInstance", "(IIIIJ)" + readerType, 2, 1, 34, 1, 0x300L);
+    Vm.Obj surface = (Vm.Obj) vm.call(reader, "getSurface", "()Landroid/view/Surface;");
+    ((GuestSurface) surface.data).post(new int[]{0xff123456, 0xffabcdef}, 2, 1, 2);
+    Object image = vm.call(reader, "acquireNextImage", "()Landroid/media/Image;");
+    check(0, ((Object[]) vm.call(image, "getPlanes", "()[Landroid/media/Image$Plane;")).length);
+    Object first = vm.call(image, "getHardwareBuffer", "()" + HardwareBuffers.TYPE);
+    Object second = vm.call(image, "getHardwareBuffer", "()" + HardwareBuffers.TYPE);
+    vm.call(reader, "close", "()V");
+    vm.call(image, "close", "()V");
+    handle = call("AHardwareBuffer_fromHardwareBuffer", state.env, state.refs.local(first));
+    check(handle, call("AHardwareBuffer_fromHardwareBuffer", state.env, state.refs.local(second)));
+    vm.call(first, "close", "()V");
+    check(-22, call("AHardwareBuffer_lock", handle, 3, -1, 0, out));
+    check(0xffabcdef, rt.libc.bitmaps.frame(handle).pixels()[1]);
+    vm.call(second, "close", "()V");
+    check(-22, call("AHardwareBuffer_getId", handle, out));
     mem.write(about + 8, 4, 2);
     check(-22, call("AHardwareBuffer_allocate", about, out));
   }
@@ -294,6 +335,40 @@ final class ArmNativeLibsTest {
     check(0, call("glIsSync", fence));
     check(0x911d, call("glClientWaitSync", fence, 0, 0));
     check(0x501, call("glGetError"));
+  }
+
+  private void image(long dpy) {
+    long desc = mem.allocate(40), out = mem.allocate(8);
+    mem.fill(desc, 40, 0);
+    for (int i = 0; i < 4; i++) mem.write(desc + 4L * i, 4, 1);
+    mem.write(desc + 16, 8, 0x130);
+    check(0, call("AHardwareBuffer_allocate", desc, out));
+    long buffer = mem.read(out, 8);
+    check(0, call("AHardwareBuffer_lock", buffer, 0x30, -1, 0, out));
+    mem.write(mem.read(out, 8), 4, 0xff332211L);
+    check(0, call("AHardwareBuffer_unlock", buffer, 0));
+    long client = call("eglGetNativeClientBufferANDROID", buffer);
+    long image = call("eglCreateImageKHR", dpy, 0, 0x3140, client, 0);
+    if (image == 0) throw new AssertionError("no EGL image");
+    call("AHardwareBuffer_release", buffer); // the image now owns the last reference
+    call("glGenTextures", 1, out);
+    call("glBindTexture", 0xde1, mem.read(out, 4));
+    call("glEGLImageTargetTexture2DOES", 0xde1, image);
+    check(0, call("glGetError"));
+    check(1, call("eglDestroyImageKHR", dpy, image));
+    check(0, call("eglDestroyImageKHR", dpy, image));
+    check(0x300c, call("eglGetError"));
+    call("glEGLImageTargetTexture2DOES", 0xde1, image);
+    check(0x501, call("glGetError"));
+    // An invalid rebind cannot erase the texture, even after both original handles were released.
+    call("glGenFramebuffers", 1, out + 4);
+    call("glBindFramebuffer", 0x8d40, mem.read(out + 4, 4));
+    call("glFramebufferTexture2D", 0x8d40, 0x8ce0, 0xde1, mem.read(out, 4), 0);
+    call("glReadPixels", 0, 0, 1, 1, 0x1908, 0x1401, desc);
+    check(0xff332211L, mem.read(desc, 4));
+    call("glDeleteFramebuffers", 1, out + 4);
+    call("glDeleteTextures", 1, out);
+    check(0, call("glGetError"));
   }
 
   private void gl() {
@@ -433,6 +508,8 @@ final class ArmNativeLibsTest {
     check(0xff, mem.read(rgba + 3, 1));
     check(0, call("glGetError"));
 
+    image(dpy);
+
     // Native window surface via ANativeWindow_fromSurface -> eglCreateWindowSurface -> eglSwapBuffers.
     int[] posted = new int[1];
     GuestSurface gs = new GuestSurface(vm, 2, 2, img -> posted[0] = img.getRGB(0, 0), false);
@@ -450,11 +527,67 @@ final class ArmNativeLibsTest {
 
     check(1, call("eglMakeCurrent", dpy, 0, 0, 0));
     check(1, call("eglDestroySurface", dpy, winSurf));
+    fixedWindow(dpy, cfg, ctx);
     check(1, call("eglDestroySurface", dpy, surf));
     check(1, call("eglDestroyContext", dpy, ctx));
     check(1, call("eglTerminate", dpy));
     if (egl.fromNative(cfg) != null) throw new AssertionError("terminated EGL config still exported");
     check(1, call("eglReleaseThread"));
     call("ANativeWindow_release", nativeWin);
+  }
+
+  /** A fixed-size native EGL buffer must reach the whole activity, even on the last swap
+   * before the producer switches back to the default size. */
+  private void fixedWindow(long dpy, long cfg, long ctx) {
+    GuestSurface surface = GuestSurface.activity(vm);
+    surface.follow(4, 2);
+    long window = call("ANativeWindow_fromSurface", state.env, state.refs.local(surface.surface));
+    check(0, call("ANativeWindow_setBuffersGeometry", window, 2, 1, 1));
+    long target = call("eglCreateWindowSurface", dpy, cfg, window, 0);
+    check(1, call("eglMakeCurrent", dpy, target, target, ctx));
+    check(1, call("eglSwapInterval", dpy, 0));
+    long size = mem.allocate(4);
+    check(1, call("eglQuerySurface", dpy, target, 0x3057, size));
+    check(2, mem.read(size, 4));
+    int one = Float.floatToRawIntBits(1f);
+    cpu.v[0] = one; cpu.v[1] = 0; cpu.v[2] = 0; cpu.v[3] = one;
+    call("glClearColor");
+    call("glClear", 0x4000);
+    call("glEnable", 0xc11);
+    call("glScissor", 1, 0, 1, 1);
+    cpu.v[0] = 0; cpu.v[1] = one;
+    call("glClearColor");
+    call("glClear", 0x4000);
+    call("glDisable", 0xc11);
+    check(1, call("eglSwapBuffers", dpy, target));
+    checkFrame(surface, 0xffff0000, 0xff00ff00);
+
+    // The next allocation follows the consumer again. The buffer being posted is still 2x1.
+    check(0, call("ANativeWindow_setBuffersGeometry", window, 0, 0, 0));
+    call("glClear", 0x4000);
+    check(1, call("eglSwapBuffers", dpy, target));
+    checkFrame(surface, 0xff00ff00, 0xff00ff00);
+    check(1, call("eglQuerySurface", dpy, target, 0x3057, size));
+    check(4, mem.read(size, 4));
+    // A stale default-size frame is still dropped when the consumer has resized.
+    surface.follow(8, 4);
+    check(1, call("eglSwapBuffers", dpy, target));
+    if (surface.painted()) throw new AssertionError("stale EGL frame presented");
+    call("glClear", 0x4000);
+    check(1, call("eglSwapBuffers", dpy, target));
+    checkFrame(surface, 0xff00ff00, 0xff00ff00);
+    check(1, call("eglMakeCurrent", dpy, 0, 0, 0));
+    check(1, call("eglDestroySurface", dpy, target));
+    call("ANativeWindow_release", window);
+    mem.free(size);
+  }
+
+  private static void checkFrame(GuestSurface surface, int left, int right) {
+    if (!surface.painted()) throw new AssertionError("successful fixed-size EGL swap dropped its frame");
+    var image = GuestCanvas.buffer(4, 2);
+    var g = image.createGraphics();
+    try { surface.draw(g, 4, 2); } finally { g.dispose(); }
+    for (int y = 0; y < 2; y++)
+      for (int x = 0; x < 4; x++) check(x < 2 ? left : right, image.getRGB(x, y));
   }
 }

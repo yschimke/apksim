@@ -97,7 +97,7 @@ folder and a one-byte `b2.bin` in another folder intact. The test cleans up by i
 `apksim://webview?profile=NAME&url=URL` selects an AndroidX profile before the first load, or shows that profiles are unavailable.
 `webview-check.py` uses this for cookie persistence across launches, since instrumentation gives each test a fresh data directory.
 
-`WebViewPageTest`, `WebViewFilesTest`, `WebViewInputTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`, `WebViewNavigationTest`, `WebViewTreeTest` and `WebViewNetworkTest` in `src/androidTest` skip themselves without the `-e` arguments
+`WebViewPageTest`, `WebViewFilesTest`, `WebViewInputTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`, `WebViewNavigationTest`, `WebViewTreeTest`, `WebViewDialogsTest` and `WebViewNetworkTest` in `src/androidTest` skip themselves without the `-e` arguments
 `scripts/webview-check.py` gives them (CI's Linux WebView run in `scripts/ci-tests.sh` gives them for all but `WebViewNetworkTest` and four video and part tests): they need a Mac's WebKit or the Linux image's WebKitGTK, and the last the servers of `scripts/webview-fixture.py`. `noNetworkForAnyAddress` and `noNetworkWhereTheAppMayAnswer` need an app
 without the INTERNET permission; the check makes one of the test app by changing that name in its binary manifest.
 
@@ -207,6 +207,10 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/kotlin-reflect-fixture`: a Kotlin enum read through kotlin-reflect in an app R8 has minified (all but the enum and
   the activity renamed), kept by the rules Expo's modules have. Built by its `build.sh` (kotlinc and its own libraries, R8,
   aapt2; unsigned), the APK committed. `scripts/kotlin-reflect-check.sh` (translator-and-caches.md "Kotlin's metadata").
+- `testapks/nativeinput-fixture`: ART's ARM64-only no-DEX NativeActivity. `NativeInputTest` sends a key to a
+  main-looper callback, hands remaining events to a polling worker, goes Home and back, sends multitouch and
+  mouse wheel input, then verifies the worker drains the queue and stops through its command pipe.
+  Rebuild the committed APK with its `build.sh` (NDK 29 and build-tools 36.0.0).
 - `testapks/nativeactivity-fixture`: a no-DEX `android.app.NativeActivity` app whose small arm64-v8a/x86_64 library
   logs the create and lifecycle callbacks, recreates once (saved state), then finishes. Its four aliases select a
   separate library so the original entry point also runs in the standalone interpreter. `.Lifecycle` draws on

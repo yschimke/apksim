@@ -234,6 +234,15 @@ def check_shell(b):
     tcp = {"tcp": f"nc -z -w 2 127.0.0.1 {b.port}"}
     judge("online", b.shell(tcp), None, tcp)
     judge("--no-network", b.shell(tcp, "--no-network"), b.shell(tcp, "--no-network", "--no-sandbox"))
+    peripheral = home / "sensor data.json"
+    sibling = home / "other sensor.json"
+    b.file(peripheral, b'{"address":"C0:FF:EE:00:12:34","name":"test"}')
+    b.file(sibling, b'{}')
+    judge("--ble input", b.shell({"peripheral": reads(peripheral), "other": reads(sibling),
+                                  "write": appends(peripheral)}, "--ble", peripheral), None, {"peripheral"})
+    started = b.run("--ble", peripheral.name)
+    if started.returncode:
+        raise AssertionError("relative BLE file: " + started.stderr[-1000:])
     har = home / "replay.har"
     b.file(har, b'{"log":{"entries":[]}}')
     judge("--network replay", b.shell({**tcp, "har": reads(har)}, "--network", "replay", har), None, {"har"})
@@ -243,17 +252,19 @@ def check_shell(b):
         judge("offline child processes", b.shell({**tcp, "unix-other": f"nc -z -w 2 -U {q(b.link / 's')}"},
                                                  "--processes", "declared", *flags), None)
 
-    outputs = {"bundle": appends(home / "reports/b"), "coverage": appends(home / "cov/c"),
+    outputs = {"movie": appends(home / "movies/test.avi"), "bundle": appends(home / "reports/b"), "coverage": appends(home / "cov/c"),
                "test": appends(home / "results/googletest/x"), "sibling": appends(home / "results/sibling"),
                "home": denied["w-home"], "state": denied["w-state"]}
-    opts = ("--instrument", KEYBOARD, "--bundles", "reports", "--coverage", "cov", "--test-outputs", "results")
-    judge("instrumentation outputs", b.shell(outputs, *opts), None, {"bundle", "coverage", "test"})
+    opts = ("--instrument", KEYBOARD, "--bundles", "reports", "--record", "all", "--record-dir", "movies",
+            "--coverage", "cov", "--test-outputs", "results")
+    judge("instrumentation outputs", b.shell(outputs, *opts), None, {"bundle", "coverage", "test", "movie"})
     storage = {"test": appends(state / "cache/test-outputs/googletest/x"), "slot": denied["w-slot"]}
     judge("default test storage", b.shell(storage, "--instrument", KEYBOARD), None, {"test"})
     judge("outside instrumentation", b.shell(storage), None)
     judge("raw JVM properties grant no file access",
-          b.shell({"bundle": outputs["bundle"], "reports": outputs["coverage"], "file": denied["ssh"]},
+          b.shell({"movie": outputs["movie"], "bundle": outputs["bundle"], "reports": outputs["coverage"], "file": denied["ssh"]},
                   "--instrument", KEYBOARD, "--jvm", f"-Dapksim.bundles={home / 'reports'}",
+                  "--jvm", f"-Dapksim.record.dir={home / 'movies'}",
                   "--jvm", f"-Dapksim.coverage.dir={home / 'cov'}", "--jvm", f"-Dapksim.plugin.1={home / '.ssh/id'}"), None)
     for path in (home, state, ROOT, state / "cache", state / "autofill", ROOT / "work"):
         run = b.run("--instrument", KEYBOARD, "--bundles", path, env={"APKSIM_SANDBOX_TEST": "echo started"})

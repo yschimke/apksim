@@ -73,6 +73,11 @@ final class Loopers {
 
   private Loop current() { return (Loop) ((GuestThreads.State) vm.threads.current().data).looper; }
   Obj mainLooper() { return main.looper; }
+  Obj mainHandler() {
+    Obj h = new Obj(HANDLER);
+    h.data = main;
+    return h;
+  }
   Obj mainExecutor() { return executor; }
   /** The calling thread's looper, or null. */
   Obj looper() { return current() == null ? null : current().looper; }
@@ -100,21 +105,44 @@ final class Loopers {
     }
   }
 
-  // The kit models hardware samples with delayed callbacks. A real sensor queue has no
-  // pending Handler message for a future sample. Espresso considers any message less
-  // than 15 ms away busy, so exposing a 10 ms recurring timer prevents idle forever.
-  // Keep due samples visible and leave next() and ordinary dispatch in queue order.
+  // The kit models hardware samples with delayed callbacks, and FrameCallbacks schedules
+  // future Choreographer vsync ticks on the looper queue. A real device queue has no pending
+  // Handler message for a future sensor sample or future hardware vsync. Espresso considers
+  // any message less than 15 ms away busy, so exposing a 10 ms sensor timer or 8.3 ms vsync
+  // tick prevents idle forever. Keep due callbacks visible and leave next() and ordinary
+  // dispatch in queue order.
   private Long peekWhen() {
     Post first = main.posts.peek();
     if (first == null) return null;
-    if (first.due <= vm.framework.now() || !sensorTick(first)) return first.due;
+    if (first.due <= vm.framework.now() || !idleIgnored(first)) return first.due;
     Long next = null;
-    for (Post p : main.posts) if (!sensorTick(p) && (next == null || p.due < next)) next = p.due;
+    for (Post p : main.posts) if (!idleIgnored(p) && (next == null || p.due < next)) next = p.due;
     return next;
   }
 
   private static boolean sensorTick(Post p) {
     return p.delayed && callback(p) instanceof Obj task && task.type.equals("Landroid/hardware/SensorManager$Reg;");
+  }
+
+  private static boolean frameTick(Post p) {
+    return p.delayed && callback(p) instanceof Obj task && task.data instanceof FrameTask;
+  }
+
+  private static boolean idleIgnored(Post p) {
+    return sensorTick(p) || frameTick(p);
+  }
+
+  long delayForSettleNanos(long nowNs) {
+    synchronized (main) {
+      if (!main.idlers.isEmpty() && !main.idled) return 0;
+      long best = 60_000_000_000L;
+      for (Post p : main.posts) {
+        if (sensorTick(p)) continue;
+        long d = Math.max(0, Math.min(60_000_000_000L, p.dueNs - nowNs));
+        if (d < best) best = d;
+      }
+      return best;
+    }
   }
 
   private final class TestQueue implements Dynamic.Target {
@@ -124,6 +152,12 @@ final class Loopers {
     }; }
 
     public Object call(Vm vm, String method, Object[] args) {
+      if (method.equals("peekWhen()Ljava/lang/Long;") && vm.framework.dirty) {
+        InstrumentationApi.main(vm, () -> {
+          if (!vm.framework.finished() && vm.framework.awaitsTraversal()) vm.framework.idleTurn(true);
+          return null;
+        });
+      }
       synchronized (main) {
         if (acquired != this) throw new Vm.Thrown(new RuntimeException("TestLooperManager already released"));
         switch (method) {
@@ -255,10 +289,16 @@ final class Loopers {
 
   private void deliver(Loop loop, Post post) {
     loop.idled = false;
-    if (post.task instanceof Obj obj && obj.type.equals(MESSAGE)) {
-      try { vm.call(post.owner, "dispatchMessage", "(" + MESSAGE + ")V", obj); }
-      finally { recycle(obj, true); }
-    } else vm.call(post.task, "run", "()V");
+    boolean trace = ArtTracer.enabled;
+    if (trace) ArtTracer.beginSection("looper", "Looper.dispatch");
+    try {
+      if (post.task instanceof Obj obj && obj.type.equals(MESSAGE)) {
+        try { vm.call(post.owner, "dispatchMessage", "(" + MESSAGE + ")V", obj); }
+        finally { recycle(obj, true); }
+      } else vm.call(post.task, "run", "()V");
+    } finally {
+      if (trace) ArtTracer.endSection("looper");
+    }
   }
 
   private static final class Message {
@@ -318,6 +358,19 @@ final class Loopers {
   void postHere(Runnable callback, long delay) { post(current().looper, task(callback), delay); }
   void postHereAtNanos(Runnable callback, long dueNs) { postAtNanos(current().looper, task(callback), dueNs, true); }
   void postMain(Runnable callback) { post(executor, task(callback), 0); }
+
+  private static final class FrameTask implements Dynamic.Target {
+    private final Runnable callback;
+    FrameTask(Runnable callback) { this.callback = callback; }
+    public boolean matches(String key) { return key.equals("run()V"); }
+    public Object call(Vm vm, String key, Object[] words) { callback.run(); return null; }
+  }
+
+  static Obj frameTask(Runnable callback) {
+    Obj task = new Obj(RUNNABLE);
+    task.data = new FrameTask(callback);
+    return task;
+  }
 
   static Obj task(Runnable callback) {
     Obj task = new Obj(RUNNABLE);
@@ -559,7 +612,7 @@ final class Loopers {
     }
     if ((method.equals("<init>(Ljava/lang/String;)V") || method.equals("<init>(Ljava/lang/String;I)V")) && owner.equals(THREAD)) {
       vm.threads.init(self, (String) Objects.requireNonNull(args[0]), null);
-      if (args.length == 2) ((GuestThreads.State) self.data).nice = (int) args[1];
+      if (args.length == 2) ((GuestThreads.State) self.data).nice = Math.max(-20, Math.min(19, (int) args[1]));
       new Loop(self);
       return null;
     }
@@ -574,6 +627,7 @@ final class Loopers {
         if (args[0] == null) return null;
         break;
       case "getLooper()" + LOOPER: return loop.started && !loop.quit ? loop.looper : null;
+      case "getThreadId()I": return loop.started ? vm.threads.tidOf(self) : -1;
       case "start()V":
         synchronized (loop) {
           vm.threads.invokeThread(self, method, args);

@@ -26,7 +26,7 @@ those features on each engine where they work and record gaps separately.
 | Starting point | Try this | What to share |
 |---|---|---|
 | An Android device or emulator | Follow [MuPDF's document picker steps](../scripts/journeys/mupdf/picker.json) on the [pinned build](https://apksim.dev/compatibility/#mupdf). | [Report the Android result (#1008)](https://github.com/aglose/apksim/issues/1008) with the API level, initial screen, whether “Show roots” opens the drawer and which sources appear. |
-| A Mac or an Android phone | Run [OpenCalc's journey](../scripts/journeys/opencalculator/multiply.json) on the [pinned build](https://apksim.dev/compatibility/#opencalculator). | [Add your host to the comparison (#1027)](https://github.com/aglose/apksim/issues/1027), with the APK's hash and whether the result reads 42. On Android, repeat the steps by hand. |
+| A Mac or an Android phone | Run [OpenCalc's journey](../scripts/journeys/opencalculator/multiply.json) on the [pinned build](https://apksim.dev/compatibility/#opencalculator). | [Add your host to the comparison (#1027)](https://github.com/aglose/apksim/issues/1027), with the APK's hash and whether the result reads 42. On Android, repeat the steps by hand or use the [comparison runner](device-parity.md) on a dedicated test phone. |
 
 Check the issue and [open pull requests](https://github.com/aglose/apksim/pulls) for work in progress.
 To [claim an issue](../CONTRIBUTING.md#claim-an-issue), post `/claim` by itself on GitHub.
@@ -45,7 +45,7 @@ project forward. The linked issues track current work and discussion.
 
 | Area | Milestone | A first test |
 |---|---|---|
-| WebView | An embedded page renders, accepts input, runs JavaScript and shares cookies with the app. | Pages from text and from web addresses work on both Apple Silicon Macs (WKWebView) and in the Linux Docker image (WebKitGTK 4.1), take touches and typing, share cookies with the app, go back and forward, load from the app's assets and files, hand downloads to the app, let the app answer their requests, and appear in the accessibility tree (`nodes`, `tap-text`, UiAutomator). An app's own pages at `localhost` (Capacitor, Cordova) load too. Next are dialogs, bad certificates, sign-in prompts, and opt-in plugin-based Chromium WebView support ([#916](https://github.com/aglose/apksim/issues/916)). |
+| WebView | An embedded page renders, accepts input, runs JavaScript and shares cookies with the app. | Pages from text and from web addresses work on both Apple Silicon Macs (WKWebView) and in the Linux Docker image (WebKitGTK 4.1), take touches and typing, share cookies with the app, go back and forward, load from the app's assets and files, hand downloads to the app, let the app answer their requests, and appear in the accessibility tree (`nodes`, `tap-text`, UiAutomator). An app's own pages at `localhost` (Capacitor, Cordova) load too. Next are bad certificates, sign-in prompts, and opt-in plugin-based Chromium WebView support ([#916](https://github.com/aglose/apksim/issues/916)). |
 | Flutter | A [LocalSend](https://apksim.dev/compatibility/#localsend) user can open Send and see its offline choices. | Release builds start on a Mac with ANGLE and in the Linux image and take typed text, and the [Send tab](../scripts/journeys/localsend/send.json) can be read and tapped by its labels ([what is missing](internals/native.md)). Next, scroll and compare its frames with a device. |
 | Native graphics | Show [Java and native GLES frames](#visible-gles-and-native-egl) in the app and in headless captures. | [Post a known pattern to a SurfaceView](https://github.com/aglose/apksim/issues/899) and check the pixels. |
 | Android framework | Apps can trust file operations, permissions and text entry. | [Compare notification permissions on API 32 and 33 (#1016)](https://github.com/aglose/apksim/issues/1016) on Android and apksim. |
@@ -88,7 +88,7 @@ See the [graphics implementation plan](internals/rendering.md#visible-gles-and-n
 - **WebView pages.** On Apple Silicon Macs (WKWebView) and in the Linux Docker image (WebKitGTK 4.1), pages given as text or as a web address load, run JavaScript, appear in headless screenshots,
   and take touches, scrolling and typing
   ([what works](https://apksim.dev/latest/limitations/#webview-pages)). They share
-  their cookies with `CookieManager`. The app can go back and forward, post, take downloads, load pages from its assets and files, and answer requests itself (`shouldInterceptRequest`). Its elements are in the accessibility tree. Next: dialogs, bad certificates, sign-in prompts, and optional plugin-based Chromium WebView support. Target under
+  their cookies with `CookieManager`. The app can go back and forward, post, take downloads, load pages from its assets and files, and answer requests itself (`shouldInterceptRequest`). Its elements are in the accessibility tree. Next: bad certificates, sign-in prompts, and optional plugin-based Chromium WebView support. Target under
   40 MB of added in-process memory for one page and no startup cost for apps without a
   WebView.
 
@@ -147,11 +147,6 @@ still see a phone with no SIM.
   shared cross-app coordinator (activities, results, bound services, broadcasts, content
   providers and URI grants, which already cross processes on Linux) and a foreground switcher
   for `apksim serve` and agent workflows, without porting the Mac `apksim os` graphical shell.
-- **Run Maestro YAML directly.** Drive a test-app flow over `--control` with `nodes` and
-  `settle`. Cover launch, taps, text, visibility assertions, scrolling, swipes, back,
-  waits, nested flows and environment variables. Report unsupported steps before launch.
-  Check JUnit XML in CI and capture a screenshot, node tree, recent events and an optional
-  recording on failure.
 - **Generate store screenshots.** Describe named screens, device skins and localized
   captions in YAML or JSON. Run the snapshot matrix headlessly across devices, locales,
   appearance and font scale. Verify two CI runs produce identical framed images.

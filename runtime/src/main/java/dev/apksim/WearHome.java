@@ -36,7 +36,8 @@ import java.util.function.Supplier;
 /**
  * What a watch shows when no app is in front ({@code --launcher}): a watch face with the time, the list of the app's
  * launcher activities, its notifications ({@link WearNotifications}), its tiles ({@link WearTiles}) and
- * the choice of its watch faces ({@link WearWatchFaces}), one of which can take the place of the time. Nothing here is loaded without the option, or before the app is left.
+ * the choice of its watch faces ({@link WearWatchFaces}), one of which can take the place of the time. Without the option none of it is
+ * shown, and only a {@code watchface} command loads this class, to ask which face is the watch's.
  *
  * <p>docs/internals/wear-home.md.
  */

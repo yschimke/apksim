@@ -76,7 +76,7 @@ final class ActivityResults {
   // (Another process's ending takes from it on any thread; a controller has no equals of its own.)
   private final Map<ActivityController<? extends Activity>, Integer> forOther = new java.util.concurrent.ConcurrentHashMap<>();
   /** The tokens of those whose activity handed the request on to a plugin's stand-in (ServicePlugins.forward). */
-  private final java.util.Set<Integer> handedOn = new java.util.HashSet<>();
+  private final java.util.Set<Integer> handedOn = java.util.concurrent.ConcurrentHashMap.newKeySet();
   private int nextId = 1;
   private Request picking;
   private int pickTicket = -1;
@@ -154,10 +154,14 @@ final class ActivityResults {
 
   /** Answers other apps' requests RESULT_CANCELED, as when the activities they started go away (restart, rebuild). */
   void cancelForOthers() {
-    handedOn.addAll(forOther.values());
-    forOther.clear();
-    for (int token : List.copyOf(handedOn)) if (token > 0) answerHandedOn(token, Activity.RESULT_CANCELED, null);
-    handedOn.clear();
+    for (ActivityController<? extends Activity> c : forOther.keySet()) {
+      Integer token = forOther.remove(c);
+      if (token != null && token > 0) answerOther(token, Activity.RESULT_CANCELED, null);
+    }
+    for (int token : handedOn) {
+      if (token > 0) answerHandedOn(token, Activity.RESULT_CANCELED, null);
+      else handedOn.remove(token);
+    }
     List<ForHome> home = List.copyOf(FOR_HOME.values());
     FOR_HOME.clear();
     for (ForHome request : home) request.heard.accept(null);

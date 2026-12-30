@@ -41,6 +41,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.jar.JarFile;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
@@ -276,13 +277,26 @@ final class ServicePlugins {
   }
 
   /**
-   * How many starts the test's blocking ActivityMonitors have taken. Such a start opens nothing, but Instrumentation returns null for it as for
-   * any other when no result is wanted or given.
+   * START in a test run, then OFFER unless one of the test's ActivityMonitors took it. A blocking one opens nothing, but Instrumentation returns
+   * null for it as for any other start when no result is wanted or given, so its hits tell. They count every thread's starts: hence the lock,
+   * under which Instrumentation counts them.
    */
-  static int blocked(Instrumentation instrumentation) {
+  static Instrumentation.ActivityResult afterMonitors(Instrumentation instrumentation, Supplier<Instrumentation.ActivityResult> start, Runnable offer) {
+    Instrumentation.ActivityResult r;
+    boolean taken;
+    synchronized (ReflectionHelpers.<Object>getField(instrumentation, "mSync")) {
+      int before = blocked(instrumentation);
+      r = start.get();
+      taken = r != null || blocked(instrumentation) != before;
+    }
+    if (!taken) offer.run();
+    return r;
+  }
+
+  private static int blocked(Instrumentation instrumentation) {
     List<Instrumentation.ActivityMonitor> monitors = ReflectionHelpers.getField(instrumentation, "mActivityMonitors");
     int hits = 0;
-    if (monitors != null) for (Instrumentation.ActivityMonitor m : List.copyOf(monitors)) if (m.isBlocking()) hits += m.getHits();
+    if (monitors != null) for (Instrumentation.ActivityMonitor m : monitors) if (m.isBlocking()) hits += m.getHits();
     return hits;
   }
 
@@ -308,14 +322,21 @@ final class ServicePlugins {
   }
 
   /** {@code plugin ID [ARGS...]}: what the plugin answers. Main thread. */
-  static String command(String[] args) throws Exception {
+  static String command(String[] args) {
     CommandHandler handler = args.length < 2 ? null : commands.get(args[1]);
     if (handler == null) return Answers.failed("error: usage: plugin ID [ARGS...], where ID is one of " + new TreeSet<>(commands.keySet()));
     String answer;
     try {
       answer = handler.run(Arrays.copyOfRange(args, 2, args.length));
-    } catch (Error e) {  // a class missing from the JAR, say: the command's failure, not a crash of the app
-      e.printStackTrace();
+    } catch (Crashes.AppCrash e) {
+      throw e;
+    } catch (Exception | Error e) {  // a class missing from the JAR, say: the command's failure, not a crash of the app
+      // Without the message, which may quote an argument, as Integer.parseInt's does.
+      String by = "[apksim] service plugin command failed: ";
+      for (Throwable t = e; t != null; t = t.getCause(), by = "Caused by: ") {
+        System.err.println(by + t.getClass().getName());
+        for (StackTraceElement at : t.getStackTrace()) System.err.println("\tat " + at);
+      }
       return Answers.failed("error: " + e);
     }
     if (answer == null) return "ok";
@@ -323,7 +344,7 @@ final class ServicePlugins {
   }
 
   static synchronized void closeAll() {
-    TileRenderers.clear();
+    if (!active.isEmpty()) TileRenderers.clear();
     activities.clear();
     forwarding.clear();
     rebuilt.clear();

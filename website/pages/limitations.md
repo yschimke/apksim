@@ -80,11 +80,11 @@ Unless you ask for [processes of their own](#processes-of-their-own), an app run
 
 - starts when something first calls it (one of its activities opens, a start or bind of its service, a call to its provider, a broadcast for its receiver) and takes about half a second to start on a Mac, a second on Linux;
 - runs `Application.onCreate`, and has its own statics, native libraries and process id;
-- shares the app's files, user id and permissions. The path of the data folder differs between processes, but each can open the other's.
+- shares the app's files, user id, permissions and clipboard (but for a copy over 4 MB). The path of the data folder differs between processes, but each can open the other's.
 
 If a process ends, its bindings are disconnected, those with `BIND_AUTO_CREATE` are then connected to a new one, and its binders are dead. `ActivityManager.getRunningAppProcesses()` lists the processes that run.
 
-With `--engine art`, activities stay in the default process. Otherwise an activity of another process shows on the app's screen like any other and takes touches, keys, Back, intents and results. If its process ends, it closes, and the activity that started it for a result gets `RESULT_CANCELED`.
+With `--engine art`, activities stay in the default process. Otherwise an activity of another process shows on the app's screen like any other and takes touches, keys, Back, intents and results. If its process ends, it closes, and the activity that started it for a result gets `RESULT_CANCELED`. If it was the only one and its process crashed, apksim ends with status 10, as for any crash.
 
 Control commands that read the screen (`nodes`, `tap-text`, `ui tree`, `wait`, `settle`) are answered by the process that shows it, and `rotate`, `size`, `device` and `fold` reach every process.
 
@@ -124,9 +124,9 @@ has not been tried.
 The extractor and retriever download the file during `setDataSource`, so call it off the UI thread.
 MediaPlayer downloads during preparation. Use `prepareAsync()` on the UI thread. The limit is 256 MiB.
 Redirects with caller-supplied headers or cookies are unsupported. The same format limits as local files
-apply. Framework MediaPlayer plays sound but draws no frames. It and SoundPool play WAV, MP3, AAC (ADTS,
-MP4), Opus and Ogg Vorbis; FLAC and AMR stay silent. Playback speed changes the position, the completion time and the sound, whose pitch follows it: pitch and audio modes are
-stored only. A device's audio output can reject speeds that apksim accepts, such as 8×. Before the
+apply. Framework MediaPlayer plays sound but draws no frames. It and `SoundPool` play WAV, MP3,
+AAC (ADTS, MP4), Opus and Ogg Vorbis; other formats, FLAC and AMR among them, stay silent. MediaPlayer's playback speed changes the position,
+the completion time and the pitch. The pitch and audio modes an app asks for are stored only. A device's audio output can reject speeds that apksim accepts, such as 8×. Before the
 first start, a device can briefly start and pause the player to seek or to prepare it again, so its
 speed then reads 0. apksim skips this and reads 1. Sync settings apply only until playback starts.
 AudioTrack keeps its playback parameters but plays at normal speed.
@@ -157,6 +157,9 @@ On an Apple Silicon Mac (macOS 14 or later, backed by WKWebView) and in the Linu
 - Pages use the network as the app does: `--network record`, `replay`, conditions, `--network-host` and `--network-trust` hold for them, and `--no-network` too. The app needs the `INTERNET` permission.
 - Going back and forward works, over the pages' own `history` too: `canGoBack`, `goBack`, `copyBackForwardList`, `clearHistory`, `saveState` and `restoreState`.
 - Cookies are the app's: pages have those set with `CookieManager`, and `getCookie` has those of pages, `HttpOnly` ones too. They last for the next launch.
+- With `--engine art --webview offline` on macOS, local HTML with an HTTPS base shares cookies with
+  the guest's `CookieManager`. HttpOnly values stay private to the app. Call `flush()` to save cookies in
+  the guest data slot. These pages cannot fetch web resources.
 - On macOS the JVM runtime supports AndroidX WebKit `MULTI_PROFILE`. Call [`WebViewCompat.setProfile`](https://developer.android.com/reference/androidx/webkit/WebViewCompat#setProfile(android.webkit.WebView,java.lang.String)) before the first load, script evaluation or profile query.
   Views with the same name share cookies and local storage. Profile names and cookies last across launches. Local storage and cache last for the run.
   To [delete a profile](https://developer.android.com/reference/androidx/webkit/ProfileStore#deleteProfile(java.lang.String)), do so before opening it in that run.
@@ -169,6 +172,7 @@ On an Apple Silicon Mac (macOS 14 or later, backed by WKWebView) and in the Linu
 - A file, a PDF too, or an `<a download>` link calls the app's `DownloadListener`, also for `blob:` and `data:` addresses. The page stays.
 - Pages from the app load with their parts: `file:///android_asset/`, `file:///android_res/`, the app's files if `setAllowFileAccess` is on, and `content:` addresses.
 - `shouldInterceptRequest` is asked about a page, its parts, `fetch`, frames and workers, so pages an app answers itself (`WebViewAssetLoader`) load, without the `INTERNET` permission too.
+- `alert`, `confirm` and `prompt` ask the app's `WebChromeClient`, or else show Android's own dialog, and the page waits for the answer.
 - Copy and paste in a page use the simulated device's clipboard.
 - The page's elements are in `nodes`, `tap-text`, `ui tree`, `uiautomator dump` and UiAutomator, with their HTML ids as resource ids.
   Password fields show bullets even when the page gives them another ARIA role. The app's sign-in (`autofill`) ignores the page
@@ -191,8 +195,11 @@ What does not work yet:
 - **Pinch to zoom, and selecting text** with a long press. A double tap is two clicks.
 - **Frames from other sites** are empty in `nodes` and for UiAutomator: tap in them by coordinates.
 - **Very long pages.** A `WebView` as high as its page, in a `ScrollView` for example, is drawn for its first 16,384 pixels at most.
+- **Pages longer than a `wrap_content` view, on Linux.** When the view has no room to be as high as its page, the page is laid out for the view's height and scrolls in it.
+  `100vh` is then the view's height; in a view that is as high as its page it is next to nothing. A page that a script makes short again, without a new load, can keep the view too high if its height depends on the view's (`100vh`, `@media (min-height)`).
+  In a `HorizontalScrollView`, a page wider than the display and longer than the view shows only its top (above 16,000 pixels it scrolls, and its right side is missing). A page that fits in height but is wider than its view is drawn from its left edge, wherever it has scrolled to.
 - **Drawing a page that is in no window** (to make an image of it) works a moment after `onPageFinished`, not within it.
-- **`alert`, `confirm` and `prompt`** are dismissed at once.
+- **`beforeunload`.** `WebChromeClient.onJsBeforeUnload` is not called. With `--engine art`, `alert`, `confirm` and `prompt` are dismissed at once too.
 - **Algorithmic darkening, service worker settings and tracing.** `WebSettingsCompat.setAlgorithmicDarkeningAllowed`, `ServiceWorkerController` and `TracingController` can be called and keep what they are given, but a page without a dark theme of its own stays light, service workers do not follow their settings, and a trace has no events.
 
 Pages require a WebKit version on which apksim can turn off DNS prefetching or verify that the proxy prevents it. This includes macOS 15.7.7.
@@ -244,7 +251,9 @@ On an Apple Silicon Mac, native libc and POSIX calls — including directory and
 
 The default runtime delivers window creation, resize, redraw and destruction on the main thread. Native code can draw with `ANativeWindow_lock` and `ANativeWindow_unlockAndPost`. After Home, wait for the new window before drawing again. A Java `Surface` obtained from the old window stays with its original queue even after the last native reference is released. Once the queue closes, pending native posts fail and the old Java surface refuses software and hardware canvas locks. Creating an EGL window surface on that wrapper fails with `EGL_BAD_NATIVE_WINDOW`. Swapping an existing surface fails with `EGL_BAD_SURFACE`, including when Java obtained a native window through `eglGetCurrentSurface`. Swapping a native window displays the draw surface even when a different surface is bound for reading. A read pbuffer destroyed while current stays bound across swaps until the app changes the binding or releases the thread. This applies to windows created through the NDK. Native EGL, EGL14 and EGL10 share the most recent error on that thread. The first `eglGetError` consumes it. The `ANativeActivity_*` helpers can finish the activity, change its window flags and format, and show or hide the soft keyboard (`--soft-keyboard`).
 
-Native input queues (`AInputQueue`), `AConfiguration_*` and Vulkan remain unsupported. A winit app that requires Vulkan still cannot render. A NativeActivity loaded by an app-created class loader is not covered. `apksim compat` reports every enabled activity or alias targeting one as a partial `native-activity` finding (worded as a launcher when it is one); components explicitly disabled with `android:enabled="false"` (or a disabled application) are ignored (resource-valued flags are not resolved).
+On ART with ARM64 translation enabled, a NativeActivity can draw into its window with RGB565, RGBA or RGBX buffers or software EGL. The activity receives window callbacks on the main thread. Stopping it disconnects the old window and resuming creates a new one. The native helpers can finish the activity and set its flags and format. Keyboard requests still require a focused text editor.
+
+On ART, `AInputQueue` delivers keys, touch, multiple pointers and mouse events to a main-thread callback or a polling worker. It does not provide IME pre-dispatch or batched motion history. The default runtime lacks native input queues. Both engines lack `AConfiguration_*` and Vulkan. A winit app that requires Vulkan still cannot render. A NativeActivity loaded by an app-created class loader is not covered. `apksim compat` reports every enabled activity or alias targeting one as a partial `native-activity` finding (worded as a launcher when it is one); components explicitly disabled with `android:enabled="false"` (or a disabled application) are ignored (resource-valued flags are not resolved).
 </div>
 <div class="sim-card" markdown>
 <div class="sim-card-label">Rendering &amp; test threading</div>

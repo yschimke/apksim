@@ -684,7 +684,13 @@ final class PageScripts {
         function inside(e, o) {
           const shadow = shadowOf.call(e), out = [];
           if (shadow) observe(shadow);
-          const list = e.localName === 'slot' && e.assignedNodes().length ? e.assignedNodes() : childrenOf.call(shadow || e);
+          let list = e.localName === 'slot' && e.assignedNodes().length ? e.assignedNodes() : childrenOf.call(shadow || e);
+          // A closed details shows its first summary, and elements the page's CSS still draws. Its bare text is left out:
+          // an older WebKit gives it boxes though nothing is drawn.
+          if (e.localName === 'details' && !e.open) {
+            const summary = [...list].find(n => n.localName === 'summary');
+            list = [...list].filter(n => n === summary || n.nodeType === 1 && n.checkVisibility());
+          }
           let gap = false;
           for (const n of list) {
             if (left <= 0) break;

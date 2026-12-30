@@ -120,7 +120,9 @@ payment) is a control command, `plugin ID [ARGS...]`. Under the plugin's id, as 
 test run would have hidden apksim's own that only a running app answers. `Host.runCommand` answers it, and `AdbShell.testRunControl` in a test
 run, both on the main thread, and it goes with its plugin before the next test. As apksim cannot know what a plugin's command does, it runs
 after the input sent before it (`Host.afterInput`), as `open` does, and counts as a write under `claim`. An exception, or a class missing from
-the JAR, is a failed answer and not a crash of the app. Not done: the flight recorder does not keep these commands, so a replay does not repeat them.
+the JAR, is a failed answer and not a crash of the app. The log has its class and frames but not its text, which may quote an argument. After
+`am force-stop` the app stays stopped until a command starts an activity (`scripts/service-plugin/stopped.py`), one started later than the
+command's answer aside. Not done: the flight recorder does not keep these commands, so a replay does not repeat them.
 
 `scripts/build.sh` writes the API's classes to `work/plugin-api.jar` for plugin authors. See the
 [example](../../examples/service-plugin/) for the format, build and `scripts/service-plugin-check.sh`.
@@ -135,6 +137,7 @@ needed when a renderer takes every tile. `TileRenderers` holds them; without a p
   not at "draw this layout", because renderers such as AndroidX's `TileUiClient` do the asking themselves.
 - apksim keeps which tile is shown, the `tile` command, input, screenshots, whether the service has heard that it was added (`bind`'s `added`), and
   the requests for an update, which it passes on. `WearTiles` talks to the tile host through the same interface.
+- `tile remove COMPONENT` of a tile that is not on the screen opens a `Tile` for it and calls only `remove`, without `bind`: the service still hears of it.
 - `widgetUpdates` is the service a widget's app binds to send new content. The app keeps it when the widget is off the screen, so it outlives the `Tile`.
   Without one the bind is refused, and Glance Wear (alpha25) throws in the app.
 - What a renderer throws when apksim calls it is in `tile`'s answer and in the tile's place on the screen, and the app goes on. After

@@ -121,9 +121,7 @@ final class WearWatchFaces {
 
   static String command(Application app, Consumer<Face> start, String[] a) {
     String sub = a.length > 1 ? a[1] : "status";
-    // On the watch's own screens the picked face is meant, also when an activity's behind them was made again since. Elsewhere
-    // it is when the one that was shown there has gone.
-    if (current == null || WearHome.front() && WearHome.picked() != null) current = WearHome.live();
+    resolve();
     switch (sub) {
       case "list" -> {
         List<ServiceInfo> faces = faces(app);
@@ -199,17 +197,27 @@ final class WearWatchFaces {
     }
   }
 
+  /**
+   * On the watch's own screens the picked face is meant, also when an activity's behind them was made again since. Elsewhere
+   * it is when the one that was shown there has gone.
+   */
+  private static void resolve() {
+    if (current == null || WearHome.front() && WearHome.picked() != null) current = WearHome.live();
+  }
+
   private static String usage() {
     return Answers.failed("usage: watchface [status | list | show COMPONENT|FACE.apk | set SLOT [SOURCE [TYPE]] | style [SETTING=OPTION] | remove]");
   }
 
   /** The name of the watch face that is shown and loaded, as `watchface` has it, or null. */
   static String loaded() {
+    resolve();
     return current != null && current.ready && !current.failed() ? current.name : null;
   }
 
   /** The slots of the watch face shown that have SOURCE, one of the app's. */
   static List<Integer> slotsOf(ComponentName source) {
+    resolve();
     List<Integer> out = new ArrayList<>();
     if (current != null) current.slots.forEach((slot, filled) -> {
       if (filled.status().startsWith(source.flattenToShortString() + " ")) out.add(slot);
@@ -415,7 +423,8 @@ final class WearWatchFaces {
     private final IBinder token = new Binder();
     private final Application app;
     private final Context context;
-    final Face face;
+    /** The face asked for, and of one in the Watch Face Format the build that is drawn. */
+    Face face;
     private final Consumer<View> screen;
     private final Runnable taken;
     private final WearableActivityController controller;
@@ -528,7 +537,9 @@ final class WearWatchFaces {
       screen.accept(view);
       if (face.apk() != null) {
         try {
-          name = format = install(app, installed(face.apk()));
+          Path copy = installed(face.apk());
+          name = format = install(app, copy);
+          face = new Face(face.service(), copy.getFileName().toString(), name);
         } catch (IllegalArgumentException e) {
           fail(e.getMessage());
           return;

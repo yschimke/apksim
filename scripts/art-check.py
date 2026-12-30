@@ -64,23 +64,25 @@ def test_jar(tmp):
     subprocess.run([javac, "--release", "17", "-encoding", "UTF-8", "-cp", JAR, "-d", tmp, *sources], check=True)
     tests = ["ArmCpuTest", "ArmLoopTest", "ArmHotTest", "ArmCallsTest", "ArmElfTest", "ArmJniTest", "StartupApiTest", "FrameworkCompatibilityTest", "InterpreterTest", "VmTest", "FrameworkTest", "GuestFilesTest", "ResourcesTest", "ThreadTest", "GraphicsTest", "EglMappingTest", "TextTest"]
     tests += ["RegionTest", "IdleTrimTest", "ClassArchiveTest", "StatsTest"]
+    tests += ["ArtMovieTest", "MovieFramesTest", "SurfaceMovieTest"]
     tests.append("FontsTest")
     tests.append("HostCodeTest")
-    tests += ["AdbTest", "DataSlotTest", "ParcelDescriptorTest", "DescriptorChannelTest", "DescriptorStatusTest", "ArtPipeTransferTest", "ParcelRoundTripTest", "GuestDexTest", "NativeActivityTest", "InstrumentationTest"]
+    tests += ["AdbTest", "DataSlotTest", "ParcelDescriptorTest", "DescriptorChannelTest", "DescriptorStatusTest", "ArtPipeTransferTest", "ParcelRoundTripTest", "GuestDexTest", "NativeActivityTest", "NativeInputTest", "InstrumentationTest"]
     tests.append("FaultsTest")
     tests.append("UnsafeTest")
     tests.append("SoundTest")
-    tests += ["JobsTest", "BluetoothTest", "HarReplayTest", "TrafficProfileTest"]
-    tests += ["LocationTest", "NotificationPolicyTest", "SensorControlsTest"]
-    tests += ["MediaSessionTest", "MediaSamplesTest"]
+    tests += ["JobsTest", "WifiTest", "TelephonyTest", "DevicePolicyTest", "BiometricsTest", "BluetoothTest", "HarReplayTest", "TrafficProfileTest", "GuestNetworkParityTest"]
+    tests += ["BlobsTest", "ContactKeysTest", "SdkSandboxTest", "AdServicesTest", "DeviceServicesTest", "NativeParityTest"]
+    tests += ["LocationTest", "VibrationsTest", "WallpaperTest", "NotificationPolicyTest", "SensorControlsTest", "ShortcutTest", "CameraTest"]
+    tests += ["MediaSessionTest", "MediaSamplesTest", "MediaCodecParityTest", "AudioMediaParityTest"]
     tests.append("LooperTest")
     tests.append("FramePacingTest")
-    tests += ["WindowsTest", "DeviceStateTest", "BrowserProviderTest", "WebControllersTest"]
+    tests += ["WindowsTest", "InputEventTest", "DeviceStateTest", "DeviceSettingsTest", "BuildPropertiesTest", "WindowChromeParityTest", "BrowserProviderTest", "WebControllersTest", "WebOnlineTest"]
     if os.environ.get("APKSIM_TEST_ART_WEBVIEW") == "1":
         tests.append("WebViewTest")
     tests.append("StatesTest")
     tests += ["ShaderTest", "BitmapTest", "DrawingTest", "MeasuresTest", "PlatformDrawablesTest", "ScratchTest"]
-    tests += ["RouteTest", "ClassBytesTest"]
+    tests += ["RouteTest", "ClassBytesTest", "StartupConformanceTest", "ToolingParityTest"]
     if COMPOSE.exists():
         tests.append("TimerTest")
     if sqlite:
@@ -372,13 +374,14 @@ def device_probe(cmd):
         return
     probe = runpy.run_path(str(ROOT / "scripts/device-probe-check.py"))
     dp = probe["dp"]
-    # With the network: nothing leaves the computer, but --no-network is a device without one.
+    # Probe the simulated Wi-Fi profile with host traffic disabled.
     # Match the permission state used to record app and activity on the reference device.
-    app = subprocess.run([*cmd, "--headless", "--fresh", "--permissions", "grant", "--timeout", "110", apk], capture_output=True, timeout=130)
+    app = subprocess.run([*cmd, "--headless", "--no-network", "--fresh", "--permissions", "grant", "--timeout", "110", apk], capture_output=True, timeout=130)
     got = dp.parse(app.stdout.decode("utf-8", "replace"))
     check(b"probe.done=" in app.stdout, ("device-probe did not end", app.returncode, app.stdout[-500:], app.stderr[-1500:]))
     want = {key: value for key, value in dp.read_table(dp.TABLE).items() if key[1] != "test"}
-    known = probe["read_known"](dp.TESTAPP / "device-probe-art-known.tsv", "mac")[0]
+    host = "mac" if platform.system() == "Darwin" and platform.machine().lower() in ("arm64", "aarch64") else "linux"
+    known = probe["read_known"](dp.TESTAPP / "device-probe-art-known.tsv", host)[0]
     differs = probe["differences"](want, got)
     new = {key: value for key, value in differs.items() if known.get(key, ("",))[0] != value[1]}
     stale = [key for key in known if key not in differs and not probe["follows"](got, *key)]
@@ -540,7 +543,8 @@ def bad_inputs(cmd, tmp):
     for flags in (["--translate-arm64"], ["--allow-native", "--no-network"], ["--ez", "flag", "yes"],
                   ["--ez", "flag"], ["--instrument", FOCUS], ["--activity", "Missing"], ["--device", "unsupported"],
                   ["--control-token-file", tmp / "test token"], ["--timeout", "0"], ["--max-fps", "0"], ["--max-fps", "121"], ["-e", "class", "Missing"],
-                  ["--bluetooth", "maybe"], ["--ble", "invalid-peripheral"], ["--network", "record", tmp / "unsupported.har"],
+                  ["--bluetooth", "maybe"], ["--biometrics", "maybe"], ["--ble", "invalid-peripheral"], ["--health", "unknown"],
+                  ["--network", "bogus", tmp / "unsupported.har"],
                   ["--network", "replay", tmp / "missing.har"], ["--network-profile", "bandwidth:-1"], ["--permissions", "all"], ["--adb", "65536"], ["--adb", "auto", "--control", "auto", "--control-token-file", tmp / "test token"]):
         result = subprocess.run([*cmd, "--headless", *flags, FOCUS], capture_output=True, timeout=30)
         check(result.returncode == 2, (flags, result.stderr))

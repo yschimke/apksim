@@ -34,11 +34,36 @@ final class Windows {
     return handler;
   }
 
+  private static int sublayer(int type) {
+    return switch (type) {
+      case 1001 -> -2; // application media
+      case 1004 -> -1; // media overlay
+      case 1000, 1003 -> 1; // panel, attached dialog
+      case 1002 -> 2; // sub panel
+      case 1005 -> 3; // above sub panel
+      default -> 0;
+    };
+  }
+
   Win add(Widget root, Lp.Window params, Screen owner) {
     Win win = new Win(fw, root, params, owner);
     int at = all.size();
     // Toasts and other system windows stay above the app's.
     if (params.type < 2000) while (at > 0 && all.get(at - 1).params.type >= 2000) at--;
+    // A subwindow stays with its parent, even if another dialog was already open above it.
+    int layer = sublayer(params.type);
+    if (layer != 0 && params.token instanceof Obj token && token.data instanceof Win parent) {
+      int index = all.indexOf(parent);
+      if (index >= 0) {
+        if (layer < 0) {
+          at = index;
+          while (at > 0 && all.get(at - 1).params.token == token && sublayer(all.get(at - 1).params.type) > layer) at--;
+        } else {
+          at = index + 1;
+          while (at < all.size() && all.get(at).params.token == token && sublayer(all.get(at).params.type) <= layer) at++;
+        }
+      }
+    }
     // An activity's own window lies under every other window of the activity: a dialog can be shown from onStart, before it.
     if (owner != null && owner.window.params == params) for (int i = 0; i < at; i++) if (all.get(i).owner == owner) at = i;
     all.add(at, win);
@@ -50,6 +75,7 @@ final class Windows {
 
   void remove(Win win) {
     if (win == null || !all.remove(win)) return;
+    flushMovie();
     win.close();
     if (touched == win) touched = null;
     if (active == win) active = null;
@@ -95,22 +121,52 @@ final class Windows {
     if (active == next && next != null) next.focused(true);
   }
 
+  void flushMovie() {
+    TestMovies recording = vm.movies;
+    if (recording != null && vm.threads.isMain()) recording.flush(this);
+  }
+
+  volatile MovieFrames movie;
+
   void frame() {
-    for (Win w : shown()) if (!w.removed) w.traverse();
+    TestMovies recording = vm.movies;
+    if (recording == null) movie = null;
+    else if (movie == null) movie = new MovieFrames(recording);
+    else movie.owner = recording; // shared fixtures can invalidate only a child in the next method
+    List<Win> shown = shown();
+    for (Win w : shown) if (!w.removed) w.traverse(movie);
+    // Keep the traversal's order. Computing it again would query the activities' themes.
+    if (movie != null) movie.windows = shown;
     refocus();
   }
 
   /** The screen as it is now. The caller may hand the image to Scratch.done when nothing shows it any more. */
   BufferedImage render() {
+    return composite(shown(), null);
+  }
+
+  /** Main looper, after traversal. Only the caller owns the returned pixels. */
+  BufferedImage movieFrame() {
+    if (movie == null || movie.owner != vm.movies || !fw.drawingEnabled) return null;
+    boolean drawn = false;
+    for (Win w : movie.windows) {
+      if ((w.params.flags & 0x2000) != 0) return null; // FLAG_SECURE
+      if (!w.removed && w.visible && w.root.visibility == 0 && movie.get(w.root) != null) drawn = true;
+    }
+    return drawn ? composite(movie.windows, movie) : null;
+  }
+
+  private BufferedImage composite(List<Win> shown, MovieFrames movie) {
     BufferedImage image = Scratch.image(fw.width, fw.height);
-    List<Win> shown = shown();
     boolean bare = shown.isEmpty() || shown.get(0).phone != null && shown.get(0).phone.floating;
     try (GuestCanvas c = GuestCanvas.window(GuestCanvas.graphics(image), fw.width, fw.height)) {
       c.draw(new java.awt.Rectangle(0, 0, fw.width, fw.height), new GuestCanvas.Ink(bare ? 0xff404040 : 0xffffffff));
-      for (Win w : shown) w.draw(c);
-      Magnifiers.draw(magnifiers, image, c);
-      selections.draw(c);
-      if (drag != null) drag.draw(c);
+      for (Win w : shown) if (movie == null || !w.removed && movie.get(w.root) != null) w.draw(c, movie);
+      if (movie == null) {
+        Magnifiers.draw(magnifiers, image, c);
+        selections.draw(c);
+        if (drag != null) drag.draw(c);
+      }
     }
     return image;
   }
@@ -151,22 +207,26 @@ final class Windows {
   void touchMode(boolean on) {
     if (touchMode == on) return;
     touchMode = on;
-    for (Win w : shown()) {
+    for (Win w : all) {
+      if (w.removed) continue;
       w.observers().touchMode(on);
       if (on && w.focus instanceof Widget f && !f.focusInTouch) w.clearFocus();
-      if (!on && w.focus == null) w.root.restoreDefaultFocus();
+      if (!on && w.focus == null && w.visible) w.root.restoreDefaultFocus();
     }
   }
 
-  Win at(double x, double y) {
+  Win at(double x, double y) { return at(x, y, false); }
+
+  private Win at(double x, double y, boolean down) {
     List<Win> shown = shown();
     for (int i = shown.size() - 1; i >= 0; i--) {
       Win w = shown.get(i);
       if ((w.params.flags & 16) != 0) continue; // not touchable
-      if (w.contains(x, y)) return w;
       boolean modal = (w.params.flags & (8 | 32)) == 0;
-      if (modal || w.outside != null) return w;
-      if ((w.params.flags & 0x40000) != 0) {
+      boolean inRegion = w.touchable == null || w.touchable.contains(x - w.x, y - w.y);
+      if (inRegion && (modal || w.contains(x, y))) return w;
+      // WATCH_OUTSIDE_TOUCH sees just the initial down, including a hole in the touch region.
+      if (down && !modal && (w.params.flags & 0x40000) != 0) {
         Motion m = Motion.make(vm, 4, fw.now(), fw.now(), (float) x - w.x, (float) y - w.y);
         m.rawX = w.x;
         m.rawY = w.y;
@@ -188,7 +248,7 @@ final class Windows {
     lastDown = down;
     if ((action & 255) == 0) {
       touchMode(true);
-      touched = at(xs[0], ys[0]);
+      touched = at(xs[0], ys[0], true);
     }
     Win win = touched;
     if (win == null || win.removed) return false;

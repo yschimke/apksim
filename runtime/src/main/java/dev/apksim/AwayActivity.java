@@ -63,6 +63,8 @@ public final class AwayActivity extends Activity {
   private Screen screen;
   /** The activity has finished, or its process has ended: it is not to be told of this one's end. */
   private boolean over;
+  /** What its process ended with, if it was lost to that, else 0. */
+  private int lost;
   /** Where its windows take touches, as {@link Host#awayTakes}. The main thread's. */
   private int[] takes = EVERYTHING;
   /** Whether what is below shows, once it is {@link #drawn}. */
@@ -398,9 +400,35 @@ public final class AwayActivity extends Activity {
   }
 
   void ended() {
+    int status = AppProcesses.status(process);
     new Handler(Looper.getMainLooper()).post(() -> {
-      if (!over) finished(RESULT_CANCELED, null);
+      if (over) return;
+      lost = status;
+      finished(RESULT_CANCELED, null);
     });
+  }
+
+  /** It is over and its process has ended, or never started: nothing answers for it any more. */
+  boolean processGone() {
+    IBinder in = node;
+    return over && (in == null || !in.isBinderAlive());
+  }
+
+  /**
+   * The status to end with when A was the last activity: its process's own, as when all is in one process, if that took
+   * it or has ended since (its onStop and onDestroy come once it has finished here); else 0.
+   */
+  static int status(Activity a) {
+    if (!(a instanceof AwayActivity away)) return 0;
+    if (away.lost == 0 && away.node != null) away.lost = AppProcesses.status(away.process, away.node);
+    return away.lost;
+  }
+
+  /** What {@link #status} is about, for the exit line. */
+  static String lost(Activity a) {
+    AwayActivity away = (AwayActivity) a;
+    return "process " + away.process + (away.node == null ? " did not start" : " ended with " + away.lost)
+        + (away.lost == 10 ? " (it crashed, see above)" : "") + ", and the last activity, " + className(a) + ", with it";
   }
 
   // ---------------------------------------------------------------- its picture

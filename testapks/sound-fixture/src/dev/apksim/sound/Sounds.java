@@ -5,8 +5,10 @@ import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
+import android.media.MediaDataSource;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.media.PlaybackParams;
@@ -20,22 +22,26 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Arrays;
 
 /**
- * Plays a steady tone in each of the ways the framework has, for scripts/sound-check.py to hear: a button for each, and
- * the `do` extra of an intent does the same. Each way's tone has a pitch of its own. What the app sees goes to the log
- * under the tag Sound.
+ * Plays a steady tone through MediaPlayer in each format, and in each way of the player and of SoundPool, and records, for
+ * scripts/sound-check.py to hear: a button for each, and the `do` extra of an intent does the same. Each format's tone has a pitch of its own. What
+ * the app sees goes to the log under the tag Sound.
  */
 public class Sounds extends Activity {
   private static final String[] WAYS = {
-    "track", "wav", "mp3", "ogg", "opus", "m4a", "movie", "loop", "pause", "resume", "seek", "speed", "quiet", "stop", "next", "webm", "early", "seek-fast", "effect", "effect-mp3",
-    "effects-loop", "effects-pause", "effects-resume", "effects-stop", "fast", "record", "memo", "memo-stop"
+    "track", "wav", "mp3", "ogg", "opus", "m4a", "movie", "webm", "loop", "pause", "resume", "seek", "speed", "quiet", "stop", "next", "early",
+    "seek-fast", "slow", "source", "source-twice", "beat", "late", "hole", "cut", "seek-end", "call",
+    "effect", "effect-mp3", "effects-loop", "effects-pause", "effects-resume", "effects-stop", "fast", "effects-steal",
+    "effects-beat", "effects-opus", "effects-mp4", "effects-hole", "record", "memo", "memo-stop"
   };
 
   private final Handler handler = new Handler();
   private TextView state;
   private MediaPlayer player;
+  private volatile boolean slow;
   private SoundPool pool;
   private int stream;
   private MediaRecorder memo;
@@ -50,7 +56,7 @@ public class Sounds extends Activity {
     column.addView(state);
     LinearLayout row = null;
     for (String way : WAYS) {
-      if (row == null || row.getChildCount() == 2) {  // all of them on a phone's screen: `tap-text` does not scroll
+      if (row == null || row.getChildCount() == 3) {  // all of them on a phone's screen: `tap-text` does not scroll
         row = new LinearLayout(this);
         column.addView(row);
       }
@@ -100,6 +106,21 @@ public class Sounds extends Activity {
         player.seekTo(2000);
         player.start();
       }
+      case "slow" -> {
+        play(R.raw.wav, false, 1f);
+        player.setPlaybackParams(new PlaybackParams().setSpeed(0.5f));
+      }
+      case "source" -> source(false);
+      case "source-twice" -> source(true);
+      case "beat" -> play(R.raw.beat, true, 1f);
+      case "late" -> play(R.raw.late, false, 1f);
+      case "hole" -> play(R.raw.hole, false, 1f);
+      case "cut" -> play(R.raw.cut, false, 1f);
+      case "seek-end" -> {
+        play(R.raw.late, false, 1f);  // silent where it begins, not where it ends
+        handler.postDelayed(() -> player.seekTo(player.getDuration() - 100), 100);
+      }
+      case "call" -> call();
       case "stop" -> {
         player.release();
         player = null;
@@ -115,6 +136,11 @@ public class Sounds extends Activity {
       case "effect-mp3" -> effect(R.raw.mp3, 0, 1f);
       case "effects-loop" -> effect(R.raw.effect_ogg, -1, 1f);
       case "fast" -> effect(R.raw.effect_ogg, 0, 2f);
+      case "effects-beat" -> effect(R.raw.beat, -1, 1f);
+      case "effects-opus" -> effect(R.raw.beat_opus, -1, 1f);
+      case "effects-mp4" -> effect(R.raw.beat_mp4, -1, 1f);
+      case "effects-hole" -> effect(R.raw.hole, 0, 1f);
+      case "effects-steal" -> steal();
       case "effects-pause" -> pool.autoPause();
       case "effects-resume" -> pool.autoResume();
       case "effects-stop" -> pool.stop(stream);
@@ -150,8 +176,7 @@ public class Sounds extends Activity {
       say("MediaPlayer.create gave null");
       return;
     }
-    PlaybackParams params = player.getPlaybackParams();
-    say("playing " + player.getDuration() + " ms, speed " + (params == null ? "none" : params.getSpeed()));
+    say("playing " + player.getDuration() + " ms");
     player.setLooping(loop);
     player.setVolume(volume, volume);
     long start = SystemClock.elapsedRealtime();
@@ -162,21 +187,23 @@ public class Sounds extends Activity {
     }, 500);
   }
 
-  /** A speed set before the player is prepared, which it keeps. */
-  private void early() {
+  /** On the stream of a phone call, whose volume is turned down. */
+  private void call() {
     if (player != null) player.release();
+    AudioManager volumes = getSystemService(AudioManager.class);
+    volumes.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 1, 0);
     player = new MediaPlayer();
-    try (AssetFileDescriptor fd = getResources().openRawResourceFd(R.raw.mp3)) {
+    player.setAudioStreamType(AudioManager.STREAM_VOICE_CALL);
+    try (AssetFileDescriptor fd = getResources().openRawResourceFd(R.raw.wav)) {
       player.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
-      player.setPlaybackParams(new PlaybackParams().setSpeed(1.5f));
       player.prepare();
-    } catch (java.io.IOException e) {
+    } catch (IOException e) {
       say("" + e);
     }
-    player.setOnSeekCompleteListener(p -> say("at " + p.getCurrentPosition()));
     player.start();
   }
 
+  /** Loads a sound, and plays it once the pool says that it is there. */
   private void effect(int res, int loops, float rate) {
     if (pool != null) pool.release();
     pool = new SoundPool.Builder().setMaxStreams(4)
@@ -187,9 +214,24 @@ public class Sounds extends Activity {
     });
     try (AssetFileDescriptor fd = getResources().openRawResourceFd(res)) {
       pool.load(fd, 1);
-    } catch (java.io.IOException e) {
+    } catch (IOException e) {
       say("" + e);
     }
+  }
+
+  /** One stream: a sound of a lower priority is refused, one of the same takes the place of the first, and is unloaded as it plays. */
+  private void steal() {
+    if (pool != null) pool.release();
+    pool = new SoundPool.Builder().setMaxStreams(1).build();
+    int[] ids = new int[2];
+    pool.setOnLoadCompleteListener((p, id, status) -> {
+      if (id != ids[1]) return;  // loaded in order
+      int first = p.play(ids[0], 1f, 1f, 1, 0, 1f), refused = p.play(ids[1], 1f, 1f, 0, 0, 1f);
+      handler.postDelayed(() -> say("steal: first " + (first != 0) + ", refused " + (refused == 0) + ", second "
+          + (p.play(ids[1], 1f, 1f, 1, 0, 1f) != 0) + ", unloaded " + p.unload(ids[1])), 1000);
+    });
+    ids[0] = pool.load(this, R.raw.mp3, 1);
+    ids[1] = pool.load(this, R.raw.effect_ogg, 1);
   }
 
   /** Hears a second of the microphone, and says how loud it was. */
@@ -257,5 +299,62 @@ public class Sounds extends Activity {
       }
       say("recorded " + n + " samples, last second " + crossings + " Hz, peak " + peak);
     }, "recorder").start();
+  }
+
+  /** The app's own reader; [twice] is one so slow that a pause and a start come while it reads. */
+  private void source(boolean twice) {
+    if (player != null) player.release();
+    slow = false;
+    player = new MediaPlayer();
+    try (InputStream in = getResources().openRawResource(R.raw.aac)) {
+      byte[] all = in.readAllBytes();
+      player.setDataSource(new MediaDataSource() {
+        private int inside, most;
+        @Override public long getSize() { return all.length; }
+        @Override public void close() {}
+        @Override
+        public int readAt(long position, byte[] buffer, int offset, int size) {
+          if (slow) {
+            synchronized (this) {
+              most = Math.max(most, ++inside);
+            }
+            SystemClock.sleep(150);
+            synchronized (this) {
+              inside--;
+            }
+            say("readers " + most);
+          }
+          if (position >= all.length) return -1;
+          int n = (int) Math.min(size, all.length - position);
+          System.arraycopy(all, (int) position, buffer, offset, n);
+          return n;
+        }
+      });
+    } catch (IOException e) {
+      say("" + e);
+    }
+    player.setOnPreparedListener(p -> {
+      slow = twice;
+      p.start();
+      if (!twice) return;
+      handler.postDelayed(p::pause, 50);
+      handler.postDelayed(p::start, 60);
+    });
+    player.prepareAsync();
+  }
+
+  /** A speed set before the player is prepared, which it keeps. */
+  private void early() {
+    if (player != null) player.release();
+    player = new MediaPlayer();
+    try (AssetFileDescriptor fd = getResources().openRawResourceFd(R.raw.mp3)) {
+      player.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
+      player.setPlaybackParams(new PlaybackParams().setSpeed(1.5f));
+      player.prepare();
+    } catch (IOException e) {
+      say("" + e);
+    }
+    player.setOnSeekCompleteListener(p -> say("at " + p.getCurrentPosition()));
+    player.start();
   }
 }

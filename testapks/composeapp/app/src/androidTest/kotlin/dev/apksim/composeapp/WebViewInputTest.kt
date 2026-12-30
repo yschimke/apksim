@@ -28,6 +28,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -120,9 +121,20 @@ class WebViewInputTest {
   /** What an instance's `settle` waits for in a page: apksim's own, so read from there. On a device: a moment. */
   private fun settled() {
     val host = runCatching { Class.forName("dev.apksim.Host", false, WebView::class.java.classLoader) }.getOrNull()
-    if (host == null) return SystemClock.sleep(1000)
-    val waitsFor = host.getField("drawingElsewhere")
-    waitFor("nothing on its way to the page") { onMain { waitsFor.get(null) == null } }
+    if (host != null) {
+      val waitsFor = host.getField("drawingElsewhere")
+      waitFor("nothing on its way to the page") { onMain { waitsFor.get(null) == null } }
+      return
+    }
+    if (onArt) {
+      waitFor("nothing on its way to the page") {
+        instrumentation.uiAutomation.executeShellCommand("apksim settle 0").use {
+          android.os.ParcelFileDescriptor.AutoCloseInputStream(it).readBytes().decodeToString().trim().startsWith("settled")
+        }
+      }
+      return
+    }
+    SystemClock.sleep(1000)
   }
 
   private fun js(script: String): Any? {
@@ -136,6 +148,7 @@ class WebViewInputTest {
   private fun number(script: String): Double = (js(script) as Number).toDouble()
 
   private val onApksim = runCatching { Class.forName("dev.apksim.Host", false, WebView::class.java.classLoader) }.isSuccess
+  private val onArt = android.os.Build.FINGERPRINT.startsWith("apksim/standalone/")
   private val density get() = web.resources.displayMetrics.density
 
   // ---------------------------------------------------------------- fingers, at CSS pixels of the view
@@ -803,7 +816,7 @@ class WebViewInputTest {
   @Test fun keysTypeInTheField() = page(form, "keydown keypress input keyup") {
     tap(60f, 70f)
     keysToThePage = true
-    fun coded(s: String) = if (onApksim) s else s.replace(Regex("/[A-Za-z]+/"), "//")  // a device has `code` from the scan code, and these keys have none
+    fun coded(s: String) = if (onApksim || onArt) s else s.replace(Regex("/[A-Za-z]+/"), "//")  // a device has `code` from the scan code, and these keys have none
     assertEquals("a", js("document.activeElement.id"))
     type("ab")
     assertEquals("ab", js("a.value"))
@@ -1296,5 +1309,98 @@ class WebViewInputTest {
       load("<p>short</p>")
       if (weight == 0f) waitFor("as high as a short page after a long one") { onMain { web.height } < room / 2 }
     }
+  }
+
+  /** A page is as high as it would be as the first one, whatever was there before: 100vh is next to nothing in both. */
+  @Test fun aPageAfterALongOneIsAsHighAsAFirstOne() {
+    val page = "<div style='height:100vh'></div><div style='height:50px'></div>"
+    page(page, setUp = {
+      (it.web.parent as ViewGroup).removeView(it.web)
+      it.setContentView(FrameLayout(it).apply { addView(it.web, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) })
+    }) {
+      waitFor("a small view") { onMain { web.height } in 1..(100 * density).toInt() }
+      val first = onMain { web.height }
+      repeat(10) {
+        load("<div style='height:3000px'></div>")
+        waitFor("a view as high as there is room, round $it") { onMain { web.height } > 300 * density }
+        load(page)
+        waitFor("as high as at first ($first), round $it") { onMain { web.height } == first }
+      }
+    }
+  }
+
+  /** In a HorizontalScrollView, longer than there is room and wider than the display: its right side is there to scroll to. */
+  @Test fun aWideAndLongPageKeepsItsRightSide() {
+    page("", setUp = {
+      (it.web.parent as ViewGroup).removeView(it.web)
+      it.setContentView(HorizontalScrollView(it).apply { addView(it.web, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)) })
+    }) {
+      load("<div style='width:1000px;height:3000px;background:#00f'></div>")
+      waitFor("a view as wide as its page") { onMain { web.width } == (1000 * density).toInt() }
+      assertTrue("no longer than there is room", onMain { web.height } < 3000 * density)
+      val right = 900f * density  // (a Canvas has a density of its own)
+      waitFor("its right side") {
+        onMain {
+          val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+          web.draw(Canvas(bitmap).apply { translate(-right, -20f) })
+          bitmap.getPixel(0, 0).also { bitmap.recycle() } == Color.BLUE
+        }
+      }
+    }
+  }
+
+  /** Longer than the view at one height of the layout and not at another: it settles on one, also while something on it moves. */
+  @Test fun aPageThatFitsAtOneHeightOnlyKeepsItsLayout() {
+    for ((weight, inset) in listOf(1f to 0, 0f to 0, 0f to 1)) page("", setUp = {
+      (it.web.parent as ViewGroup).removeView(it.web)
+      it.setContentView(LinearLayout(it).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, inset, 0, 0)  // a room of odd height too
+        addView(it.web, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, weight))
+      })
+    }) {
+      load("""<style>
+          #tall { height: 3000px; animation: colours 1s infinite } @media (min-height: 300px) { #tall { height: 100px } }
+          @keyframes colours { from { background: #f00 } to { background: #00f } }
+        </style><div id=tall></div>""", "resize")
+      Thread.sleep(1500)
+      val before = number("lines.length")
+      Thread.sleep(1500)
+      assertEquals("resized again and again, weight $weight, inset $inset", before, number("lines.length"), 0.0)
+    }
+  }
+
+  /** The same where the page decides the view's width as well, and has another one at each height. */
+  @Test fun aPageOfTwoWidthsKeepsItsLayout() {
+    page("", setUp = {
+      (it.web.parent as ViewGroup).removeView(it.web)
+      it.setContentView(HorizontalScrollView(it).apply { addView(it.web, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT)) })
+    }) {
+      load("""<style>
+          #tall { width: 200px; height: 3000px; animation: colours 1s infinite } @media (min-height: 300px) { #tall { width: 1000px; height: 100px } }
+          @keyframes colours { from { background: #f00 } to { background: #00f } }
+        </style><div id=tall></div>""", "resize")
+      Thread.sleep(1500)
+      val before = number("lines.length")
+      Thread.sleep(1500)
+      assertEquals("resized again and again", before, number("lines.length"), 0.0)
+      val right = (number("document.getElementById('tall').offsetWidth") - 10).toFloat() * density
+      val colour = onMain {
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        web.draw(Canvas(bitmap).apply { translate(-right, -20f) })
+        bitmap.getPixel(0, 0).also { bitmap.recycle() }
+      }
+      assertEquals("its right side at $right is drawn: ${Integer.toHexString(colour)}", 0, Color.green(colour))
+    }
+  }
+
+  /** Made as high as its page once that is there: as high as if it had been so from the start. */
+  @Test fun aViewThatTakesThePagesHeightLater() = page("<div style='height:100vh'></div><div style='height:50px'></div>", setUp = {
+    (it.web.parent as ViewGroup).removeView(it.web)
+    it.setContentView(FrameLayout(it).apply { addView(it.web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) })
+  }) {
+    settled()
+    onMain { web.layoutParams = web.layoutParams.apply { height = WRAP_CONTENT } }
+    waitFor("a small view") { onMain { web.height } in 1..(100 * density).toInt() }
   }
 }

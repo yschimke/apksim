@@ -26,7 +26,7 @@ try (ApksimInstance app = ApksimLaunch.of(Path.of("/opt/apksim/apksim"), Path.of
   or throws `ApksimCommandException` with that answer when the command failed: nothing shows the text, no activity takes the link, a wrong argument.
   Its message has the command's name and that answer, which may repeat a wrong argument, but adds no arguments itself. A tap or a key has succeeded once it is queued. `command` returns
   any answer as it is, `error: ...` included. Commands from several threads take turns. The ones that turn the connection into a feed
-  (`stream`, which is `frames()`, `netwatch`, `hostwatch`, `logwatch` and the like) are refused.
+  (`stream`, which is `frames()`, `audiowatch`, which is `audio()`, `netwatch`, `hostwatch`, `logwatch` and the like) are refused.
 - **The device.** `info()` says what the app runs on and shows now: the display's size in pixels, density, rotation, shape and theme, the API level,
   the app's package and the activity on top.
 - **The device's shell.** `shell("am", "start", "-W", "-n", "com.example/.DetailActivity", "--es", "id", "7")` runs a command as `adb shell` does, with no
@@ -43,6 +43,7 @@ try (ApksimInstance app = ApksimLaunch.of(Path.of("/opt/apksim/apksim"), Path.of
 - **A hung app.** `close()` from another thread ends the app within a few seconds while a command is waiting: a watchdog can
   use it. A program that ends without `close()` takes its app with it, unless the program itself is killed.
 - **Live frames.** `frames()` is the screen as it changes, as JPEGs, and `rawFrames()` as raw pixels in shared memory; see below.
+- **Sound.** `audio()` is what the app plays, as samples; see below.
 - **Sandboxes.** `processBuilder` gets the command line and the one folder the client shares with the instance (its token
   and screenshots), and returns the process to start: wrap the command in `bwrap`, or set a working folder or environment.
 - **Warm launches** work as from a shell: on Linux set `APKSIM_STANDBY=1` in that process's environment.
@@ -103,6 +104,27 @@ try (ApksimFrames frames = app.frames()) {
 - While the app is in the background a stream shows the home or lock screen. `screenshot()` does not: it answers with the app's last
   picture at first, and after a few seconds with a black one, as the app draws nothing there.
 - Use the client and the launcher of the same apksim release: a frame's format has no version of its own.
+
+## Sound
+
+`audio()` gives what the app's AudioTracks, MediaPlayers and SoundPools play, while they play it:
+
+```java
+try (ApksimAudio audio = app.audio()) {
+  while (listening) {
+    ApksimSound sound = audio.next(Duration.ofSeconds(1));   // null: the app was silent for that second
+    if (sound != null) play(sound.pcm(), sound.rate(), sound.channels());
+  }
+}
+```
+
+- A piece is at most 20 ms of one track, as 16-bit little-endian samples. `presented()` is when it is due to play.
+- Tracks that sound together arrive as pieces of each, told apart by `track()`, each at its own rate. The client does not mix them,
+  and nothing says that a track is done with: do not keep an output open for each number for good.
+- `next` returns the pieces in order. One stream keeps 4 MB for a slow caller (20 s of stereo at 48 kHz), then drops the oldest; `number()` tells how many.
+- The app also plays on the computer: launch with `--audio mute` to stop that. With `--audio off` nothing arrives.
+- With no stream open the app copies nothing. A stream ends as one of frames does.
+- Not here: Opus, a microphone's sound sent to the app, and a file's format that apksim does not decode (FLAC, AMR).
 
 [`client/examples/LiveView.java`](https://github.com/aglose/apksim/blob/main/client/examples/LiveView.java) is a whole viewer in one file: the app in a Swing window, with
 the mouse and the keyboard.

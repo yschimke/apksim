@@ -39,7 +39,7 @@ public final class InstrumentationTest {
       System.setOut(out);
       var profile = replay == null ? Connectivity.Profile.BLOCKED : Connectivity.Profile.ONLINE;
       code = InstrumentationRun.run(app, tests, args, "en-US", "phone", "ask", profile, false, false, List.of(),
-          new Main.Environment(false, 1, 1, null, List.of(), List.of(), List.of(), true, List.of(), replay, null, null, 1, List.of(), 120), options);
+          new Main.Environment(false, 1, 1, null, List.of(), List.of(), List.of(), true, List.of(), List.of(), replay, null, null, 1, List.of(), 120, DeviceIdentity.DEFAULT, List.of(), false, false), options);
     } finally {
       System.setOut(original);
     }
@@ -116,7 +116,7 @@ public final class InstrumentationTest {
   private static void observed(Map<String, String> only) throws Exception {
     Path dir = java.nio.file.Files.createTempDirectory("art-observed"), bundles = dir.resolve("bundles"), coverage = dir.resolve("coverage");
     try {
-      var options = new InstrumentationRun.Options(new TestBundles.Config(bundles, false, 50, List.of(java.util.regex.Pattern.compile("AssertionError")), List.of("-e", "marker", "AssertionError", "APP.apk")),
+      var options = new InstrumentationRun.Options(new TestBundles.Config(bundles, false, 50, List.of(java.util.regex.Pattern.compile("AssertionError|capture complete")), List.of("-e", "marker", "AssertionError", "APP.apk")),
           coverage, null, false, false, null);
       String output = run(1, apk("manifest", "-process"), TEST, only, options);
       results(output, -2, 1);
@@ -127,6 +127,7 @@ public final class InstrumentationTest {
           throw new AssertionError(names);
       }
       String failure = java.nio.file.Files.readString(bundle.resolve("failure.txt"));
+      if (!failure.endsWith("\n  capture complete\n")) throw new AssertionError("missing complete capture marker");
       if (!failure.contains("test: " + CLASS + "#" + METHOD) || !failure.contains("[redacted]") || failure.contains("AssertionError")) throw new AssertionError(failure);
       String repro = Files.readString(bundle.resolve("repro.sh"));
       if (repro.contains("AssertionError") || !repro.contains("[redacted]") || repro.contains("exec ")) throw new AssertionError(repro);
@@ -378,10 +379,60 @@ public final class InstrumentationTest {
     }
   }
 
+  private static void dependencyRecords(String suite, String test) throws Exception {
+    String prefix = "INSTRUMENTATION_APKSIM_DEPS: ";
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+      out.print("progress");
+      TestDependencies deps = new TestDependencies("fixture", out);
+      deps.probe("Lfixture/Body;").hit();
+      deps.defer(suite, test);
+      deps.probe("L\1loader/fixture/Other;").hit();
+      deps.defer(suite, "other");
+      if (bytes.toString(StandardCharsets.UTF_8).contains(prefix + "T\t")) throw new AssertionError("early result");
+      deps.probe("Lfixture/Teardown;").hit();
+      out.print("progress");
+      deps.finish(suite, null);
+      List<String> lines = bytes.toString(StandardCharsets.UTF_8).lines().filter(l -> l.startsWith(prefix))
+          .map(l -> l.substring(prefix.length())).toList();
+      if (!lines.equals(List.of("P\tfixture/", "C\t0\tfixture.Teardown", "G\t" + suite + "\t0",
+          "C\t1\tfixture.Body", "T\t" + suite + "\t" + test + "\t1",
+          "C\t2\tfixture.Other", "T\t" + suite + "\tother\t2"))) throw new AssertionError(lines);
+
+      Vm vm = VmTest.vm();
+      try (var threads = vm.threads) {
+        vm.dependencies = deps;
+        var method = (TestDependencies.Probed) vm.definition("Lfixture/Semantics;").declared(
+            vm.key("once", "()Ljava/lang/String;"));
+        char[] frame = method.insns();
+        char[] original = method.line(frame, -1, 0);
+        original[0] = TestCoverage.MARK;
+        try {
+          method.line(frame, -1, 0);
+          throw new AssertionError("original marker accepted");
+        } catch (IllegalArgumentException expected) {}
+        try {
+          method.line(original, 0, 0);
+          throw new AssertionError("marker accepted twice");
+        } catch (IllegalArgumentException expected) {}
+      }
+    }
+    String old = System.setProperty("apksim.deps", "true");
+    try {
+      String result = run(0, APP, TEST, Map.of("class", suite, "fixture", "given"));
+      if (result.indexOf(prefix + "T\t" + suite + "\t" + test) <= result.indexOf("INSTRUMENTATION_STATUS_CODE: 0"))
+        throw new AssertionError(result);
+    } finally {
+      if (old == null) System.clearProperty("apksim.deps");
+      else System.setProperty("apksim.deps", old);
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     failedTeardown();
     String ruleClass = "dev.apksim.manifestfixture.ClassRuleArgumentsTest";
     String ruleTest = "theClassesFixturesHadTheRunsArguments";
+    dependencyRecords(ruleClass, ruleTest);
     String all = run(0, APP, TEST, Map.of("fixture", "given"));
     List<String> methods = results(all, 0, 5);
     if (!methods.equals(results(all, 1, 5)) || !methods.contains(METHOD) || !methods.contains(ruleTest) || !all.contains("OK (5 tests)"))

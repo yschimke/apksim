@@ -32,8 +32,15 @@ for f in testapks/{arm64-fixture/arm64-fixture,keyboard-fixture/keyboard-fixture
   exists "$f"
   want "$f" "code loader package"
 done
+want "testapks/nativeinput-fixture/nativeinput-fixture.apk" "code loader package"
 want "testapks/process-fixture/process-fixture.apk" "code loader"
+want "testapks/java-core-fixture/java-core.dex" "code loader"
+want "testapks/java-core-fixture/src/fixture/Net.java" "code loader"
 want "testapks/launch-priority/res/values/bools.xml" "code loader"
+for f in testapks/framework-activity/{AndroidManifest.xml,build.sh,framework-activity.apk,res/values/styles.xml}; do
+  exists "$f"
+  want "$f" "code loader"
+done
 want "testapks/manifest-fixture/expected.txt" "code loader"
 want "scripts/portable-pilot-check.py" "code loader"
 want "testapks/portable-fixture/build.gradle.kts" "code loader"
@@ -47,21 +54,49 @@ for f in scripts/{art-guest-check.py,art-release-check.py,art-ready.py,art_jdk.p
   exists "$f"
   want "$f" "code loader package"
 done
-want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/DescriptorOwnershipTest.kt" "code loader affected package"
-want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/HomeScreenTest.kt" "code loader affected package"
+# Ask the suite for its classes without running them. Check the declaring files, since
+# BuildOverridesTest shares DeviceIdentityTest.kt and BleAdvertisingTest shares BleTest.kt.
+guest_files="$(python3 -B - <<'PYTHON'
+import re, runpy, sys
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, "scripts")
+guest = runpy.run_path("scripts/art-guest-check.py")
+classes = set()
+guest["suite"](SimpleNamespace(descriptors=True, graphics=True, webview=True, online_webview=True),
+               lambda group, methods, **options: classes.update(methods))
+sources = {}
+for path in Path("testapks/composeapp/app/src/androidTest/kotlin").rglob("*.kt"):
+    text = path.read_text(encoding="utf-8")
+    package = re.search(r"^package ([\w.]+)", text, re.M)
+    if package:
+        for name in re.findall(r"^class (\w+)\b", text, re.M):
+            sources[package[1] + "." + name] = path
+for path in sorted({sources[guest["PACKAGE"] + name] for name in classes}):
+    print(path)
+PYTHON
+)"
+while read -r f; do
+  case "${f##*/}" in
+    CaFolderTest.kt|DescriptorOwnershipTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
+      want "$f" "code loader affected package" ;;
+    *) want "$f" "code affected package" ;;
+  esac
+done <<<"$guest_files"
 want "testapks/composeapp/app/src/main/kotlin/dev/apksim/composeapp/LinkedSandboxActivity.kt" "code loader app"
 want "native/linux/bionic_linux.c" "code arm64 flutter"
 want "runtime/src/main/java/dev/apksim/Libc.java" "code startup arm64 loader flutter"
 want "runtime/src/main/java/dev/apksim/LinuxVpn.java" "code startup arm64"
 want "runtime/src/main/java/dev/apksim/OsMemory.java" "code startup loader flutter"
 want "runtime/src/main/java/dev/apksim/OsEnv.java" "code startup loader"
-want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/OsEnvTest.kt" "code loader affected"
+want "runtime/src/main/java/dev/apksim/ParcelBuffer.java" "code startup loader"
+want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/OsEnvTest.kt" "code loader affected package"
 want "runtime/src/main/java/dev/apksim/SysProps.java" "code startup loader"
 want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/LogTagTest.kt" "code loader affected"
 want "testapks/composeapp/app/src/main/kotlin/dev/apksim/composeapp/Settings.kt" "code app"
 # `affected` runs every device test, and instrument.py with all it imports.
-want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/CameraLeftOpenTest.kt" "code affected"
-want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/GlesTest.kt" "code loader affected package"  # native-loader-check.sh runs one of it
+want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/AlarmTimeZoneTest.kt" "code affected"
 # The test app's fixtures that load a library of their own: native-loader-check.sh runs their tests.
 for f in $(grep -lE 'System\.load(Library)?\(' testapks/composeapp/app/src/main/kotlin/dev/apksim/composeapp/*Fixture*.kt); do
   want "$f" "code loader app"
@@ -93,7 +128,7 @@ for f in runtime/src/main/java/dev/apksim/video/{Frames,MediaFacts,MediaInput,Sh
   exists "$f"
   want "$f" "code startup loader flutter"
 done
-want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/MediaFilesTest.kt" "code loader affected"
+want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/MediaFilesTest.kt" "code loader affected package"
 # (The commands its cases use: `open`, `rotate`, `fontscale`, `clipboard`, `keyboard`; `ui tree`.)
 want "runtime/src/main/java/dev/apksim/DeviceControls.java" "code startup flutter"
 want "runtime/src/main/java/dev/apksim/Control.java" "code startup flutter"
@@ -116,6 +151,10 @@ want "THIRD-PARTY-NOTICES.md" ""
 want "licenses/fonts.txt" "code package"
 want "licenses/components.tsv scripts/notices.py" "code package"
 want "scripts/appmap.py scripts/appmap.html" "code package"
+want "scripts/layout.html" "code package"
+want "scripts/smoke.py" "code package"
+want "scripts/device-parity.py" "code"
+want "scripts/layout.py" "code package"
 want "packaging/homebrew/apksim.rb" "code package"
 want "scripts/shipped-scripts-check.sh" "code package"
 # `apksim compat` reads the libraries of the machine's own architecture, and is all an arm64 image is needed for.

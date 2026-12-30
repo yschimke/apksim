@@ -27,6 +27,7 @@ final class DexClass {
   final String[] interfaces;
   final DexFile file;
   final DexLinks links;
+  final TestDependencies.Probe probe;
   final Methods methods;
   private final Map<String, Field> fields = new HashMap<>();
   /** The first ancestor outside the APK: the class whose methods an inherited platform call names. */
@@ -60,6 +61,7 @@ final class DexClass {
     this.file = file;
     this.links = links;
     type = file.className(index).intern();
+    probe = vm.dependencies == null ? null : vm.dependencies.probe(type);
     access = file.classAccess(index);
     isInterface = (access & 0x200) != 0;
     int offset = file.classDefOffset(index);
@@ -180,7 +182,9 @@ final class DexClass {
       if (m != null) return m;
       MethodRef ref = file.method(table[i + 1] - 1);
       MethodKey key = vm.key(ref.name(), ref.descriptor());
-      m = vm.coverage == null ? new DexMethod(DexClass.this, key, table[i + 2], table[i + 3])
+      if (probe != null && table[i + 3] != 0)
+        m = new TestDependencies.Probed(DexClass.this, key, table[i + 2], table[i + 3]);
+      else m = vm.coverage == null ? new DexMethod(DexClass.this, key, table[i + 2], table[i + 3])
           : vm.coverage.method(DexClass.this, key, table[i + 2], table[i + 3]);
       return resolved.compareAndSet(slot, null, m) ? m : resolved.get(slot);
     }
@@ -199,6 +203,23 @@ final class DexClass {
         int flags = table[i + 2];
         if ((flags & 0x100) != 0 || includeCode && table[i + 3] != 0) out.put(resolve(i).key.key, flags);
       }
+    }
+
+    DexMethod findByName(String name, String paramPrefix) {
+      DexMethod loose = null;
+      for (int i = 0; i < table.length; i += STRIDE) {
+        if (table[i + 1] == 0) continue;
+        int flags = table[i + 2];
+        if ((flags & 8) != 0 || (flags & 0x1040) == 0x1040) continue; // skip static and synthetic bridge
+        MethodRef ref = file.method(table[i + 1] - 1);
+        if (!ref.descriptor().startsWith(paramPrefix)) continue;
+        String n = ref.name();
+        if (n.equals(name)) return resolve(i);
+        if (loose == null && n.length() > name.length() && n.startsWith(name)
+            && (n.charAt(name.length()) == '$' || n.charAt(name.length()) == '-')
+            && !n.endsWith("$annotations")) loose = resolve(i);
+      }
+      return loose;
     }
   }
 
@@ -244,6 +265,39 @@ final class DexClass {
 
   /** The field this class declares itself, or null. */
   Field own(String name, String type) { return fields.get(key(name, type)); }
+
+  /** First non-static field with this name in this class or its superclasses, regardless of type. */
+  Field findInstanceField(String name) {
+    String prefix = name + ":";
+    for (DexClass d = this; d != null; d = d.superclass) {
+      for (Map.Entry<String, Field> e : d.fields.entrySet()) {
+        if (!e.getValue().isStatic() && e.getKey().startsWith(prefix)) return e.getValue();
+      }
+    }
+    return null;
+  }
+
+  /** First non-static method matching name (or Kotlin $/- mangled name) and parameter prefix, in class or interfaces. */
+  DexMethod findMethod(String name, String paramPrefix) {
+    DexMethod loose = null;
+    for (DexClass d = this; d != null; d = d.superclass) {
+      DexMethod m = d.methods.findByName(name, paramPrefix);
+      if (m != null) {
+        if (m.key.name.equals(name)) return m;
+        if (loose == null) loose = m;
+      }
+    }
+    if (loose != null) return loose;
+    for (DexClass d = this; d != null; d = d.superclass) {
+      for (String ifaceName : d.interfaces) {
+        DexClass iface = vm.definition(ifaceName);
+        if (iface == null) continue;
+        DexMethod m = iface.findMethod(name, paramPrefix);
+        if (m != null) return m;
+      }
+    }
+    return null;
+  }
 
   private Field field(String key, boolean isStatic) {
     for (DexClass d = this; d != null; d = d.superclass) {

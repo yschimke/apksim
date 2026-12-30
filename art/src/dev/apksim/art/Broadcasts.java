@@ -15,7 +15,7 @@ import java.util.Set;
 
 /**
  * Broadcasts inside the one app: receivers registered in code and in the manifest, ordered and sticky ones. Nothing
- * reaches another app, and the only system broadcast is the state of a full battery on mains, as BatteryManager and Jobs have it.
+ * reaches another app. System events include the state of a full battery on mains, as BatteryManager and Jobs have it.
  */
 final class Broadcasts {
   static final String TYPE = "Landroid/content/BroadcastReceiver;", RESULT = "Landroid/content/BroadcastReceiver$PendingResult;";
@@ -56,20 +56,32 @@ final class Broadcasts {
 
   private Broadcasts(Vm vm) {
     this.vm = vm;
-    Intents battery = new Intents();
-    battery.action = "android.intent.action.BATTERY_CHANGED";
-    battery.flags = 0x60000000;
-    Map<String, Object> extras = battery.extras().values;
-    extras.putAll(Map.of("status", 5, "health", 2, "present", true, "level", 100, "scale", 100, "plugged", 1,
-        "voltage", 4300, "temperature", 250, "technology", "Li-ion", "battery_low", false));
-    extras.putAll(Map.of("icon-small", 0x0108058a, "android.os.extra.CYCLE_COUNT", 1, "android.os.extra.CHARGING_STATUS", 1));
-    sticky.put(battery.action, Intents.peer(battery));
     hold("android.intent.action.SIM_STATE_CHANGED", Map.of("ss", "ABSENT", "phoneName", "Phone",
         "phone", 0, "slot", 0, "android.telephony.extra.SLOT_INDEX", 0, "android.telephony.extra.SUBSCRIPTION_INDEX", -1));
     // What a phone last said about its sound, its cable and its radios.
     hold("android.media.RINGER_MODE_CHANGED", Map.of("android.media.EXTRA_RINGER_MODE", 2));
     hold("android.media.ACTION_SCO_AUDIO_STATE_UPDATED", Map.of("android.media.extra.SCO_AUDIO_STATE", 0, "android.media.extra.SCO_AUDIO_PREVIOUS_STATE", 0));
     hold("android.hardware.usb.action.USB_STATE", Map.of("connected", false, "configured", false, "host_connected", false));
+  }
+
+  private static final String BATTERY = "android.intent.action.BATTERY_CHANGED";
+
+  /** Only a request for battery state should need the platform's drawable table. */
+  private synchronized void battery() {
+    if (sticky.containsKey(BATTERY)) return;
+    Intents battery = new Intents();
+    battery.action = BATTERY;
+    battery.flags = 0x60000000;
+    Map<String, Object> extras = battery.extras().values;
+    extras.putAll(Map.of("status", 5, "health", 2, "present", true, "level", 100, "scale", 100, "plugged", 1,
+        "voltage", 4300, "temperature", 250, "technology", "Li-ion", "battery_low", false));
+    // BatteryService uses the charging icon while full on mains. The emulator reports an unspecified charging state,
+    // independent of the battery's STATUS_FULL and whether current is flowing.
+    int icon = vm.resources.identifier("stat_sys_battery_charge", "drawable", "android");
+    extras.putAll(Map.of("icon-small", icon, "seq", 1, "invalid_charger", 0, "charge_counter", 4_000_000,
+        "max_charging_current", 2_000_000, "max_charging_voltage", 5_000_000,
+        "android.os.extra.CYCLE_COUNT", 1, "android.os.extra.CHARGING_STATUS", 0, "android.os.extra.CAPACITY_LEVEL", 5));
+    sticky.put(battery.action, Intents.peer(battery));
   }
 
   private void hold(String action, Map<String, Object> extras) {
@@ -118,6 +130,13 @@ final class Broadcasts {
     publish("android.media.RINGER_MODE_CHANGED", Map.of("android.media.EXTRA_RINGER_MODE", mode), true);
   }
 
+  synchronized void volume(int stream, int value, int previous) {
+    publish("android.media.VOLUME_CHANGED_ACTION", Map.of(
+        "android.media.EXTRA_VOLUME_STREAM_TYPE", stream,
+        "android.media.EXTRA_VOLUME_STREAM_VALUE", value,
+        "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", previous), true);
+  }
+
   private void publish(String action, Map<String, Object> extras, boolean changed) {
     hold(action, extras);
     if (!changed) return;
@@ -128,6 +147,10 @@ final class Broadcasts {
 
   /** Unlike the battery and Wi-Fi state, adapter transitions are not sticky. */
   synchronized void bluetooth(String action, Map<String, Object> extras) {
+    registered(action, extras);
+  }
+
+  synchronized void registered(String action, Map<String, Object> extras) {
     Intents event = new Intents();
     event.action = action;
     event.flags = 0x40000000; // registered receivers only
@@ -151,6 +174,7 @@ final class Broadcasts {
       throw new Vm.Thrown(new SecurityException(vm.framework.context.pkg + ": One of RECEIVER_EXPORTED or RECEIVER_NOT_EXPORTED should be "
           + "specified when a receiver isn't being registered exclusively for system broadcasts"));
     List<Obj> held = new ArrayList<>();
+    if (filter.actions.contains(BATTERY)) battery();
     if (filter.actions.stream().anyMatch(each -> each.startsWith("android.net."))) network();
     synchronized (this) {
       for (Obj intent : sticky.values()) if (matches(vm, filter, Intents.of(intent))) held.add(intent);
@@ -183,6 +207,13 @@ final class Broadcasts {
     }
   }
   private static boolean isProtected(String action) { return Protected.ALL.contains(action); }
+
+  // Check before modifying the stored copy too. A rejected send must leave the system's sticky state intact.
+  private static String checkedAction(String action) {
+    if (action != null && isProtected(action))
+      throw new Vm.Thrown(new SecurityException("Permission Denial: not allowed to send broadcast " + action + " from uid=10000"));
+    return action;
+  }
 
   private record Target(Obj context, Obj receiver, Info declared, Object handler, int priority) {}
 
@@ -222,12 +253,18 @@ final class Broadcasts {
     return "pushed through " + i.component.name();
   }
 
+  /** A PendingIntent can supply an initial result code even for an unordered callback. */
+  void pendingIntent(Obj sent, int code) {
+    Pending result = new Pending(false, false);
+    result.code = code;
+    send(sent, null, false, result, null, null);
+  }
+
   /** Every receiver gets its own copy. An ordered broadcast waits for each before the next, highest priority first. */
   void send(Obj sent, String permission, boolean ordered, Pending result, Obj last, Object scheduler) {
     Obj peer = Intents.copy(sent);
     Intents intent = Intents.of(peer);
-    if (intent.action != null && isProtected(intent.action))
-      throw new Vm.Thrown(new SecurityException("Permission Denial: not allowed to send broadcast " + intent.action + " from uid=10000"));
+    checkedAction(intent.action);
     if (permission != null && vm.framework.context.permission(permission) != 0) return;
     List<HostReceiver> matchedHost = null;
     synchronized (this) {
@@ -269,7 +306,11 @@ final class Broadcasts {
     if (ordered) {
       if (last != null) targets.add(new Target(vm.framework.app instanceof Obj app ? app : null, last, null, scheduler, 0));
       chain(targets, 0, peer, result);
-    } else for (Target t : targets) Tasks.post(vm, t.handler, () -> run(t, Intents.copy(peer), new Pending(false, false)));
+    } else for (Target t : targets) {
+      Pending pending = new Pending(false, false);
+      if (result != null) pending.code = result.code;
+      Tasks.post(vm, t.handler, () -> run(t, Intents.copy(peer), pending));
+    }
     if (vm.processes != null) vm.processes.broadcast(peer, permission, false);
   }
 
@@ -354,7 +395,10 @@ final class Broadcasts {
     Tasks.post(vm, target.handler, () -> run(target, Intents.copy(intent), pending));
   }
 
-  private synchronized void keep(Obj intent) { sticky.put(Intents.of(intent).action, Intents.copy(intent)); }
+  private synchronized void keep(Obj intent) {
+    Obj copy = Intents.copy(intent);
+    sticky.put(checkedAction(Intents.of(copy).action), copy);
+  }
 
   /** The Context methods of this subject. */
   static Object context(Vm vm, String method, Obj self, Object[] a) {
@@ -367,7 +411,11 @@ final class Broadcasts {
         return all.register(self, (Obj) a[0], (Obj) a[1], (String) a[2], a[3], a.length == 5 ? (int) a[4] : 0);
       }
       case "unregisterReceiver" -> all.unregister((Obj) a[0]);
-      case "sendBroadcast", "sendBroadcastAsUser" -> all.send((Obj) a[0], a.length > 1 && a[a.length > 2 ? 1 : a.length - 1] instanceof String p ? p : null, false, null, null, null);
+      case "sendBroadcast", "sendBroadcastAsUser" -> {
+        all.send((Obj) a[0], a.length > 1 && a[a.length > 2 ? 1 : a.length - 1] instanceof String p ? p : null, false, null, null, null);
+        if (vm.instrumentation != null && method.equals("sendBroadcast(Landroid/content/Intent;)V"))
+          vm.instrumentation.scenarioBroadcast(vm, Intents.of((Obj) a[0]));
+      }
       case "sendBroadcastWithMultiplePermissions" -> {
         for (String permission : (String[]) a[1]) if (vm.framework.context.permission(permission) != 0) return null;
         all.send((Obj) a[0], null, false, null, null, null);
@@ -387,7 +435,7 @@ final class Broadcasts {
         all.send((Obj) a[0], (String) a[1], true, start, last, handler);
       }
       case "sendStickyBroadcast" -> { all.keep((Obj) a[0]); all.send((Obj) a[0], null, false, null, null, null); }
-      case "removeStickyBroadcast" -> { synchronized (all) { all.sticky.remove(Intents.of(a[0]).action); } }
+      case "removeStickyBroadcast" -> { synchronized (all) { all.sticky.remove(checkedAction(Intents.of(a[0]).action)); } }
       default -> { return Platform.MISSING; }
     }
     return null;

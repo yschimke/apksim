@@ -111,11 +111,12 @@ final class Vorbis {
     /** An entry's vector, for a book that has them. */
     float[] values;
 
-    Book(Bits b) throws IOException {
+    /** @param room how many entries and values it may have, so that a small damaged header cannot ask for all memory */
+    Book(Bits b, int room) throws IOException {
       if (b.read(24) != 0x564342) throw new IOException("Vorbis: not a codebook");
       dimensions = b.read(16);
       entries = b.read(24);
-      if (entries > b.data.length * 8L * 32) throw new IOException("Vorbis: a codebook of " + entries + " entries");
+      if (entries > room) throw new IOException("Vorbis: a codebook of " + entries + " entries");
       byte[] lengths = new byte[entries];
       if (b.flag()) {  // ordered: how many there are of each length
         int length = b.read(5) + 1;
@@ -137,7 +138,7 @@ final class Vorbis {
       int bits = b.read(4) + 1;
       boolean sequence = b.flag();
       long all = (long) entries * dimensions;
-      if (all > 1 << 24) throw new IOException("Vorbis: a codebook of " + all + " values");
+      if (all + entries > room) throw new IOException("Vorbis: a codebook of " + all + " values");
       int count = type == 1 ? lattice(entries, dimensions) : (int) all;
       float[] steps = new float[count];
       for (int i = 0; i < count; i++) steps[i] = (bits == 32 ? b.read(32) & 0xffffffffL : b.read(bits)) * delta + min;
@@ -318,7 +319,11 @@ final class Vorbis {
 
   private void setup(Bits b) throws IOException {
     books = new Book[b.read(8) + 1];
-    for (int i = 0; i < books.length; i++) books[i] = new Book(b);
+    int room = 1 << 22;
+    for (int i = 0; i < books.length; i++) {
+      books[i] = new Book(b, room);
+      room -= books[i].entries + (books[i].values == null ? 0 : books[i].values.length);
+    }
     for (int i = b.read(6) + 1; i > 0; i--) if (b.read(16) != 0) throw new IOException("Vorbis: a bad setup header");
     floors = new Floor[b.read(6) + 1];
     for (int i = 0; i < floors.length; i++) floors[i] = new Floor(b, books.length);
@@ -416,7 +421,7 @@ final class Vorbis {
     }
     boolean[] skip = silent.clone();
     for (int s = 0; s < m.magnitude.length; s++) {
-      if (!silent[m.magnitude[s]] || !silent[m.angle[s]]) skip[m.magnitude[s]] = skip[m.angle[s]] = false;
+      if (!skip[m.magnitude[s]] || !skip[m.angle[s]]) skip[m.magnitude[s]] = skip[m.angle[s]] = false;
     }
     float[][] spectrum = new float[channels][half];
     for (int s = 0; s < m.residue.length; s++) {

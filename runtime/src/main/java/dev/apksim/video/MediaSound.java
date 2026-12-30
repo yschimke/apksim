@@ -28,6 +28,9 @@ final class MediaSound {
   /** What may still be played once the player's clock has come to the end: the sound began a moment after it. */
   private static final int TAIL_MS = 500;
 
+  /** Held by the voice that reads: one replaced may still be in the app's own reader (MediaDataSource). */
+  private final Object turn = new Object();
+
   private Voice voice;
   private int running;
   private boolean closed;
@@ -88,6 +91,7 @@ final class MediaSound {
     private volatile long until = Long.MAX_VALUE;
     private volatile double place;  // of what was written last, in milliseconds of the sound's own time
     private volatile SoundOut out;
+    private volatile boolean late;
 
     Voice(long start) {
       this.start = start;
@@ -106,13 +110,24 @@ final class MediaSound {
     /** Whether it sounds as the player at [ms] should, a loop's end being next to its beginning. */
     boolean near(long ms) {
       SoundOut o = out;
-      if (o == null) return false;
-      double apart = Math.abs(place - o.pendingMs() - ms);
-      return Math.min(apart, Math.abs(player.durationMs() - apart)) < NEAR_MS;
+      if (o == null) {  // it has not begun yet, or nobody listens: it begins where the player then is
+        late = true;
+        return true;
+      }
+      double apart = Math.abs(place - o.pendingMs() * player.speed() - ms);
+      return apart < NEAR_MS || player.looping() && Math.abs(player.durationMs() - apart) < NEAR_MS;
     }
 
     @Override
     public void run() {
+      long asked = System.nanoTime();
+      synchronized (turn) {
+        if (System.nanoTime() - asked > 50_000_000) late = true;
+        sound();
+      }
+    }
+
+    private void sound() {
       SoundReader reader = null;
       try {
         long from = start;
@@ -134,14 +149,25 @@ final class MediaSound {
           }
           if (out == null) {
             // Placed again: at the start asked for, or where the player is now when nobody was listening until now.
-            if (from < 0) from = player.positionMs();
+            if (from < 0 || late) from = player.positionMs();
+            late = false;
             reader.seek(from);
             place = from;
           }
-          short[] pcm = reader.next();
+          // A loop is as long as the player's clock has it: what a file holds after that (a codec's padding) or lacks (a movie's
+          // shorter sound) would add up, turn by turn.
+          boolean loop = player.looping() && !last && place > 0 && player.durationMs() > 0;
+          double left = loop ? player.durationMs() - place : 0;
+          short[] pcm = loop && left <= 0 ? null : reader.next();
           if (pcm == null) {
             if (out == null) return;
-            if (player.looping() && !last && place > 0) {
+            if (loop) {
+              if (left >= 1) {
+                short[] silence = new short[(int) (Math.min(left, 100) * reader.rate / 1000)];
+                if (!out.write(silence, 1, this)) return;
+                place += silence.length * 1000.0 / reader.rate;
+                if (left > 100) continue;
+              }
               reader.seek(0);
               place = 0;
               continue;
@@ -158,6 +184,10 @@ final class MediaSound {
           }
           int channels = Math.min(2, reader.channels);
           pcm = SoundReader.stereo(pcm, reader.channels);
+          double over = place + pcm.length / channels * 1000.0 / reader.rate - player.durationMs();
+          if (loop && over >= 1) {
+            pcm = java.util.Arrays.copyOf(pcm, Math.max(0, pcm.length - (int) (over * reader.rate / 1000) * channels));
+          }
           if (!out.write(pcm, channels, this)) return;
           place += pcm.length / channels * 1000.0 / reader.rate;
         }

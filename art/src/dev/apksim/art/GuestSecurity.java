@@ -20,6 +20,10 @@ final class GuestSecurity {
 
   private static KeyStore store(Vm vm, Map<String, AndroidKeys.Entry> entries, String name, boolean fixed) { return new KeyStore(new AndroidKeys.Store(vm, entries, fixed), ANDROID, name) {}; }
 
+  static List<X509Certificate> extraTrustedCertificates(Vm vm) {
+    return vm == null ? List.of() : vm.net.trustedCerts();
+  }
+
   private static KeyStore keyStore(Vm vm, String type) throws GeneralSecurityException {
     return switch (type) {
       case STORE -> store(vm, AndroidKeys.of(vm).entries, STORE, false);
@@ -27,6 +31,8 @@ final class GuestSecurity {
         Map<String, AndroidKeys.Entry> roots = new TreeMap<>();
         for (X509Certificate c : systemTrust().getAcceptedIssuers())
           roots.put("system:" + Integer.toHexString(c.getSubjectX500Principal().hashCode()) + "." + c.getSerialNumber().toString(16), new AndroidKeys.Entry(null, null, c, c.getNotBefore(), null, 0));
+        for (X509Certificate c : extraTrustedCertificates(vm))
+          roots.put("user:" + Integer.toHexString(c.getSubjectX500Principal().hashCode()) + "." + c.getSerialNumber().toString(16), new AndroidKeys.Entry(null, null, c, c.getNotBefore(), null, 0));
         yield store(vm, roots, type, true);
       }
       // Bouncy Castle's own format is Android's default. An app that creates one only cares that it can read it back.
@@ -152,7 +158,51 @@ final class GuestSecurity {
     GuestProviders.service(t, ks, stores, stores);
     t.on(ks, "getDefaultType()" + STRING, (vm, self, a) -> "BKS");
     // Conscrypt and Bouncy Castle know PKCS#5 padding of 16-byte blocks by its proper name too.
-    Core.Op ciphers = (vm, self, a) -> Cipher.getInstance(((String) Objects.requireNonNull(a[0])).replaceFirst("(?i)PKCS7Padding$", "PKCS5Padding"));
+    Core.Op ciphers = (vm, self, a) -> {
+      String name = ((String) Objects.requireNonNull(a[0])).replaceFirst("(?i)PKCS7Padding$", "PKCS5Padding");
+      if (a.length == 2 && "AndroidKeyStoreBCWorkaround".equals(a[1])) {
+        if (!name.matches("(?i)AES/((ECB|CBC)/(NoPadding|PKCS5Padding)|(CTR|GCM)/NoPadding)|RSA/(ECB|None)/(NoPadding|PKCS1Padding|OAEP(WithSHA-(1|224|256|384|512)AndMGF1)?Padding)"))
+          throw new NoSuchAlgorithmException(name);
+        return Cipher.getInstance(name.replaceFirst("(?i)^RSA/None/", "RSA/ECB/"), device().get(a[1]));
+      }
+      return Cipher.getInstance(name);
+    };
+    // Android accepts raw output from a key derivation as AES material. The JDK
+    // additionally requires the key algorithm label to match the cipher.
+    for (String extra : new String[]{"", "Ljava/security/spec/AlgorithmParameterSpec;", "Ljava/security/AlgorithmParameters;"})
+      for (String random : new String[]{"", "Ljava/security/SecureRandom;"}) {
+        String signature = "(ILjava/security/Key;" + extra + random + ")V";
+        Core.Op init = Core.library(Cipher.class, cipher, "init", signature);
+        t.on(cipher, "init" + signature, (vm, self, a) -> {
+          if (self instanceof Cipher c && c.getAlgorithm().regionMatches(true, 0, "AES/", 0, 4)
+              && vm.bridge.toHost(a[1], Key.class) instanceof SecretKey key
+              && "RAW".equalsIgnoreCase(key.getFormat()) && !"AES".equalsIgnoreCase(key.getAlgorithm())) {
+            byte[] encoded = key.getEncoded();
+            if (encoded != null) {
+              a = a.clone();
+              a[1] = new javax.crypto.spec.SecretKeySpec(encoded, "AES");
+            }
+          }
+          try {
+            return init.call(vm, self, a);
+          } catch (Throwable thrown) {
+            Throwable cause = thrown instanceof Vm.Thrown vt && vt.value instanceof Throwable inner ? inner : thrown;
+            // Android's provider lets an AES/GCM cipher re-init with the same key and IV; the JDK refuses.
+            if (cause instanceof InvalidAlgorithmParameterException e && self instanceof Cipher
+                && a.length >= 3 && ((int) a[0] == Cipher.ENCRYPT_MODE || (int) a[0] == Cipher.WRAP_MODE)
+                && vm.bridge.toHost(a[2], AlgorithmParameterSpec.class) instanceof javax.crypto.spec.GCMParameterSpec spec
+                && e.getMessage() != null && e.getMessage().contains("reuse iv")) {
+              byte[] iv = spec.getIV();
+              for (int i = 0; i < iv.length; i++) iv[i] = (byte) ~iv[i];
+              Object[] other = a.clone();
+              other[2] = new javax.crypto.spec.GCMParameterSpec(spec.getTLen(), iv);
+              init.call(vm, self, other);
+              return init.call(vm, self, a);
+            }
+            throw thrown;
+          }
+        });
+      }
     GuestProviders.service(t, cipher, ciphers, ciphers);
     // The JDK names other providers. Android's own names must resolve to an equivalent algorithm.
     for (String type : new String[]{"Ljava/security/MessageDigest;", "Ljava/security/Signature;", "Ljava/security/KeyFactory;", "Ljava/security/SecureRandom;",
@@ -171,6 +221,31 @@ final class GuestSecurity {
     // Devices return the certificate algorithm names of their own provider.
     t.on("Ljavax/net/ssl/TrustManagerFactory;", "getDefaultAlgorithm()" + STRING, (vm, self, a) -> "PKIX");
     t.on("Ljavax/net/ssl/KeyManagerFactory;", "getDefaultAlgorithm()" + STRING, (vm, self, a) -> "PKIX");
+
+    // Per-VM --network-trust hooks: apply custom CA trust to TrustManagerFactory, SSLContext, SSLSocketFactory,
+    // and HttpsURLConnection without mutating process-wide JVM defaults.
+    t.on("Ljavax/net/ssl/TrustManagerFactory;", "init(Ljava/security/KeyStore;)V", (vm, self, a) -> {
+      TrustManagerFactory tmf = (TrustManagerFactory) vm.bridge.toHost(self, TrustManagerFactory.class);
+      KeyStore store = (KeyStore) vm.bridge.toHost(a[0], KeyStore.class);
+      if (store == null && vm.net.hasTrust()) tmf.init(vm.net.mergedTrustStore());
+      else tmf.init(store);
+      return null;
+    });
+    t.on("Ljavax/net/ssl/SSLContext;", "getDefault()Ljavax/net/ssl/SSLContext;", (vm, self, a) ->
+        vm.net.hasTrust() ? vm.net.defaultSslContext() : SSLContext.getDefault());
+    t.on("Ljavax/net/ssl/SSLContext;", "init([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V", (vm, self, a) -> {
+      SSLContext ctx = (SSLContext) vm.bridge.toHost(self, SSLContext.class);
+      KeyManager[] kms = (KeyManager[]) vm.bridge.toHost(a[0], KeyManager[].class);
+      TrustManager[] tms = (TrustManager[]) vm.bridge.toHost(a[1], TrustManager[].class);
+      SecureRandom sr = (SecureRandom) vm.bridge.toHost(a[2], SecureRandom.class);
+      if (vm.net.hasTrust()) tms = vm.net.wrapTrustManagers(tms);
+      ctx.init(kms, tms, sr);
+      return null;
+    });
+    t.on("Ljavax/net/ssl/SSLSocketFactory;", "getDefault()Ljavax/net/SocketFactory;", (vm, self, a) ->
+        vm.net.hasTrust() ? vm.net.defaultSslSocketFactory() : SSLSocketFactory.getDefault());
+    t.on("Ljavax/net/ssl/HttpsURLConnection;", "getDefaultSSLSocketFactory()Ljavax/net/ssl/SSLSocketFactory;", (vm, self, a) ->
+        vm.net.hasTrust() ? vm.net.defaultSslSocketFactory() : HttpsURLConnection.getDefaultSSLSocketFactory());
   }
 
   private GuestSecurity() {}

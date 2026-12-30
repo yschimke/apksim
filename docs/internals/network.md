@@ -5,14 +5,21 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Standalone ART radios
 
+ART looks up Wi-Fi Aware, RTT, IMS and eUICC managers by feature in Contexts. WifiTest
+checks permissions and an unavailable radio for the optional Wi-Fi managers. TelephonyTest
+checks the empty SIM slot, disabled eUICC callback result, IMS permissions and North American
+telephone and SIP number parsing. PendingIntent broadcast result codes reach each in-process
+recipient independently. Remote recipients still receive the ordinary broadcast default.
+
 The ART control command `network` reports the current state. `online`, `offline` and `airplane-off` change
 airplane mode. `wifi` and `cellular` (`mobile` or `data`) accept `on`, `off` or `toggle`. Turning off both
 radios stays offline even after `network online`. `wifi signal DBM` and `wifi signal level 0..4` change the
 signal. A launch with `--no-network` sets a separate ceiling in Vm.networkAllowed. Neither radio commands
 nor leaving airplane mode can lift it. `Connectivity.Profile` initializes the launch VM, the test discovery
 VM and each new test guest before application code runs. `--network-profile offline` starts with airplane
-mode on and remembers Wi-Fi for `network online`. `--no-network` always takes precedence, regardless of
-argument order. An unsupported profile fails at parse time. `JobsTest` covers the two kinds of offline
+mode on and remembers Wi-Fi for `network online`. `--no-network` blocks host traffic while preserving the
+reported profile. Declared children inherit both flags. The order of the two flags does not matter.
+An unsupported profile fails at parse time. `JobsTest` covers the two kinds of offline
 launch and recovery, and `art-check.py` verifies the launch policy through the control socket.
 
 `Connectivity` publishes the default transport, preferring Wi-Fi, and rechecks JobScheduler network
@@ -24,9 +31,24 @@ kit. `network reconnect` or switching the default transport closes tracked guest
 tracked HTTP connections. This does not cover every native or channel-based connection, telephony state
 or traffic capture. The next sections cover traffic conditions and HAR replay.
 
+WifiTest checks the simulated open 5 GHz access point. ConnectivityManager redacts the network
+identity even if the caller can get it through WifiManager. TelephonyTest switches profiles and
+changes phone grants on a cached manager. DevicePolicyTest checks the password complexity and nearby
+streaming permissions on an unmanaged device. A regular phone grant leaves privileged queries denied.
+
 `JobsTest` checks mobile fallback, metering, Wi-Fi signal snapshots, socket closure, blocked jobs and the
 launch ceiling. The java-core fixture checks callback dispatch. A separate guest callback probe exercised
 signal changes, Wi-Fi to cellular fallback, airplane mode, reconnection and restoring Wi-Fi.
+
+Telephony returns a fresh carrier configuration snapshot on each call, with unbranded
+defaults, no active subscription and an empty MMS configuration. The keyed query without
+permission returns an empty bundle. Unfiltered reads require READ_PHONE_STATE.
+
+NetworkUsage counts guest Java TCP payloads and HTTP bodies, including HAR responses.
+Each successful transfer counts one packet per 1460 bytes rounded up. A mark and reset
+does not add the same bytes again. The counters are per VM and exclude native, UDP and
+NIO traffic. TrafficProfileTest covers these estimates and guest isolation. TrafficStatsTest
+in the test APK exercises a real loopback connection with host networking permitted.
 
 ## Standalone ART traffic conditions
 
@@ -64,7 +86,7 @@ is served without the old gzip encoding or length.
 
 `HarReplay.install` saves the simulated radios before turning off the VM's host socket flag. Changing
 the profile changes the network reported to the app but keeps that flag off, including for translated
-ARM64 code. `--no-network` still disables the radios. The platform URL handlers answer HTTP and
+ARM64 code. `--no-network` still blocks host traffic. The platform URL handlers answer HTTP and
 HTTPS from the cursor. Java socket clients get an in-memory HTTP/1 stream. `ReplayWire` reads an
 ordinary or chunked request on the first read and replies with Connection close. `ReplayTls` only
 layers over that stream. It presents the recorded host certificate chain to the client. The TLS
@@ -235,6 +257,12 @@ its certificate). Any option turns it on; without one, the hooks cost one static
 - Every NetworkInfo is made by `NetInfos`: Robolectric's `ShadowNetworkInfo.newInstance` skips the constructor, so
   `getTypeName()`, `getSubtypeName()` and `getExtraInfo()` were null and `typeName.equals("WIFI")` threw. The first is
   made before Application.onCreate (the sticky broadcasts): three reflected field writes, no ConnectivityManager class.
+- ART's kit ConnectivityManager advertises one simulated DNS server, the router. WifiManager
+  reports it as dns1 in the DHCP lease. Cellular link properties have their own interface and
+  no DHCP server. WifiTest checks snapshots and callback values. System lookups still follow
+  the launch policy. The Net fixture in JavaCoreTest compares the total packet count with
+  the guest UID because earlier fixture parts can already have used loopback. Other UIDs
+  report zero.
 - LinkProperties and bandwidth (`HostNetworks`): the Wi-Fi network has a default route, one DNS server and a DHCP server,
   route and DHCP server the router's address, taken as the subnet's first, not from the host's routing table, so it can be
   wrong. The DNS server is the host's first in `/etc/resolv.conf` (IPv4 if it has one), as an app with a resolver of its own

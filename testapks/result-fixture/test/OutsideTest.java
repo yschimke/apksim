@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Test;
 
 /** Results from a plugin's stand-in for another app's activity (scripts/service-plugin-check.sh), twice: a test must see nothing of the one before. */
@@ -57,6 +58,32 @@ public class OutsideTest {
     } finally {
       instrumentation.removeMonitor(monitor);
     }
+  }
+
+  /** A start that the test blocks on one thread isn't taken for the one another thread makes meanwhile. */
+  @Test public void blockedOnAnotherThread() throws Exception {
+    Client.Outside.RESULTS.clear();
+    Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+    Activity activity = instrumentation.startActivitySync(new Intent(instrumentation.getTargetContext(), Client.Waiting.class)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("sleep", true));
+    Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(new IntentFilter("check.BLOCKED"), null, true);
+    AtomicBoolean done = new AtomicBoolean();
+    Thread other = new Thread(() -> {
+      while (!done.get()) instrumentation.getTargetContext().startActivity(new Intent("check.BLOCKED").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    });
+    other.start();
+    try {
+      while (monitor.getHits() == 0) Thread.sleep(1);
+      instrumentation.runOnMainSync(() -> {
+        for (int i = 0; i < 200; i++) activity.startActivityForResult(new Intent("check.SCREEN"), 20);
+      });
+    } finally {
+      done.set(true);
+      other.join();
+      instrumentation.removeMonitor(monitor);
+    }
+    await(instrumentation, 202);
+    assertEquals(200, Collections.frequency(Client.Outside.RESULTS, "activity 20 -1 answer"));
   }
 
   private static void start(Instrumentation instrumentation) {

@@ -627,6 +627,8 @@ class Widget extends Traits implements Hosts.Peer {
       if (has("onDetachedFromWindow", "()V")) up("onDetachedFromWindow", "()V"); else onDetachedFromWindow();
       if (attachListeners != null) for (Object x : List.copyOf(attachListeners)) vm.call(x, "onViewDetachedFromWindow", "(Landroid/view/View;)V", peer);
       attached = false;
+      MovieFrames movie = vm.framework.windows.movie;
+      if (movie != null) movie.forget(this);
       laidOut = false;
       forceLayout = true;
     }
@@ -650,7 +652,7 @@ class Widget extends Traits implements Hosts.Peer {
   }
   void removeOnAttachStateChangeListener(Object o) { if (attachListeners != null) attachListeners.removeIf(x -> x == o); }
   Obj getWindowToken() { Win win = attachedWin(); return win == null ? null : win.token(); }
-  Obj getApplicationWindowToken() { return getWindowToken(); }
+  Obj getApplicationWindowToken() { Win win = attachedWin(); return win == null ? null : win.applicationToken(); }
   Obj getWindowId() { Win win = attachedWin(); return win == null ? null : win.token(); }
   Obj getDisplay() { return attached ? (Obj) vm.framework.context.instance(Configs.DISPLAY) : null; }
   Obj getViewTreeObserver() {
@@ -688,7 +690,7 @@ class Widget extends Traits implements Hosts.Peer {
   boolean isInEditMode() { return false; }
   boolean isHardwareAccelerated() { return attached; }
   void saveAttributeDataForStyleable(Obj c, int[] s, Obj a, Obj t, int x, int y) {} // recorded only with debug_view_attributes set
-  int getSourceLayoutResId() { return 0; }
+  int getSourceLayoutResId() { return sourceLayout; }
   int getExplicitStyle(int attr) { return 0; }
   boolean isShown() {
     for (View v = this; v != null; v = v.parent) if (v.visibility != 0) return false;
@@ -699,6 +701,10 @@ class Widget extends Traits implements Hosts.Peer {
 
   int getVisibility() { return visibility; }
   void setVisibility(int v) {
+    if (attachedTo != null) attachedTo.rootVisibilitySet();
+    applyVisibility(v);
+  }
+  @Hosts.Internal final void applyVisibility(int v) {
     if (v == visibility) return;
     int old = visibility;
     visibility = v;
@@ -716,7 +722,11 @@ class Widget extends Traits implements Hosts.Peer {
     vm.framework.invalidate();
     if (v == 0) tellParents(this);
   }
-  void setTransitionVisibility(int v) { visibility = v; vm.framework.invalidate(); }
+  void setTransitionVisibility(int v) {
+    if (attachedTo != null) attachedTo.rootVisibilitySet();
+    visibility = v;
+    vm.framework.invalidate();
+  }
   void dispatchVisibilityChanged(Widget changed, int v) {
     vVisibility(changed, v);
     for (View c : List.copyOf(children)) if (c instanceof Widget w) w.dispatchVisibilityChanged(changed, v);
@@ -1478,7 +1488,10 @@ class Widget extends Traits implements Hosts.Peer {
     win.focus(this, direction, rect);
     return true;
   }
-  boolean requestFocusFromTouch() { return takeFocus(130, null); }
+  boolean requestFocusFromTouch() {
+    if (vm.framework.windows.touchMode) vm.framework.windows.touchMode(false);
+    return takeFocus(130, null);
+  }
   boolean restoreDefaultFocus() { return requestFocus(130); }
   void clearFocus() {
     Win win = attachedWin();
@@ -1569,8 +1582,10 @@ class Widget extends Traits implements Hosts.Peer {
   void setOnCreateContextMenuListener(Object o) { longClickable = true; contextMenu = o; }
   void setOnSystemUiVisibilityChangeListener(Object o) { systemUiListener = o; }
   void playSoundEffect(int v) {} // no guest audio device
-  boolean performHapticFeedback(int v) { return false; } // the simulated phone has no vibrator
-  boolean performHapticFeedback(int v, int flags) { return false; }
+  boolean performHapticFeedback(int v) { return performHapticFeedback(v, 0); }
+  boolean performHapticFeedback(int v, int flags) {
+    return attached && (hapticFeedback || (flags & 1) != 0) && Vibrations.haptic(vm, v);
+  }
   void setHapticFeedbackEnabled(boolean v) { hapticFeedback = v; }
   boolean isHapticFeedbackEnabled() { return hapticFeedback; }
   void setSoundEffectsEnabled(boolean v) { soundEffects = v; }

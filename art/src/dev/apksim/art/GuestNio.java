@@ -166,8 +166,9 @@ final class GuestNio extends FileSystem {
     @Override public File toFile() { throw new UnsupportedOperationException("host File of a guest path"); } // hooked below
     @Override public Path toAbsolutePath() { return isAbsolute() ? this : path("/" + text); }
     @Override public Path toRealPath(LinkOption... options) throws IOException {
-      provider.attributes(this);
-      return path(GuestFiles.real(text));
+      provider.attributes(this, options);
+      for (LinkOption opt : options) if (opt == LinkOption.NOFOLLOW_LINKS) return path(GuestFiles.real(text));
+      return path(vm.storage.resolvePath(text));
     }
     @Override public WatchKey register(WatchService w, WatchEvent.Kind<?>[] k, WatchEvent.Modifier... m) { throw new UnsupportedOperationException("Path.register"); }
     @Override public int compareTo(Path other) { return text.compareTo(((GuestPath) other).text); }
@@ -182,7 +183,10 @@ final class GuestNio extends FileSystem {
       if (p == null) throw new NullPointerException();
       throw new ProviderMismatchException();
     }
-    private GuestFiles.Info info(Path p) { return vm.storage.info(text(p)); }
+    private GuestFiles.Info info(Path p, LinkOption... options) {
+      for (LinkOption o : options) if (o == LinkOption.NOFOLLOW_LINKS) return vm.storage.lstatInfo(text(p));
+      return vm.storage.info(text(p));
+    }
 
     @Override public String getScheme() { return "file"; }
     @Override public FileSystem newFileSystem(URI uri, Map<String, ?> env) { throw new FileSystemAlreadyExistsException(); }
@@ -242,8 +246,20 @@ final class GuestNio extends FileSystem {
       parent(dir);
       if (!vm.storage.create(text(dir), true)) throw new AccessDeniedException(dir.toString());
     }
+    @Override public void createSymbolicLink(Path link, Path target, FileAttribute<?>... attrs) throws IOException {
+      if (info(link, LinkOption.NOFOLLOW_LINKS) != null) throw new FileAlreadyExistsException(link.toString());
+      parent(link);
+      if (vm.storage.symlink(target.toString(), text(link)) != 0) throw new AccessDeniedException(link.toString());
+    }
+    @Override public Path readSymbolicLink(Path link) throws IOException {
+      String target = vm.storage.readlink(text(link));
+      if (target != null) return path(target);
+      if (info(link, LinkOption.NOFOLLOW_LINKS) == null) throw new NoSuchFileException(link.toString());
+      throw new NotLinkException(link.toString());
+    }
     @Override public void delete(Path p) throws IOException {
-      boolean folder = attributes(p).isDirectory();
+      BasicFileAttributes attr = attributes(p, LinkOption.NOFOLLOW_LINKS);
+      boolean folder = attr.isDirectory();
       String[] names = folder ? vm.storage.children(text(p)) : null;
       if (names != null && names.length != 0) throw new DirectoryNotEmptyException(p.toString());
       if (!vm.storage.remove(text(p))) throw new AccessDeniedException(p.toString());
@@ -287,27 +303,44 @@ final class GuestNio extends FileSystem {
           throw new AccessDeniedException(p.toString());
     }
 
-    BasicFileAttributes attributes(Path p) throws IOException {
-      GuestFiles.Info info = info(p);
+    PosixFileAttributes attributes(Path p, LinkOption... options) throws IOException {
+      GuestFiles.Info info = info(p, options);
       if (info == null) throw new NoSuchFileException(p.toString());
-      return new BasicFileAttributes() {
+      return new PosixFileAttributes() {
         @Override public FileTime lastModifiedTime() { return FileTime.fromMillis(info.modified()); }
         @Override public FileTime lastAccessTime() { return lastModifiedTime(); }
         @Override public FileTime creationTime() { return FileTime.fromMillis(info.created()); }
-        @Override public boolean isRegularFile() { return !info.folder(); }
+        @Override public boolean isRegularFile() { return !info.folder() && !info.symlink(); }
         @Override public boolean isDirectory() { return info.folder(); }
-        @Override public boolean isSymbolicLink() { return false; }
+        @Override public boolean isSymbolicLink() { return info.symlink(); }
         @Override public boolean isOther() { return false; }
         @Override public long size() { return info.folder() ? 4096 : info.size(); }
         @Override public Object fileKey() { return info.id(); }
+        @Override public UserPrincipal owner() { return () -> info.own() ? "app" : "root"; }
+        @Override public GroupPrincipal group() { return () -> info.own() ? "app" : "root"; }
+        @Override public Set<PosixFilePermission> permissions() {
+          Set<PosixFilePermission> perms = EnumSet.noneOf(PosixFilePermission.class);
+          int m = info.mode();
+          if ((m & 0400) != 0) perms.add(PosixFilePermission.OWNER_READ);
+          if ((m & 0200) != 0) perms.add(PosixFilePermission.OWNER_WRITE);
+          if ((m & 0100) != 0) perms.add(PosixFilePermission.OWNER_EXECUTE);
+          if ((m & 0040) != 0) perms.add(PosixFilePermission.GROUP_READ);
+          if ((m & 0020) != 0) perms.add(PosixFilePermission.GROUP_WRITE);
+          if ((m & 0010) != 0) perms.add(PosixFilePermission.GROUP_EXECUTE);
+          if ((m & 0004) != 0) perms.add(PosixFilePermission.OTHERS_READ);
+          if ((m & 0002) != 0) perms.add(PosixFilePermission.OTHERS_WRITE);
+          if ((m & 0001) != 0) perms.add(PosixFilePermission.OTHERS_EXECUTE);
+          return perms;
+        }
       };
     }
     @Override public <A extends BasicFileAttributes> A readAttributes(Path p, Class<A> type, LinkOption... options) throws IOException {
-      if (type != BasicFileAttributes.class) throw new UnsupportedOperationException("file attributes " + type.getName());
-      return type.cast(attributes(p));
+      if (type != BasicFileAttributes.class && type != PosixFileAttributes.class)
+        throw new UnsupportedOperationException("file attributes " + type.getName());
+      return type.cast(attributes(p, options));
     }
     @Override public Map<String, Object> readAttributes(Path p, String names, LinkOption... options) throws IOException {
-      BasicFileAttributes a = attributes(p);
+      BasicFileAttributes a = attributes(p, options);
       Map<String, Object> all = new LinkedHashMap<>();
       all.put("lastModifiedTime", a.lastModifiedTime());
       all.put("lastAccessTime", a.lastAccessTime());
@@ -315,7 +348,7 @@ final class GuestNio extends FileSystem {
       all.put("size", a.size());
       all.put("isRegularFile", a.isRegularFile());
       all.put("isDirectory", a.isDirectory());
-      all.put("isSymbolicLink", false);
+      all.put("isSymbolicLink", a.isSymbolicLink());
       all.put("isOther", false);
       all.put("fileKey", a.fileKey());
       String list = names.startsWith("basic:") ? names.substring(6) : names;
@@ -330,6 +363,37 @@ final class GuestNio extends FileSystem {
       return out;
     }
     @Override public <V extends FileAttributeView> V getFileAttributeView(Path p, Class<V> type, LinkOption... options) {
+      if (type == UserDefinedFileAttributeView.class) {
+        String path = text(p);
+        return type.cast(new UserDefinedFileAttributeView() {
+          @Override public String name() { return "user"; }
+          @Override public List<String> list() throws IOException {
+            if (!vm.storage.present(path)) throw new NoSuchFileException(path);
+            return vm.storage.listAttrs(path);
+          }
+          @Override public int size(String name) throws IOException {
+            byte[] v = vm.storage.getAttr(path, name);
+            if (v == null) throw new NoSuchFileException(name);
+            return v.length;
+          }
+          @Override public int read(String name, java.nio.ByteBuffer dst) throws IOException {
+            byte[] v = vm.storage.getAttr(path, name);
+            if (v == null) throw new NoSuchFileException(name);
+            if (dst.remaining() < v.length) throw new IOException("Buffer too small");
+            dst.put(v);
+            return v.length;
+          }
+          @Override public int write(String name, java.nio.ByteBuffer src) throws IOException {
+            byte[] v = new byte[src.remaining()];
+            src.get(v);
+            if (!vm.storage.setAttr(path, name, v)) throw new NoSuchFileException(path);
+            return v.length;
+          }
+          @Override public void delete(String name) throws IOException {
+            if (!vm.storage.setAttr(path, name, null)) throw new NoSuchFileException(path);
+          }
+        });
+      }
       if (type != BasicFileAttributeView.class) return null; // what the API says for a view this file system lacks
       return type.cast(new BasicFileAttributeView() {
         @Override public String name() { return "basic"; }

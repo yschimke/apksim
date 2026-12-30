@@ -36,12 +36,16 @@ APK = ROOT / "testapks/nativeactivity-fixture/nativeactivity-fixture.apk"
 OUT = Path(os.environ.get("OUTDIR") or ROOT / "work/nativeactivity-check")
 OUT.mkdir(parents=True, exist_ok=True)
 PREFIX = "NATIVEACTIVITY "
-failures = 0
 
 
 def said(lines):
-    """What the fixture said. A thread of its own prints too, so a line of apksim's can have begun on the same line."""
-    return [line.split(PREFIX, 1)[1] for line in lines if PREFIX in line]
+    """The fixture's events. The JVM writes a line in pieces, so an event can follow the start of another one's line
+    ("[apksim] first-frameNATIVEACTIVITY frames 2")."""
+    return [event for line in lines for event in line.split(PREFIX)[1:]]
+
+
+assert said(["NATIVEACTIVITY start", "[apksim] NATIVEACTIVITY frames 2", "   2597 ms"]) == ["start", "frames 2"]
+failures = 0
 
 
 def check(what, ok, shown=""):
