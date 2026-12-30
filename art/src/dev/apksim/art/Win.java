@@ -9,6 +9,8 @@ final class Win {
   final Vm vm;
   final Framework fw;
   final Widget root;
+  private final Obj looper;
+  private boolean hiddenRoot;
   final Lp.Window params;
   /** The activity this window belongs to. */
   final Screen owner;
@@ -22,7 +24,7 @@ final class Win {
   int hidden; // inset types hidden through the insets controller
   private Obj observer, token, insets, controller;
   private long flashed;
-  private int lastIme;
+  private int lastIme, cachedIme = -1;
   /** Called for a touch outside, for popups and dialogs. */
   Runnable outside;
 
@@ -30,6 +32,7 @@ final class Win {
     this.fw = fw;
     vm = fw.vm;
     this.root = root;
+    looper = fw.loopers.looper();
     this.params = params;
     this.owner = owner;
     if (root.parent != null || root.attachedTo != null)
@@ -41,10 +44,13 @@ final class Win {
   }
 
   Obj rootPeer() {
-    if (rootPeer == null) rootPeer = new WinRoot(this).peer();
-    return rootPeer;
+    if (rootImpl == null) rootImpl = new WinRoot(this);
+    return rootImpl.peer();
   }
-  private Obj rootPeer;
+  private WinRoot rootImpl;
+  int transformHint;
+  java.awt.geom.Area touchable;
+  int[] childInsets;
   Obj observer() {
     if (observer == null) observer = Observers.make(vm);
     return observer;
@@ -54,6 +60,14 @@ final class Win {
   Obj token() {
     if (token == null) { token = vm.allocate("Landroid/os/Binder;"); token.data = this; }
     return token;
+  }
+  /** Application window token: the parent window's token for sub-windows (popups/panels), else this window's token. */
+  Obj applicationToken() {
+    if (params.type >= 1000 && params.type < 2000) {
+      if (params.token instanceof Obj t && t.data instanceof Win parent && parent != this) return parent.applicationToken();
+      if (owner != null && owner.window != null && owner.window.win != null && owner.window.win != this) return owner.window.win.token();
+    }
+    return token();
   }
   Obj controller() {
     if (controller == null) { controller = vm.allocate(Framework.CONTROLLER); controller.data = this; }
@@ -69,12 +83,26 @@ final class Win {
   boolean focusable() { return visible && (params.flags & 8) == 0; }
   void show(boolean on) {
     if (visible == on) return;
+    if (!on) fw.windows.flushMovie();
     visible = on;
-    if (attached()) root.dispatchWindowVisibilityChanged(on ? 0 : 8);
+    onOwner(() -> {
+      if (owner != null && params.type < 2000) {
+        if (!on && root.visibility == 0) { hiddenRoot = true; root.applyVisibility(4); }
+        else if (on && hiddenRoot) {
+          hiddenRoot = false;
+          if (root.visibility == 4) root.setVisibility(0);
+        }
+      }
+      if (attached()) root.dispatchWindowVisibilityChanged(on ? 0 : 8);
+    });
     if (on) layoutRequested = true;
     fw.windows.refocus();
     fw.invalidate();
   }
+  // An explicit visibility request transfers ownership back to the app even if it
+  // requests the same INVISIBLE state we applied while hiding the window.
+  void rootVisibilitySet() { hiddenRoot = false; }
+  boolean hiddenByWindow() { return hiddenRoot && root.visibility == 4 && attached(); }
   boolean attached() { return !first && !removed; }
   void requestLayout() { layoutRequested = true; fw.invalidate(); }
   /** The layout parameters are new. */
@@ -90,21 +118,37 @@ final class Win {
 
   // ---- layout and drawing passes ----
 
-  private int bars(boolean top) {
-    if (!fw.profile.systemBars()) return 0;
+  boolean statusHidden() {
     int ui = root.systemUi();
-    boolean gone = top ? (hidden & 1) != 0 || (params.flags & 0x400) != 0 || (ui & 4) != 0 : (hidden & 2) != 0 || (ui & 2) != 0;
-    return gone ? 0 : top ? Insets.STATUS : Insets.NAVIGATION;
+    return (hidden & 1) != 0 || (params.flags & 0x400) != 0 || (ui & 4) != 0;
+  }
+
+  boolean navHidden() {
+    int ui = root.systemUi();
+    return (hidden & 2) != 0 || (ui & 2) != 0;
+  }
+
+  private int bars(boolean top) {
+    ArtSystemBars sys = ArtSystemBars.of(vm);
+    return top ? (statusHidden() ? 0 : sys.statusPx(fw)) : (navHidden() ? 0 : sys.navPx(fw));
   }
 
   Obj insets() {
-    if (insets == null) {
-      int top = !fw.profile.systemBars() ? 0 : Insets.STATUS, bottom = !fw.profile.systemBars() ? 0 : Insets.NAVIGATION;
-      int ime = focused || lastIme > 0 ? fw.imeInset() : 0;
+    int curIme = focused || lastIme > 0 ? fw.imeInset() : 0;
+    if (insets == null || curIme != cachedIme) {
+      cachedIme = curIme;
+      ArtSystemBars sys = ArtSystemBars.of(vm);
+      ArtSkin skin = ArtSkin.of(vm);
+      int top = sys.statusPx(fw), bottom = sys.navPx(fw);
+      int ime = curIme;
       top = Math.max(0, top - y);
       bottom = height == 0 ? bottom : Math.max(0, y + height - (fw.height - bottom));
       ime = ime == 0 ? 0 : height == 0 ? ime : Math.max(0, y + height - (fw.height - ime));
-      insets = Insets.window(top, bottom, ime, (bars(true) == 0 ? 1 : 0) | (bars(false) == 0 ? 2 : 0), !fw.profile.systemBars() ? 0 : fw.width, new int[]{width, height});
+      int hiddenMask = (bars(true) == 0 ? 1 : 0) | (bars(false) == 0 ? 2 : 0);
+      Obj[] corners = {skin.roundedCornerObj(fw, 0), skin.roundedCornerObj(fw, 1),
+          skin.roundedCornerObj(fw, 2), skin.roundedCornerObj(fw, 3)};
+      insets = Insets.window(top, bottom, ime, hiddenMask, top == 0 && bottom == 0 ? 0 : fw.width, new int[]{width, height},
+          skin.cutoutObj(fw), corners);
     }
     return insets;
   }
@@ -132,7 +176,7 @@ final class Win {
       if (!fit) vm.call(root.peer, "measure", "(II)V", ws, hs);
     }
     int nw = w >= 0 ? w : w == Lp.MATCH ? roomW : root.measuredWidth, nh = h >= 0 ? h : h == Lp.MATCH ? roomH : root.measuredHeight;
-    int gravity = Gravity.absolute(params.gravity == 0 ? phone != null && phone.floating ? 17 : phone == null ? 51 : 51 : params.gravity, fw.rtl());
+    int gravity = Gravity.absolute(params.gravity == 0 ? phone != null ? 17 : 51 : params.gravity, fw.rtl());
     int gx = gravity & 7, gy = gravity >> 4 & 7;
     int mx = Math.round(params.horizontalMargin * roomW), my = Math.round(params.verticalMargin * roomH);
     int ox = above == null ? 0 : above.x, oy = above == null ? top : above.y, ow = above == null ? roomW : above.width, oh = above == null ? roomH : above.height;
@@ -150,7 +194,7 @@ final class Win {
   }
 
   /** One frame: attach, insets, measure, layout, listeners and draw callbacks. */
-  void traverse() {
+  void traverse(MovieFrames movie) {
     if (first) {
       root.attach(true);
       if (removed) return;
@@ -158,25 +202,39 @@ final class Win {
       root.resolveRtl();
       insetsDirty = true;
     }
+    // The display's installation orientation is natural. Hints are buffer transform
+    // bits, not Surface.ROTATION_* ordinals, and must be current before onSizeChanged and onLayout.
+    int hint = switch (fw.rotation) { case 1 -> 4; case 2 -> 3; case 3 -> 7; default -> 0; };
+    if (hint != transformHint) {
+      transformHint = hint;
+      if (rootImpl != null) rootImpl.transformChanged();
+      if (removed) return;
+    }
     int ime = focused ? fw.imeInset() : 0;
     if (ime != lastIme) { lastIme = ime; insetsDirty = true; layoutRequested = true; }
     boolean laid = false;
-    for (int pass = 0; pass < 4 && (first || layoutRequested || insetsDirty || root.width != width || root.height != height); pass++) {
-      if (insetsDirty) {
-        if (first) place();
-        insetsDirty = false;
-        insets = null;
-        root.vInsets(insets());
+    boolean trace = ArtTracer.enabled;
+    if (trace) ArtTracer.beginSection("view", "traversal");
+    try {
+      for (int pass = 0; pass < 4 && (first || layoutRequested || insetsDirty || root.width != width || root.height != height); pass++) {
+        if (insetsDirty) {
+          if (first) place();
+          insetsDirty = false;
+          insets = null;
+          root.vInsets(insets());
+          if (root.forceLayout) layoutRequested = true;
+        }
+        place();
+        layoutRequested = false;
+        inLayout = true;
+        try { vm.call(root.peer, "layout", "(IIII)V", 0, 0, width, height); }
+        finally { inLayout = false; }
+        laid = true;
+        first = false;
         if (root.forceLayout) layoutRequested = true;
       }
-      place();
-      layoutRequested = false;
-      inLayout = true;
-      try { vm.call(root.peer, "layout", "(IIII)V", 0, 0, width, height); }
-      finally { inLayout = false; }
-      laid = true;
-      first = false;
-      if (root.forceLayout) layoutRequested = true;
+    } finally {
+      if (trace) ArtTracer.endSection("view");
     }
     root.locate(x, y);
     if (laid) {
@@ -186,6 +244,8 @@ final class Win {
         if (focus == null && params.type < 1000 && (!fw.windows.touchMode || fw.targetSdk() < 28)) root.restoreDefaultFocus();
       }
     }
+    if (owner != null && phone == owner.window && owner.nativeActivity != null)
+      owner.nativeActivity.layout(width, height);
     for (Surfaces.Sized s : List.copyOf(sized)) s.sized();
     if (scrolled) { scrolled = false; observers().scrolled(); }
     boolean skip = observers().dispatchOnPreDraw();
@@ -193,14 +253,16 @@ final class Win {
     if (skip) { fw.held = true; return; } // tried again at the next frame
     if (!fw.drawingEnabled) return;
     observers().dispatchOnDraw();
-    Drawing.refresh(root);
+    Drawing.refresh(root, movie);
     if (phone != null) phone.drawn();
     observers().committed();
     root.locate(x, y);
   }
   private boolean assigned;
 
-  void draw(GuestCanvas c) { 
+  void draw(GuestCanvas c) { draw(c, null); }
+
+  void draw(GuestCanvas c, MovieFrames movie) {
     if (!visible || root.visibility != 0 || width == 0) return;
     if ((params.flags & 2) != 0 && params.dimAmount > 0)
       c.draw(new java.awt.Rectangle(0, 0, fw.width, fw.height), new GuestCanvas.Ink(Math.round(255 * Math.min(1, params.dimAmount)) << 24));
@@ -212,17 +274,29 @@ final class Win {
         c.saveLayer(null, ink, null);
       }
       c.concat(java.awt.geom.AffineTransform.getTranslateInstance(x, y));
-      Drawing.child(root, c);
+      if (owner != null && phone == owner.window && owner.nativeActivity != null)
+        owner.nativeActivity.draw(c, width, height);
+      else if (movie != null) Drawing.replay(root, c, movie);
+      else Drawing.child(root, c);
     } finally { while (c.saveCount() > count) c.restore(); }
+  }
+
+  // Secondary windows can be owned by a HandlerThread waiting on the main thread.
+  private void onOwner(Runnable task) {
+    if (looper == null || looper == fw.loopers.looper()) task.run();
+    else fw.loopers.post(looper, Loopers.task(task), 0);
   }
 
   void close() {
     if (removed) return;
     removed = true;
     if (focused) focused(false);
-    root.attach(false);
-    if (observer != null) observers().attached(false);
-    root.attachedTo = null;
+    onOwner(() -> {
+      root.attach(false);
+      if (observer != null) observers().attached(false);
+      root.attachedTo = null;
+      if (rootImpl != null) rootImpl.detached();
+    });
   }
 
   // ---- focus ----
@@ -233,6 +307,7 @@ final class Win {
     root.vWindowFocus(on);
     observers().windowFocus(on);
     if (phone != null) phone.focusChanged(on);
+    fw.input.focusChanged();
     insetsDirty = true;
     fw.invalidate();
   }

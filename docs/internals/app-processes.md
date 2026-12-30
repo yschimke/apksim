@@ -82,7 +82,13 @@ Processes then call each other directly.
   the stand-in's window asks for the same (`SystemBars.ask`), so the default process draws and swipes them as for any activity. A swipe that brings them back is a touch, which both get.
 - A permission request goes to the default process as the stand-in's own (`Permissions.askThere`): the prompt, the `permission` command and the launch's
   policy answer it, and all processes have what it grants.
-- What a process asked of the others before it ends itself goes out first (`sendPending`).
+- What a process asked of the others before it ends itself goes out first (`sendPending`), and what it asked of the default
+  process before it kills that (`kill`): a restart helper's start is there when the kill comes, which the default process
+  does right behind it, so it is launched again (`Restarts`).
+- The run ends with the status of a process that took the last activity with it (`AwayActivity.lost`): 10 for a crash, as when
+  all runs in one. One killed by another of the app's processes does not count. With other activities on the stack the app runs on.
+- The clipboard is one (`ProcessClipboard`): a copy goes to the default process, whose order holds, and from there to each, and
+  so to the Mac's. A process that starts has it before `Application.onCreate`.
 - `Process.killProcess` of another of the app's processes, `getRunningAppProcesses` (preserving each peer's reported
   importance and process state: the default process's current `Host.processState()` — republished when the default
   process hides, locks, resumes or empties/populates its activity stack — and for declared child processes
@@ -95,7 +101,7 @@ guarantees across processes, with a third process of a full name, early process-
 initializer, constructor and `attachBaseContext`, sibling importances in `getRunningAppProcesses` / `getMyMemoryState`
 (including `home`, child reattach while behind home, `resume`, `lock` and `unlock` transitions, and an activity of a child in front),
 a kill, the device changed while they run and before one starts, and no process left behind. Activities there: results both ways, launch modes, a dialog, a kill, the colours on the
-screen, touches with one and two fingers, the wheel, text, keys, Home, another theme and Back, the commands that read the screen, the display, the bars and a permission.
+screen, touches with one and two fingers, the wheel, text, keys, Home, another theme and Back, the commands that read the screen, the display, the bars, a permission, the clipboard, a crash of the only activity, one of these as it is destroyed, and a restart helper.
 The fixture requests `ACCESS_NETWORK_STATE` for the call to `getActiveNetworkInfo()` in
 `App.device` at startup. `scripts/art-check.py` also checks its first frame offline in the
 single-process interpreter, where an undeclared permission fails at that call. In the same leg, `scripts/vpn-live-check.sh` checks
@@ -114,9 +120,10 @@ with the first are counted in both.
   cannot be sent.
 - The picture of a process has all its visible activities, so a stand-in below another of its process draws nothing (`AwayActivity.inAnother`). With a see-through activity of another process between two of them, the upper one's picture has the lower one in it, and hides the one between.
 - The commands that read the screen ask one process, the one whose activity is in front. Where that leaves touches to an activity of another process beside it (`FLAG_NOT_TOUCH_MODAL`), a device's accessibility reports both; here `nodes`, `tap-text`, `ui` and `wait` do not see the one beside it. `tap` reaches it.
+- `ui names`, `ui recompositions` and `ui attributes` switch only the process whose activity is in front; `--ui-inspect` at launch switches them all.
 - Of an activity in another process: `screenreader`, `debug layout`, the ARTEMIS helper and the events of `events` see the default process's windows alone. The keyboard that apksim
   draws (`keyboard soft on`) does not come up for its text fields; typing works.
-  `getTaskId`, `isTaskRoot` and `getAppTasks` there see that process's activities alone. The history of a touch (`getHistorySize`) is not passed on.
+  `getTaskId`, `isTaskRoot` and `getAppTasks` there see that process's activities alone; removing the task or bringing it to the front is for the whole of it (`tellTask`). The history of a touch (`getHistorySize`) is not passed on.
 - `process-death` makes an activity of another process anew without its saved state.
 - ProcessPhoenix's activity runs in the default process, whose end it brings about (`Restarts`).
 - When its process ends, an activity finishes with RESULT_CANCELED. A device makes one that had stopped again when the user returns to it.
@@ -238,11 +245,10 @@ On timeout or SIGTERM, a shutdown hook removes temporary SQLite files after stop
 children. It does not save the dying guest over a persistent slot.
 
 **Limits specific to ART.** The shared limits above apply except that ART supports nested Binder calls and pipes.
-- An activity that another process declares runs in the default one. Only the default engine moves it,
-  and the shared check leaves that part out here (`ACTIVITIES_HERE=1`).
-- Its device has no fingerprint reader. The shared check expects an error for `biometrics`.
 - Instrumentation refuses persistent slots. For an app with secondary processes, `--instrument --processes declared`
   also refuses `--coverage` and `--network replay`. Children do not report hits or replay misses to the test runner.
+- An activity that another process declares runs in the default one. Only the default engine moves it,
+  and the shared check leaves that part out here (`ACTIVITIES_HERE=1`).
 - `FileChannel.lock` does not hold between processes, and a FileObserver hears only its own process's changes.
 - A descriptor has an independent offset after transfer. A descriptor for a deleted file cannot be sent.
 - A Keystore key made in another process loses its creation details in `KeyInfo`. Files shared to `/sdcard` are visible

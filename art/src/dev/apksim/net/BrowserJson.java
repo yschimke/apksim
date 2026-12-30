@@ -6,6 +6,9 @@ import java.util.*;
 public final class BrowserJson {
   private BrowserJson() {}
 
+  public static Object parse(String text) { return Json.parse(text); }
+  public static String write(Object value) { return Json.write(value); }
+
   @SuppressWarnings("unchecked")
   public static Map<String, Object> parseObject(String text) {
     try {
@@ -15,6 +18,16 @@ public final class BrowserJson {
       // The messages come from a page. Ignore malformed or deeply nested input.
     }
     return Map.of();
+  }
+
+  public static String parseString(String text) {
+    try {
+      Object v = Json.parse(text);
+      if (v instanceof String s) return s;
+    } catch (IllegalArgumentException | IndexOutOfBoundsException | StackOverflowError malformed) {
+      // Ignore malformed JSON from a page.
+    }
+    return null;
   }
 
   public static String quote(CharSequence value) {

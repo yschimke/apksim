@@ -57,7 +57,7 @@ import org.junit.runners.MethodSorters
  * id, aggregates (heart-rate statistics, hourly groups; steps' totals split by overlap on apksim only), change tokens,
  * and a read without its permission. Each test grants itself what it needs with `pm grant`, tracks only the records it
  * inserts, deletes only those exact record ids on teardown, and reads within its own window/origin (other apps',
- * apksim's seeds, or pre-existing records of this package may be there and must survive). Every test but the three
+ * apksim's seeds, or pre-existing records of this package may be there and must survive). Every test but the four
  * marked apksim only passes on an API 36 emulator too.
  * `-e healthSeed week` with `--health week` also checks the seeded week, apksim only.
  */
@@ -400,6 +400,7 @@ class HealthConnectTest {
     val week = TimeRangeFilter.after(Instant.now().minus(7, ChronoUnit.DAYS))
     val steps = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), week))[StepsRecord.COUNT_TOTAL]
     assertTrue("steps $steps", (steps ?: 0) > 20_000)
+    assertTrue("launch records are seeds", shell("apksim health list steps").contains(" seed"))
     val hr = client.readRecords(ReadRecordsRequest(HeartRateRecord::class, day, ascendingOrder = false, pageSize = 1)).records
     assertEquals(1, hr.size)
     assertEquals("dev.apksim.health", hr[0].metadata.dataOrigin.packageName)
@@ -416,6 +417,30 @@ class HealthConnectTest {
     val ownWindow = TimeRangeFilter.between(ownStart.minusSeconds(1), ownStart.plus(6, ChronoUnit.MINUTES))
     assertTrue(client.readRecords(ReadRecordsRequest(StepsRecord::class, ownWindow, own)).records.none { it.metadata.id == ownId })
     assertEquals(steps, client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), week))[StepsRecord.COUNT_TOTAL])
+  }
+
+  /** Shell additions belong to another origin even when the app has write permission. */
+  @Test
+  fun r_seedOwnershipAndShellEdits() = runBlocking {
+    assumeTrue("needs an isolated apksim test store", onApksim)
+    val spec = """{"type":"steps","start":"-15m","end":"-10m","count":123,"clientId":"walk-fixture"}"""
+    val window = TimeRangeFilter.after(Instant.now().minus(1, ChronoUnit.HOURS))
+    val seeds = setOf(DataOrigin("dev.apksim.health"))
+    val token = client.getChangesToken(ChangesTokenRequest(setOf(StepsRecord::class), seeds))
+    val added = shell("apksim health add '$spec'")
+    assertTrue(added, added.startsWith("ok (1 records)"))
+    val change = client.getChanges(token)
+    val saved = (change.changes.single() as UpsertionChange).record as StepsRecord
+    assertEquals(123L, saved.count)
+    val id = saved.metadata.id
+    val listed = shell("apksim health list steps")
+    assertTrue("missing shell record", listed.contains(id))
+    assertFalse("only launch records are seeds", listed.contains("$id seed"))
+    client.deleteRecords(StepsRecord::class, listOf(id), emptyList())
+    assertEquals(123L, client.readRecord(StepsRecord::class, id).record.count)
+    assertTrue(client.readRecords(ReadRecordsRequest(StepsRecord::class, window, own)).records.none { it.metadata.id == id })
+    assertTrue(shell("apksim health clear steps").startsWith("ok ("))
+    assertTrue(client.getChanges(change.nextChangesToken).changes.filterIsInstance<DeletionChange>().any { it.recordId == id })
   }
 
   /** Pre-existing unrelated records of this package must survive setup, assumption skips, and teardown. */
@@ -492,8 +517,8 @@ class HealthConnectTest {
   }
 
   companion object {
-    /** apksim's test runs keep Robolectric's build fingerprint. */
-    val onApksim = android.os.Build.FINGERPRINT.contains("robolectric")
+    /** Both engines count sessions and activity totals without Android's priority list. */
+    val onApksim = android.os.Build.FINGERPRINT.let { it.contains("robolectric") || it.startsWith("apksim/standalone/") }
     val GRANTED = setOf(
       HealthPermission.getReadPermission(StepsRecord::class),
       HealthPermission.getWritePermission(StepsRecord::class),

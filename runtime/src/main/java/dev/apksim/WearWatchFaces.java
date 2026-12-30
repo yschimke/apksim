@@ -415,7 +415,8 @@ final class WearWatchFaces {
     private final IBinder token = new Binder();
     private final Application app;
     private final Context context;
-    final Face face;
+    /** The face asked for, and of one in the Watch Face Format the build that is drawn. */
+    Face face;
     private final Consumer<View> screen;
     private final Runnable taken;
     private final WearableActivityController controller;
@@ -528,7 +529,9 @@ final class WearWatchFaces {
       screen.accept(view);
       if (face.apk() != null) {
         try {
-          name = format = install(app, installed(face.apk()));
+          Path copy = installed(face.apk());
+          name = format = install(app, copy);
+          face = new Face(face.service(), copy.getFileName().toString(), name);
         } catch (IllegalArgumentException e) {
           fail(e.getMessage());
           return;

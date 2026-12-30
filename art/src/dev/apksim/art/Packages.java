@@ -28,10 +28,12 @@ final class Packages {
   private static final String WEBVIEW = "com.android.webview";
   private static final int WEBVIEW_UID = 10001;
 
-  /** Identify our offline adapter without claiming a Chromium version or browser features. */
+  static boolean hasWebView(Vm vm) { return vm.nativeWebView || dev.apksim.webview.Mac.installed(); }
+
+  /** Identify our installed adapter without claiming a Chromium version or browser features. */
   static Obj webView(Vm vm, boolean appOnly) {
     Obj app = Beans.make(vm, P + "ApplicationInfo;", "packageName", WEBVIEW, "enabled", 1,
-        "uid", WEBVIEW_UID, "name", "apksim offline WebView", "flags", 1);
+        "uid", WEBVIEW_UID, "name", "apksim WebView", "flags", 1);
     return appOnly ? app : Beans.make(vm, P + "PackageInfo;", "packageName", WEBVIEW,
         "versionName", "1.0-apksim", "versionCode", 1, "longVersionCode", 1L, "applicationInfo", app);
   }
@@ -39,10 +41,46 @@ final class Packages {
   /** What this device has: a touch screen on a phone, a remote on a TV, and WebView's absence is not hidden. */
   static Set<String> features(Vm vm) {
     Set<String> features = new java.util.HashSet<>(baseFeatures(vm));
+    if (hasWebView(vm)) features.add("android.software.webview");
     features.addAll(SensorControls.features(vm));
+    if (Camera.enabled(vm)) features.addAll(Camera.FEATURES);
     features.addAll(Bluetooth.FEATURES);
+    features.addAll(Telephony.features(vm));
     if (Locations.configured(vm)) features.addAll(LOCATION);
+    of(vm).overrides.forEach((name, on) -> {
+      if (on) features.add(name);
+      else features.remove(name);
+    });
     return features;
+  }
+
+  // --feature changes the package manager's declarations. The fingerprint reader follows its declaration.
+  // Apply it after device defaults, including after a profile switch.
+  private final Map<String, Boolean> overrides = new ConcurrentHashMap<>();
+
+  static void validateFeature(String setting) {
+    if (setting == null || !setting.matches("[A-Za-z0-9_][A-Za-z0-9_.-]*(=(?i:true|false))?"))
+      throw new IllegalArgumentException("--feature takes NAME, NAME=true or NAME=false");
+  }
+
+  static void overrideFeature(Vm vm, String setting) {
+    validateFeature(setting);
+    int eq = setting.indexOf('=');
+    of(vm).overrides.put(eq < 0 ? setting : setting.substring(0, eq),
+        eq < 0 || Boolean.parseBoolean(setting.substring(eq + 1)));
+  }
+
+  static boolean hasFeature(Vm vm, String feature) {
+    if (feature == null) return false;
+    Boolean present = of(vm).overrides.get(feature);
+    if (present != null) return present;
+    if (feature.equals("android.software.webview")) return hasWebView(vm);
+    if (feature.startsWith("android.hardware.sensor.")) return SensorControls.features(vm).contains(feature);
+    if (Camera.FEATURES.contains(feature)) return Camera.enabled(vm);
+    if (Bluetooth.FEATURES.contains(feature)) return true;
+    if (feature.startsWith("android.hardware.telephony")) return Telephony.features(vm).contains(feature);
+    if (LOCATION.contains(feature)) return Locations.configured(vm);
+    return baseFeatures(vm).contains(feature);
   }
 
   private static Set<String> baseFeatures(Vm vm) {
@@ -51,13 +89,14 @@ final class Packages {
 
   private static final Set<String> WATCH = Set.of("android.hardware.type.watch", "android.hardware.touchscreen",
       "android.hardware.screen.portrait", "android.hardware.screen.landscape", "android.hardware.audio.output",
-      "android.hardware.ram.normal", "android.hardware.wifi", "android.software.input_methods",
+      "android.hardware.microphone", "android.hardware.ram.normal", "android.hardware.wifi", "android.software.input_methods",
       "android.software.secure_lock_screen", "android.software.credentials");
   private static final Set<String> LOCATION = Set.of("android.hardware.location", "android.hardware.location.gps", "android.hardware.location.network");
-  private static final Set<String> PHONE = Set.of("android.hardware.touchscreen", "android.hardware.touchscreen.multitouch",
+  private static final Set<String> PHONE = Set.of("android.software.midi", "android.hardware.touchscreen", "android.hardware.touchscreen.multitouch",
       "android.hardware.touchscreen.multitouch.distinct", "android.hardware.faketouch", "android.hardware.screen.portrait",
-      "android.hardware.ram.normal", "android.hardware.wifi", "android.software.input_methods", "android.software.activities_on_secondary_displays",
-      "android.software.credentials");
+      "android.hardware.microphone", "android.hardware.ram.normal", "android.hardware.wifi", "android.software.input_methods", "android.software.activities_on_secondary_displays",
+      "android.software.credentials", Biometrics.FEATURE, "android.software.secure_lock_screen",
+      "android.software.device_admin", "android.software.picture_in_picture", "android.software.print");
   private static final Set<String> TV = Set.of("android.software.leanback", "android.software.leanback_only",
       "android.hardware.type.television", "android.hardware.screen.landscape", "android.hardware.ram.normal",
       "android.software.input_methods");
@@ -263,6 +302,8 @@ final class Packages {
     ArrayList<Object> out = new ArrayList<>();
     if (kind == Kind.SERVICE && vm.framework.plugins != null) vm.framework.plugins.query((Obj) intent, out);
     for (Found found : resolve(vm, (Obj) intent, kind, flags)) out.add(resolved(vm, found, flags));
+    if (kind == Kind.ACTIVITY && Camera.capture(vm, Intents.of(intent)))
+      out.add(Beans.make(vm, P + "ResolveInfo;", "activityInfo", Camera.activityInfo(vm), "priority", -1, "isDefault", 1));
     return out;
   }
 
@@ -318,6 +359,16 @@ final class Packages {
     list(out, "receivers", Kind.RECEIVER, "ActivityInfo", flags, 2);
     list(out, "services", Kind.SERVICE, "ServiceInfo", flags, 4);
     list(out, "providers", Kind.PROVIDER, "ProviderInfo", flags, 8);
+    if ((flags & 0x1000) != 0 && !manifest.definedPermissions().isEmpty()) {
+      Object array = Interpreter.newArray(vm, "[" + P + "PermissionInfo;", manifest.definedPermissions().size());
+      int index = 0;
+      for (var permission : manifest.definedPermissions().entrySet()) {
+        int level = permission.getValue();
+        Interpreter.arrayPut(vm, array, index++, Beans.make(vm, P + "PermissionInfo;", "name", permission.getKey(),
+            "packageName", pkg(vm), "protectionLevel", level, "protection", level & 15, "protectionFlags", level & ~15));
+      }
+      Beans.set(out, "permissions", array);
+    }
     if ((flags & 0x1000) != 0 && !manifest.permissions().isEmpty()) {
       String[] names = manifest.permissions().toArray(String[]::new);
       int[] states = new int[names.length];
@@ -545,7 +596,7 @@ final class Packages {
       }
       case "getApplicationInfo" -> {
         if (pkg(vm).equals(a[0])) return application(vm, flags);
-        if (vm.offlineWebView && WEBVIEW.equals(a[0])) return webView(vm, true);
+        if (hasWebView(vm) && WEBVIEW.equals(a[0])) return webView(vm, true);
         Obj app = vm.framework.plugins == null ? null : vm.framework.plugins.packageInfo((String) a[0], true, flags);
         if (app == null) throw missing(vm, a[0]);
         return app;
@@ -553,7 +604,7 @@ final class Packages {
       case "getPackageInfo" -> {
         String wanted = a[0] instanceof Obj versioned ? (String) vm.call(versioned, "getPackageName", "()" + S) : (String) a[0];
         if (pkg(vm).equals(wanted)) return packages.describe(flags);
-        if (vm.offlineWebView && WEBVIEW.equals(wanted)) return webView(vm, false);
+        if (hasWebView(vm) && WEBVIEW.equals(wanted)) return webView(vm, false);
         Obj info = vm.framework.plugins == null ? null : vm.framework.plugins.packageInfo(wanted, false, flags);
         if (info == null) throw missing(vm, wanted);
         return info;
@@ -562,7 +613,7 @@ final class Packages {
         boolean app = name.equals("getInstalledApplications");
         ArrayList<Object> result = new ArrayList<>();
         result.add(app ? application(vm, flags) : packages.describe(flags));
-        if (vm.offlineWebView && !WEBVIEW.equals(pkg(vm))) result.add(webView(vm, app));
+        if (hasWebView(vm) && !WEBVIEW.equals(pkg(vm))) result.add(webView(vm, app));
         if (vm.framework.plugins != null) vm.framework.plugins.installed(result, app, flags);
         return result;
       }
@@ -570,7 +621,7 @@ final class Packages {
       case "getInstalledModules" -> { return new ArrayList<>(); }
       case "getPackageUid" -> {
         if (pkg(vm).equals(a[0])) return UID;
-        if (vm.offlineWebView && WEBVIEW.equals(a[0])) return WEBVIEW_UID;
+        if (hasWebView(vm) && WEBVIEW.equals(a[0])) return WEBVIEW_UID;
         Integer pluginUid = vm.framework.plugins == null ? null : vm.framework.plugins.packageUid((String) a[0]);
         if (pluginUid != null) return pluginUid;
         throw missing(vm, a[0]);
@@ -592,12 +643,8 @@ final class Packages {
     }
     switch (method) {
       case "hasSystemFeature(" + S + ")Z", "hasSystemFeature(" + S + "I)Z" -> {
-        String feature = (String) a[0];
-        if (feature == null) return 0;
-        if (feature.startsWith("android.hardware.sensor.")) return SensorControls.features(vm).contains(feature) ? 1 : 0;
-        if (Bluetooth.FEATURES.contains(feature)) return 1;
-        if (LOCATION.contains(feature)) return Locations.configured(vm) ? 1 : 0;
-        return baseFeatures(vm).contains(feature) ? 1 : 0;
+        // Every declared FeatureInfo has version zero.
+        return (a.length == 1 || (int) a[1] <= 0) && hasFeature(vm, (String) a[0]) ? 1 : 0;
       }
       case "getSystemAvailableFeatures()[" + P + "FeatureInfo;" -> {
         List<String> names = features(vm).stream().sorted().toList();
@@ -657,12 +704,12 @@ final class Packages {
       }
       case "getPackagesForUid(I)[" + S -> {
         if ((int) a[0] == UID) return new String[]{pkg(vm)};
-        if (vm.offlineWebView && (int) a[0] == WEBVIEW_UID) return new String[]{WEBVIEW};
+        if (hasWebView(vm) && (int) a[0] == WEBVIEW_UID) return new String[]{WEBVIEW};
         return vm.framework.plugins == null ? null : vm.framework.plugins.packagesForUid((int) a[0]);
       }
       case "getNameForUid(I)" + S -> {
         if ((int) a[0] == UID) return pkg(vm);
-        if (vm.offlineWebView && (int) a[0] == WEBVIEW_UID) return WEBVIEW;
+        if (hasWebView(vm) && (int) a[0] == WEBVIEW_UID) return WEBVIEW;
         String[] names = vm.framework.plugins == null ? null : vm.framework.plugins.packagesForUid((int) a[0]);
         return names != null && names.length > 0 ? names[0] : null;
       }

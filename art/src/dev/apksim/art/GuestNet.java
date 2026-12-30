@@ -81,6 +81,7 @@ final class GuestNet {
       }
       if (vm.replay != null) return vm.replay.open(vm, u);
       if (!vm.network) return new Offline(u);
+      if (proxy == null && vm.net.interceptHttp(u.getHost())) return GuestHttp.open(vm, u);
       URL plain = new URL(u.toExternalForm());
       URLConnection c = proxy == null ? plain.openConnection() : plain.openConnection(proxy);
       if (!Connectivity.track(vm, c)) return new Offline(u);
@@ -167,6 +168,21 @@ final class GuestNet {
       "Ljavax/net/ssl/SSLServerSocketFactory;", Set.of("createServerSocket"));
 
   static Core.Op op(String owner, String name, String desc, String[] params) {
+    // Count only guest calls. A JDK HTTPS connection can itself use a socket or a replay stream.
+    if ((owner.equals(SOCKET) || owner.equals("Ljavax/net/ssl/SSLSocket;"))
+        && (name.equals("getInputStream") || name.equals("getOutputStream"))) {
+      Core.Op delegate = Core.find(HostApi.type(owner), owner, name, desc, params);
+      if (delegate == null) return null;
+      return (vm, self, a) -> {
+        Object endpoint = self instanceof Obj o ? Bridge.value(o) : self;
+        Object stream = delegate.call(vm, self, a);
+        if (endpoint instanceof Socket sock) {
+          if (stream instanceof InputStream in) stream = vm.net.tapInput(sock, in);
+          else if (stream instanceof OutputStream out) stream = vm.net.tapOutput(sock, out);
+        }
+        return NetworkUsage.stream(vm, endpoint, stream);
+      };
+    }
     // URL.openConnection is lazy. It can be opened on Wi-Fi and used only once the app is offline.
     if ((owner.equals("Ljava/net/URLConnection;") || owner.equals("Ljava/net/HttpURLConnection;") || owner.equals("Ljavax/net/ssl/HttpsURLConnection;"))
         && (name.equals("connect") || name.equals("getInputStream") || name.equals("getOutputStream") || name.equals("getResponseCode")
@@ -180,23 +196,32 @@ final class GuestNet {
         if (!Connectivity.track(vm, http)) throw unknown(http.getURL().getHost());
         // Replay owns its connection and also handles direct calls made by the host library.
         Traffic traffic = vm.replay == null ? Connectivity.traffic(vm, http) : null;
-        if (traffic == null) return delegate.call(vm, self, a);
+        if (traffic == null) return NetworkUsage.stream(vm, http, delegate.call(vm, self, a));
         traffic.connect(http.getConnectTimeout());
         if (!name.equals("connect") && !name.equals("getOutputStream")) traffic.reply(http.getReadTimeout());
         if (!Connectivity.online(vm)) throw unknown(http.getURL().getHost());
         Object value = delegate.call(vm, self, a);
-        if (value instanceof InputStream in) return traffic.input(in, http.getReadTimeout());
-        if (value instanceof OutputStream out) return traffic.output(out);
-        return value;
+        if (ArtRecorder.netOn && vm.recorder != null && !(http instanceof GuestHttp.Observed)
+            && (name.equals("getResponseCode") || name.equals("getInputStream") || name.equals("getErrorStream"))) {
+          vm.recorder.recordHttp(http);
+        }
+        if (value instanceof InputStream in) value = traffic.input(in, http.getReadTimeout());
+        else if (value instanceof OutputStream out) value = traffic.output(out);
+        return NetworkUsage.stream(vm, http, value);
       };
     }
     if (owner.equals("Ljavax/net/ssl/SSLSocketFactory;") && name.equals("createSocket")
         && desc.equals("(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;")) {
       Core.Op delegate = Core.find(HostApi.type(owner), owner, name, desc, params);
       return (vm, self, a) -> {
-        if (vm.replay != null && vm.bridge.toHost(a[0], Socket.class) instanceof GuestSocket raw && raw.wire != null)
-          return new ReplayTls(vm, raw, (String) a[1], (int) a[2], (int) a[3] != 0);
-        return delegate.call(vm, self, a);
+        Socket under = (Socket) vm.bridge.toHost(a[0], Socket.class);
+        javax.net.ssl.SSLSocketFactory factory = (javax.net.ssl.SSLSocketFactory) vm.bridge.toHost(self, javax.net.ssl.SSLSocketFactory.class);
+        if (under instanceof GuestSocket raw && raw.wire != null)
+          return new ReplayTls(vm, raw, (String) a[1], (int) a[2], (int) a[3] != 0, factory);
+        Object made = delegate.call(vm, self, a);
+        if (made instanceof Socket ssl && vm.net.observing())
+          vm.net.registerTap(ssl, (String) a[1], (int) a[2], true);
+        return made;
       };
     }
     boolean sends = SENDS.getOrDefault(owner, Set.of()).contains(name) || owner.equals(SOCKET) && name.equals("<init>") && params.length > 1;
@@ -232,10 +257,10 @@ final class GuestNet {
         if (traffic != null) {
           traffic.connect(c.getConnectTimeout());
           traffic.reply(c.getReadTimeout());
-          return traffic.input(c.getInputStream(), c.getReadTimeout());
+          return NetworkUsage.stream(vm, c, traffic.input(c.getInputStream(), c.getReadTimeout()));
         }
       }
-      return c.getInputStream();
+      return NetworkUsage.stream(vm, c, c.getInputStream());
     });
     t.on(URL, "<init>(" + STRING + ")V", (vm, self, a) -> { ((Obj) self).data = url(vm, null, text(a[0])); return null; });
     t.on(URL, "<init>(" + URL + STRING + ")V", (vm, self, a) -> { ((Obj) self).data = url(vm, (URL) vm.bridge.toHost(a[0], URL.class), text(a[1])); return null; });
@@ -268,9 +293,11 @@ final class GuestNet {
     t.on(socketAddress, "<init>(" + STRING + "I)V", (vm, self, a) -> {
       String host = (String) a[0];
       if (host == null) throw new IllegalArgumentException("hostname can't be null");
-      if (vm.replay != null && Connectivity.online(vm) && !literal(host)) {
-        ((Obj) self).data = new InetSocketAddress(addresses(vm, host)[0], (int) a[1]);
-        return null;
+      if (Connectivity.online(vm) && !literal(host)) {
+        if (vm.net.routeForHost(host) != null || vm.replay != null || vm.net.inspector.answers(host)) {
+          ((Obj) self).data = new InetSocketAddress(addresses(vm, host)[0], (int) a[1]);
+          return null;
+        }
       }
       ((Obj) self).data = vm.network || literal(host) ? new InetSocketAddress(host, (int) a[1]) : InetSocketAddress.createUnresolved(host, (int) a[1]);
       return null;
@@ -293,10 +320,26 @@ final class GuestNet {
   }
 
   static InetAddress[] addresses(Vm vm, String host) throws IOException {
-    if (host == null || vm.network || literal(host)) return InetAddress.getAllByName(host);
-    if (vm.replay != null && Connectivity.online(vm))
-      return new InetAddress[]{InetAddress.getByAddress(host, new byte[]{(byte) 192, 0, 2, 1})};
-    throw unknown(host);
+    if (host == null || literal(host)) return InetAddress.getAllByName(host);
+    if (!Connectivity.online(vm)) {
+      IOException err = unknown(host);
+      vm.net.noteFailure("DNS " + host + ": " + err);
+      throw err;
+    }
+    InetAddress[] mapped = vm.net.resolveMapped(host);
+    if (mapped != null) return mapped;
+    if (vm.replay != null || vm.net.inspector.answers(host))
+      return new InetAddress[]{vm.net.placeholderAddress(host)};
+    if (vm.network) {
+      try { return InetAddress.getAllByName(host); }
+      catch (UnknownHostException e) {
+        vm.net.noteFailure("DNS " + host + ": " + e);
+        throw e;
+      }
+    }
+    IOException err = unknown(host);
+    vm.net.noteFailure("DNS " + host + ": " + err);
+    throw err;
   }
 
   private GuestNet() {}

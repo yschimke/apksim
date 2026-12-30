@@ -34,6 +34,9 @@ import java.util.regex.Pattern;
  */
 final class TestBundles {
   private static final int LOG_LINES = 5000;
+  // instrument.py checks this fixed suffix after a failed retry. A redacted placeholder
+  // or a partial write must never retire the previous attempt's completed capture.
+  private static final String COMPLETE = "\n  capture complete\n";
 
   record Config(Path dir, boolean all, int max, List<Pattern> redact, List<String> reproArgs) {}
 
@@ -315,7 +318,7 @@ final class TestBundles {
             if (tree) {
               nodesPending = false;
               pendingWins.clear();
-              part(parts, "nodes.txt", () -> write(dir.resolve("nodes.txt"), redact(captureNodes(vm, safeReported(vm)))));
+              part(parts, "nodes.txt", () -> write(dir.resolve("nodes.txt"), redact(captureNodes(vm, safeReported(vm), false))));
             } else {
               pendingWins.clear();
               pendingWins.addAll(safeReported(vm));
@@ -334,7 +337,7 @@ final class TestBundles {
         part(parts, "repro.sh", () -> writeRepro(dir.resolve("repro.sh"), currentClass, currentMethod));
       }
       parts.append("  total ").append((System.nanoTime() - t0) / 1_000_000).append(" ms\n");
-      write(dir.resolve("failure.txt"), redact(head + "parts:\n" + parts));
+      write(dir.resolve("failure.txt"), redact(head + "parts:\n" + parts) + COMPLETE);
     } catch (Throwable e) {
       System.err.println("[apksim] failure bundle for " + currentClass + "#" + currentMethod + " not written: " + e);
     }
@@ -374,11 +377,11 @@ final class TestBundles {
       StringBuilder parts = new StringBuilder();
       part(parts, "nodes.txt", () -> {
         String text = redact("read " + when + ", after the capture (Espresso's failure handler), from " + what + "\n"
-            + captureNodes(vm, toRead));
+            + captureNodes(vm, toRead, finishing != null));
         if (append) Files.writeString(file, "\n" + text, StandardCharsets.UTF_8, APPEND, NOFOLLOW_LINKS);
         else write(file, text);
       });
-      Files.writeString(dir.resolve("failure.txt"), redact("  (read " + when + ")\n" + parts),
+      Files.writeString(dir.resolve("failure.txt"), redact("  (read " + when + ")\n" + parts) + COMPLETE,
           StandardCharsets.UTF_8, APPEND, NOFOLLOW_LINKS);
     } catch (Throwable e) {
       System.err.println("[apksim] failure bundle: nodes.txt not written: " + e);
@@ -448,12 +451,14 @@ final class TestBundles {
     });
   }
 
-  private static String captureNodes(Vm vm, List<Win> wins) {
+  private static String captureNodes(Vm vm, List<Win> wins, boolean finishing) {
     return (String) InstrumentationApi.main(vm, () -> {
       StringBuilder out = new StringBuilder();
       for (Win w : wins) {
         if (w.removed) continue;
-        for (AccessNodes.Node n : Nodes.read(w.root)) View.node(out, n);
+        // ActivityScenario can hide the decor before finish(). Only this previously reported
+        // window may be read through that change. Leave app visibility and all children alone.
+        for (AccessNodes.Node n : Nodes.read(w.root, finishing && w.hiddenByWindow())) View.node(out, n);
       }
       String text = out.toString().replace("; ", "\n");
       return text.isEmpty() ? "no nodes with text, a description or an action\n" : text + (text.endsWith("\n") ? "" : "\n");

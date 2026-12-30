@@ -5,8 +5,21 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Standalone ART instrumentation
 
+AdbTests passes the launch settings, effective scales and simulated adb state to an isolated
+instrumentation child over its standard input. The child validates the entire bounded message
+before applying seeds. The parent does not send saved slot settings or subsequent guest writes.
+AdbTest covers the protocol. On a Mac a signed test APK installed through adb passed the startup
+identity and settings checks via am instrument.
+
 The ART branches of `instrument.py` and `maestro.py` set `APKSIM_NO_DEFAULTS=1` for their children.
 This keeps options such as `--anim-scale` in the user's defaults from breaking a headless ART run.
+
+For grouped and worker retries, instrument.py renames the previous ART failure bundle
+within its class directory. A complete replacement or a passing retry retires the old
+capture. TestBundles adds a fixed completion line after redaction. A placeholder or
+truncated report cannot replace a complete capture. If the retry fails before the final
+line, process.txt identifies the earlier evidence and records the new failure. The two
+art-bundle scenarios in instrument-check.py cover both paths.
 
 `--engine art --headless --instrument TEST.apk [-e KEY VALUE]... APP.apk` uses `InstrumentationRun` in
 `art/src/dev/apksim/art`. It checks the test manifest's target package and searches the app's DEX before the
@@ -42,6 +55,9 @@ execution parity across the suite.
 method (`GuestMember`), the Espresso handler is wrapped through `Espresso.BASE.failureHolder()`, and the runner's report
 stands for the listener. The tree is read late for a handled failure, as an activity finishes. ART's bundle has no
 deadline per part, `looper.txt` has no queued messages, and `logcat.txt` has no times or thread IDs.
+If ActivityScenario has already hidden the decor, the deferred read traverses that still-attached
+root only when the window itself hid it. Child visibility and the set of windows reported at failure
+still apply. The two Espresso cases in bundle-check.py check the Compose text and the covered window.
 During Activity.finish the main thread tries the capture lock once. If the Espresso handler holds it while
 waiting for main, the body or teardown handles any pending tree. `InstrumentationTest` bounds this path at two
 seconds with another thread holding the lock. If a redaction would alter `repro.sh`, the file contains only a notice
@@ -55,6 +71,27 @@ interpreter counts the line, restores its instruction and puts the previous mark
 frame keeps memory linear in the method size. A line that loops to itself counts once until another line runs.
 Covered methods are never compiled or inlined, and invocations count as they end. The universe holds every
 line in the debug info.
+
+`TestDependencies` uses the same interpreter marker at method entry. A frame goes straight back
+to the original instructions after the first mark. Each selected class records its first hit in
+an epoch, even when called on another guest thread. Discovery hits belong to all tests and class
+fixture hits to every method in the suite. Keep each shared method's hits separate until teardown and
+terminal status finish. Publish each record batch on fresh lines in one write. `scripts/art-automation-check.py`
+checks that plain, isolated, sharded and recycled worker runs produce identical class sets, then selects a single affected test.
+ART exit marks follow guest teardown, output publication and the runner footer. `Main` stops the
+watchdog, flushes the streams and reports the exit code for the Python runner's early reaper.
+The reaper checks a per-process ART tag after the footer to distinguish it from guest output.
+
+ART's `TestMovies` captures already drawn windows after traversal. `MovieFrames` retains commands
+per view, so a clean parent references a child's latest picture. The limit per guest is 65,536
+commands and 16 million bitmap pixels. Replay runs no guest drawing code. Mutable image sources can
+reflect later writes, including drawing still in progress through TextureView.lockCanvas. Tinted and
+composite platform drawables, outlines, system bars, selection, drag and magnifier overlays may be
+missing. A secure window suppresses the frame. Capture backs off for four times its cost and keeps
+the final pending traversal before dismissal. `ArtMovie` encodes Motion-JPEG in memory one JPEG at a
+time, repeats the last frame across gaps and writes the AVI index on close. The encoder also handles
+MP4 requests through the documented AVI fallback. Run `scripts/record-check.py APP TEST OUT --engine art`
+for failure retention, JUnit links and sidecars. `observer-gate.py` includes movies in the ART run.
 
 `TestListeners` makes the listeners in the test's guest after the runner's onCreate, on the instrumentation thread.
 Their descriptions carry the method's annotations. JUnit's own Result listener counts the events before
@@ -1040,6 +1077,20 @@ The device-difference probe catches framework getters that answer null, a defaul
   was added first (ActivityRecord's rule): a dialog shown in onCreate or onResume was hidden behind it, without the focus. Test app: `apksim://dialogs?open=popupfull|fullpopup`.
 
 ## ART test input
+
+`InputEventTest` exercises the hidden display ID accessors that UiAutomator looks up by
+reflection. MotionEvent and KeyEvent preserve display IDs on copies. The metadata does
+not create a second input target. TestInput still dispatches to one display.
+
+`UiAutomation` collects events while the command runs and applies the caller's filter. The
+guest reports the event source across snapshots and rejects actions on a detached view.
+`WindowsTest` checks identity, stale actions and filter timeouts. The AndroidX checks cover
+modal and nonmodal dialogs, popup ordering, toasts, gestures and delayed accessibility events.
+Activity visibility tracks lifecycle and the caller's setVisible independently. A fully obscured
+virtual scroll item cannot receive a tap through a higher clickable sibling. A filter wait that
+loses events after the 1,024-event prefix reports overflow if nothing matched in that prefix.
+`Text.editKey` uses the text locale's word iterator for Ctrl with Left or Right. Shift keeps the
+selection anchor. The JDK and Android ICU can choose different boundaries.
 
 With the debug Compose APKs built, `python3 scripts/art-guest-check.py` checks the identity and
 outcome of each selected AndroidX test and verifies a child process starts for the remote provider.

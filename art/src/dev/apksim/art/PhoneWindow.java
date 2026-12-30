@@ -58,17 +58,25 @@ final class PhoneWindow implements Hosts.Attached {
     Decor(Vm vm, Obj peer) { super(vm, peer); }
     @Override Obj getWindowInsetsController() { return attachedWin() == null ? window.getInsetsController() : super.getWindowInsetsController(); }
 
+    private boolean nativeInput(Object e) {
+      Screen screen = window.screen;
+      return screen != null && screen.nativeActivity != null && screen.nativeActivity.input(e);
+    }
+
     @Override boolean dispatchTouchEvent(Motion e) {
+      if (nativeInput(e)) return true;
       Object cb = window.callback;
       return cb != null ? (int) vm.call(cb, "dispatchTouchEvent", MOTION, e.peer) != 0 : super.dispatchTouchEvent(e);
     }
     boolean superTouch(Motion e) { return super.dispatchTouchEvent(e); }
     @Override boolean dispatchGenericMotionEvent(Motion e) {
+      if (nativeInput(e)) return true;
       Object cb = window.callback;
       return cb != null ? (int) vm.call(cb, "dispatchGenericMotionEvent", MOTION, e.peer) != 0 : super.dispatchGenericMotionEvent(e);
     }
     boolean superGeneric(Motion e) { return super.dispatchGenericMotionEvent(e); }
     @Override boolean dispatchKeyEvent(Keys e) {
+      if (nativeInput(e)) return true;
       Object cb = window.callback;
       return cb != null ? (int) vm.call(cb, "dispatchKeyEvent", "(" + KEY + ")Z", e.peer) != 0 : super.dispatchKeyEvent(e);
     }
@@ -298,7 +306,7 @@ final class PhoneWindow implements Hosts.Attached {
     win.appearance |= pendingAppearance;
     win.behavior = pendingBehavior;
     win.hidden = pendingHidden;
-    if (dialog != null) win.outside = dialog::outside;
+    if (dialog != null) win.outside = null; // dialogs receive outside touches via dispatchTouchEvent -> onTouchEvent
     else if (floating && screen != null) win.outside = () -> {
       if (screen.outsideFinishes == null ? theme().b(A.windowCloseOnTouchOutside, false) : screen.outsideFinishes) vm.call(screen.activity, "finish", "()V");
     };
@@ -444,7 +452,7 @@ final class PhoneWindow implements Hosts.Attached {
   boolean isFrameRatePowerSavingsBalanced() { return true; }
   void setSystemGestureExclusionRects(Object v) { if (decor != null) decor.setSystemGestureExclusionRects(v); }
   Object getSystemGestureExclusionRects() { return decor == null ? List.of() : decor.getSystemGestureExclusionRects(); }
-  Obj getRootSurfaceControl() { return null; }
+  Obj getRootSurfaceControl() { return decor == null ? null : decor.getRootSurfaceControl(); }
   void setVolumeControlStream(int v) { volume = v; }
   int getVolumeControlStream() { return volume; }
   void setUiOptions(int v) {} // only "split the action bar when it is narrow", which a phone's own action bar no longer does

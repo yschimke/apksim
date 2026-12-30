@@ -58,7 +58,7 @@ final class Platform {
   private static Object at(Vm vm, Route.Stop stop, String method, Obj self, Object[] args) {
     String owner = stop.type;
     if (stop.has(Route.TELEPHONY)) {
-      Object value = Telephony.call(vm, owner, method);
+      Object value = Telephony.call(vm, owner, method, args);
       if (value != MISSING) return value;
     }
     if (stop.has(Route.BLUETOOTH)) {
@@ -102,7 +102,41 @@ final class Platform {
 
   /** UNLISTED, whatever the method, for a type without a case here. */
   private static Object subject(Vm vm, String owner, String method, Obj self, Object[] args) {
+    if (owner.startsWith(Camera.P) && !CameraKeys.handles(owner)) return Camera.call(vm, owner, method, self, args);
+    if (owner.startsWith(HealthConnect.H)) return HealthConnect.call(vm, owner, method, self, args);
     return switch (owner) {
+      case "Landroid/os/Trace;" -> ArtTracer.call(vm, method, args);
+      case Motion.PROPERTIES -> Motion.properties(method, self, args);
+      case Compat.CHANGES, Compat.COMPAT -> Compat.call(vm, method, args);
+      case HardwareBuffers.TYPE -> HardwareBuffers.call(vm, owner, method, self, args);
+      case VoiceInteraction.TYPE -> VoiceInteraction.call(vm, method);
+      case WebApps.TYPE, WebApps.INSTALL, WebApps.BUILDER, WebApps.QUERY -> WebApps.call(vm, owner, method, self, args);
+      case SystemManagers.HINT, SystemManagers.SESSION, SystemManagers.ADVANCED, SystemManagers.HASH,
+          SystemManagers.SECURITY, SystemManagers.LOCK, SystemManagers.MIDI, SystemManagers.PCC, SystemManagers.KEYSTORE,
+          SystemManagers.TETHER, SystemManagers.TRANSLATION, SystemManagers.RANGING, SystemManagers.IPSEC,
+          SystemManagers.BUG, SystemManagers.CHOOSER, SystemManagers.PEOPLE,
+          SystemManagers.TEXT_SERVICES, SystemManagers.SPELL_CHECKER_INFO, SystemManagers.TRANSLATION_MGR, SystemManagers.PACKAGE_INSTALLER -> SystemManagers.call(vm, owner, method, self, args);
+      case FileOperations.MANAGER -> FileOperations.call(vm, method, args);
+      case AppLinks.MANAGER -> AppLinks.call(vm, method, args);
+      case "Landroid/adservices/adid/AdIdManager;", "Landroid/adservices/appsetid/AppSetIdManager;",
+          "Landroid/adservices/topics/TopicsManager;", "Landroid/adservices/signals/ProtectedSignalsManager;",
+          "Landroid/adservices/measurement/MeasurementManager;",
+          "Landroid/adservices/ondevicepersonalization/OnDevicePersonalizationManager;",
+          AdServices.SELECTION, AdServices.AUDIENCE, AdServices.TEST_SELECTION, AdServices.TEST_AUDIENCE ->
+          AdServices.call(vm, owner, method, self, args);
+      case Blobs.MANAGER, Blobs.HANDLE, Blobs.SESSION -> Blobs.call(vm, owner, method, self, args);
+      case ContactKeys.TYPE, ContactKeys.SELF, ContactKeys.CONTACT -> ContactKeys.call(vm, owner, method, self, args);
+      case SdkSandbox.MANAGER, SdkSandbox.OWNED, SdkSandbox.LOAD_ERROR, SdkSandbox.SURFACE_ERROR ->
+          SdkSandbox.call(vm, owner, method, self, args);
+      case Wallpaper.TYPE -> Wallpaper.call(vm, method, self, args);
+      case Vibrations.VIBRATOR, Vibrations.MANAGER -> Vibrations.call(vm, owner, method, self, args);
+      case Telephony.EUICC -> Telephony.euicc(vm, method, args);
+      case Telephony.IMS, Telephony.RCS, Telephony.MMTEL, Telephony.PROVISION -> Telephony.ims(vm, owner, method, args);
+      case Telephony.NUMBER, Telephony.PARSED -> Telephony.number(vm, owner, method, self, args);
+      case Telephony.CARRIER, Telephony.SUBSCRIPTIONS -> Telephony.service(vm, owner, method, args);
+      case Telephony.ACCOUNT -> Telephony.account(vm, method, self, args);
+      case Biometrics.MANAGER, Biometrics.STRINGS, Biometrics.KEYGUARD -> Biometrics.of(vm).call(method, self, args);
+      case DevicePolicy.TYPE -> DevicePolicy.call(vm, method);
       case DeviceListeners.SERIAL, DeviceListeners.VCN -> DeviceListeners.call(vm, owner, method, self, args);
       case GuestUri.TYPE, GuestUri.BUILDER, GuestUri.MATCHER, GuestUri.IDS -> GuestUri.call(vm, owner, method, self, args);
       case Extras.BUNDLE, Extras.PERSISTABLE, "Landroid/os/BaseBundle;" -> Extras.call(vm, owner, method, self, args);
@@ -135,7 +169,7 @@ final class Platform {
       case MediaSessions.SESSION, MediaSessions.CALLBACK, MediaSessions.TOKEN, MediaSessions.CONTROLLER, MediaSessions.CONTROLS, MediaSessions.WATCHER,
           MediaSessions.PLAYBACK, MediaSessions.STATES, MediaSessions.MANAGER, MediaSessions.METADATA, MediaSessions.METADATA_BUILDER ->
           MediaSessions.call(vm, owner, method, self, args);
-      case Sound.MANAGER, Sound.BUILDER, Sound.DEVICE, Sound.CALLBACK -> Sound.call(vm, owner, method, self, args);
+      case Sound.MANAGER, Sound.BUILDER, Sound.DEVICE, Sound.CALLBACK, Sound.TRACK, Sound.PROFILE -> Sound.call(vm, owner, method, self, args);
       case Database.DB, Database.PROGRAM, Database.STATEMENT, Database.QUERY, Database.HELPER, Database.DRIVER,
           "Landroid/database/sqlite/SQLiteDatabase$OpenParams;", "Landroid/database/sqlite/SQLiteDatabase$OpenParams$Builder;" ->
           Database.call(vm, owner, method, self, args);
@@ -178,11 +212,14 @@ final class Platform {
     Object config = Configs.field(vm, f, receiver);
     if (config != MISSING) return config;
     if (receiver == null) {
+      if (f.type().equals(HealthConnect.D + "AggregationType;") && f.owner().startsWith(HealthConnect.D))
+        return HealthConnect.metric(vm, f.owner(), f.name());
       if (f.owner().equals(AsyncTasks.TYPE)) return AsyncTasks.field(vm, f.name());
       Object key = CameraKeys.field(vm, f);
       if (key != MISSING) return key;
       Object gpu = NoGpu.field(vm, f);
       if (gpu != MISSING) return gpu;
+      if (f.owner().equals(BleGatt.DESCRIPTOR) && f.type().equals("[B")) return BleGatt.field(vm, f.name());
       Object fixed = Answers.field(vm, f);
       if (fixed != MISSING) return fixed;
       if (f.owner().equals("Lorg/xmlpull/v1/XmlPullParser;") && f.name().equals("TYPES")) return Utils.eventNames(vm);

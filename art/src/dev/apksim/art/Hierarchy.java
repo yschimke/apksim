@@ -27,6 +27,11 @@ final class Hierarchy {
   static {
     try (InputStream in = Hierarchy.class.getResourceAsStream("platform.txt")) {
       index(new String(in.readAllBytes(), StandardCharsets.ISO_8859_1), TYPES);
+      Vibrations.register(TYPES);
+      TYPES.put(Popups.DECOR, "|android/widget/FrameLayout||");
+      TYPES.put(Compat.CHANGES, "|java/lang/Object||");
+      TYPES.put(Compat.COMPAT, "|java/lang/Object||");
+      SystemManagers.register(TYPES);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }

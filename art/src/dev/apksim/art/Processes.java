@@ -26,6 +26,8 @@ final class Processes {
 
   private Processes() {}
 
+  long started() { return started; }
+
   static Processes of(Vm vm) { return vm.state(Processes.class, key -> new Processes()); }
 
   /** The current process's name: secondary process name if spawned by ArtProcesses, else app's default process. */
@@ -59,13 +61,13 @@ final class Processes {
     if (top != null) {
       Beans.set(info, "topActivity", Component.peer(new Component(vm.framework.context.pkg, top.info.name())));
       Beans.set(info, "baseActivity", Component.peer(new Component(vm.framework.context.pkg, base.info.name())));
-      Beans.set(info, "baseIntent", base.intent);
+      Beans.set(info, "baseIntent", Intents.copy(top.task.intent));
       Beans.set(info, "isRunning", 1);
       Beans.set(info, "isVisible", 1);
       Beans.set(info, "numActivities", screens.size());
       Beans.set(info, "numRunning", screens.size());
-      Beans.set(info, "id", 1);
-      Beans.set(info, "taskId", 1);
+      Beans.set(info, "id", top.task.id);
+      Beans.set(info, "taskId", top.task.id);
     }
     return info;
   }
@@ -74,13 +76,14 @@ final class Processes {
     AndroidContext context = vm.framework.context;
     switch (method) {
       case "isLowRamDevice()Z", "isBackgroundRestricted()Z", "isRunningInTestHarness()Z", "isRunningInUserTestHarness()Z", "isUserAMonkey()Z",
-           "isInLockTaskMode()Z", "getLockTaskModeState()I", "isLowMemoryKillReportSupported()Z" -> { return 0; }
+           "isInLockTaskMode()Z", "getLockTaskModeState()I" -> { return 0; }
+      case "isLowMemoryKillReportSupported()Z" -> { return 1; }
       case "getMemoryClass()I", "getLargeMemoryClass()I" -> { return (int) (Runtime.getRuntime().maxMemory() >>> 20); }
       case "getLauncherLargeIconDensity()I" -> { return 480; }
       case "getLauncherLargeIconSize()I" -> { return 96; }
       case "getDeviceConfigurationInfo()Landroid/content/pm/ConfigurationInfo;" -> {
         return Beans.make(vm, "Landroid/content/pm/ConfigurationInfo;", "reqTouchScreen", vm.framework.tv ? 1 : 3, "reqKeyboardType", 1,
-            "reqNavigation", vm.framework.tv ? 2 : 1, "reqGlEsVersion", SoftwareEgl.ES_MAJOR << 16);
+            "reqNavigation", vm.framework.tv ? 2 : 1, "reqInputFeatures", 3, "reqGlEsVersion", SoftwareEgl.ES_MAJOR << 16);
       }
       case "getRunningAppProcesses()" + LIST -> {
         if (vm.processes != null) return vm.processes.runningProcesses();
@@ -119,12 +122,13 @@ final class Processes {
       }
       case "getRunningServices(I)" + LIST -> { return Services.of(vm).infos((int) a[0]); }
       case "moveTaskToFront(II)V", "moveTaskToFront(IILandroid/os/Bundle;)V" -> {
-        if ((int) a[0] == 1) vm.framework.loopers.postMain(vm.framework.behind::back); // the app's one task
+        AppTask task = AppTask.current(vm.framework);
+        if (task != null && (int) a[0] == task.id) vm.framework.loopers.postMain(vm.framework.behind::back); // the app's one task
         return null;
       }
       case "getRunningTasks(I)" + LIST -> { return new ArrayList<>(List.of(tasks(vm, "Landroid/app/ActivityManager$RunningTaskInfo;"))); }
       case "getRecentTasks(II)" + LIST -> { return new ArrayList<>(List.of(tasks(vm, "Landroid/app/ActivityManager$RecentTaskInfo;"))); }
-      case "getAppTasks()" + LIST -> { return new ArrayList<>(List.of(context.instance("Landroid/app/ActivityManager$AppTask;"))); }
+      case "getAppTasks()" + LIST -> { return AppTask.handles(vm); }
       case "killBackgroundProcesses(" + S + ")V" -> { return null; } // only this app's foreground process exists, which it spares
       case "isActivityStartAllowedOnDisplay(Landroid/content/Context;ILandroid/content/Intent;)Z" -> { return (int) a[1] == 0 ? 1 : 0; }
       case "getAppTaskThumbnailSize()Landroid/util/Size;" -> {
@@ -166,8 +170,8 @@ final class Processes {
       case "setThreadPriority(I)V", "setThreadPriority(II)V", "getThreadPriority(I)I" -> {
         boolean set = method.startsWith("set");
         int tid = set && a.length == 1 ? 0 : (int) a[0];
-        if (tid != 0 && tid != vm.threads.tid()) throw new Vm.Thrown(new IllegalArgumentException("unknown tid"));
-        GuestThreads.State state = (GuestThreads.State) vm.threads.current().data;
+        GuestThreads.State state = tid == 0 ? (GuestThreads.State) vm.threads.current().data : vm.threads.findByTid(tid);
+        if (state == null) throw new Vm.Thrown(new IllegalArgumentException("unknown tid"));
         if (!set) return state.nice;
         state.nice = Math.max(-20, Math.min(19, (int) a[a.length - 1]));
         return null;
@@ -289,17 +293,20 @@ final class Processes {
       case MEMORY -> { return method.equals("<init>()V") ? null : Platform.MISSING; }
       case PROCESS -> { return process(vm, method, a); }
       case POWER -> {
-        // The device keeps THERMAL_STATUS_NONE. Deliver the initial status on the supplied executor.
         switch (method) {
+          case "getCurrentThermalStatus()I" -> { return Thermal.of(vm).status(); }
+          case "getThermalHeadroom(I)F" -> { return Float.floatToRawIntBits(Thermal.of(vm).headroom()); }
+          case "getThermalHeadroomThresholds()Ljava/util/Map;" -> { return Thermal.thresholds(); }
           case "addThermalStatusListener(" + THERMAL + ")V",
                "addThermalStatusListener(Ljava/util/concurrent/Executor;" + THERMAL + ")V" -> {
             Object listener = a[a.length - 1];
             if (listener == null || a[0] == null) throw new Vm.Thrown(new NullPointerException());
-            Tasks.execute(vm, a.length == 1 ? null : a[0], () -> vm.call(listener, "onThermalStatusChanged", "(I)V", 0));
+            Thermal.of(vm).add(a.length == 1 ? null : a[0], listener);
             return null;
           }
           case "removeThermalStatusListener(" + THERMAL + ")V" -> {
             if (a[0] == null) throw new Vm.Thrown(new NullPointerException());
+            Thermal.of(vm).remove(a[0]);
             return null;
           }
         }
@@ -312,11 +319,14 @@ final class Processes {
           throw Platform.error(vm, "Ljava/lang/RuntimeException;", "A TaskDescription's primary color should be opaque");
       }
       case "Landroid/app/ActivityManager$AppTask;" -> {
+        AppTask task = (AppTask) self.data;
+        if (task == null || task != AppTask.current(vm.framework))
+          throw new Vm.Thrown(new IllegalArgumentException("Unable to find task ID " + (task == null ? -1 : task.id)));
         switch (method) {
-          case "finishAndRemoveTask()V" -> { for (Screen s : List.copyOf(vm.framework.stack)) vm.call(s.activity, "finish", "()V"); return null; }
+          case "finishAndRemoveTask()V" -> { task.remove(vm.framework); return null; }
           case "getTaskInfo()Landroid/app/ActivityManager$RecentTaskInfo;" -> { return tasks(vm, "Landroid/app/ActivityManager$RecentTaskInfo;"); }
           case "moveToFront()V" -> { vm.framework.loopers.postMain(vm.framework.behind::back); return null; }
-          case "setExcludeFromRecents(Z)V" -> { return null; } // no recents screen shows it
+          case "setExcludeFromRecents(Z)V" -> { task.exclude((int) a[0] != 0); return null; }
           case "startActivity(Landroid/content/Context;Landroid/content/Intent;Landroid/os/Bundle;)V" -> {
             return vm.call(a[0], "startActivity", "(Landroid/content/Intent;Landroid/os/Bundle;)V", a[1], a[2]);
           }
@@ -364,9 +374,9 @@ final class Processes {
         // On mains with a full battery, like the sticky ACTION_BATTERY_CHANGED.
         switch (method) {
           case "getIntProperty(I)I" -> {
-            return switch ((int) a[0]) { case 1 -> 4_000_000; case 2, 3 -> 0; case 4 -> 100; case 6 -> 5; default -> Integer.MIN_VALUE; };
+            return switch ((int) a[0]) { case 1 -> 4_000_000; case 2, 3 -> 10_000; case 4 -> 100; case 6 -> 5; default -> vm.framework.targetSdk() < 28 ? 0 : Integer.MIN_VALUE; };
           }
-          case "getLongProperty(I)J" -> { return switch ((int) a[0]) { case 1 -> 4_000_000L; case 2, 3 -> 0L; case 4 -> 100L; case 6 -> 5L; default -> Long.MIN_VALUE; }; }
+          case "getLongProperty(I)J" -> { return switch ((int) a[0]) { case 1 -> 4_000_000L; case 2, 3 -> 10_000L; case 4 -> 100L; case 6 -> 5L; default -> Long.MIN_VALUE; }; }
           case "getStringProperty(I)" + S -> { return null; }
         }
       }

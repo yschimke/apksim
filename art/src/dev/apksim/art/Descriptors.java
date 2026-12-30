@@ -22,7 +22,7 @@ final class Descriptors {
   static final String PFD = "Landroid/os/ParcelFileDescriptor;", ASSET = "Landroid/content/res/AssetFileDescriptor;";
   private static final String S = "Ljava/lang/String;", FD = "Ljava/io/FileDescriptor;", FILE = "Ljava/io/File;";
   private static final String IN = "Ljava/io/FileInputStream;", OUT = "Ljava/io/FileOutputStream;";
-  private static final int CREATE = 0x08000000, READ = 0x10000000, WRITE = 0x20000000, TRUNCATE = 0x04000000, APPEND = 0x02000000;
+  static final int CREATE = 0x08000000, READ = 0x10000000, WRITE = 0x20000000, TRUNCATE = 0x04000000, APPEND = 0x02000000;
 
   /** One open number for a guest file, Test Storage channel, pipe end or guest socket. */
   static final class Fd {
@@ -39,6 +39,7 @@ final class Descriptors {
       this.socket = socket;
     }
     volatile boolean closed;
+    boolean cloexec = true;
     Object handler, listener;
     boolean nativeFile;
     ArmFiles.Open description; // shared file position and status flags, also for translated libc
@@ -103,6 +104,74 @@ final class Descriptors {
   static Descriptors of(Vm vm) { return vm.state(Descriptors.class, Descriptors::new); }
 
   synchronized Fd get(int number) { return open.get(number); }
+
+  synchronized int[] openFileFds() {
+    int[] tmp = new int[open.size()];
+    int n = 0;
+    for (Fd fd : open.values()) {
+      if (!fd.closed && fd.file != null) tmp[n++] = fd.number;
+    }
+    return java.util.Arrays.copyOf(tmp, n);
+  }
+
+  synchronized String[] openNumbers() {
+    java.util.List<String> list = new java.util.ArrayList<>(open.size() + 3);
+    list.add("0"); list.add("1"); list.add("2");
+    for (int n : open.keySet()) if (n > 2) list.add(Integer.toString(n));
+    return list.toArray(new String[0]);
+  }
+
+  /** Allocate a registered descriptor number for a Java FileDescriptor (F_DUPFD, F_DUPFD_CLOEXEC, dup2). */
+  synchronized Fd registerJavaDup(Vm vm, Object from, int target, int minimum, boolean cloexec) throws IOException {
+    Obj file = null;
+    End end = null;
+    String path = "fd:";
+    FileChannel host = null;
+    int mode = 0;
+    if (from instanceof Fd f) {
+      if (f.closed) return null;
+      if (target >= 0 && target == f.number) return f;
+      int num = target >= 0 ? target : numbers.take(minimum);
+      if (target >= 0) {
+        Fd existing = open.get(target);
+        if (existing != null) close(vm, existing);
+        numbers.claim(target);
+      }
+      Fd copy = copy(f, num, false);
+      copy.cloexec = cloexec;
+      open.put(num, copy);
+      return copy;
+    } else if (from instanceof GuestFiles.Cursor c) {
+      if (!c.open()) return null;
+      Obj access = vm.allocate("Ljava/io/RandomAccessFile;");
+      access.data = vm.storage.cursor(c);
+      file = access;
+      path = c.path == null ? "anon:" : c.path;
+      mode = mode(c);
+    } else if (from instanceof End e) {
+      if (!e.open()) return null;
+      end = e.copy();
+    } else {
+      return null;
+    }
+    int num;
+    if (target >= 0) {
+      Fd existing = open.get(target);
+      if (existing != null) close(vm, existing);
+      numbers.claim(target);
+      num = target;
+    } else {
+      num = numbers.take(minimum);
+    }
+    Fd fd = new Fd(num, file, path, end, host);
+    fd.cloexec = cloexec;
+    if (file != null) {
+      int flags = (mode & WRITE) == 0 ? 0 : (mode & READ) == 0 ? 1 : 2;
+      fd.description = new ArmFiles.Open(file, null, flags | ((mode & APPEND) != 0 ? 0x400 : 0) | (cloexec ? 0x80000 : 0));
+    }
+    open.put(num, fd);
+    return fd;
+  }
 
   /** A test that leaks a descriptor cannot keep a host file open in the worker's next guest. */
   void closeTestFiles() {
@@ -241,6 +310,12 @@ final class Descriptors {
     return open(vm, file, mode, -1);
   }
 
+  static void onClose(Obj parcel, Runnable hook) {
+    if (parcel != null && parcel.data instanceof Fd fd && fd.file != null && fd.file.data instanceof GuestFiles.Cursor c) {
+      c.onClose = hook;
+    }
+  }
+
   /** Reopen an existing file without repeating creation or truncation. Append is a property of every
    * write, independent of the sender's current offset. */
   static Obj reopen(Vm vm, Object file, int mode, long offset) throws IOException {
@@ -296,7 +371,7 @@ final class Descriptors {
   }
 
   /** Bytes written at one end and read at the other, in the guest only. */
-  private static final class Pipe {
+  static final class Pipe {
     private final byte[] buffer;
     Pipe() { this(65536); }
     Pipe(int capacity) { buffer = new byte[capacity]; }
@@ -350,10 +425,51 @@ final class Descriptors {
     synchronized int available() { return size == 0 && writerClosed ? -1 : size; }
   }
 
+  /** Backing bytes and protection bits shared across SharedMemory, its Parcel copies, and Os.mmap. */
+  static final class SharedRegion {
+    final byte[] bytes;
+    volatile int protection = 7; // PROT_READ | PROT_WRITE | PROT_EXEC
+    SharedRegion(int size) { bytes = new byte[size]; }
+    int size() { return bytes.length; }
+    int seals() { return 0x06 | ((protection & 2) == 0 ? 0x10 : 0); }
+  }
+
+  /** One open FileDescriptor view of a SharedRegion. Closing it does not affect duplicates. */
+  static final class SharedBlock implements End {
+    final SharedRegion region;
+    final byte[] bytes;
+    volatile int protection;
+    private volatile boolean open = true;
+    SharedBlock(SharedRegion region) {
+      this.region = region;
+      this.bytes = region.bytes;
+      this.protection = region.protection;
+    }
+    int size() { return region.size(); }
+    int seals() { return region.seals(); }
+    int protection() { return region.protection; }
+    boolean setProtect(int prot) {
+      synchronized (region) {
+        if ((prot & ~region.protection) != 0) return false;
+        region.protection = prot;
+        this.protection = prot;
+        return true;
+      }
+    }
+    @Override public boolean open() { return open; }
+    @Override public int available() { return open ? region.size() : 0; }
+    @Override public End copy() { return new SharedBlock(region); }
+    @Override public void close() { open = false; }
+  }
+
+  static Obj wrapShared(Vm vm, SharedRegion region) {
+    return peer(of(vm).add(null, "memfd:shared", new SharedBlock(region), null, READ | WRITE));
+  }
+
   static final class Source extends InputStream implements End {
     final Pipe pipe;
     private boolean closed;
-    Source(Pipe pipe) { this.pipe = pipe; synchronized (pipe) { pipe.readers++; } }
+    Source(Pipe pipe) { this.pipe = pipe; synchronized (pipe) { pipe.readers++; pipe.readerClosed = false; } }
     @Override public boolean open() { return !closed; }
     @Override public End copy() { return new Source(pipe); }
     boolean nonblocking() { return pipe.nonblockingRead; }
@@ -369,7 +485,7 @@ final class Descriptors {
   static final class Sink extends OutputStream implements End {
     final Pipe pipe;
     private boolean closed;
-    Sink(Pipe pipe) { this.pipe = pipe; synchronized (pipe) { pipe.writers++; } }
+    Sink(Pipe pipe) { this.pipe = pipe; synchronized (pipe) { pipe.writers++; pipe.writerClosed = false; } }
     @Override public boolean open() { return !closed; }
     @Override public End copy() { return new Sink(pipe); }
     boolean nonblocking() { return pipe.nonblockingWrite; }
@@ -382,6 +498,27 @@ final class Descriptors {
       if (transfer(from, at, count) != count) throw new WouldBlock();
     }
     @Override public void close() { if (!closed) { closed = true; pipe.close(false); } }
+  }
+
+  /** Read/write FIFO descriptor opened with O_RDWR. */
+  static final class Duplex implements End {
+    final Pipe pipe;
+    final Source source;
+    final Sink sink;
+    private boolean closed;
+    Duplex(Pipe pipe) {
+      this.pipe = pipe;
+      this.source = new Source(pipe);
+      this.sink = new Sink(pipe);
+    }
+    @Override public boolean open() { return !closed; }
+    @Override public int available() { return source.available(); }
+    @Override public End copy() { return new Duplex(pipe); }
+    boolean nonblocking() { return source.nonblocking() || sink.nonblocking(); }
+    void nonblocking(boolean enabled) { source.nonblocking(enabled); sink.nonblocking(enabled); }
+    @Override public void close() throws IOException {
+      if (!closed) { closed = true; source.close(); sink.close(); }
+    }
   }
 
   private static Fd fd(Object parcel) {

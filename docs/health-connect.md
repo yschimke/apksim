@@ -11,6 +11,25 @@ it reads come from the launch (`--health FILE|PRESET`), the `health` command, or
 python3 scripts/drive.py 7400 'health' 'health add {"type":"weight","time":"-1h","kg":70.1}' 'health clear weight'
 ```
 
+## Using the opt-in ART engine
+
+On macOS, `apksim --engine art --health week APP.apk` creates sample steps, heart rate, weight
+and sleep data using the guest clock. Each instrumentation guest gets a fresh copy. The store
+lives in memory for one process. The ART engine accepts the week preset and inline JSON for
+those four types. It has no store file and does not accept a host path. For example, to add
+a record to an open guest, send this control command.
+
+```text
+health add {"type":"steps","start":"-15m","end":"-10m","count":123}
+```
+
+The guest can also write body fat and exercise sessions. Reads, updates, deletes, change
+tokens, time filters and paging use the guest's health permissions. Applications can update
+and delete only their own records. A control command can also remove the sample data.
+Aggregations cover step totals, heart rate statistics, weight and sleep or exercise durations.
+The remaining sections describe the default runtime, including its additional record types
+and persistence.
+
 ## How apps reach Health Connect (traced)
 
 Traced with `scripts/jdi/Trace.java` on a large R8 app that shows a fitness card and a heart-rate chip from Health
@@ -105,7 +124,7 @@ seeded by the date), so a past day is the same at every launch and keeps its rec
   test's setup fails instead. The slot's file is written by a thread of its own shortly after each change (and at
   every way an instance ends), and read only when something first asks for Health Connect: an app that never does
   pays nothing for it at launch. An incompatible store version or framework build starts empty because records use
-  that build's parcel format. If reading the file fails, the simulator leaves it untouched. Calls that need the store
+  that build's parcel format. Version 3 has them as a device's bytes; version 2, from before, is still read. If reading the file fails, the simulator leaves it untouched. Calls that need the store
   fail for the rest of that launch, including attempts to add records. Restore read access and relaunch to retry
   with the same seeds.
 - `health`: records per type, the app's health permissions (granted and not), and the service calls made since the
@@ -176,14 +195,14 @@ class) is made at the app's first `getSystemService("healthconnect")`.
 
 - `python3 scripts/health-store-check.py TEST_APP.apk` (Mac, without elevated privileges) checks records and change
   history across headless launches in a temporary slot, including an empty add, failed reads and recovery.
-- `HealthConnectTest` in the test app's suite (19 tests): availability, the granted permissions the client reads,
+- `HealthConnectTest` in the test app's suite (20 tests) checks availability, the granted permissions the client reads,
   insert and read back (order, pages both ways, by id), update, which intervals a time filter takes, upserts by client
   id and an empty client id, heart-rate and weight aggregates, hourly groups, groups by period and a local-time filter,
   the 5000-group cap, a change token seeing an insert and then a deletion, changes in pages of 1000 and a bad token read
   as expired, reads, writes, aggregates, change tokens and deletes without their permission, a write-only app's own
-  reads; with `--health week -e healthSeed week` the seeded week as well (CI runs both). Every test but three passes on
-  an API 36 emulator as it is (granting itself with `pm grant`); the three apksim-only ones are the seeded week, steps'
-  totals and session durations (awake and pauses left out), since a device counts steps, sleep and exercise only from
+  reads and shell edits to records owned by the simulator. CI also checks the seeded week with
+  `--health week -e healthSeed week`. Four checks require apksim. The seeded week and shell edits use simulator
+  commands. Steps totals and session durations depend on app priority. A device counts steps, sleep and exercise only from
   apps in Health Connect's priority list, which an app joins when the user grants it in Health Connect's own screens,
   not on `pm grant` (an emulator answers no value there).
 - `apksim://health` (`HealthActivity`): availability, permissions (asked for with the client's contract), today's steps,

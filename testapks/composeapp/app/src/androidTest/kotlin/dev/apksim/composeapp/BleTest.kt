@@ -10,6 +10,10 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
@@ -30,6 +34,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -43,30 +48,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
 
-/**
- * apksim's scripted BLE peripherals (docs/ble.md) as an app reaches them through the framework's own
- * BluetoothLeScanner and BluetoothGatt: scans with filters, callback types, batching and a PendingIntent; a connection,
- * discovery, reads, writes, notifications only once both setCharacteristicNotification and the CCC descriptor ask for
- * them; MTU, RSSI, the peripheral going away, a direct connection timing out, bonding, permissions and location as a
- * device enforces them, and the adapter switched off. Peripherals come from `apksim ble ...` shell calls and are gone at
- * the next test's setup. apksim only: an emulator has no BLE peripherals to find.
- */
-@RunWith(AndroidJUnit4::class)
-@FixMethodOrder(MethodSorters.NAME_ASCENDING)
-class BleTest {
-  private val instrumentation = InstrumentationRegistry.getInstrumentation()
-  private val context = instrumentation.targetContext
-  private val adapter get() = context.getSystemService(BluetoothManager::class.java).adapter
-  private val scanner: BluetoothLeScanner get() = adapter.bluetoothLeScanner!!
-  private val gatts = mutableListOf<BluetoothGatt>()
-
-  private fun shell(command: String): String {
-    val pfd = instrumentation.uiAutomation.executeShellCommand(command)
-    return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes().decodeToString() }.trim()
-  }
+abstract class BleScanFixture {
+  protected val instrumentation = InstrumentationRegistry.getInstrumentation()
+  protected val context = instrumentation.targetContext
+  protected val adapter get() = context.getSystemService(BluetoothManager::class.java).adapter
+  protected val scanner: BluetoothLeScanner get() = adapter.bluetoothLeScanner!!
 
   /** Runs the main queue until [done], moving the simulated clock [stepMs] a turn (timelines follow it), 10 s at most. */
-  private fun waitFor(what: String, stepMs: Long = 0, done: () -> Boolean) {
+  protected fun waitFor(what: String, stepMs: Long = 0, done: () -> Boolean) {
     val deadline = System.currentTimeMillis() + 10_000
     while (!done()) {
       assertTrue("timed out waiting for $what", System.currentTimeMillis() < deadline)
@@ -76,22 +65,7 @@ class BleTest {
     }
   }
 
-  /** Lets [ms] of the simulated clock pass, running what it brings. */
-  private fun pass(ms: Long) {
-    var left = ms
-    while (left > 0) {
-      SystemClock.sleep(minOf(left, 100))
-      left -= 100
-      instrumentation.waitForIdleSync()
-      Thread.sleep(5)
-    }
-    Thread.sleep(50)
-    instrumentation.waitForIdleSync()
-  }
-
-  @Before
-  fun setUp() {
-    assumeTrue("apksim only: an emulator has no scripted peripherals", Build.FINGERPRINT == "robolectric")
+  protected fun grantScanPermissions() {
     // Below target 31 the app asks for the legacy permissions only (src/t28): the API 31 ones are not its to grant.
     val legacy = context.applicationInfo.targetSdkVersion < 31
     for (p in BleActivity.PERMISSIONS) {
@@ -100,12 +74,7 @@ class BleTest {
     }
   }
 
-  @After
-  fun tearDown() {
-    gatts.forEach { it.close() }
-  }
-
-  private class Scan : ScanCallback() {
+  protected class Scan : ScanCallback() {
     val results = CopyOnWriteArrayList<Pair<Int, ScanResult>>()
     val batches: MutableList<List<ScanResult>> = Collections.synchronizedList(mutableListOf())
     @Volatile var failed = 0
@@ -118,8 +87,110 @@ class BleTest {
     override fun onScanFailed(errorCode: Int) { failed = errorCode }
   }
 
-  private fun filter(short: Int) = ScanFilter.Builder().setServiceUuid(ParcelUuid(uuid16(short))).build()
-  private fun uuid16(short: Int) = java.util.UUID.fromString(String.format("%08X-0000-1000-8000-00805F9B34FB", short))
+  protected fun filter(short: Int) = ScanFilter.Builder().setServiceUuid(ParcelUuid(uuid16(short))).build()
+  protected fun uuid16(short: Int) = java.util.UUID.fromString(String.format("%08X-0000-1000-8000-00805F9B34FB", short))
+}
+
+@RunWith(AndroidJUnit4::class)
+class BleAdvertisingTest : BleScanFixture() {
+  @Test
+  @Suppress("MissingPermission")
+  fun extendedAdvertisingLoopsBackToExtendedScans() {
+    assumeTrue("guest advertising loopback is specific to ART", Build.FINGERPRINT.startsWith("apksim/standalone/"))
+    grantScanPermissions()
+    if (context.applicationInfo.targetSdkVersion >= 31)
+      instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.BLUETOOTH_ADVERTISE)
+    assumeTrue("extended advertising is unavailable", adapter.isLeExtendedAdvertisingSupported)
+    assertTrue(adapter.leMaximumAdvertisingDataLength > 31)
+    val advertiser = adapter.bluetoothLeAdvertiser!!
+    val payload = ByteArray(48) { it.toByte() }
+    val data = AdvertiseData.Builder().addServiceUuid(ParcelUuid(uuid16(0xFEE1)))
+      .addManufacturerData(0x1234, payload).build()
+    val callback = object : AdvertisingSetCallback() {
+      @Volatile var handle: AdvertisingSet? = null
+      @Volatile var started = -1
+      @Volatile var disabled = -1
+      @Volatile var stopped = false
+      override fun onAdvertisingSetStarted(set: AdvertisingSet?, txPower: Int, status: Int) {
+        handle = set
+        started = status
+      }
+      override fun onAdvertisingEnabled(set: AdvertisingSet, enable: Boolean, status: Int) {
+        if (set === handle && !enable) disabled = status
+      }
+      override fun onAdvertisingSetStopped(set: AdvertisingSet) { stopped = set === handle }
+    }
+    val scan = Scan()
+    val settings = ScanSettings.Builder().setLegacy(false)
+      .setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH or ScanSettings.CALLBACK_TYPE_MATCH_LOST).build()
+    scanner.startScan(listOf(filter(0xFEE1)), settings, scan)
+    try {
+      advertiser.startAdvertisingSet(AdvertisingSetParameters.Builder().build(), data, null, null, null, callback)
+      waitFor("advertising registration") { callback.started != -1 }
+      assertEquals(AdvertisingSetCallback.ADVERTISE_SUCCESS, callback.started)
+      waitFor("extended advertisement") { scan.results.isNotEmpty() || scan.failed != 0 }
+      assertEquals(0, scan.failed)
+      val (type, result) = scan.results.first()
+      assertEquals(ScanSettings.CALLBACK_TYPE_FIRST_MATCH, type)
+      assertFalse(result.isLegacy)
+      assertArrayEquals(payload, result.scanRecord!!.getManufacturerSpecificData(0x1234))
+      callback.handle!!.enableAdvertising(false, 0, 0)
+      waitFor("disabled and no longer visible") { callback.disabled != -1 && scan.results.size >= 2 }
+      assertEquals(AdvertisingSetCallback.ADVERTISE_SUCCESS, callback.disabled)
+      assertEquals(ScanSettings.CALLBACK_TYPE_MATCH_LOST, scan.results[1].first)
+      assertEquals(result.device, scan.results[1].second.device)
+    } finally {
+      scanner.stopScan(scan)
+      advertiser.stopAdvertisingSet(callback)
+    }
+    waitFor("advertising stop") { callback.stopped }
+  }
+}
+
+/**
+ * apksim's scripted BLE peripherals (docs/ble.md) as an app reaches them through the framework's own
+ * BluetoothLeScanner and BluetoothGatt: scans with filters, callback types, batching and a PendingIntent; a connection,
+ * discovery, reads, writes, notifications only once both setCharacteristicNotification and the CCC descriptor ask for
+ * them; MTU, RSSI, the peripheral going away, a direct connection timing out, bonding, permissions and location as a
+ * device enforces them, and the adapter switched off. Peripherals come from `apksim ble ...` shell calls and are gone at
+ * the next test's setup. apksim only: an emulator has no BLE peripherals to find.
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class BleTest : BleScanFixture() {
+  private val gatts = mutableListOf<BluetoothGatt>()
+
+  private fun shell(command: String): String {
+    val pfd = instrumentation.uiAutomation.executeShellCommand(command)
+    return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes().decodeToString() }.trim()
+  }
+
+  /** Lets [ms] of the simulated clock pass, running what it brings. */
+  private fun pass(ms: Long) = passUntil(SystemClock.uptimeMillis() + ms)
+
+  // On a real-time clock, waiting for the main thread also advances the peripheral.
+  private fun passUntil(deadline: Long) {
+    while (true) {
+      val left = deadline - SystemClock.uptimeMillis()
+      if (left <= 0) break
+      SystemClock.sleep(minOf(left, 100))
+      instrumentation.waitForIdleSync()
+      Thread.sleep(5)
+    }
+    Thread.sleep(50)
+    instrumentation.waitForIdleSync()
+  }
+
+  @Before
+  fun setUp() {
+    assumeTrue("apksim only: an emulator has no scripted peripherals", Build.FINGERPRINT == "robolectric" || Build.FINGERPRINT.startsWith("apksim/standalone/"))
+    grantScanPermissions()
+  }
+
+  @After
+  fun tearDown() {
+    gatts.forEach { it.close() }
+  }
 
   /** Records every GATT callback (API 33 signatures) as a line, and the thread each came on. */
   private open class Recorder : BluetoothGattCallback() {
@@ -138,6 +209,10 @@ class BleTest {
     override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) =
       add("changed ${hex(value)}")
     override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) = add("mtu $mtu $status")
+    // Android dispatches this callback, but hides the declaration from the public SDK.
+    @Suppress("unused", "UNUSED_PARAMETER")
+    fun onConnectionUpdated(g: BluetoothGatt, interval: Int, latency: Int, timeout: Int, status: Int) =
+      add("priority $interval $latency $timeout $status")
     override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) = add("rssi $rssi $status")
     override fun onPhyUpdate(g: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) = add("phy update $txPhy $rxPhy $status")
     override fun onPhyRead(g: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) = add("phy read $txPhy $rxPhy $status")
@@ -192,7 +267,14 @@ class BleTest {
     scanner.stopScan(scan)
     assertTrue("only the battery: ${scan.results.map { it.second.device.address }}",
       scan.results.all { it.second.device.address == "C0:FF:EE:00:18:0F" })
-    assertTrue("a result per advertising interval: ${scan.results.size}", scan.results.size in 3..5)
+    // Idle waits can extend the scan on a busy host. Check the first three seconds of
+    // sightings and reject early repeats even when stopScan runs late.
+    val times = scan.results.map { it.second.timestampNanos / 1_000_000L }
+    assertTrue("expected at least three battery reports in 3 s: $times",
+      times.size >= 3 && times[2] - times[0] <= 3_000)
+    for (i in 1 until times.size) {
+      assertTrue("battery advertised before its 1 s interval: $times", times[i] - times[i - 1] >= 1_000)
+    }
   }
 
   @Test
@@ -266,6 +348,10 @@ class BleTest {
     g.requestMtu(247)
     waitFor("mtu") { cb.has("mtu") }
     assertTrue(cb.events.toString(), cb.has("mtu 247 0"))
+    assertTrue(g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH))
+    waitFor("high connection priority") { cb.has("priority 6 0 500 0") }
+    assertTrue(g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER))
+    waitFor("low power connection priority") { cb.has("priority 80 2 500 0") }
     g.readRemoteRssi()
     waitFor("rssi") { cb.has("rssi") }
     shell("apksim ble rssi C0:FF:EE:00:18:0D -80")
@@ -549,6 +635,9 @@ class BleTest {
       "services": [{"uuid": "FFF0", "characteristics": [{"uuid": "FFF1", "properties": ["read"], "value": "00",
         "timeline": {"everyMs": 1000, "values": ["01", "02", "03"], "loop": false}}]}]}]""")
     shell("apksim ble add ${file.absolutePath}")
+    // The timeline starts at ble add. Discovery and each asynchronous read consume
+    // part of the current step, so sample relative to the same origin throughout.
+    val start = SystemClock.uptimeMillis()
     val (g, cb) = connected("C0:FF:EE:00:00:61")
     val c = g.getService(uuid16(0xFFF0)).getCharacteristic(uuid16(0xFFF1))
     fun read(): String {
@@ -558,11 +647,11 @@ class BleTest {
       return cb.events.last { it.startsWith("read") }.split(" ")[1]
     }
     val values = mutableListOf(read())
-    pass(1_000); values += read()
-    pass(1_000); values += read()
+    passUntil(start + 1_000); values += read()
+    passUntil(start + 2_000); values += read()
     shell("apksim ble set C0:FF:EE:00:00:61 FFF1 09"); values += read()
-    pass(1_000); values += read()
-    pass(3_000); values += read()
+    passUntil(start + 3_000); values += read()
+    passUntil(start + 6_000); values += read()
     assertEquals("the initial value, steps by the clock, ble set until the next step, the last step held",
       listOf("00", "01", "02", "09", "03", "03"), values)
   }

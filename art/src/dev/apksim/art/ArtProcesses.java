@@ -488,6 +488,13 @@ final class ArtProcesses implements AutoCloseable {
     }
   }
 
+  // The listener belongs to the hub. Children inherit the setting without opening an adb transport.
+  static Map<String, String> childSettings(Vm vm) {
+    Map<String, String> settings = DeviceSettings.snapshot(vm);
+    if (AdbListeners.enabled(vm)) settings.putIfAbsent("global.adb_enabled", "1");
+    return settings;
+  }
+
   private void spawn(Other o) throws IOException {
     long t0 = System.nanoTime();
     Properties p = new Properties();
@@ -503,7 +510,7 @@ final class ArtProcesses implements AutoCloseable {
     p.setProperty("nightMode", Integer.toString(vm.framework.context.nightMode));
     p.setProperty("fontScale", Float.toString(vm.framework.fontScale));
     p.setProperty("networkProfile", currentNetworkProfile());
-    for (var e : DeviceSettings.snapshot(vm).entrySet()) {
+    for (var e : childSettings(vm).entrySet()) {
       p.setProperty("setting." + e.getKey(), e.getValue());
     }
     p.setProperty("parent", Long.toString(ProcessHandle.current().pid()));
@@ -1898,17 +1905,29 @@ final class ArtProcesses implements AutoCloseable {
   }
 
   /** WORDS as {@link DeviceSettings#shell} took them. */
-  void settingChanged(List<String> words) { if (told == null && !closed) deviceChanged(words.toArray(String[]::new)); }
+  void settingChanged(List<String> words) {
+    if (told != null || closed) return;
+    // A delete restores the hub's default, including when this command is replayed at child startup.
+    if (words.equals(List.of("settings", "delete", "global", "adb_enabled")) && AdbListeners.enabled(vm))
+      deviceChanged(new String[]{"settings", "put", "global", "adb_enabled", "1"});
+    else deviceChanged(words.toArray(String[]::new));
+  }
 
   private void deviceChanged(String[] c) {
     synchronized (deviceLock) {
       String kind = switch (c[0]) {
+        case "biometrics" -> switch (c[1]) {
+          case "hardware" -> "biometrics hardware";
+          case "lockout", "reset" -> "biometrics lockout";
+          default -> "biometrics";
+        };
         case "network" -> c[1].equals("reconnect") ? null : c[1].matches("wifi|cellular") ? "network " + c[1] + c.length : "network";
         case "sensor" -> c[1].equals("shake") ? null : "sensor " + c[1] + (c.length == 3 && c[2].matches("on|off") ? " there" : "");
         case "settings" -> "settings " + c[2] + " " + c[3];
         default -> c[0];
       };
       if (kind != null) {
+        if (kind.equals("biometrics") && c[1].equals("unenroll")) deviceState.remove("biometrics lockout");
         deviceState.remove(kind);
         deviceState.put(kind, c);
       }
@@ -1933,6 +1952,14 @@ final class ArtProcesses implements AutoCloseable {
       case "clock" -> { return new String[]{verb, Long.toString(vm.clockOffset)}; } // an instant would be a little later there
     }
     if (a[0].isEmpty() || a[0].equals("status")) return null;
+    if (verb.equals("biometrics")) {
+      if (a[0].matches("enroll|unenroll|auto|toggle")) return new String[]{verb, switch (Biometrics.of(vm).mode()) {
+        case "auto" -> "auto";
+        case "enrolled" -> "enroll";
+        default -> "unenroll";
+      }};
+      if (!a[0].matches("hardware|lockout|reset")) return null; // prompt replies are local
+    }
     if (verb.equals("bluetooth")) return new String[]{verb, reply.contains("(on)") ? "on" : "off"};
     if (verb.equals("network")) {
       var radios = Connectivity.radios(vm);

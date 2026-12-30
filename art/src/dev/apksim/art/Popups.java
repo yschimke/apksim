@@ -21,8 +21,10 @@ class Popups implements Hosts.Attached {
   Popups(Vm vm, Obj peer) { this.vm = vm; this.peer = peer; }
   @Override public Obj peer() { return peer; }
 
+  static final String DECOR = "Landroid/widget/PopupWindow$PopupDecorView;";
+
   /** The popup's own root: background, insets of its shadow, Back and outside touches. */
-  private static final class Holder extends Box.Frame {
+  static final class Holder extends Box.Frame {
     Popups popup;
     Holder(Vm vm, Obj peer) { super(vm, peer); }
     @Override boolean dispatchTouchEvent(Motion e) {
@@ -133,7 +135,7 @@ class Popups implements Hosts.Attached {
   private void open(Win parent, int gravity, int x, int y, int w, int h) {
     if (content == null) throw new Vm.Thrown(new IllegalStateException("You must specify a valid content view by calling setContentView() before attempting to show the popup."));
     if (context == null) context = (Obj) ((Widget) content).context;
-    Obj hp = vm.allocate("Landroid/widget/FrameLayout;");
+    Obj hp = vm.allocate(DECOR);
     holder = new Holder(vm, hp);
     hp.data = holder;
     holder.init(context, null, 0, 0);
@@ -144,6 +146,7 @@ class Popups implements Hosts.Attached {
     holder.addView(content, -1, Views.frame(vm, w == Lp.WRAP ? Lp.WRAP : Lp.MATCH, h == Lp.WRAP ? Lp.WRAP : Lp.MATCH));
     Lp.Window p = Lp.make(vm, "Landroid/view/WindowManager$LayoutParams;", Lp.Window.class);
     p.type = layoutType;
+    p.token = parent.token();
     p.gravity = gravity;
     p.x = x;
     p.y = y;
@@ -511,6 +514,8 @@ class Popups implements Hosts.Attached {
       if (view == null && text == null) throw new Vm.Thrown(new IllegalStateException("You must either set a text or a view"));
       Toast old = vm.framework.toast;
       if (old != null) old.close();
+      // A text toast is also announced when the app has no window of its own.
+      UiAutomation.toast(vm, text);
       Screen owner = vm.framework.stack.peek();
       if (owner == null) return;
       vm.framework.toast = this;

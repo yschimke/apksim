@@ -14,7 +14,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * can install or run one. All files and the child runtime belong to this device instance. */
 final class AdbTests {
   private static final long MAX = 128L << 20;
-  private record Launch(Path apk, String locale, String device, String permissions) {}
+  private record Launch(Path apk, String locale, String device, String permissions, List<String> settings) {}
   private record Installed(Path file, String pkg, String runner) {}
   private final Vm vm;
   private Launch launch;
@@ -25,8 +25,60 @@ final class AdbTests {
 
   private AdbTests(Vm vm) { this.vm = vm; }
   static AdbTests of(Vm vm) { return vm.state(AdbTests.class, AdbTests::new); }
-  static void configure(Vm vm, Path apk, String locale, String device, String permissions) {
-    of(vm).launch = new Launch(apk.toAbsolutePath(), locale, device, permissions);
+  // Called after applying the launch flags and before guest code. An isolated instrumentation must
+  // not inherit the slot, later Settings writes or changes the app makes to its own configuration.
+  static void configure(Vm vm, Path apk, String locale, String device, String permissions, List<String> seeds) {
+    Map<String, String> settings = new LinkedHashMap<>();
+    if (AdbListeners.enabled(vm)) settings.put("global:adb_enabled", "1");
+    for (String seed : seeds) {
+      int eq = seed.indexOf('=');
+      settings.put(seed.substring(0, eq), seed.substring(eq + 1));
+    }
+    // The explicit scale flags win over --setting, including when set to their default values.
+    settings.put("system:font_scale", Float.toString(vm.framework.fontScale));
+    settings.put("global:animator_duration_scale", Float.toString(vm.framework.animScale));
+    List<String> snapshot = settings.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toList();
+    of(vm).launch = new Launch(apk.toAbsolutePath(), locale, device, permissions, snapshot);
+  }
+
+  // Keep settings off the command line and out of the environment. Each value may contain
+  // whitespace, equals signs or line breaks. Reject truncated frames before applying any seed.
+  static final String SETTINGS_PROPERTY = "apksim.art.adbSettings";
+  // Room for live settings and the '=' separators in addition to a full set of slot-sized seeds.
+  private static final int MAX_SETTINGS = DataSlot.MAX_SETTINGS + 16, MAX_BYTES = 2 * DataSlot.MAX_SETTING_BYTES;
+
+  void writeSettings(OutputStream stream) throws IOException {
+    if (launch.settings.size() > MAX_SETTINGS) throw new IOException("too many adb settings");
+    DataOutputStream out = new DataOutputStream(new BufferedOutputStream(stream));
+    int remaining = MAX_BYTES;
+    out.writeInt(launch.settings.size());
+    for (String seed : launch.settings) {
+      byte[] bytes = seed.getBytes(UTF_8);
+      if (bytes.length > remaining) throw new IOException("adb settings too large");
+      remaining -= bytes.length;
+      out.writeInt(bytes.length);
+      out.write(bytes);
+    }
+    out.flush();
+  }
+
+  static List<String> readSettings(InputStream stream) throws IOException {
+    DataInputStream in = new DataInputStream(new BufferedInputStream(stream));
+    int count = in.readInt(), remaining = MAX_BYTES;
+    if (count < 0 || count > MAX_SETTINGS) throw new IOException("invalid adb settings count");
+    List<String> settings = new ArrayList<>(count);
+    for (int i = 0; i < count; ++i) {
+      int length = in.readInt();
+      if (length < 0 || length > remaining) throw new IOException("invalid adb settings length");
+      remaining -= length;
+      byte[] bytes = new byte[length];
+      in.readFully(bytes);
+      String seed = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+      DeviceSettings.validateSetting(seed);
+      settings.add(seed);
+    }
+    if (in.read() != -1) throw new IOException("unexpected data after adb settings");
+    return settings;
   }
 
   /** Resolve only the host's trusted SDK. Never search the working directory or an APK. */
@@ -71,31 +123,32 @@ final class AdbTests {
     }
   }
 
-  private String install(List<String> args, InputStream stream) throws IOException {
+  private String install(List<String> args, InputStream stream, AdbShell shell) throws IOException {
     boolean replace = false;
-    String source = null;
+    AdbSync.Location source = null;
     long size = -1;
     for (int i = 0; i < args.size(); i++) {
       String arg = args.get(i);
       if (arg.equals("-r")) replace = true;
+      else if (arg.equals("--user") && i + 1 < args.size() && args.get(i + 1).matches("0|current")) i++;
       else if (arg.equals("-t")) { /* test packages are the only installable kind */ }
       else if (arg.equals("-S") && size == -1 && i + 1 < args.size() && args.get(i + 1).matches("[0-9]{1,9}"))
         size = Long.parseLong(args.get(++i));
-      else if (!arg.startsWith("-") && source == null && size == -1) source = AdbSync.shared(arg);
+      else if (!arg.startsWith("-") && source == null && size == -1) source = shell.location(arg);
       else throw new IOException("unsupported install arguments");
     }
     if (source != null) {
-      GuestFiles.Info info = vm.storage.info(source);
-      if (size != -1 || info == null || info.folder()) throw new IOException("expected one shared APK file");
+      GuestFiles.Info info = source.info();
+      if (size != -1 || info == null || info.folder()) throw new IOException("expected one APK file");
       size = info.size();
     }
     if (size <= 0 || size > MAX || source == null && stream == null)
-      throw new IOException("expected a shared APK or install -S SIZE up to 128 MiB");
+      throw new IOException("expected an APK path or install -S SIZE up to 128 MiB");
     if (!replace && installed != null) throw new IOException("instrumentation installed already, use -r");
     Path file = Files.createTempFile("apksim-art-tests-", ".apk");
     file.toFile().deleteOnExit();
     try {
-      try (InputStream in = source == null ? stream : vm.storage.open(source);
+      try (InputStream in = source == null ? stream : source.open();
            OutputStream out = Files.newOutputStream(file)) {
         byte[] buffer = new byte[65536];
         while (size > 0) {
@@ -126,25 +179,41 @@ final class AdbTests {
     }
   }
 
+  static final String RADIO_PROPERTY = "apksim.art.adbRadios";
+
+  // Read the radios for each am instrument, even when the same test APK runs repeatedly.
+  List<String> runnerCommand(Path jar, Path tests) {
+    String exe = File.separatorChar == '\\' ? "java.exe" : "java";
+    Path java = Path.of(System.getProperty("java.home"), "bin", exe);
+    var radios = Connectivity.radios(vm);
+    String profile = radios.online() ? Connectivity.profile(vm).spec() : "offline";
+    List<String> cmd = new ArrayList<>(List.of(java.toString(), "-Xmx512m", "-XX:TieredStopAtLevel=1",
+        "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"), "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8",
+        "-D" + RADIO_PROPERTY + "=" + radios.snapshot(), "-D" + SETTINGS_PROPERTY + "=true",
+        "-jar", jar.toString(), "--headless", "--timeout", "90", "--no-network", "--network-profile", profile,
+        "--bluetooth", Bluetooth.enabled(vm) ? "on" : "off", "--permissions", launch.permissions,
+        "--device", launch.device, "--locale", launch.locale, "--instrument", tests.toString()));
+    vm.framework.context.identity.appendTo(cmd);
+    Biometrics.of(vm).appendTo(cmd);
+    return cmd;
+  }
+
   private String instrument(List<String> args, OutputStream out, AdbShell shell) throws IOException {
     Installed test = installed;
-    if (test == null || args.isEmpty() || !args.get(args.size() - 1).equals(test.pkg + "/" + test.runner))
+    String component = args.isEmpty() ? "" : args.get(args.size() - 1);
+    if (test == null || !component.equals(test.pkg) && !component.equals(test.pkg + "/" + test.runner))
       throw new IOException("unknown instrumentation component");
     Path jar;
     try { jar = Path.of(Main.class.getProtectionDomain().getCodeSource().getLocation().toURI()); }
     catch (URISyntaxException invalid) { throw new IOException("invalid engine location"); }
     if (!Files.isRegularFile(jar)) throw new IOException("run the packaged ART engine for adb instrumentation");
-    String exe = File.separatorChar == '\\' ? "java.exe" : "java";
-    Path java = Path.of(System.getProperty("java.home"), "bin", exe);
-    List<String> cmd = new ArrayList<>(List.of(java.toString(), "-Xmx512m", "-XX:TieredStopAtLevel=1",
-        "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"), "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8",
-        "-jar", jar.toString(), "--headless", "--timeout", "90", "--no-network", "--permissions", launch.permissions,
-        "--device", launch.device, "--locale", launch.locale, "--instrument", test.file.toString()));
+    List<String> cmd = runnerCommand(jar, test.file);
     boolean wait = false;
     for (int i = 0; i < args.size() - 1; i++) {
       String arg = args.get(i);
       if (arg.equals("-w")) wait = true;
       else if (arg.equals("-r")) { /* ART emits raw status records */ }
+      else if (arg.equals("--user") && i + 2 < args.size() && args.get(i + 1).matches("0|current")) i++;
       else if (arg.equals("-e") && i + 2 < args.size() - 1) {
         cmd.add("-e");
         cmd.add(args.get(++i));
@@ -165,7 +234,7 @@ final class AdbTests {
         shell.instrumentation = child;
         if (shell.closed) throw new IOException("device disconnected");
       }
-      child.getOutputStream().close();
+      try (OutputStream input = child.getOutputStream()) { writeSettings(input); }
       // The test runner exits 1 for a failed assertion. A VM crash can exit 1 too. Require the
       // runner's final record while forwarding status and stack traces without buffering the run.
       byte[] buffer = new byte[16384];
@@ -193,9 +262,16 @@ final class AdbTests {
     }
   }
 
-  String list() {
+  String list(List<String> args) throws IOException {
     Installed test = installed;
-    return test == null ? "" : "instrumentation:" + test.pkg + "/" + test.runner + " (target=" + vm.framework.context.pkg + ")\n";
+    boolean file = !args.isEmpty() && args.get(0).equals("-f");
+    int index = file ? 1 : 0;
+    if (args.size() > index + 1 || args.size() > index && args.get(index).startsWith("-"))
+      throw new IOException("expected pm list instrumentation [-f] [TARGET]");
+    String target = vm.framework.context.pkg;
+    if (test == null || args.size() > index && !args.get(index).equals(target)) return "";
+    return "instrumentation:" + (file ? "/data/app/" + test.pkg + "/base.apk=" : "")
+        + test.pkg + "/" + test.runner + " (target=" + target + ")\n";
   }
   String packageName() { Installed test = installed; return test == null ? null : test.pkg; }
 
@@ -203,9 +279,11 @@ final class AdbTests {
     if (launch == null) throw new IOException("no application configured for adb tests");
     if (!busy.compareAndSet(false, true)) throw new IOException("device test package busy");
     try {
-      if (command.equals("install")) return install(args, in);
+      if (command.equals("install")) return install(args, in, shell);
       if (command.equals("instrument")) return instrument(args, out, shell);
-      if (command.equals("uninstall") && args.size() == 1 && args.get(0).equals(packageName())) {
+      if (command.equals("uninstall") && (args.size() == 1
+          || args.size() == 3 && args.get(0).equals("--user") && args.get(1).matches("0|current"))
+          && args.get(args.size() - 1).equals(packageName())) {
         clear();
         return "Success\n";
       }

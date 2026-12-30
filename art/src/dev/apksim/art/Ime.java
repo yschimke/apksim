@@ -56,10 +56,32 @@ final class Ime {
     if (old != null) vm.call(old, "closeConnection", "()V");
   }
 
+  /** Update the active InputConnection when window or view focus changes. */
+  void focusChanged() {
+    Obj target = focused();
+    if (target != view) start(target);
+    if (fw.ime && connection == null) fw.keyboard(false);
+  }
+
   private boolean ready() {
     Obj target = focused();
-    if (target != view || connection == null) start(target);
+    if (target != view) start(target);
     return connection != null;
+  }
+
+  /** Whether the currently focused editor asks for password input (via EditorInfo.inputType or Text.password). */
+  boolean isPasswordInput() {
+    Obj target = focused();
+    if (target == null) return false;
+    if (target != view && editor(target)) start(target);
+    if (info != null) {
+      int t = (int) Beans.value(info, "inputType", "I");
+      int cls = t & 0x0f;
+      int var = t & 0xff0;
+      if (cls == 1 && (var == 0x80 || var == 0x90 || var == 0xe0)) return true;
+      if (cls == 2 && var == 0x10) return true;
+    }
+    return target.data instanceof Text tv && tv.password;
   }
 
   /** Types into the focused view. False when it takes no text from a connection. */
@@ -104,14 +126,27 @@ final class Ime {
         return w != null && a[0] == (w.focus == null ? w.root : w.focus).peer ? 1 : 0;
       }
       case "isActive()Z" -> { return fw.windows.active != null ? 1 : 0; } // the window itself is served while no field has the focus
-      case "isAcceptingText()Z" -> { return connection != null || wanted() ? 1 : 0; }
+      case "isAcceptingText()Z" -> {
+        Obj target = focused();
+        if (target != view) start(target);
+        return connection != null ? 1 : 0;
+      }
       case "restartInput(" + VIEW + ")V", "invalidateInput(" + VIEW + ")V" -> {
         if (a[0] != null && a[0] == focused()) start((Obj) a[0]);
         fw.invalidate();
       }
-      case "showSoftInput(" + VIEW + "I)Z", "showSoftInput(" + VIEW + "I" + RESULT + ")Z" -> { return show(a[0]); }
+      case "showSoftInput(" + VIEW + "I)Z", "showSoftInput(" + VIEW + "I" + RESULT + ")Z" -> {
+        boolean was = fw.ime;
+        int shown = show(a[0]);
+        if (shown != 0 && a.length > 2 && a[2] != null)
+          vm.call(a[2], "send", "(ILandroid/os/Bundle;)V", was ? 0 : 2, null);
+        return shown;
+      }
       case "hideSoftInputFromWindow(" + TOKEN + "I)Z", "hideSoftInputFromWindow(" + TOKEN + "I" + RESULT + ")Z" -> {
+        boolean was = fw.ime;
         fw.keyboard(false);
+        if (a.length > 2 && a[2] != null)
+          vm.call(a[2], "send", "(ILandroid/os/Bundle;)V", was ? 3 : 1, null);
         return 1;
       }
       case "toggleSoftInput(II)V", "toggleSoftInputFromWindow(" + TOKEN + "II)V" -> {
@@ -135,7 +170,10 @@ final class Ime {
         if ((int) a[1] != 0 && (a[0] == null || Keyboards.isBuiltIn(a[0]))) list.add(Keyboards.defaultSubtype(vm)); // implicit from the locale
         return list;
       }
-      case "getShortcutInputMethodsAndSubtypes()Ljava/util/Map;" -> { return new java.util.HashMap<>(); } // no voice keyboard
+      case "getShortcutInputMethodsAndSubtypes()Ljava/util/Map;" -> {
+        // As in ShadowSimInputMethodManager, the shortcut names the active keyboard and layout.
+        return java.util.Map.of(Keyboards.current(vm), java.util.List.of(Keyboards.defaultSubtype(vm)));
+      }
       case "getCurrentInputMethodSubtype()Landroid/view/inputmethod/InputMethodSubtype;" -> { return Keyboards.defaultSubtype(vm); }
       case "getLastInputMethodSubtype()Landroid/view/inputmethod/InputMethodSubtype;" -> { return null; }
       case "isFullscreenMode()Z", "isStylusHandwritingAvailable()Z", "isConnectionlessStylusHandwritingAvailable()Z",

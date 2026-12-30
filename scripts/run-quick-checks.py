@@ -40,6 +40,10 @@ CHECKS = [
     ("Subsystem audit", [sys.executable, "scripts/subsystem-audit-check.py"]),
     ("Known gaps", [sys.executable, "scripts/known-gaps-check.py", "--static"]),
     ("journey.py check", [sys.executable, "scripts/journey-start-check.py"]),
+    ("Smoke reports", [sys.executable, "scripts/smoke-check.py"]),
+    ("Android journey comparison", [sys.executable, "scripts/device-parity-check.py"]),
+    ("Offline layout inspector", [sys.executable, "scripts/layout-check.py"]),
+    ("MCP screen state", [sys.executable, "scripts/mcp-state-check.py"]),
     ("Corpus selftest", ["bash", "-c", f"{sys.executable} scripts/corpus.py --selftest && {sys.executable} scripts/corpus-run.py --selftest"]),
     ("page proxy check", ["scripts/check-page-proxy.sh"]),
     ("tab relay check", ["scripts/check-tab-relay.sh"]),
@@ -48,6 +52,7 @@ CHECKS = [
     ("Translator check", ["scripts/check-translator.sh"]),
     ("Stub census check", ["scripts/stub-census.sh"]),
     ("Mapped resource tables check", ["scripts/check-mapped-resources.sh", DEBUG_APK]),
+    ("Affected-test DEX source map", [sys.executable, "scripts/affected-map-check.py"]),
     ("Affected-test CI planner check", [sys.executable, "scripts/affected-ci-check.py"]),
     ("Class cache key check", [sys.executable, "scripts/class-cache-key-check.py"]),
     ("Library fixture check", ["scripts/library-fixture-check.sh"]),
@@ -153,6 +158,8 @@ CHECKS = [
     ("What a failed quick check prints", [sys.executable, "scripts/run-quick-checks.py", "--self-test"]),
     ("Approval of outside pull requests", [sys.executable, "scripts/outside-approval.py", "--self-test"]),
     ("Agent reviews of pull requests", [sys.executable, "scripts/agent-review.py", "--self-test"]),
+    ("Whose turn a pull request is", [sys.executable, "scripts/pr-turns.py", "--self-test"]),
+    ("Merging documentation pull requests", [sys.executable, "scripts/pr-merge-docs.py", "--self-test"]),
 ]
 
 

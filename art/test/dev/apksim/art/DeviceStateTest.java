@@ -2,6 +2,8 @@ package dev.apksim.art;
 
 import dev.apksim.art.Vm.Obj;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 /** State a phone's own framework keeps for an app: whose window it is, the bars, the keyboard, the battery and the network. */
@@ -91,6 +93,31 @@ public final class DeviceStateTest {
     expect(0, ((List<?>) vm.call(imm, "getEnabledInputMethodSubtypeList", "(" + INFO + "Z)Ljava/util/List;", keyboard, 0)).size());
     expect(1, vm.call(layout, "equals", "(Ljava/lang/Object;)Z", vm.call(keyboard, "getSubtypeAt", "(I)" + SUBTYPE, 0)));
     expect(1, ((List<?>) vm.call(imm, "getEnabledInputMethodSubtypeList", "(" + INFO + "Z)Ljava/util/List;", null, 1)).size());
+    // Separately obtained descriptors for the same service must work as shortcut keys.
+    String pkg = (String) vm.call(keyboard, "getPackageName", "()" + TEXT);
+    expect(pkg + ".settings.SettingsActivity", vm.call(keyboard, "getSettingsActivity", "()" + TEXT));
+    Map<?, ?> shortcuts = (Map<?, ?>) vm.call(imm, "getShortcutInputMethodsAndSubtypes", "()Ljava/util/Map;");
+    expect(1, shortcuts.size());
+    expect(List.of(layout), shortcuts.get(keyboard));
+    Object enabled = ((List<?>) vm.call(imm, "getEnabledInputMethodList", "()Ljava/util/List;")).get(0);
+    expect(List.of(layout), shortcuts.get(enabled));
+    expect(vm.call(keyboard, "getId", "()" + TEXT).hashCode(), vm.call(enabled, "hashCode", "()I"));
+    Object other = vm.construct(INFO, "(" + TEXT + TEXT + "Ljava/lang/CharSequence;" + TEXT + ")V",
+        pkg, pkg + ".Other", "Other", null);
+    expect(null, shortcuts.get(other));
+    expect(null, vm.call(other, "getSettingsActivity", "()" + TEXT));
+    expect(0, vm.call(other, "getSubtypeCount", "()I"));
+    expect(List.of(), vm.call(imm, "getEnabledInputMethodSubtypeList", "(" + INFO + "Z)Ljava/util/List;", other, 1));
+    Locale original = vm.resources.locale();
+    try {
+      vm.resources.locale(Locale.FRANCE);
+      Map<?, ?> fresh = (Map<?, ?>) vm.call(imm, "getShortcutInputMethodsAndSubtypes", "()Ljava/util/Map;");
+      Object french = ((List<?>) fresh.get(keyboard)).get(0);
+      expect("fr-FR", vm.call(french, "getLanguageTag", "()" + TEXT));
+      expect("en-US", vm.call(((List<?>) shortcuts.get(keyboard)).get(0), "getLanguageTag", "()" + TEXT));
+    } finally {
+      vm.resources.locale(original);
+    }
   }
 
   /** androidx's text preferences ask for the keyboard while they build their dialog. It comes up with the dialog. */
@@ -151,14 +178,42 @@ public final class DeviceStateTest {
     expect(.5f, Float.intBitsToFloat((int) vm.call(view, "getAlpha", "()F")));
   }
 
-  /** The broadcast, the manager and the job scheduler describe one battery. */
-  private static void battery() {
+  private static Object batterySticky() {
     Object filter = vm.construct("Landroid/content/IntentFilter;", "(" + TEXT + ")V", "android.intent.action.BATTERY_CHANGED");
-    Object sticky = vm.call(activity, "registerReceiver", "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;", null, filter);
-    int status = (int) vm.call(sticky, "getIntExtra", "(" + TEXT + "I)I", "status", -1), plugged = (int) vm.call(sticky, "getIntExtra", "(" + TEXT + "I)I", "plugged", -1);
-    Object manager = service("batterymanager");
-    expect(vm.call(manager, "getIntProperty", "(I)I", 6), status);
-    expect(vm.call(manager, "isCharging", "()Z"), (status == 2 || status == 5) && plugged > 0 ? 1 : 0);
+    return vm.call(activity, "registerReceiver", "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;", null, filter);
+  }
+
+  /** The broadcast, the manager and the job scheduler describe one full battery on mains. */
+  private static void battery() {
+    Object sticky = batterySticky(), manager = service("batterymanager");
+    java.util.function.ToIntFunction<String> extra = key -> (int) vm.call(sticky, "getIntExtra", "(" + TEXT + "I)I", key, -1);
+    expect(5, extra.applyAsInt("status"));
+    expect(1, extra.applyAsInt("plugged"));
+    expect(0, extra.applyAsInt("android.os.extra.CHARGING_STATUS")); // unspecified on the emulator
+    expect(5, extra.applyAsInt("android.os.extra.CAPACITY_LEVEL"));
+    Object resources = vm.call(activity, "getResources", "()Landroid/content/res/Resources;");
+    int icon = extra.applyAsInt("icon-small");
+    expect("stat_sys_battery_charge", vm.call(resources, "getResourceEntryName", "(I)" + TEXT, icon));
+    if (vm.call(activity, "getDrawable", "(I)" + Drawables.BASE, icon) == null) throw new AssertionError("missing battery icon");
+    expect(1, vm.call(manager, "isCharging", "()Z"));
+    expect(extra.applyAsInt("status"), vm.call(manager, "getIntProperty", "(I)I", 6));
+    expect(extra.applyAsInt("charge_counter"), vm.call(manager, "getIntProperty", "(I)I", 1));
+    expect(100L * extra.applyAsInt("level") / extra.applyAsInt("scale"), vm.call(manager, "getLongProperty", "(I)J", 4));
+    expect(10_000, vm.call(manager, "getIntProperty", "(I)I", 2)); // maintenance current, in microamps
+    expect(10_000L, vm.call(manager, "getLongProperty", "(I)J", 3));
+    expect(Integer.MIN_VALUE, vm.call(manager, "getIntProperty", "(I)I", 5)); // energy counter unavailable
+    expect(Long.MIN_VALUE, vm.call(manager, "getLongProperty", "(I)J", 5));
+
+    vm.call(sticky, "putExtra", "(" + TEXT + "I)" + Intents.TYPE, "level", 12);
+    for (String method : List.of("sendStickyBroadcast", "removeStickyBroadcast")) {
+      try {
+        vm.call(activity, method, "(" + Intents.TYPE + ")V", sticky);
+        throw new AssertionError("allowed " + method + " for protected battery state");
+      } catch (Vm.Thrown e) {
+        if (!vm.isInstance(e.value, "Ljava/lang/SecurityException;")) throw e;
+      }
+      expect(100, vm.call(batterySticky(), "getIntExtra", "(" + TEXT + "I)I", "level", -1));
+    }
   }
 
   private static void network() {
@@ -232,7 +287,35 @@ public final class DeviceStateTest {
     }
   }
 
+  private static void launchIdentity() {
+    String build = "Landroid/os/Build;", version = "Landroid/os/Build$VERSION;";
+    var identity = new DeviceIdentity(List.of("example.camera=false", "example.camera"),
+        List.of("MODEL=first", "model=second=value", "RADIO=fixture", "TIME=1704106800123", "VERSION.MEDIA_PERFORMANCE_CLASS=33",
+            "SUPPORTED_ABIS=arm64-v8a, x86_64"), "R5TEST123");
+    Vm first = new Vm(List.of(), "fixture"), next = new Vm(List.of(), "fixture");
+    identity.initialize(first);
+    expect("fixture", first.callStatic(build, "getRadioVersion", "()" + TEXT));
+    expect(null, next.callStatic(build, "getRadioVersion", "()" + TEXT));
+    expect("second=value", first.callField(build, "MODEL", TEXT));
+    expect(1704106800123L, first.callField(build, "TIME", "J"));
+    expect(33, first.callField(version, "MEDIA_PERFORMANCE_CLASS", "I"));
+    expect("R5TEST123", first.callStatic(build, "getSerial", "()" + TEXT));
+    expect(true, Packages.hasFeature(first, "example.camera"));
+    ((String[]) first.callField(build, "SUPPORTED_ABIS", "[" + TEXT))[0] = "changed";
+    expect(false, Packages.hasFeature(next, "example.camera"));
+    expect("unknown", next.callField(build, "SERIAL", TEXT));
+    identity.initialize(next);
+    expect(List.of("arm64-v8a", "x86_64"), java.util.Arrays.asList((String[]) next.callField(build, "SUPPORTED_ABIS", "[" + TEXT)));
+    for (String bad : List.of("MODEL", "SERIAL=abc", "TIME=abc", "VERSION.SDK_INT=1", "VERSION.SDK_INT_FULL=1", "NO_FIELD=1")) {
+      try {
+        new DeviceIdentity(List.of(), List.of(bad), null);
+        throw new AssertionError("accepted " + bad);
+      } catch (IllegalArgumentException expected) {}
+    }
+  }
+
   public static void main(String[] args) {
+    launchIdentity();
     // Each part runs whatever became of the others, so one run names every gap.
     int failed = 0;
     vm = new Vm(List.of(), "fixture");

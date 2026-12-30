@@ -137,14 +137,30 @@ final class GuestFiles {
 
   /** Set once an app follows files with FileObserver. */
   volatile FileWatch watch;
+  /** Set once translated native code opens an inotify instance. */
+  volatile InotifyHook inotify;
+  interface InotifyHook {
+    void onEvent(int kind, String path, long nodeId, boolean dir);
+    void onMove(String fromPath, String toPath, long nodeId, boolean dir);
+    default void onDeleteSelf(long nodeId) {}
+  }
+  record WatchTarget(long id, String path, boolean dir, int errno) {}
+  record Resolved(String path, Node node, int errno) {}
+
   private void tell(int kind, String path) { if (watch != null && path != null) watch.on(kind, path); }
+  private void notifyInotify(int kind, Node n, String fallbackPath) {
+    InotifyHook hook = inotify;
+    if (hook == null || n == null || n.id == 0) return;
+    String p = n.currentPath != null ? n.currentPath : fallbackPath;
+    if (p != null) hook.onEvent(kind, p, n.id, n.folder());
+  }
   synchronized boolean present(String path) { return node(path) != null; }
 
   private boolean writable(String path) {
     return path.startsWith(data + "/") || path.startsWith(EXTERNAL + "/");
   }
 
-  private static final class Node {
+  static final class Node {
     byte[] bytes;
     java.nio.channels.FileChannel spill; // replaces bytes for a large file
     int size, handles;
@@ -155,8 +171,19 @@ final class GuestFiles {
     java.nio.file.Path host; // spill is this SQLite file, which the library opens by name
     boolean fixed; // part of the installation, not of the app's quota
     int mode; // who may do what, as chmod sets it
+    Map<String, byte[]> xattrs;
+    String target; // symlink target, or null
+    boolean fifo; // named pipe (mkfifo)
+    Descriptors.Pipe fifoPipe;
+    int links = 1;
+    String currentPath;
     Node(boolean folder) { bytes = folder ? null : EMPTY; mode = folder ? 0700 : 0600; }
-    boolean folder() { return bytes == null && spill == null; }
+    boolean folder() { return bytes == null && spill == null && target == null && !fifo; }
+    boolean symlink() { return target != null; }
+    synchronized Descriptors.Pipe fifoPipe() {
+      if (fifoPipe == null) fifoPipe = new Descriptors.Pipe();
+      return fifoPipe;
+    }
 
     /** A failed temporary file is the host's problem, but the app sees it as its own full disk. */
     void grow(int capacity) throws IOException {
@@ -202,28 +229,148 @@ final class GuestFiles {
   }
 
   /** The installed package can be read like any file. Its bytes come straight from the archive on the host. */
-  private boolean installed;
-  /** The few kernel files apps read about themselves: their process name, and the processors and memory they have. */
-  private Node kernel(String path) {
-    int cores = Runtime.getRuntime().availableProcessors();
-    String own = path.startsWith("/proc/self/") ? "self" : String.valueOf(ProcessHandle.current().pid());
-    String process = Processes.name(vm);
-    String text = path.equals("/proc/" + own + "/cmdline") ? process + "\0"
-        : path.equals("/proc/" + own + "/comm") ? process.substring(Math.max(0, process.length() - 15)) + "\n"
-        : switch (path) {
-          case "/sys/devices/system/cpu/possible", "/sys/devices/system/cpu/present", "/sys/devices/system/cpu/online" -> cores == 1 ? "0\n" : "0-" + (cores - 1) + "\n";
-          case "/proc/meminfo" -> {
-            long total = 7600 * 1024; // as ActivityManager.MemoryInfo says
-            long free = Math.max(432 * 1024, 4600 * 1024 - (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1024);
-            yield String.format(Locale.ROOT, "MemTotal:%16d kB%nMemFree:%17d kB%nMemAvailable:%12d kB%n", total, free, free).replace("\r", "");
+  private boolean installed, caLoaded;
+  private static volatile Map<String, byte[]> systemCas;
+
+  private static String subjectHashOld(java.security.cert.X509Certificate cert) {
+    try {
+      byte[] d = java.security.MessageDigest.getInstance("MD5").digest(cert.getSubjectX500Principal().getEncoded());
+      return String.format(Locale.ROOT, "%02x%02x%02x%02x", d[3] & 0xff, d[2] & 0xff, d[1] & 0xff, d[0] & 0xff);
+    } catch (java.security.GeneralSecurityException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private static byte[] pemBytes(byte[] der) {
+    String text = "-----BEGIN CERTIFICATE-----\n"
+        + Base64.getMimeEncoder(64, new byte[]{'\n'}).encodeToString(der)
+        + "\n-----END CERTIFICATE-----\n";
+    return text.getBytes(StandardCharsets.US_ASCII);
+  }
+
+  private static Map<String, byte[]> systemCertificates() {
+    Map<String, byte[]> cached = systemCas;
+    if (cached != null) return cached;
+    synchronized (GuestFiles.class) {
+      if (systemCas != null) return systemCas;
+      Map<String, byte[]> out = new LinkedHashMap<>();
+      Set<java.nio.ByteBuffer> seen = new HashSet<>();
+      try {
+        java.nio.file.Path roots = java.nio.file.Path.of(System.getProperty("java.home"), "lib", "security", "cacerts").toRealPath();
+        java.security.KeyStore ks;
+        try { ks = java.security.KeyStore.getInstance("JKS", "SUN"); }
+        catch (java.security.GeneralSecurityException e) { ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()); }
+        try (InputStream in = java.nio.file.Files.newInputStream(roots)) { ks.load(in, null); }
+        for (String alias : Collections.list(ks.aliases())) {
+          if (!ks.isCertificateEntry(alias)) continue;
+          if (!(ks.getCertificate(alias) instanceof java.security.cert.X509Certificate x)) continue;
+          byte[] der = x.getEncoded();
+          if (!seen.add(java.nio.ByteBuffer.wrap(der))) continue;
+          String hash = subjectHashOld(x);
+          int n = 0;
+          while (out.containsKey(hash + "." + n)) n++;
+          out.put(hash + "." + n, pemBytes(der));
+        }
+      } catch (Exception ignored) {
+        // Fallback to default TrustManagerFactory if cacerts path is unusual.
+        try {
+          javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+          tmf.init((java.security.KeyStore) null);
+          for (javax.net.ssl.TrustManager tm : tmf.getTrustManagers()) {
+            if (!(tm instanceof javax.net.ssl.X509TrustManager xtm)) continue;
+            for (java.security.cert.X509Certificate x : xtm.getAcceptedIssuers()) {
+              byte[] der = x.getEncoded();
+              if (!seen.add(java.nio.ByteBuffer.wrap(der))) continue;
+              String hash = subjectHashOld(x);
+              int n = 0;
+              while (out.containsKey(hash + "." + n)) n++;
+              out.put(hash + "." + n, pemBytes(der));
+            }
           }
-          default -> null;
-        };
-    if (text == null) return null;
+        } catch (Exception alsoIgnored) {}
+      }
+      return systemCas = Collections.unmodifiableMap(out);
+    }
+  }
+
+  synchronized void refreshCacerts() { caLoaded = false; }
+
+  private void cacerts(String path) {
+    if (caLoaded || (!path.startsWith("/apex") && !path.startsWith("/system/etc"))) return;
+    caLoaded = true;
+    String[] dirs = {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"};
+    for (String dir : dirs) {
+      for (String p = dir; p != null; p = parent(p)) {
+        if (!tree.containsKey(p)) {
+          Node d = new Node(true);
+          d.fixed = true;
+          tree.put(p, d);
+        }
+      }
+    }
+    Map<String, byte[]> files = new LinkedHashMap<>(systemCertificates());
+    Set<java.nio.ByteBuffer> seen = new HashSet<>();
+    List<java.security.cert.X509Certificate> extra = GuestSecurity.extraTrustedCertificates(vm);
+    if (!extra.isEmpty()) {
+      for (byte[] pem : files.values()) {
+        try {
+          var cert = java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(pem));
+          seen.add(java.nio.ByteBuffer.wrap(cert.getEncoded()));
+        } catch (Exception ignored) {}
+      }
+      for (java.security.cert.X509Certificate x : extra) {
+        try {
+          byte[] der = x.getEncoded();
+          if (!seen.add(java.nio.ByteBuffer.wrap(der))) continue;
+          String hash = subjectHashOld(x);
+          int n = 0;
+          while (files.containsKey(hash + "." + n)) n++;
+          files.put(hash + "." + n, pemBytes(der));
+        } catch (Exception ignored) {}
+      }
+    }
+    for (var entry : files.entrySet()) {
+      byte[] data = entry.getValue();
+      for (String dir : dirs) {
+        Node f = new Node(false);
+        f.bytes = data;
+        f.size = data.length;
+        f.fixed = true;
+        tree.put(dir + "/" + entry.getKey(), f);
+      }
+    }
+  }
+
+  /** Virtual kernel files, directories, and symlinks (/proc, /sys, /system/bin). */
+  private Node kernel(String path) {
+    String linkTarget = ArtProc.readlink(vm, path);
+    if (linkTarget != null) {
+      Node sym = new Node(false);
+      sym.target = linkTarget;
+      sym.size = linkTarget.getBytes(StandardCharsets.UTF_8).length;
+      sym.mode = 0777;
+      sym.id = 0x7fff_0200L + (path.hashCode() & 0xffffL);
+      return sym;
+    }
+    if (ArtProc.isDir(vm, path)) {
+      Node dir = new Node(true);
+      dir.mode = 0555;
+      dir.id = 0x7fff_0000L + (path.hashCode() & 0xffffL);
+      return dir;
+    }
+    byte[] data = ArtProc.read(vm, path);
+    if (data == null) return null;
     Node made = new Node(false);
-    made.bytes = text.getBytes(StandardCharsets.UTF_8);
-    made.size = made.bytes.length;
+    made.bytes = data;
+    made.size = data.length;
+    made.mode = 0444;
+    made.id = 0x7fff_0100L + (path.hashCode() & 0xffffL);
     return made;
+  }
+
+  synchronized String resolvePath(String raw) {
+    Resolved r = resolvePath(raw, true);
+    return r.path.isEmpty() ? canonical(name(raw).path) : r.path;
   }
 
   /** Who keeps PATH, when that is the app's default process and this is another of its processes. Else null. */
@@ -235,7 +382,13 @@ final class GuestFiles {
   private boolean has(String path) { return away(path) == null ? tree.containsKey(path) : node(path) != null; }
 
   private Node node(String path) {
+    Resolved r = resolvePath(path, true);
+    return r.errno == 0 ? r.node : null;
+  }
+
+  private Node rawNode(String path) {
     install(path);
+    cacerts(path);
     ProcessFiles there = away(path);
     if (there != null) {
       Info i = there.info(path);
@@ -248,7 +401,13 @@ final class GuestFiles {
       n.mode = i.mode;
       return n;
     }
-    if (vm.framework != null && (path.startsWith("/proc/") || path.startsWith("/sys/devices/system/cpu/"))) return kernel(path);
+    if (vm.framework != null && (path.equals("/proc") || path.startsWith("/proc/")
+        || path.equals("/sys") || path.startsWith("/sys/")
+        || path.equals("/system/bin") || path.startsWith("/system/bin/"))) {
+      Node k = kernel(path);
+      if (k != null) return k;
+      if (path.startsWith("/proc/") || path.startsWith("/sys/") || path.startsWith("/system/bin/")) return null;
+    }
     Node n = tree.get(path);
     if (n != null && n.host != null) {
       vm.framework.database.flush(n.host, vm.processes != null);
@@ -307,7 +466,7 @@ final class GuestFiles {
     for (var entry : tree.entrySet()) {
       String path = entry.getKey();
       Node n = entry.getValue();
-      if (!writable(path) || n.fixed) continue;
+      if (!writable(path) || n.fixed || n.target != null || n.fifo) continue;
       if (n.host != null) Database.recoverForSave(n.host);
       long length = n.folder() ? -1 : n.host == null ? n.size : n.spill.size();
       if (length > LIMIT || (total += Math.max(0, length)) > LIMIT) throw new IOException("ART data slot exceeds guest quota");
@@ -324,6 +483,32 @@ final class GuestFiles {
       }
     }
     out.writeUTF("");
+  }
+
+  /** Passive snapshot of app-writable storage into a flight-recorder checkpoint data.zip (SlotPack layout). */
+  synchronized void writeCheckpointZip(java.util.zip.ZipOutputStream zos, String pkg, Database database) throws IOException {
+    zos.putNextEntry(new java.util.zip.ZipEntry("package"));
+    zos.write(pkg.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    zos.closeEntry();
+    byte[] buffer = new byte[64 * 1024];
+    for (var entry : tree.entrySet()) {
+      String path = entry.getKey();
+      Node n = entry.getValue();
+      if (!writable(path) || n.fixed || n.folder() || n.target != null || n.fifo) continue;
+      if (path.endsWith("-shm") || path.endsWith("-journal")) continue;
+      if (n.host != null && database != null) database.flush(n.host, false);
+      long length = n.host == null ? n.size : n.spill.size();
+      if (length < 0 || length > LIMIT) continue;
+      String rel = path.startsWith("/") ? path.substring(1) : path;
+      zos.putNextEntry(new java.util.zip.ZipEntry("slot/" + rel));
+      for (int at = 0; at < length;) {
+        int count = Math.min(buffer.length, (int) length - at);
+        n.read(at, buffer, 0, count);
+        zos.write(buffer, 0, count);
+        at += count;
+      }
+      zos.closeEntry();
+    }
   }
 
   synchronized void restore(DataInput in) throws IOException {
@@ -411,10 +596,25 @@ final class GuestFiles {
   }
 
   synchronized List<Entry> sharedFiles() {
+    return sharedFiles(false);
+  }
+
+  synchronized List<Entry> sharedFilesIncludingHidden() {
+    return sharedFiles(true);
+  }
+
+  private List<Entry> sharedFiles(boolean includeHidden) {
     List<Entry> result = new ArrayList<>();
     tree.forEach((path, node) -> {
       if (node.folder() || !path.startsWith(EXTERNAL + "/") || path.startsWith(EXTERNAL + "/Android/data/")
-          || path.startsWith(EXTERNAL + "/Android/obb/") || path.contains("/.")) return;
+          || path.startsWith(EXTERNAL + "/Android/obb/")) return;
+      if (!includeHidden && path.contains("/.")) return;
+      if (includeHidden) {
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        String dirPart = path.substring(EXTERNAL.length() + 1, path.lastIndexOf('/') + 1);
+        if (dirPart.contains("/.") || dirPart.startsWith(".")) return;
+        if (name.startsWith(".") && !name.startsWith(".pending-") && !name.startsWith(".trashed-")) return;
+      }
       for (String dir = parent(path); dir != null; dir = parent(dir))
         if (tree.containsKey(dir + "/.nomedia")) return;
       result.add(new Entry(node.id, path, node.size, node.modified));
@@ -422,27 +622,229 @@ final class GuestFiles {
     return result;
   }
 
+  synchronized boolean removeFile(String path) {
+    return delete(canonical(name(path).path));
+  }
+
+  synchronized boolean ensureDirs(String path) {
+    String key = canonical(name(path).path);
+    return isDir(key) || make(key, true, true);
+  }
+
+  synchronized String resolveRelativeCase(String relative) {
+    String[] parts = relative.split("/");
+    String cur = EXTERNAL;
+    StringBuilder out = new StringBuilder();
+    for (String part : parts) {
+      if (part.isEmpty()) continue;
+      String matched = part;
+      String[] existing = list(cur);
+      if (existing != null) {
+        for (String name : existing) {
+          if (name.equalsIgnoreCase(part)) { matched = name; break; }
+        }
+      }
+      cur = cur + "/" + matched;
+      out.append(matched).append('/');
+    }
+    return out.toString();
+  }
+
+  synchronized byte[] readBytes(String path) throws IOException {
+    Node n = node(canonical(name(path).path));
+    if (n == null || n.folder()) throw new FileNotFoundException(path);
+    byte[] out = new byte[n.size];
+    if (n.size > 0) n.read(0, out, 0, n.size);
+    return out;
+  }
+
+  synchronized byte[] getAttr(String path, String attr) {
+    Node n = node(canonical(name(path).path));
+    if (n == null || n.xattrs == null) return null;
+    byte[] v = n.xattrs.get(attr);
+    return v == null ? null : v.clone();
+  }
+
+  synchronized boolean setAttr(String path, String attr, byte[] value) {
+    Node n = node(canonical(name(path).path));
+    if (n == null) return false;
+    if (n.xattrs == null) n.xattrs = new HashMap<>();
+    if (value == null) n.xattrs.remove(attr);
+    else n.xattrs.put(attr, value.clone());
+    return true;
+  }
+
+  synchronized List<String> listAttrs(String path) {
+    Node n = node(canonical(name(path).path));
+    if (n == null || n.xattrs == null) return List.of();
+    return new ArrayList<>(n.xattrs.keySet());
+  }
+
   private boolean isDir(String path) {
-    install(path);
-    Node n = away(path) == null ? tree.get(path) : node(path);
+    String resolved = resolvePath(path);
+    if (vm.framework != null && ArtProc.isDir(vm, resolved)) return true;
+    install(resolved);
+    cacerts(resolved);
+    Node n = away(resolved) == null ? tree.get(resolved) : node(resolved);
     return n != null && n.folder();
   }
 
+  private static String normalizeAliases(String raw) {
+    String full = absolute(raw);
+    if (full.startsWith("/data/data/")) full = "/data/user/0/" + full.substring("/data/data/".length());
+    for (String alias : new String[]{"/sdcard", "/mnt/sdcard", "/storage/self/primary"}) {
+      if (full.equals(alias) || full.startsWith(alias + "/")) full = EXTERNAL + full.substring(alias.length());
+    }
+    return full;
+  }
+
+  /**
+   * Component-by-component path resolution matching POSIX/Linux errors:
+   * empty -> ENOENT(2), component >255 -> ENAMETOOLONG(36), non-dir parent -> ENOTDIR(20), >40 symlink hops -> ELOOP(40).
+   */
+  synchronized Resolved resolvePath(String raw, boolean followLast) {
+    if (raw == null || raw.isEmpty()) return new Resolved("", null, 2);
+    if (raw.length() > MAX_PATH || raw.indexOf('\0') >= 0) return new Resolved(raw, null, 36);
+    String full = normalizeAliases(raw);
+    Deque<String> remaining = new ArrayDeque<>();
+    for (String part : full.split("/")) if (!part.isEmpty()) remaining.addLast(part);
+    String cur = "/";
+    int hops = 0;
+    while (!remaining.isEmpty()) {
+      String part = remaining.removeFirst();
+      if (part.length() > 255) return new Resolved(cur, null, 36);
+      if (part.equals(".")) continue;
+      if (part.equals("..")) {
+        cur = parent(cur);
+        if (cur == null) cur = "/";
+        continue;
+      }
+      String next = cur.equals("/") ? "/" + part : cur + "/" + part;
+      Node n = rawNode(next);
+      boolean last = remaining.isEmpty();
+      if (n == null) {
+        if (last) return new Resolved(next, null, 2);
+        return new Resolved("", null, 2);
+      }
+      if (n.target != null && (!last || followLast)) {
+        if (n.target.startsWith("pipe:[") || n.target.startsWith("socket:[")) {
+          if (last) return new Resolved(next, n, 0);
+          return new Resolved(next, null, 20);
+        }
+        if (++hops > 40) return new Resolved(next, null, 40); // ELOOP
+        String target = n.target;
+        if (target.isEmpty()) return new Resolved(next, null, 2);
+        Deque<String> expanded = new ArrayDeque<>();
+        String base;
+        if (target.startsWith("/")) {
+          base = "/";
+          target = normalizeAliases(target);
+        } else {
+          base = cur;
+        }
+        for (String tp : target.split("/")) if (!tp.isEmpty()) expanded.addLast(tp);
+        while (!remaining.isEmpty()) expanded.addLast(remaining.removeFirst());
+        remaining = expanded;
+        cur = base;
+        continue;
+      }
+      if (!last && !n.folder()) return new Resolved(next, null, 20); // ENOTDIR
+      cur = next;
+    }
+    Node found = rawNode(cur);
+    return new Resolved(cur, found, found == null ? 2 : 0);
+  }
+
+  synchronized WatchTarget resolveForWatch(String raw) {
+    Resolved r = resolvePath(raw, true);
+    if (r.errno != 0 || r.node == null) return new WatchTarget(0, null, false, r.errno != 0 ? r.errno : 2);
+    if (r.node.id == 0) r.node.id = ++nextId;
+    if (r.node.currentPath == null) r.node.currentPath = r.path;
+    return new WatchTarget(r.node.id, r.path, r.node.folder(), 0);
+  }
+
+  synchronized int symlink(String target, String linkPath) {
+    if (target == null || linkPath == null || linkPath.isEmpty()) return -2;
+    Resolved r = resolvePath(linkPath, false);
+    if (r.errno == 0 && r.node != null) return -17; // EEXIST
+    if (r.errno != 0 && r.errno != 2) return -r.errno;
+    String key = r.path;
+    String dir = parent(key);
+    if (dir == null || !isDir(dir)) return -2;
+    if (!writable(key)) return -13; // EACCES
+    if (tree.size() + unlinked.size() >= MAX_ENTRIES) return -28; // ENOSPC
+    Node n = new Node(false);
+    n.target = target;
+    n.mode = 0777;
+    n.size = target.getBytes(StandardCharsets.UTF_8).length;
+    n.id = ++nextId;
+    n.currentPath = key;
+    tree.put(key, n);
+    tell(FileWatch.CREATE, key);
+    notifyInotify(ArmInotify.IN_CREATE, n, key);
+    return 0;
+  }
+
+  synchronized int mkfifo(String path, int mode) {
+    if (path == null || path.isEmpty()) return -2;
+    Resolved r = resolvePath(path, false);
+    if (r.errno == 0 && r.node != null) return -17; // EEXIST
+    if (r.errno != 0 && r.errno != 2) return -r.errno;
+    String key = r.path;
+    String dir = parent(key);
+    if (dir == null || !isDir(dir)) return -2;
+    if (!writable(key)) return -13;
+    if (tree.size() + unlinked.size() >= MAX_ENTRIES) return -28;
+    Node n = new Node(false);
+    n.fifo = true;
+    n.mode = mode & 07777;
+    n.id = ++nextId;
+    n.currentPath = key;
+    tree.put(key, n);
+    tell(FileWatch.CREATE, key);
+    notifyInotify(ArmInotify.IN_CREATE, n, key);
+    return 0;
+  }
+
+  synchronized String readlink(String raw) {
+    Resolved r = resolvePath(raw, false);
+    return r.errno == 0 && r.node != null ? r.node.target : null;
+  }
+
+  private String resolveForMutation(String path) {
+    if (path == null || path.isEmpty() || path.equals("/")) return path;
+    Resolved r = resolvePath(path, false);
+    if (r.errno == 0 || (r.errno == 2 && !r.path.isEmpty())) return r.path;
+    String p = parent(path);
+    if (p == null) return normalizeAliases(path);
+    String resolvedParent = resolveForMutation(p);
+    String name = path.substring(path.lastIndexOf('/') + 1);
+    return resolvedParent.equals("/") ? "/" + name : resolvedParent + "/" + name;
+  }
+
   private boolean make(String path, boolean folder, boolean parents) {
-    if (!writable(path) || has(path) || path.length() > MAX_PATH) return false;
-    ProcessFiles there = away(path);
+    String key = resolveForMutation(path);
+    if (!writable(key) || has(key) || key.length() > MAX_PATH) return false;
+    ProcessFiles there = away(key);
     if (there != null) {
-      if (!there.make(path, folder, parents)) return false;
-      tell(FileWatch.CREATE, path);
+      if (!there.make(key, folder, parents)) return false;
+      tell(FileWatch.CREATE, key);
       return true;
     }
-    String dir = parent(path);
+    String dir = parent(key);
     if (!isDir(dir) && !(parents && make(dir, true, true))) return false;
+    // Re-resolve after parents may have been created or resolved through a symlink.
+    if (parents) {
+      key = resolveForMutation(key);
+      if (!writable(key) || has(key) || key.length() > MAX_PATH) return false;
+    }
     if (tree.size() + unlinked.size() >= MAX_ENTRIES) return false;
     Node node = new Node(folder);
     node.id = ++nextId;
-    tree.put(path, node);
-    tell(FileWatch.CREATE, path);
+    node.currentPath = key;
+    tree.put(key, node);
+    tell(FileWatch.CREATE, key);
+    notifyInotify(ArmInotify.IN_CREATE, node, key);
     return true;
   }
 
@@ -457,12 +859,18 @@ final class GuestFiles {
   String tempDir() { return pathOf(directory(data + "/cache")); }
 
   private String[] list(String path) {
-    install(path + "/");
-    if (!isDir(path)) return null;
-    ProcessFiles there = away(path);
-    if (there != null) return there.list(path);
+    String resolved = resolvePath(path);
+    if (vm.framework != null) {
+      String[] virt = ArtProc.list(vm, resolved);
+      if (virt != null) return virt;
+    }
+    install(resolved + "/");
+    cacerts(resolved + "/");
+    if (!isDir(resolved)) return null;
+    ProcessFiles there = away(resolved);
+    if (there != null) return there.list(resolved);
     List<String> names = new ArrayList<>();
-    String prefix = path.equals("/") ? "/" : path + "/";
+    String prefix = resolved.equals("/") ? "/" : resolved + "/";
     for (String key = tree.higherKey(prefix); key != null && key.startsWith(prefix);) {
       int end = key.indexOf('/', prefix.length());
       if (end < 0) names.add(key.substring(prefix.length()));
@@ -472,48 +880,65 @@ final class GuestFiles {
     return names.toArray(String[]::new);
   }
 
-  private boolean delete(String path) {
-    ProcessFiles there = away(path);
+  private boolean delete(String path) { return delete(path, true); }
+
+  private boolean delete(String path, boolean notify) {
+    String key = resolveForMutation(path);
+    ProcessFiles there = away(key);
     if (there != null) {
-      if (!there.delete(path)) return false;
-      tell(FileWatch.DELETE, path);
+      if (!there.delete(key)) return false;
+      if (notify) tell(FileWatch.DELETE, key);
       return true;
     }
-    Node n = tree.get(path);
-    if (!writable(path) || n == null || n.folder() && list(path).length > 0) return false;
-    tree.remove(path);
+    Node n = tree.get(key);
+    if (!writable(key) || n == null || n.folder() && list(key).length > 0) return false;
+    tree.remove(key);
+    n.links = 0;
     if (n.handles > 0) unlinked.put(n, true);
     n.release();
-    tell(FileWatch.DELETE, path);
+    if (notify) {
+      tell(FileWatch.DELETE, key);
+      notifyInotify(ArmInotify.IN_DELETE, n, key);
+    }
     return true;
   }
 
   private boolean rename(String src, String dst) {
-    ProcessFiles there = away(src);
+    String from = resolveForMutation(src);
+    String to = resolveForMutation(dst);
+    ProcessFiles there = away(from);
     if (there != null) {
-      if (!writable(dst) || !there.rename(src, dst)) return false;
-      tell(FileWatch.MOVED_FROM, src);
-      tell(FileWatch.MOVED_TO, dst);
+      if (!writable(to) || !there.rename(from, to)) return false;
+      tell(FileWatch.MOVED_FROM, from);
+      tell(FileWatch.MOVED_TO, to);
       return true;
     }
-    Node n = tree.get(src), old = tree.get(dst);
-    if (n == null || !writable(src) || !writable(dst) || !isDir(parent(dst)) || dst.startsWith(src + "/")) return false;
-    if (src.equals(dst)) return true;
-    if (old != null && (old.folder() != n.folder() || old.folder() && list(dst).length > 0)) return false;
+    Node n = tree.get(from), old = tree.get(to);
+    if (n == null || !writable(from) || !writable(to) || !isDir(parent(to)) || to.startsWith(from + "/")) return false;
+    if (from.equals(to)) return true;
+    if (old != null && (old.folder() != n.folder() || old.folder() && list(to).length > 0)) return false;
     Map<String, Node> moved = new LinkedHashMap<>();
-    String prefix = src + "/";
-    for (String key : tree.tailMap(src, true).keySet()) {
-      if (!key.startsWith(src)) break;
-      if (!key.equals(src) && !key.startsWith(prefix)) continue;
-      String newName = dst + key.substring(src.length());
+    String prefix = from + "/";
+    for (String key : tree.tailMap(from, true).keySet()) {
+      if (!key.startsWith(from)) break;
+      if (!key.equals(from) && !key.startsWith(prefix)) continue;
+      String newName = to + key.substring(from.length());
       if (newName.length() > MAX_PATH) return false;
       moved.put(newName, tree.get(key));
     }
-    if (old != null) delete(dst);
-    tree.keySet().removeIf(key -> key.equals(src) || key.startsWith(prefix));
-    tree.putAll(moved);
-    tell(FileWatch.MOVED_FROM, src);
-    tell(FileWatch.MOVED_TO, dst);
+    InotifyHook hook = inotify;
+    if (old != null) {
+      delete(to, false);
+      if (hook != null && old.id != 0) hook.onDeleteSelf(old.id);
+    }
+    tree.keySet().removeIf(key -> key.equals(from) || key.startsWith(prefix));
+    for (var e : moved.entrySet()) {
+      e.getValue().currentPath = e.getKey();
+      tree.put(e.getKey(), e.getValue());
+    }
+    tell(FileWatch.MOVED_FROM, from);
+    tell(FileWatch.MOVED_TO, to);
+    if (hook != null && n.id != 0) hook.onMove(from, to, n.id, n.folder());
     return true;
   }
 
@@ -570,8 +995,8 @@ final class GuestFiles {
       case "getParentFile()Ljava/io/File;" -> parent(p) == null ? null : file(parent(p));
       case "getAbsolutePath()Ljava/lang/String;" -> absolute(p);
       case "getAbsoluteFile()Ljava/io/File;" -> file(absolute(p));
-      case "getCanonicalPath()Ljava/lang/String;" -> canonical(p);
-      case "getCanonicalFile()Ljava/io/File;" -> file(canonical(p));
+      case "getCanonicalPath()Ljava/lang/String;" -> resolvePath(p);
+      case "getCanonicalFile()Ljava/io/File;" -> file(resolvePath(p));
       case "isAbsolute()Z" -> bit(p.startsWith("/"));
       case "isHidden()Z" -> bit(p.startsWith(".", p.lastIndexOf('/') + 1));
       case "equals(Ljava/lang/Object;)Z" -> bit(args[0] instanceof Obj o && o.data instanceof Name other && p.equals(other.path));
@@ -650,26 +1075,43 @@ final class GuestFiles {
 
   // ---- java.nio.file (GuestNio) ----
 
-  record Info(boolean folder, long size, long modified, long created, long id, int mode, boolean own) {}
-
-  synchronized Info info(String path) {
-    String key = canonical(name(path).path);
-    Node n = node(key);
-    return n == null ? null : describe(key, n);
+  record Info(boolean folder, long size, long modified, long created, long id, int mode, boolean own, int kind, int links) {
+    Info(boolean folder, long size, long modified, long created, long id, int mode, boolean own) {
+      this(folder, size, modified, created, id, mode, own, folder ? 0040000 : 0100000, folder ? 2 : 1);
+    }
+    boolean symlink() { return kind == 0120000; }
   }
+
+  synchronized Info info(String path) { return info(path, true); }
+
+  synchronized Info lstatInfo(String path) { return info(path, false); }
+
+  synchronized Info info(String path, boolean follow) {
+    Resolved r = resolvePath(path, follow);
+    return r.errno != 0 || r.node == null ? null : describe(r.path, r.node);
+  }
+
   private Info describe(String path, Node n) {
-    boolean own = path == null || writable(path) || path.equals(data), shared = path != null && (path.equals(EXTERNAL) || path.startsWith(EXTERNAL + "/"));
+    boolean own = path == null || writable(path) || path.equals(data)
+        || path.equals("/proc/self") || path.startsWith("/proc/self/")
+        || path.equals("/proc/" + Processes.pid()) || path.startsWith("/proc/" + Processes.pid() + "/");
+    boolean shared = path != null && (path.equals(EXTERNAL) || path.startsWith(EXTERNAL + "/"));
     int mode = shared ? n.folder() ? 0770 : 0660 : own ? n.mode : n.folder() ? 0755 : path.endsWith(".so") ? 0755 : 0644;
-    return new Info(n.folder(), n.size, n.modified, n.created, n.id, mode, own);
+    int kind = n.target != null ? 0120000 : n.fifo ? 0010000 : n.folder() ? 0040000 : 0100000;
+    int links = n.links == 0 ? 0 : n.folder() ? 2 : n.links;
+    return new Info(n.folder(), n.size, n.modified, n.created, n.id, mode, own, kind, links);
   }
   /** Changes the owner's and others' rights. Shared storage keeps its own, whatever is asked. */
   synchronized boolean mode(String path, int mode) {
-    String key = canonical(name(path).path);
-    Node n = node(key);
-    if (n == null || !writable(key) && !key.equals(data)) return false;
+    Resolved r = resolvePath(path, true);
+    if (r.errno != 0 || r.node == null) return false;
+    String key = r.path;
+    Node n = r.node;
+    if (!writable(key) && !key.equals(data)) return false;
     ProcessFiles there = away(key);
     if (there != null) return there.mode(key, mode);
     n.mode = mode & 07777;
+    notifyInotify(ArmInotify.IN_ATTRIB, n, key);
     return true;
   }
   private boolean may(String path, Node n, int bit) {
@@ -682,13 +1124,16 @@ final class GuestFiles {
   synchronized boolean remove(String path) { return delete(canonical(name(path).path)); }
   synchronized boolean move(String from, String to) { return rename(canonical(name(from).path), canonical(name(to).path)); }
   synchronized boolean modified(String path, long time) {
-    String key = canonical(name(path).path);
-    Node n = node(key);
-    if (n == null || !writable(key)) return false;
+    Resolved r = resolvePath(path, true);
+    if (r.errno != 0 || r.node == null) return false;
+    String key = r.path;
+    Node n = r.node;
+    if (!writable(key)) return false;
     ProcessFiles there = away(key);
     if (there == null) n.modified = time;
     else if (!there.modified(key, time)) return false;
     tell(FileWatch.ATTRIB, key);
+    notifyInotify(ArmInotify.IN_ATTRIB, n, key);
     return true;
   }
   synchronized boolean mayWrite(String path) { return writable(canonical(name(path).path)); }
@@ -803,9 +1248,14 @@ final class GuestFiles {
     private GuestChannel channel;
     private Closeable stream; // only for a channel borrowing a parcel stream's descriptor
     private Set<Cursor> views; // such channels on this open file, possibly through different duplicates
+    Runnable onClose;
 
     Cursor(String raw, boolean write, boolean append, boolean truncate) throws IOException {
-      path = canonical(name(raw).path);
+      Resolved resolved = resolvePath(raw, true);
+      if (resolved.errno == 20) throw new FileNotFoundException(raw + ": open failed: ENOTDIR (Not a directory)");
+      if (resolved.errno == 40) throw new FileNotFoundException(raw + ": open failed: ELOOP (Too many symbolic links encountered)");
+      if (resolved.errno == 36) throw new FileNotFoundException(raw + ": open failed: ENAMETOOLONG (File name too long)");
+      path = resolved.path.isEmpty() ? canonical(name(raw).path) : resolved.path;
       status = new Append();
       status.enabled = append;
       ProcessFiles there = away(path);
@@ -819,7 +1269,7 @@ final class GuestFiles {
         return;
       }
       if (write && !tree.containsKey(path)) make(path, false, false);
-      Node n = node(path);
+      Node n = GuestFiles.this.node(path);
       if (n == null || n.folder() || write && !writable(path))
         throw new FileNotFoundException(raw + ": open failed: " + (n == null ? "ENOENT (No such file or directory)"
             : n.folder() ? "EISDIR (Is a directory)" : "EACCES (Permission denied)"));
@@ -831,17 +1281,21 @@ final class GuestFiles {
       if (truncate) resize(0);
       n.handles++;
       tell(FileWatch.OPEN, path);
+      notifyInotify(ArmInotify.IN_OPEN, n, path);
     }
 
     /** Another descriptor of the same open file. */
     Cursor(Cursor from) throws IOException { this(from, true); }
 
     /** A positional writer may keep a private offset, even when resize clamps the cursor. */
-    Cursor(Cursor from, boolean sharePosition) throws IOException {
+    Cursor(Cursor from, boolean sharePosition) throws IOException { this(from, sharePosition, from.write); }
+
+    /** A service may hand out a read-only view of its anonymous file. Never upgrade access. */
+    Cursor(Cursor from, boolean sharePosition, boolean writable) throws IOException {
       node = from.current();
       place = sharePosition ? from.place : new int[1];
       path = from.path;
-      write = from.write;
+      write = from.write && writable;
       status = from.status;
       read = from.read;
       node.handles++;
@@ -878,6 +1332,7 @@ final class GuestFiles {
       if (node == null) throw new IOException("Stream Closed");
       return node;
     }
+    Node node() { return node; }
     boolean open() { return node != null; }
     private Node stat() {
       if (node == null) return null;
@@ -924,8 +1379,10 @@ final class GuestFiles {
         if (!fd.closed) Descriptors.close(vm, fd);
         return;
       }
+      Runnable hook;
       synchronized (GuestFiles.this) {
         if (node == null) return;
+        Node closing = node;
         node.locks.removeIf(lock -> lock.channel() == channel);
         node.handles--;
         if (remote != 0 && --uses[0] == 0) vm.processes.files.close(remote);
@@ -934,8 +1391,13 @@ final class GuestFiles {
           node.release();
         }
         node = null;
-        tell(write ? FileWatch.CLOSE_WRITE : FileWatch.CLOSE_NOWRITE, path);
+        hook = onClose;
+        onClose = null;
+        String current = closing.currentPath != null ? closing.currentPath : path;
+        tell(write ? FileWatch.CLOSE_WRITE : FileWatch.CLOSE_NOWRITE, current);
+        notifyInotify(write ? ArmInotify.IN_CLOSE_WRITE : ArmInotify.IN_CLOSE_NOWRITE, closing, current);
       }
+      if (hook != null) hook.run();
     }
 
     int size() throws IOException { synchronized (GuestFiles.this) { return remote == 0 ? current().size : Objects.requireNonNullElse(stat(), current()).size; } }
@@ -959,8 +1421,12 @@ final class GuestFiles {
         n.truncate(size);
         n.size = size;
         n.modified = System.currentTimeMillis();
-        tell(FileWatch.MODIFY, path);
-        if (clampPosition && place[0] > size) place[0] = size;
+        if (clampPosition) {
+          String current = n.currentPath != null ? n.currentPath : path;
+          tell(FileWatch.MODIFY, current);
+          notifyInotify(ArmInotify.IN_MODIFY, n, current);
+          if (place[0] > size) place[0] = size;
+        }
       }
     }
 
@@ -1000,7 +1466,9 @@ final class GuestFiles {
         if (end > n.size) resize(end, false);
         n.write(at, buf, off, len);
         n.modified = System.currentTimeMillis();
-        tell(FileWatch.MODIFY, path);
+        String current = n.currentPath != null ? n.currentPath : path;
+        tell(FileWatch.MODIFY, current);
+        notifyInotify(ArmInotify.IN_MODIFY, n, current);
         return (int) end;
       }
     }
@@ -1171,7 +1639,8 @@ final class GuestFiles {
       Descriptors.Fd parcel = Descriptors.descriptor(self.data);
       if (parcel != null) return parcel.handle();
       Obj fd = new Obj(DESCRIPTOR);
-      fd.data = Objects.requireNonNull(cursor(self.data));
+      Cursor c = cursor(self.data);
+      fd.data = c != null ? c : self.data instanceof Descriptors.End end ? end : Objects.requireNonNull(c);
       return fd;
     }
     if (owner.equals(FILE)) {
@@ -1239,10 +1708,17 @@ final class GuestFiles {
         in = device(path);
         out = OutputStream.nullOutputStream(); // seeding or discarding
       } else {
-        Cursor c = new Cursor(path, write, append, write && !append);
-        c.read = !write;
-        in = c.input;
-        out = c.output;
+        Resolved resolved = resolvePath(path, true);
+        if (resolved.errno == 0 && resolved.node != null && resolved.node.fifo) {
+          Descriptors.Pipe pipe = resolved.node.fifoPipe();
+          if (write) out = new Descriptors.Sink(pipe);
+          else in = new Descriptors.Source(pipe);
+        } else {
+          Cursor c = new Cursor(path, write, append, write && !append);
+          c.read = !write;
+          in = c.input;
+          out = c.output;
+        }
       }
     }
     stream.data = switch (owner) {

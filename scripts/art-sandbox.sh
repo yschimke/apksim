@@ -34,39 +34,73 @@ art_real() {
 }
 
 art_sandbox() {
-  local apk="$1" e shot="" shot_name="" slots="" adb="" control="" replay="" java="$JAVA" ro="" rw="" i sdk pkg
+  local apk="$1" e shot="" shot_name="" trace="" trace_name="" rec="" rec_crash_dir="" slots="" adb="" control="" replay="" record="" fetch_out="" java="$JAVA" ro="" rw="" i sdk pkg
   local -a files=()
-  local processes="" binder="" storage="" instrument="" bundles="" coverage=""
+  local processes="" binder="" storage="" instrument="" bundles="" coverage="" movies="" skin="" skins_dir="" skins_shared=""
   shift
-  [[ -z "$apk" || "$apk" == /* ]] || apk="$PWD/$apk"
+  [[ -z "$apk" || "$apk" == /* || "$apk" == http://* || "$apk" == https://* ]] || apk="$PWD/$apk"
   i=0
   for e in "$@"; do
     i=$((i + 1))
     [[ -z "${ART_JVM_ARG[i-1]:-}" ]] || continue
     case "$e" in
       -Dapksim.screenshot=*) shot="${e#*=}" ;;
+      -Dapksim.trace=*) trace="${e#*=}" ;;
+      -Dapksim.rec=*) rec="${e#*=}" ;;
+      -Dapksim.rec.crashDir=*) rec_crash_dir="${e#*=}" ;;
       -Dapksim.dataSlots=*) slots="${e#*=}" ;;
       -Dapksim.processes=*) processes="${e#*=}" ;;
       -Dapksim.instrument=*) instrument=1 ;;
+      -Dapksim.record.dir=*) movies="${e#*=}" ;;
       -Dapksim.bundles=*) bundles="${e#*=}" ;;
       -Dapksim.coverage.dir=*) coverage="${e#*=}" ;;
       -Dapksim.testOutputs=*) storage="${e#*=}" ;;
       -Dapksim.adb=*) adb=1 ;;
       -Dapksim.control=*) control=1 ;;
-      -Dapksim.network=replay:*) replay=1; files+=("${e#*=replay:}") ;;
+      -Dapksim.network=replay:*)
+        replay=1
+        files+=("${e#*=replay:}")
+        [[ -f "${e#*=replay:}.secrets" && ! -L "${e#*=replay:}.secrets" ]] && files+=("${e#*=replay:}.secrets") ;;
+      -Dapksim.network=record:*) record="${e#*=record:}" ;;
+      -Dapksim.networkUnmatched=fetch:*) fetch_out="${e#*=fetch:}" ;;
+      -Dapksim.downloadNetrc=true) [[ -f "$HOME/.netrc" ]] && files+=("$HOME/.netrc") ;;
+      -Dapksim.camera=fake=*) files+=("${e#*=fake=}") ;;
+      -Dapksim.mic=*)
+        case "${e#*=}" in
+          off|synthetic) ;;
+          *) files+=("${e#*=}") ;;
+        esac ;;
+      -Dapksim.deviceProfile.*=*) files+=("${e#*=}") ;;
+      -Dapksim.skin=*) [[ "${e#*=}" == off || -z "${e#*=}" ]] || skin=1 ;;
+      -Dapksim.skinsDir=*) skins_dir="${e#*=}" ;;
+      -Dapksim.skinsShared=*) skins_shared="${e#*=}" ;;
+      -Dapksim.networkTrust=*) [[ "${e#*=}" == inline:* ]] || files+=("${e#*=}") ;;
       -Dapksim.experimental.gmsLocation=true) files+=("$ROOT/work/experimental/portable-fused.jar") ;;
       -Dapksim.experimental.gmsWearable=true) files+=("$ROOT/work/experimental/portable-wearable.jar") ;;
       -Dapksim.plugin.*=*) files+=("${e#*=}") ;;
+      -Dapksim.ble.*=*)
+        case "${e#*=}" in
+          battery|battery:*|heart-rate|heart-rate:*|'{'*|'['*) ;;
+          *) files+=("${e#*=}") ;;
+        esac ;;
     esac
   done
   [[ "$java" == */* ]] || java="$(type -P "$java")" || art_sandbox_die "no java on PATH"
   # Input files, each readable by itself. What is missing is the engine's to report.
-  for e in "$apk" "${TEST_APK:-}" "${CONTROL_TOKEN_FILE:-}" "${APKSIM_ART_FFMPEG:-}"; do [[ -n "$e" ]] && files+=("$e"); done
+  for e in "$apk" "${TEST_APK:-}" "${CONTROL_TOKEN_FILE:-}" "${APKSIM_ART_FFMPEG:-}" "${HEADERS_FILE:-}"; do [[ -n "$e" ]] && files+=("$e"); done
   for i in "${!files[@]}"; do [[ -f "${files[i]}" ]] || unset "files[i]"; done
   # A new scratch folder: one that a killed launch with this PID left may hold links.
   [[ ! -L "$STATE/tmp" ]] || art_sandbox_die "$STATE/tmp is a link"
-  if [[ -e "$STATE/tmp/$$" || -L "$STATE/tmp/$$" ]]; then rm -rf "${STATE:?}/tmp/$$"; fi
-  mkdir -p "$STATE/tmp" ${control:+"$STATE/screenshots"} && mkdir -m 700 "$STATE/tmp/$$" || art_sandbox_die "cannot make $STATE/tmp/$$"
+  local keep_headers=""
+  if [[ -n "${HEADERS_FILE:-}" && "$HEADERS_FILE" == "$STATE/tmp/$$/"* && -f "$HEADERS_FILE" && ! -L "$HEADERS_FILE" && ! -L "$STATE/tmp/$$" ]]; then
+    keep_headers=1
+  fi
+  if [[ -z "$keep_headers" ]]; then
+    if [[ -e "$STATE/tmp/$$" || -L "$STATE/tmp/$$" ]]; then rm -rf "${STATE:?}/tmp/$$"; fi
+    mkdir -p "$STATE/tmp" ${control:+"$STATE/screenshots"} ${rec:+"$STATE/screenshots"} && mkdir -m 700 "$STATE/tmp/$$" || art_sandbox_die "cannot make $STATE/tmp/$$"
+  else
+    mkdir -p "$STATE/tmp" ${control:+"$STATE/screenshots"} ${rec:+"$STATE/screenshots"} || art_sandbox_die "cannot make $STATE/tmp"
+  fi
   trap 'rmdir "$STATE/tmp/$$" 2>/dev/null || true' EXIT
   if [[ -n "$shot" ]]; then
     [[ "$shot" == /* ]] || shot="$PWD/$shot"
@@ -74,14 +108,20 @@ art_sandbox() {
     shot_name="${shot##*/}"
     if [[ -e "$shot" ]]; then shot_name=""; else shot="${shot%/*}/"; mkdir -p "$shot" || art_sandbox_die "--shot: no folder $shot"; fi
   fi
-  art_real "$HOME" "$ROOT" "$ROOT/work" "$STATE" "$java" "$PWD" ${shot:+"$shot"} ${files[@]+"${files[@]}"}
+  if [[ -n "$trace" ]]; then
+    [[ "$trace" == /* ]] || trace="$PWD/$trace"
+    [[ ! -L "$trace" && ( ! -e "$trace" || -f "$trace" ) ]] || art_sandbox_die "--trace: cannot write $trace"
+    trace_name="${trace##*/}"
+    if [[ -e "$trace" ]]; then trace_name=""; else trace="${trace%/*}/"; mkdir -p "$trace" || art_sandbox_die "--trace: no folder $trace"; fi
+  fi
+  art_real "$HOME" "$ROOT" "$ROOT/work" "$STATE" "$java" "$PWD" ${shot:+"$shot"} ${trace:+"$trace"} ${files[@]+"${files[@]}"}
   local home="${ART_REAL[0]}" root="${ART_REAL[1]}" work="${ART_REAL[2]}" state="${ART_REAL[3]}" cwd="${ART_REAL[5]}"
   java="${ART_REAL[4]}"
   local jdk="${java%/bin/*}" n=6
   [[ -f "$jdk/lib/modules" ]] || art_sandbox_die "the ART sandbox needs the java of a JDK, got $java"
   JAVA="$java" STATE="$state"
   if [[ -n "$shot" ]]; then
-    shot="${ART_REAL[6]}${shot_name:+/$shot_name}" n=7
+    shot="${ART_REAL[n]}${shot_name:+/$shot_name}" n=$((n + 1))
     [[ "$shot_name" != *[\"\\]* && "$shot_name" != *$'\n'* && "$shot_name" != *$'\r'* ]] || art_sandbox_die "--shot: no quotes, backslashes or line breaks: $shot_name"
     # Naming a file lets the app write it. Never one of apksim's: nothing in an install, and only a picture elsewhere here.
     if [[ "$shot" == "$state/cache/"* || "$shot" == "$root/"* && "$shot" != "$state/"* && -f "$root/work/release" ||
@@ -90,11 +130,77 @@ art_sandbox() {
     fi
     rw="(allow file-write* (require-all (literal \"$shot\") (vnode-type REGULAR-FILE)))"
   fi
+  if [[ -n "$trace" ]]; then
+    trace="${ART_REAL[n]}${trace_name:+/$trace_name}" n=$((n + 1))
+    [[ "$trace_name" != *[\"\\]* && "$trace_name" != *$'\n'* && "$trace_name" != *$'\r'* ]] || art_sandbox_die "--trace: no quotes, backslashes or line breaks: $trace_name"
+    if [[ "$trace" == "$state/cache/"* || "$trace" == "$root/"* && "$trace" != "$state/"* && -f "$root/work/release" ||
+          ( "$trace" == "$root/"* || "$trace" == "$state/"* ) && "$trace" != *.perfetto-trace && "$trace" != *.pftrace ]]; then
+      art_sandbox_die "--trace: $trace is among apksim's own files"
+    fi
+    rw="$rw
+(allow file-write* (require-all (require-any (literal \"$trace\") (literal \"$trace.apksim-tmp\")) (vnode-type REGULAR-FILE)))"
+  fi
   for ((; n < ${#ART_REAL[@]}; n++)); do ro="$ro (literal \"${ART_REAL[n]}\")"; done
+  # --network record FILE and --network-unmatched fetch:OUT write only the named file and its atomic temp (plus .secrets for fetch).
+  local out_kind out_path out_dir out_name out_real
+  for out_kind in record fetch; do
+    if [[ "$out_kind" == record ]]; then out_path="$record"; else out_path="$fetch_out"; fi
+    [[ -n "$out_path" ]] || continue
+    [[ "$out_path" == /* ]] || out_path="$cwd/$out_path"
+    [[ ! -L "$out_path" && ( ! -e "$out_path" || -f "$out_path" ) ]] || art_sandbox_die "--network $out_kind: cannot write $out_path"
+    out_name="${out_path##*/}"
+    [[ "$out_name" != *[\"\\]* && "$out_name" != *$'\n'* && "$out_name" != *$'\r'* ]] || art_sandbox_die "--network $out_kind: invalid filename: $out_name"
+    out_dir="${out_path%/*}"
+    [[ -d "$out_dir" ]] || art_sandbox_die "--network $out_kind: no folder $out_dir"
+    art_real "$out_dir"
+    out_real="${ART_REAL[0]}/$out_name"
+    if [[ "$out_real" == "$state/cache/"* || "$out_real" == "$work/runtime/"* || "$out_real" == "$work/lib/"* ||
+          "$out_real" == "$state/autofill/"* || ( "$out_real" == "$root/"* && "$out_real" != "$state/"* && -f "$root/work/release" ) ||
+          ( ( "$out_real" == "$root/"* || "$out_real" == "$state/"* ) && "$out_real" != *.har ) ]]; then
+      art_sandbox_die "--network $out_kind: $out_real is among apksim's own files"
+    fi
+    rw="$rw
+(allow file-read* file-write* (require-all (vnode-type REGULAR-FILE) (require-any (literal \"$out_real\") (literal \"$out_real.apksim-tmp\"))))"
+    if [[ "$out_kind" == fetch ]]; then
+      rw="$rw
+(allow file-read* file-write* (require-all (vnode-type REGULAR-FILE) (require-any (literal \"$out_real.secrets\") (literal \"$out_real.secrets.apksim-tmp\"))))"
+    fi
+  done
+  if [[ -n "$skin" ]]; then
+    local -a sdirs=()
+    local sd="${skins_dir:-$HOME/.apksim/skins}"
+    [[ -n "$sd" && -d "$sd" ]] && sdirs+=("$sd")
+    if [[ -n "$skins_shared" ]]; then
+      local IFS=:
+      for sd in $skins_shared; do [[ -n "$sd" && -d "$sd" ]] && sdirs+=("$sd"); done
+    fi
+    for sd in ${sdirs[@]+"${sdirs[@]}"}; do
+      art_real "$sd"
+      sd="${ART_REAL[0]}"
+      if [[ "$sd" != / && "$home/" != "$sd/"* && "$root/" != "$sd/"* && "$state/" != "$sd/"* && "$work/" != "$sd/"* && "$jdk/" != "$sd/"* ]]; then
+        ro="$ro (subpath \"$sd\")"
+      fi
+    done
+  fi
+  if [[ -n "$rec_crash_dir" ]]; then
+    [[ "$rec_crash_dir" == /* ]] || rec_crash_dir="$PWD/$rec_crash_dir"
+    mkdir -p "$rec_crash_dir" || art_sandbox_die "--rec-crash-dir: cannot create $rec_crash_dir"
+    art_real "$rec_crash_dir"
+    rec_crash_dir="${ART_REAL[0]}"
+    if [[ "$rec_crash_dir" == / || "$rec_crash_dir" == /private/tmp || "$rec_crash_dir" == /private/var/tmp || "$home/" == "$rec_crash_dir/"* || "$state/" == "$rec_crash_dir/"* || "$root/" == "$rec_crash_dir/"* ||
+          "$work/" == "$rec_crash_dir/"* || "$jdk/" == "$rec_crash_dir/"* || "$rec_crash_dir" == "$jdk/"* ||
+          "$rec_crash_dir/" == "$root/"* && ( "$rec_crash_dir/" != "$work/"* || -f "$root/work/release" ) ||
+          "$rec_crash_dir/" == "$work/runtime/"* || "$rec_crash_dir/" == "$work/lib/"* || "$rec_crash_dir/" == "$state/cache/"* ||
+          "$rec_crash_dir/" == "$state/autofill/"* ]]; then
+      art_sandbox_die "use a dedicated --rec-crash-dir outside apksim's own files: $rec_crash_dir"
+    fi
+    rw="$rw
+(allow file-read* file-write* (subpath \"$rec_crash_dir\"))"
+  fi
   # Only the test invocation gets these grants. Resolve before cd /, and never grant a whole install,
   # state folder, checkout, home or filesystem because the output path names (or links to) one.
   if [[ -n "$instrument" ]]; then
-    for e in "$bundles" "$coverage" "$storage"; do
+    for e in "$bundles" "$coverage" "$movies" "$storage"; do
       [[ -n "$e" ]] || continue
       art_real "$e"
       e="${ART_REAL[0]}"
@@ -113,7 +219,7 @@ art_sandbox() {
     mkdir -p "$storage" || art_sandbox_die "cannot create $storage"
     art_real "$storage"
     [[ "${ART_REAL[0]}" == "$storage" ]] || art_sandbox_die "test storage must not be a link: $storage"
-    for e in "$bundles" "$coverage" "$storage"; do
+    for e in "$bundles" "$coverage" "$movies" "$storage"; do
       [[ -n "$e" ]] || continue
       art_real "$e"
       rw="$rw
@@ -127,12 +233,14 @@ art_sandbox() {
       ro="$ro (subpath \"${ART_REAL[0]}\")"
     done
   fi
-  # A control client names its pictures: temporary folders and the state folder's own, not app data or scratch.
+  # A control client names its pictures, traces, recordings and UI exports: temporary folders and the state folder's own.
   [[ -z "$control" ]] || rw="$rw
-(allow file-write* (require-all (regex #\"[.]png\$\") (vnode-type REGULAR-FILE) (require-any
+(allow file-write* (require-all (regex #\"([.](png|perfetto-trace|pftrace|apkrec|json|apksim-tmp)|/[.]apksim-(ui|rec)-[^/]+[.]tmp)\$\") (vnode-type REGULAR-FILE) (require-any
   (subpath \"$state/screenshots\") (subpath \"$state/mcp-out\") (subpath \"$state/mcp-tmp\")
   (require-all (require-any (subpath \"/private/tmp\") (regex #\"^/private/var/folders/[^/]+/[^/]+/T/\"))
     (require-not (subpath \"$home\")) (require-not (subpath \"$root\")) (require-not (subpath \"$state\"))))))"
+  [[ -z "$rec" || -n "$control" ]] || rw="$rw
+(allow file-write* (require-all (regex #\"([.]apkrec|/[.]apksim-rec-[^/]+[.]tmp)\$\") (vnode-type REGULAR-FILE) (subpath \"$state/screenshots\")))"
   # WebKit compiles the rules that keep a page offline in the user's temporary folder, whatever TMPDIR says.
   [[ -z "$ART_WEBVIEW" ]] || rw="$rw
 (allow file-read* file-write* (require-all (vnode-type REGULAR-FILE)
@@ -141,7 +249,9 @@ art_sandbox() {
 (allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\") (path-literal \"/private/var/run/syslog\")))"
   # Loopback too: the control and adb ports only accept. Accepting stays allowed, since no rule for inbound can tell Java's
   # 127.0.0.1 (::ffff:127.0.0.1 on an IPv6 socket) from every address.
-  if [[ -n "${NO_NET:-}$replay" ]]; then
+  local net_off="${NO_NET:-}"
+  [[ -n "$replay" && -z "$fetch_out" ]] && net_off=1
+  if [[ -n "$net_off" ]]; then
     net="(deny network-outbound)"
     # nsurlsessiond makes connections for other processes. WebKit fails without it, and has a network process of its own.
     [[ -n "$ART_WEBVIEW" ]] || net="$net
@@ -149,7 +259,7 @@ art_sandbox() {
   fi
   # Binder normally uses loopback. Offline, permit only Unix domain sockets in this launch's private
   # folder. Keep names short even in deep checkouts (macOS sockaddr_un holds 104 bytes).
-  if [[ "$processes" == declared && -n "${NO_NET:-}$replay" ]]; then
+  if [[ "$processes" == declared && -n "$net_off" ]]; then
     binder="$(mktemp -d /private/tmp/apksim-binder.XXXXXXXX)" || art_sandbox_die "cannot create Binder directory"
     # Until exec, even a failed --data-slots manifest read must release this launch's directory.
     ART_BINDER="$binder"

@@ -3,6 +3,16 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## ART launch identity
+
+DeviceIdentity validates build overrides and applies them to each AndroidContext before guest code.
+The launch, test discovery and each test VM share the declarations. They parse separate ABI arrays.
+Declared secondary processes and adb instrumentation inherit the options. Packages applies feature
+overrides after the device defaults. The device identity group in art-guest-check.py checks the
+startup values and typed Build fields. The serial stays unavailable unless explicitly set.
+BuildProperties snapshots the corresponding system properties before an app can mutate ABI arrays.
+The kit's SystemProperties and AdbShell share that snapshot. BuildPropertiesTest covers both paths.
+
 ## The launcher
 - `--plugin FILE.jar` is a local option, repeated in order. The launcher gives each absolute path of a service
   plugin (`api=1`; the others: plugins.md) its own `apksim.plugin.N` property, outside the standby hand-off list, and skips per-APK AOT. Never extend the JVM
@@ -19,6 +29,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - `apksim compat [--json] APP.apk` runs scripts/compat.py under isolated Python 3 after handing off to a
   pinned release and before standby or AOT work. It reads a local APK only. The running instance's `compat`
   command is unrelated (control-commands.md).
+- `apksim smoke APP.apk...` and `apksim layout PORT --out FILE.html` use the same dispatch point and
+  isolated Python. Only smoke starts instances. It disables default launch settings, autofill, standby
+  and training for its headless children. See [smoke tests](../smoke.md) and [scripts](scripts-docs-ci.md).
 - `apksim use [X.Y.Z|latest|default]` (`scripts/use.sh`) pins an installed release to another one; `apksim inspect
   [optional|on|off]` sets the beam inspector and restarts the agent. Both are handled before the pin's hand-off
   (docs/beam.md "Versions"). `apksim avd ...` and `apksim emulator ...` (`scripts/avd.sh`, issue 878, adb.md
@@ -129,7 +142,11 @@ are on the default engine's path. Rebuild with `scripts/build-art.sh` or `script
   integer or boolean. For `--activity`, keep the default values of `android:enabled` references on activities and
   aliases, even those without filters. `Main` selects the component after closing the APK and before installing the
   device resolver. `ResourcesTest` checks both launch paths and the switch to device resources on the code-free
-  launch-priority fixture.
+  launch-priority fixture. Its selected `.High` class is absent, so launching still fails. For a package
+  declaring `android:hasCode="false"`, `Apk.launchTarget` allows the framework's Activity and NativeActivity.
+  An alias keeps its component name while the check uses the target class. `ResourcesTest` launches the
+  no-DEX `testapks/framework-activity` alias, checks the themed background pixel and rejects a missing class.
+  Rebuild its APK with `testapks/framework-activity/build.sh` and build-tools 36.0.0.
   `Apk` reads small DEX entries directly and streams larger
   ones to temporary delete-on-close mappings. `Vm` resolves guest classes on demand, owns static initialization
   state and dispatches methods across DEX files. `Interpreter` executes code units in register frames with
@@ -179,8 +196,11 @@ are on the default engine's path. Rebuild with `scripts/build-art.sh` or `script
   Headless mode draws the first frame and screenshots. Before reporting the frame, Main checks again
   for worker failures during rasterization. The EGL fixture exposed a race in one-shot launches when a
   surface callback failed after the initial check. Frame counts include layout updates without pixels.
-- `art/jvm.options` starts at 16 MiB with an 8 MiB young generation, serial GC and C1. The heap limit is
-  512 MiB. Native launches add `art/jvm-native.options` for a 1 GiB heap limit and a larger code cache.
+- `art/jvm.options` starts at 16 MiB with `-XX:NewRatio=2 -XX:MaxNewSize=24m` (replacing `-Xmn8m` to cut
+  startup minor GCs while shrinking idle footprint after `IdleTrim` by 1–5 MiB), serial GC, C1, and
+  `-XX:ReservedCodeCacheSize=128m` (virtual reservation so long multi-test Compose runs do not exhaust the
+  code cache). The heap limit is 512 MiB, and `Jit` uses up to 2 background compiler threads. Native
+  launches add `art/jvm-native.options` for a 1 GiB heap limit and a larger code cache.
   An APK with `libflutter.so` also gets `art/jvm-c2.options`, the JVM's optimizing compiler (`ART_C2` in the launcher,
   `art_jdk.computes_natively`), and so does one whose `assets/index.android.bundle` does not start with Hermes' magic number:
   its engine compiles all that JavaScript as guest code. With 11 MB of it the content came after 16 s instead of 22 s, for

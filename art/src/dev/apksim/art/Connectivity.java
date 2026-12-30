@@ -7,14 +7,62 @@ import java.net.HttpURLConnection;
 import java.net.Socket;
 import java.util.WeakHashMap;
 
-/** The guest's radios. A launch without network access cannot be brought online by a control command. */
+/** The guest's simulated radios and the separate launch policy for network access. */
 final class Connectivity {
   static final String MANAGER = "Landroid/net/ConnectivityManager;", NETWORK = "Landroid/net/Network;", WIFI = "Landroid/net/wifi/WifiManager;";
+  static final String AWARE = "Landroid/net/wifi/aware/WifiAwareManager;", RTT = "Landroid/net/wifi/rtt/WifiRttManager;";
   private static final int[] LEVELS = {-95, -82, -71, -60, -50};
 
+  // A feature override can expose the manager. It cannot turn an ordinary Wi-Fi connection
+  // into an Aware cluster or a ranging radio. Check permissions even on a cached manager.
+  static Object optionalWifi(Vm vm, String owner, String method, Object[] a) {
+    if (owner.equals(RTT)) {
+      if (method.equals("isAvailable()Z")) return 0;
+      if (!method.equals("getRttCharacteristics()" + Extras.BUNDLE)) return Platform.MISSING;
+      requireWifiState(vm);
+      return vm.construct(Extras.BUNDLE);
+    }
+    return switch (method) {
+      case "isAvailable()Z", "isDeviceAttached()Z", "isInstantCommunicationModeEnabled()Z",
+           "isSetChannelOnDataPathSupported()Z" -> { requireWifiState(vm); yield 0; }
+      case "getAvailableAwareResources()Landroid/net/wifi/aware/AwareResources;",
+           "getCharacteristics()Landroid/net/wifi/aware/Characteristics;" -> { requireWifiState(vm); yield null; }
+      case "getPairedDevices(Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V",
+           "isOpportunisticModeEnabled(Ljava/util/concurrent/Executor;Ljava/util/function/Consumer;)V" -> {
+        requireWifiState(vm);
+        if (a[0] == null || a[1] == null) throw new Vm.Thrown(new NullPointerException("executor and callback required"));
+        Object value = method.startsWith("getPairedDevices") ? new java.util.ArrayList<>() : Boolean.FALSE;
+        Tasks.execute(vm, a[0], () -> vm.call(a[1], "accept", "(Ljava/lang/Object;)V", value));
+        yield null;
+      }
+      default -> Platform.MISSING;
+    };
+  }
+
+  private static void requireWifiState(Vm vm) {
+    if (vm.framework.context.permission("android.permission.ACCESS_WIFI_STATE") != 0)
+      throw new Vm.Thrown(new SecurityException("requires android.permission.ACCESS_WIFI_STATE"));
+  }
+
   record Radios(boolean wifi, boolean mobile, boolean airplane, int signal) {
-    boolean online() { return !airplane && (wifi || mobile); }
-    int transport() { return !online() ? -1 : wifi ? 1 : 0; }
+    Radios(boolean airplane) { this(true, false, airplane, -50); }
+    boolean wifiConnected() { return wifi && !airplane; }
+    boolean mobileConnected() { return mobile && !airplane; }
+    boolean online() { return wifiConnected() || mobileConnected(); }
+    int transport() { return wifiConnected() ? 1 : mobileConnected() ? 0 : -1; }
+
+    // Internal to adb instrumentation. A traffic profile alone cannot distinguish Wi-Fi from cellular.
+    String snapshot() { return wifi + "," + mobile + "," + airplane + "," + signal; }
+
+    static Radios restore(String snapshot) {
+      if (!snapshot.matches("(true|false),(true|false),(true|false),-?[0-9]{1,3}"))
+        throw new IllegalArgumentException("invalid radio snapshot");
+      String[] fields = snapshot.split(",");
+      int signal = Integer.parseInt(fields[3]);
+      if (signal < -127 || signal > 0) throw new IllegalArgumentException("invalid RSSI");
+      return new Radios(Boolean.parseBoolean(fields[0]), Boolean.parseBoolean(fields[1]),
+          Boolean.parseBoolean(fields[2]), signal);
+    }
 
     String status() {
       int level = signal < -88 ? 0 : signal < -77 ? 1 : signal < -66 ? 2 : signal < -55 ? 3 : 4;
@@ -63,19 +111,54 @@ final class Connectivity {
     }
   }
 
-  /** Set before app code runs, including discovery of instrumentation tests. Offline can leave airplane
-   * mode. Blocked has no radios to restore and refuses every attempt to bring the network up. */
-  record Profile(TrafficProfile shape, boolean blocked) {
+  /** Set before app code runs, including discovery of instrumentation tests. --no-network blocks
+   * traffic independently of the profile that Android reports to the app. */
+  record Profile(TrafficProfile shape, boolean blocked, Radios initial) {
+    Profile(TrafficProfile shape, boolean blocked) { this(shape, blocked, new Radios(shape == TrafficProfile.OFFLINE)); }
     static final Profile ONLINE = new Profile(TrafficProfile.ONLINE, false);
     static final Profile OFFLINE = new Profile(TrafficProfile.OFFLINE, false);
-    static final Profile BLOCKED = new Profile(TrafficProfile.OFFLINE, true);
+    static final Profile BLOCKED = OFFLINE.blockedLaunch();
 
     static Profile parse(String name) { return new Profile(TrafficProfile.parse(name), false); }
 
+    Profile blockedLaunch() { return new Profile(shape, true, initial); }
+
+    Profile blockedLaunch(String snapshot) {
+      if (snapshot == null) return blockedLaunch();
+      Radios radios = Radios.restore(snapshot);
+      if (radios.online() != initial.online()) throw new IllegalArgumentException("radio snapshot disagrees with profile");
+      return new Profile(shape, true, radios);
+    }
+
+    static int parseSignal(String spec) {
+      if (spec == null || spec.isEmpty()) throw new IllegalArgumentException("--wifi-signal takes dBm (-126..-1) or level:N (0-4)");
+      if (spec.startsWith("level:")) {
+        try {
+          int level = Integer.parseInt(spec.substring(6));
+          if (level < 0 || level >= LEVELS.length) throw new IllegalArgumentException("--wifi-signal level takes 0-4");
+          return LEVELS[level];
+        } catch (NumberFormatException e) {
+          throw new IllegalArgumentException("--wifi-signal level takes 0-4");
+        }
+      }
+      try {
+        int dbm = Integer.parseInt(spec);
+        if (dbm < -126 || dbm > -1) throw new IllegalArgumentException("--wifi-signal takes dBm (-126..-1) or level:N (0-4)");
+        return dbm;
+      } catch (NumberFormatException e) {
+        throw new IllegalArgumentException("--wifi-signal takes dBm (-126..-1) or level:N (0-4)");
+      }
+    }
+
+    Profile withRadios(boolean wifi, boolean mobile, int signal) {
+      return new Profile(shape, blocked, new Radios(wifi, mobile, shape == TrafficProfile.OFFLINE, signal));
+    }
+
     void initialize(Vm vm) {
       vm.networkAllowed = !blocked;
-      vm.network = !blocked && shape != TrafficProfile.OFFLINE;
-      if (vm.network && shape != TrafficProfile.ONLINE) state(vm).selected = shape;
+      state(vm).current = initial;
+      vm.network = !blocked && initial.online();
+      if (shape != TrafficProfile.OFFLINE && shape != TrafficProfile.ONLINE) state(vm).selected = shape;
     }
   }
 
@@ -91,27 +174,48 @@ final class Connectivity {
 
   private String status(Vm vm) {
     String result = current.status();
+    if (!vm.networkAllowed) result += "; --no-network blocks traffic";
     if (current.online() && selected != TrafficProfile.ONLINE) result += "; " + selected.describe();
+    result += vm.net.statusSuffix();
     return vm.replay == null ? result : result + "; " + vm.replay.status();
   }
 
   private volatile Radios current;
-  private Connectivity(Vm vm) { current = new Radios(vm.networkAllowed, false, vm.networkAllowed && !vm.network, -50); }
+  private Connectivity(Vm vm) { current = new Radios(!vm.network); }
 
   static Radios radios(Vm vm) { return vm.state(Connectivity.class, Connectivity::new).current; }
+  /** Whether traffic may flow, including via replay. Framework queries use radios(vm) instead. */
   static boolean online(Vm vm) { return vm.networkAllowed && (vm.replay == null ? vm.network : radios(vm).online()); }
   static Obj active(Vm vm) { return (Obj) vm.callStatic(MANAGER, "active", "()" + NETWORK); }
+
+  static void reconnect(Vm vm) {
+    var state = state(vm);
+    state.change(vm, state.current, true);
+  }
+
+  static boolean setWifiFromApp(Vm vm, boolean on) {
+    if (on && !vm.networkAllowed) return false;
+    Tasks.post(vm, null, () -> command(vm, on ? "wifi on" : "wifi off"));
+    return true;
+  }
 
   static String command(Vm vm, String args) {
     var state = vm.state(Connectivity.class, Connectivity::new);
     Radios old = state.current;
-    if (args.equals("unmatched") || args.equals("unmatched clear"))
-      return vm.replay == null ? "error: no replay" : vm.replay.unmatched(args.endsWith(" clear"));
+    String trimmed = args.trim();
+    if (trimmed.equals("unmatched") || trimmed.equals("unmatched clear"))
+      return vm.replay == null ? "error: no replay" : vm.replay.unmatched(trimmed.endsWith(" clear"));
+    if (trimmed.equals("failures") || trimmed.equals("failures clear"))
+      return vm.net.failuresCommand(trimmed.endsWith(" clear"));
+    if (trimmed.equals("save"))
+      return vm.net.saveCommand();
     TrafficProfile before = state.selected, profile = before;
-    String[] words = args.trim().split("\\s+");
+    String[] words = trimmed.split("\\s+");
+    if (words[0].equals("rule")) return vm.net.inspector.ruleCommand(vm, words);
+    if (words[0].equals("detail")) return vm.net.inspector.detailCommand(words);
     boolean wifi = old.wifi, mobile = old.mobile, airplane = old.airplane;
     int signal = old.signal;
-    String usage = "error: usage: network [online|offline|airplane-off|3g|lossy|latency MS|bandwidth KBPS|reconnect|wifi [on|off|toggle|signal DBM|signal level N]|cellular [on|off|toggle]]";
+    String usage = "error: usage: network [online|offline|airplane-off|3g|lossy|latency MS|bandwidth KBPS|reconnect|unmatched [clear]|failures [clear]|save|rule ...|detail ID|wifi [on|off|toggle|signal DBM|signal level N]|cellular [on|off|toggle]]";
     switch (words[0]) {
       case "", "status" -> { return words.length == 1 ? state.status(vm) : usage; }
       case "reconnect" -> {
@@ -156,6 +260,7 @@ final class Connectivity {
     state.selected = profile;
     boolean rates = profile.rate(true) != before.rate(true) || profile.rate(false) != before.rate(false);
     state.change(vm, next, before == TrafficProfile.ONLINE && profile != TrafficProfile.ONLINE);
+    DeviceSettings.radiosChanged(vm, old, next);
     if (next.equals(old) && !rates) return state.status(vm);
     Object manager = vm.framework.context.instance(MANAGER);
     vm.call(manager, "radiosChanged", "(ZZZ)V", old.signal != signal ? 1 : 0, !old.online() && next.online() ? 1 : 0, rates ? 1 : 0);

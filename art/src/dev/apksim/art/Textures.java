@@ -15,6 +15,7 @@ final class Textures {
   /** A texture that no view owns. */
   private static final class Queue {
     int width = 1, height = 1;
+    boolean detached;
     volatile boolean released;
     volatile Listener listener;
     volatile Frame latest, current;
@@ -34,6 +35,7 @@ final class Textures {
     if (name.equals("<init>")) {
       Queue created = new Queue();
       if (method.startsWith("<init>(I")) created.texture = (int) a[0];
+      else created.detached = true;
       self.data = created;
       return null;
     }
@@ -79,6 +81,14 @@ final class Textures {
         SoftwareEgl.Context c = vm.framework.graphics.egl.currentContext();
         if (c == null) c = vm.framework.graphics.legacyEgl.currentContext();
         if (q != null && c != null && bind(q, c.triangles, name, a)) return null;
+        // A detached texture (SurfaceTexture(boolean) or after detachFromGLContext) latches without a GL context,
+        // matching ShadowSimSurfaceTexture even if released or its producer Surface was already released.
+        if (name.equals("updateTexImage") && c == null && q != null && q.detached && q.texture == 0) {
+          synchronized (q) {
+            if (!q.released && q.latest != null) q.current = q.latest;
+            return null;
+          }
+        }
         if (name.equals("updateTexImage"))
           throw new Vm.Thrown(new IllegalStateException("Unable to update texture contents (see logcat for details)"));
         throw new Vm.Thrown(new RuntimeException("Error during " + name + " (see logcat for details)"));
@@ -95,10 +105,12 @@ final class Textures {
         int id = (int) args[0];
         if (q.texture != 0 || !context.external(id, q.current)) return false;
         q.texture = id;
+        q.detached = false;
       } else if (name.equals("detachFromGLContext")) {
         if (q.texture == 0) return false;
         context.deleteTexture(q.texture);
         q.texture = 0;
+        q.detached = true;
         q.context = null;
         return true;
       } else {
@@ -117,8 +129,9 @@ final class Textures {
     else if (texture.data instanceof Queue q) synchronized (q) {
       GuestSurface made = new GuestSurface(vm, q.released ? 0 : q.width, q.released ? 0 : q.height,
           GuestSurface.ConsumerType.TEXTURE, (frame, time) -> arrived(vm, texture, q, frame, time));
-      self.data = made;
-      q.producers.add(made);
+      made.standaloneTexture = true;
+      made.producer(self, () -> { synchronized (q) { q.producers.remove(made); } });
+      if (!q.released) q.producers.add(made);
     } else throw new UnsupportedOperationException(GuestSurface.SURFACE + ".<init>(" + TYPE + ")V");
     return null;
   }
@@ -140,12 +153,15 @@ final class Textures {
   static Obj reader(Vm vm, Object reader, int width, int height) {
     Obj peer = vm.allocate(GuestSurface.SURFACE);
     int format = (int) vm.call(reader, "getImageFormat", "()I");
-    peer.data = new GuestSurface(vm, width, height, GuestSurface.ConsumerType.IMAGE_READER,
+    GuestSurface surface = new GuestSurface(vm, width, height, GuestSurface.ConsumerType.IMAGE_READER,
         (frame, time) -> vm.call(reader, "posted", "([BJ)V", bytes(frame, format), time));
+    surface.reader = reader;
+    surface.readerFormat = format;
+    peer.data = surface;
     return peer;
   }
 
-  private static byte[] bytes(BufferedImage frame, int format) {
+  static byte[] bytes(BufferedImage frame, int format) {
     int[] in = ((java.awt.image.DataBufferInt) frame.getRaster().getDataBuffer()).getData();
     if (format == 4) { // RGB_565
       byte[] out = new byte[in.length * 2];

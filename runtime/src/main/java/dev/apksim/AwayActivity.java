@@ -63,6 +63,8 @@ public final class AwayActivity extends Activity {
   private Screen screen;
   /** The activity has finished, or its process has ended: it is not to be told of this one's end. */
   private boolean over;
+  /** What its process ended with, if it was lost to that, else 0. */
+  private int lost;
   /** Where its windows take touches, as {@link Host#awayTakes}. The main thread's. */
   private int[] takes = EVERYTHING;
   /** Whether what is below shows, once it is {@link #drawn}. */
@@ -398,9 +400,24 @@ public final class AwayActivity extends Activity {
   }
 
   void ended() {
+    int status = AppProcesses.status(process);
     new Handler(Looper.getMainLooper()).post(() -> {
-      if (!over) finished(RESULT_CANCELED, null);
+      if (over) return;
+      lost = status;
+      finished(RESULT_CANCELED, null);
     });
+  }
+
+  /** The status to end with when A was the last activity: its process's own, if that took it, as when all is in one process; else 0. */
+  static int status(Activity a) {
+    return a instanceof AwayActivity away ? away.lost : 0;
+  }
+
+  /** What {@link #status} is about, for the exit line. */
+  static String lost(Activity a) {
+    AwayActivity away = (AwayActivity) a;
+    return "process " + away.process + " ended with " + away.lost + (away.lost == 10 ? " (it crashed, see above)" : "")
+        + ", and the last activity, " + className(a) + ", with it";
   }
 
   // ---------------------------------------------------------------- its picture

@@ -4,6 +4,10 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## Layout notes
+- [Android parity](../device-parity.md) uses `scripts/device-parity.py` from a checkout. The OpenCalc APK
+  and five steps are hash-pinned. Two fresh starts and two deliberately wrong fourth assertions are required
+  on each side. A missing Android reference or an emulator without explicit opt-in leaves parity unassessed.
+  `device-parity-check.py` (CI quick check) tests collection, device safeguards and offline comparison with stand-ins.
 - `scripts/artemis-helper-check.py APP.apk` launches the Compose test app headless with `--adb auto`.
   The Linux app leg passes `--serial SERIAL` on the existing adb session after `adb-check.py`. A generated
   binary manifest exercises companion installation, authentication and replacement. Both runs mix
@@ -240,6 +244,21 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   and exercises them in place. Passed on Linux x86-64 with JDK 17 and 24, including file descriptors,
   registration overrides after a dependency load, JNI callbacks into Kotlin and repeated late registration.
   See docs/art-jni.md for limits.
+- [Smoke tests](../smoke.md) use `scripts/smoke.py` and the launch, control and cleanup of `snapshot.Worker`.
+  A run stages and hashes its inputs once and sets a temporary `APKSIM_HOME` for child processes. Each case
+  has fresh data and its own deadline through shutdown. A frame, a PNG, a resumed activity and clean exit
+  are required. An optional selector must be visible. Network access follows ordinary launches.
+  `smoke-check.py` uses a stand-in to exercise unhappy paths and inspect the reports.
+- [Saved layouts](../ui-inspection.md#save-an-interactive-layout) use `scripts/layout.py` from the launcher
+  and from smoke. It pairs the tree and screenshot over control, checks the revision again and embeds the
+  capture in `layout.html`. The generated page permits its own hashed script and style and no connections.
+  `layout-check.py` tests a fake control socket and file handling. Add `--chrome PATH` for browser interaction.
+- The MCP [screen read](serve-and-beam.md) has a stand-in check in `mcp-state-check.py` and a real journey in
+  `mcp-check.py`. The three stand-in checks above run in `run-quick-checks.py`. They need no APK.
+- [Saved comparisons](../conformance.md#compare-saved-test-results-in-ci) use `scripts/conformance.py`
+  to pair JUnit cases and produce Markdown and JSON. `--gate` requires every case to pass on both sides.
+  `conformance-check.py` covers invalid, incomplete and failing reports without a device.
+  See the [workflow plan](../workflow-plan.md) for what each check establishes and next steps.
 - `scripts/check-activity-results.py` (the app part of ci-smoke, on the committed `testapks/result-fixture/result-fixture.apk`;
   `build.sh` there rebuilds it with Android SDK 36) checks nested result delivery, window focus (a late dialog's window
   hidden under a stopped activity) and finish-time snapshots in a headless instance. See test-app.md, “Test APKs”.
@@ -1312,6 +1331,28 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   anybody may also be able to ask Codex for a narrow review. In a file main changed as well, a change moved between two places that look
   alike is not noticed. Two open pull requests with the same head commit share one status, which waits while either
   does. A changed base branch is noticed at the next run, within half an hour. If Codex changes its summary's format, its reviews stop counting.
+
+  `scripts/pr-turns.py` lists every open pull request by whose turn it is (an owner to decide, an agent, the author, CI)
+  and what they have to do, the longest wait first; `--json` for scripts. It only reads, keeps no state and judges no gate
+  itself: the required checks come from the ruleset, the approval and the review from the two statuses above, whose
+  texts its `--self-test` takes from the scripts that set them. Why: of 60 pull requests merged up to 29 December 2026 the
+  owner's took 3.9 hours from opening to merge in the median and contributors' 42.5, 32 of them before the last CI run
+  began, in rounds of review and pushes; of the 32 open that day some waited days with nobody aware that it was their turn.
+  An owner's comment newer than the author's last push or word counts as a question to the author, whatever it says. A
+  required check missing 3 hours after the push counts as stuck.
+  `pr-turns.py since N` is for the second look: git brings the commit an owner last approved, reviewed or commented on to
+  the main the branch starts from now (`git merge-tree`, in a folder of its own, no checkout), and the diff from there to
+  the head is what the author did. Files whose conflicts somebody resolved are shown against both sides, so a line of
+  main's that was dropped is seen, then named and shown once more since that look, as taking what git left would show nothing. A plain comment names no commit, so it counts only when no approval,
+  review or receipt does, and the head it was about is told by when GitHub first ran something on it: a commit's own dates
+  are its author's word. Control characters in a title or diff are spelled out (`<U+001B>`), as they could hide a line. **An approval is not carried over a
+  rebase**, on purpose: in 13 pairs of an approved commit and the head that was merged, 12 had conflicts to resolve and
+  the other an edit, so neither this comparison nor `agent-review.py`'s would have kept one.
+
+  `scripts/pr-merge-docs.py` says which of the owners' pull requests are ready and change only documentation pages, and
+  with `--merge` merges them, as the project squashes and only at the commit it looked at. It asks for more than the ruleset: every job on the head passed (`docs.yml`'s build is not
+  required), and an owner's receipt, evaluated then and not read from the status; a review by Codex alone is not enough.
+  Nothing runs it by itself.
   `.github/workflows/visual-diff.yml` (`goldens`) holds only the guard for committed goldens, which labelling a pull
   request runs again; the screens are drawn by `ci.yml`'s `visual-diff` (docs/visual-diff.md, `scripts/ci-visual-diff.sh`).
   `.github/actions/linux-build` keeps two things in Actions' cache, whole, under a hash of what they are made of: the
@@ -1661,10 +1702,10 @@ crown's button, the list, Back, the callbacks the app gets, and the last activit
 phone. A broadcast's reply leaves the app behind the home screen, an activity's brings it back. It is in part `wear` too, for the fixture.
 
 `scripts/wear-complication-check.sh APK OUT [IMAGE]` asks the fixture's complications for their data (wear-complications.md), in part `wear`.
-`scripts/wear-watch-face-check.sh APK FORMATFACE.apk OUT [IMAGE]` shows its watch face and one without code (wear-watch-faces.md) after the tiles, with the same tile host;
+`scripts/wear-watch-face-check.sh APK FORMATFACE.apk OUT [IMAGE]` shows its watch face and one without code (wear-watch-faces.md) after the tiles, with the same tile host,
 and `scripts/format-runtime-plugin-check.sh WEAR.apk APK FORMATFACE.apk OUT [IMAGE]` the latter with a plugin's runtime (4 s; it compiles
 `scripts/format-runtime-plugin/` first, so it needs a JDK, with the image too);
-`wear-watch-face-pixels.py` reads its screenshots. `WEAR_HOME=1` picks it on the watch itself (wear-home.md) instead.
+`wear-watch-face-pixels.py` reads its screenshots. `WEAR_HOME=1 scripts/wear-watch-face-check.sh` picks the face on the watch itself (wear-home.md) instead.
 
 `scripts/wear-debug-surface-check.sh WEARAPP.apk WATCHFACE.apk OUT [IMAGE]` sends Wear OS's `DEBUG_SURFACE` and `DEBUG_SYSUI` broadcasts with
 adb (wear-home.md), last in part `wear`. It needs adb, which the arm64 job does not have, and is skipped there.
@@ -1716,6 +1757,8 @@ profile, from an app's JNI method and from a plugin, and each again with `--no-s
 checks native opt-in, offline ARM64 translation, outputs, slot isolation during saves and a read-only release with its
 class archive. With the Compose sample it checks SQLite and the offline WebView (logged-in session and WebKit library
 needed). The sample holds its WebView until the page finishes and JavaScript returns the screen dimensions.
+For `--ble` the sandbox check reads a relative JSON file and checks that its sibling
+and writes to the file stay blocked.
 The Mac job also runs the ART variants of the worker, bundle, coverage and observer checks with the sample test APKs.
 The sandbox check runs a failure bundle's replay command with changed defaults and checks the original sandbox holds.
 On a Mac scripts/art-adb-install.py also uses the sandboxed launcher unless `--jar` names a jar.
@@ -1742,7 +1785,15 @@ tests. They check a triangle and JNI version query, a SurfaceTexture window, dis
 pbuffers. The check requires all four XML identities and rejects skips.
 `scripts/art-guest-check.py` runs the debug Compose instrumentation headless and offline.
 It checks every expected method and rejects missing, skipped, duplicate and unfinished tests.
-The provider check requires the second process to start. Add `--graphics` or `--descriptors`
+The location tests use injected coordinates on ART. The default engine has no location
+command during instrumentation. The sensor group checks 16 device and listener cases.
+The thermal and audio group checks listener delivery, thermal headroom, call routing and volume limits.
+Four Bluetooth groups cover 26 BleTest cases and a masked advertising filter test.
+Run the connection timeouts separately from reconnection because ART waits in real time
+and each instrumentation group has a 120 second limit.
+The RecyclerView `scrollUntil` tests are a group apart for the same limit: each swipe waits for UiAutomator's event.
+The provider check requires the second process to start. Five service checks exercise guest
+blob sessions and leases, SDK sandbox interface registration and contact read permissions. Add `--graphics` or `--descriptors`
 for the trusted sample's translated ARM64 code and `--webview` for local pages, guest cookies
 and provider APIs on a Mac with WebKit. The Mac package job adds `--art-install DIR`
 and runs all three groups with the bundled Java in an isolated home. Keep the test class

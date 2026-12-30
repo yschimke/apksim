@@ -96,6 +96,7 @@ final class AccessNodes {
           Beans.set(self, "sourceId", a.length > 1 ? a[1] : HOST);
           return null;
         }
+        if (method.equals("getSource()" + INFO) || method.equals("getSource(I)" + INFO)) return UiAutomation.source(vm, self);
         if (method.equals("getRecordCount()I")) return 0;
       }
       return Beans.call(vm, owner, method, self, a);
@@ -221,7 +222,9 @@ final class AccessNodes {
       Object found = vm.call(delegate, "getAccessibilityNodeProvider", "(" + VIEW + ")" + PROVIDER, view);
       if (found != null) return found;
     }
-    return vm.hasMethod(view, "getAccessibilityNodeProvider", "()" + PROVIDER) ? vm.call(view, "getAccessibilityNodeProvider", "()" + PROVIDER) : null;
+    if (vm.hasMethod(view, "getAccessibilityNodeProvider", "()" + PROVIDER))
+      return vm.call(view, "getAccessibilityNodeProvider", "()" + PROVIDER);
+    return view.data instanceof Web web ? web.getAccessibilityNodeProvider() : null;
   }
 
   /** Every node of a view's provider in reading order, without the view's own. */

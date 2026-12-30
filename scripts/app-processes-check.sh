@@ -66,7 +66,7 @@ if grep -q "remote\] .*control .*debug rtl on$" "$LOG"; then echo "PASS right to
 else FAILED=1; echo "FAIL rtl: $(grep "debug rtl" "$LOG" | tail -3)"; fi
 fi
 python3 "$HERE/drive.py" "$PORT" "sensor steps 5" "sensor steps +7" "sensor tilt +10 20" > /dev/null
-BIOMETRICS="$(python3 "$HERE/drive.py" "$PORT" "biometrics auto" "biometrics unenroll" "biometrics enroll" 2>&1)"
+python3 "$HERE/drive.py" "$PORT" "biometrics auto" "biometrics unenroll" "biometrics enroll" > /dev/null
 [ -n "${ACTIVITIES_HERE:-}" ] || python3 "$HERE/drive.py" "$PORT" \
   "bluetooth connect 00:11:22:33:44:55 profiles=none uuids=1101 name=Kitchen Scale" "bluetooth connect 00:11:22:33:44:66 battery=70 name=Buds" \
   "bluetooth disconnect 00:11:22:33:44:55" "bluetooth battery 00:11:22:33:44:66 60" > /dev/null
@@ -91,11 +91,7 @@ for _ in $(seq 1 40); do  # the new process is told of them one by one, as this 
   [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" -lt 2 ] || break
   sleep 0.25
 done
-if [[ "$BIOMETRICS" == *"error: not supported by the art engine: biometrics"* ]]; then
-  # The ART engine's device has no fingerprint reader. It must say so, and tell the other processes nothing.
-  if grep -q "remote\] .*control .*biometrics" "$LOG"; then FAILED=1; echo "FAIL a refused biometrics command reached the other process"
-  else echo "PASS this engine has no biometrics command, and says so"; fi
-elif [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" = 2 ] && [ "$(grep -c "remote\] .*control .*biometrics auto$" "$LOG")" = 1 ]; then
+if [ "$(grep -c "remote\] .*control .*biometrics enroll$" "$LOG")" = 2 ] && [ "$(grep -c "remote\] .*control .*biometrics auto$" "$LOG")" = 1 ]; then
   echo "PASS and not an automatic match that an unenroll ended"
 else FAILED=1; echo "FAIL biometrics: $(grep "biometrics" "$LOG" | tail -8)"; fi
 SCALE="bluetooth pair 00:11:22:33:44:55 profiles=none class=1f00 uuids=00001101-0000-1000-8000-00805f9b34fb name=Kitchen Scale"
@@ -332,7 +328,8 @@ if [ -r "/proc/$PID/maps" ]; then
   LEFT="$(grep -c "/screen[^/]*\.raw" "/proc/$PID/maps")"
   if [ "$LEFT" = 0 ]; then echo "PASS no picture stays mapped once its activity has ended"; else FAILED=1; echo "FAIL $LEFT pictures are still mapped: $(python3 "$HERE/drive.py" "$PORT" "stack")"; fi
 fi
-WEB_PID="$(sed -nE 's/^\[apksim\] process dev\.apksim\.processes:web started, pid ([0-9]+),.*/\1/p' "$LOG" | tail -1)"
+web_pid() { sed -nE 's/^\[apksim\] process dev\.apksim\.processes:web started, pid ([0-9]+),.*/\1/p' "$LOG" | tail -1; }
+WEB_PID="$(web_pid)"
 if [ -r "/proc/$WEB_PID/maps" ]; then
   LEFT="$(grep -c "/screen[^/]*\.raw" "/proc/$WEB_PID/maps")"
   if [ "$LEFT" = 0 ]; then echo "PASS nor in the other process"; else FAILED=1; echo "FAIL $LEFT pictures are still mapped in the other process"; fi
@@ -342,6 +339,20 @@ pixel "with its picture" 400 900 3366cc
 python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
 kill -9 "$WEB_PID" 2> /dev/null
 sleep 1
+python3 "$HERE/drive.py" "$PORT" "clipboard set here" > /dev/null
+web "a process that starts finds what was copied before" "$(am WebActivity)" "WebActivity starts with copied here"
+sleep 1
+web "and hears of what is copied then" "clipboard set later" "WebActivity hears of copied later"
+python3 "$HERE/drive.py" "$PORT" "type copy" "wait 700" > /dev/null
+answers "what is copied there is on the default process's clipboard" "clipboard" "from :web"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
+kill -9 "$(web_pid)" 2> /dev/null
+sleep 1
+web "started again it has that" "$(am WebActivity)" "WebActivity starts with copied from :web"
+sleep 1
+python3 "$HERE/drive.py" "$PORT" "type copy" "wait 700" > /dev/null
+answers "and the first it copies then is there too" "clipboard" "from :web $(web_pid)"
+python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
 printf hello > "$CONFIG/picked.txt"
 web "one that asks for a file starts" "$(am "WebActivity --es do pick")" "WebActivity resumed"
 sleep 1
@@ -470,6 +481,12 @@ sleep 5
 if [ -s "$CONFIG/views" ] && cmp -s "$CONFIG/late" "$CONFIG/views" && ! ls -A "$CONFIG" | grep -q "^\.late"; then echo "PASS a stuck process writes no file over one of the screen since"
 else FAILED=1; echo "FAIL the late viewtree: $(ls -A "$CONFIG" | tr '\n' ' ')"; fi
 python3 "$HERE/drive.py" "$PORT" "back" "settle" > /dev/null
+python3 "$HERE/drive.py" "$PORT" "back" "settle" "back" "settle" "$(am WebActivity)" "wait 1500" "type front" "wait 300" > /dev/null
+web "an activity there brings the app back from the home screen" "home" "WebActivity resumed"
+python3 "$HERE/drive.py" "$PORT" "type remove" "wait 100" > /dev/null
+for _ in $(seq 1 40); do kill -0 "$PID" 2> /dev/null || break; sleep 0.25; done
+if kill -0 "$PID" 2> /dev/null; then FAILED=1; echo "FAIL the task was not removed: $(python3 "$HERE/drive.py" "$PORT" "stack")"
+else echo "PASS and removes the task with those of the default process"; fi
 fi
 OTHERS="$(sed -nE 's/^\[apksim\] process .* started, pid ([0-9]+),.*/\1/p' "$LOG")"
 kill "$PID" 2>/dev/null
@@ -505,6 +522,16 @@ MADE="$(grep -c "WEB WebActivity created" "$LOG")"
 if [ "$MADE" = 1 ]; then echo "PASS the same start again finds its task"; else FAILED=1; echo "FAIL $MADE were made"; fi
 kill "$PID" 2>/dev/null
 wait "$PID" 2>/dev/null
+ends() {  # NAME, the activity, the launch's status, what the log must say
+  APKSIM_CONFIG_DIR="$CONFIG" "$LAUNCHER" --headless --processes declared --data-slots processcheck --activity "dev.apksim.processes.$2" \
+    --timeout 60 --no-relaunch-on-exit "${@:5}" "$APK" > "$LOG" 2>&1 &
+  PID=$!
+  wait "$PID"
+  local status=$?
+  if [ "$status" = "$3" ] && grep -q "$4" "$LOG"; then echo "PASS $1"; else FAILED=1; echo "FAIL $1: status $status, $(grep "^\[apksim\] \(exit\|restart\)" "$LOG" | tail -2)"; fi
+}
+ends "a crash in the process of the only activity ends the run as one in the default process does" CrashActivity 10 "exit 10: process dev.apksim.processes:web ended with 10 (it crashed" --exit-after-first-frame
+ends "a start is not lost when the one that asked for it kills the default process" RestartActivity 137 "restart: the app started .MainActivity"
 # One that shows nothing until its question has been answered.
 APKSIM_CONFIG_DIR="$CONFIG" APKSIM_LOGCAT=1 "$LAUNCHER" --headless --processes declared --control auto --data-slots processcheckask --permissions screen \
   --activity dev.apksim.processes.AskActivity "$APK" > "$LOG" 2>&1 &

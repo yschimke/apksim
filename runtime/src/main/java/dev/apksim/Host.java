@@ -1085,6 +1085,8 @@ public class Host {
         NativeVsync.turnThrew();
       }
     }
+    int lost = closed ? 0 : AwayActivity.status(lastFinished);
+    if (lost != 0) exit(lost, AwayActivity.lost(lastFinished));
     exit(0, closed ? "the window was closed (or Cmd+Q)" : Exits.lastActivityFinished(lastFinished));
   }
 

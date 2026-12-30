@@ -20,6 +20,7 @@ final class Screen {
   final PhoneWindow window;
   Obj intent;
   final Obj launched; // what started it, which starts it again whatever setIntent said since
+  AppTask task;
   boolean dockOverlays;
   Obj backDispatcher, component, taskDescription, mediaController;
   Object title;
@@ -62,6 +63,11 @@ final class Screen {
     if (finishing) return;
     if (vm.bundles != null) vm.bundles.finishing(vm, this);
     resultData = Intents.copy(resultData);
+    if (result == -1 && intent != null && "android.appwidget.action.APPWIDGET_CONFIGURE".equals(Intents.of(intent).action)) {
+      Obj source = resultData != null ? resultData : intent;
+      int id = (int) vm.call(source, "getIntExtra", "(Ljava/lang/String;I)I", "appWidgetId", 0);
+      if (id != 0) vm.callStatic("Landroid/appwidget/AppWidgetManager;", "configured", "(I)V", id);
+    }
     finishing = true;
     if (parent != null) parent.finish();
     else fw.closing.add(this);
@@ -110,14 +116,34 @@ final class Screen {
 
   /** Whether what is behind this activity shows through. */
   boolean translucent() {
+    // Both APKs use package id 0x7f. A helper activity's theme belongs to the test APK.
+    if (info != null && Launches.ofTest(fw, name())) {
+      Resources resources = vm.instrumentation.test;
+      int style = info.theme();
+      if (style == 0) style = vm.instrumentation.manifest.appInfo().theme();
+      return windowFlag(resources, style, A.windowIsFloating) || windowFlag(resources, style, A.windowIsTranslucent);
+    }
     Attrs a = new Attrs(vm, activity, null, 0, 0);
     return a.b(A.windowIsTranslucent, false) || a.b(A.windowIsFloating, false);
   }
 
+  private static boolean windowFlag(Resources resources, int style, int key) {
+    Resources.Value flag = resources.style(style, key);
+    if (flag != null && flag.type() == 1) flag = resources.resolve(flag.data(), 0);
+    return flag != null && flag.type() == 18 && flag.data() != 0;
+  }
+
+  private boolean clientVisible = true, serverVisible;
+
+  private void updateVisibility() {
+    if (serverVisible && clientVisible) window.show();
+    else if (window.win != null) window.win.show(false);
+  }
+
   /** The window goes to or from the screen with the activity. */
   void shown(boolean on) {
-    if (on) window.show();
-    else if (window.win != null) window.win.show(false);
+    serverVisible = on;
+    updateVisibility();
     for (Win w : List.copyOf(fw.windows.all)) if (w.owner == this && w != window.win && w.params.type < 2000) w.show(on);
     fw.invalidate();
   }
@@ -176,6 +202,10 @@ final class Screen {
       case "getWindow()" + PhoneWindow.TYPE -> { return window.peer; }
       case "getWindowManager()Landroid/view/WindowManager;" -> { return window.getWindowManager(); }
       case "getLayoutInflater()" + Layouts.INFLATER -> { return Layouts.from(vm, activity); }
+      case "setVisible(Z)V" -> {
+        clientVisible = (int) a[0] != 0;
+        updateVisibility();
+      }
       case "setContentView(I)V" -> window.setContentView((int) a[0]);
       case "setContentView(" + VIEW + ")V" -> window.setContentView(view(a[0]));
       case "setContentView(" + VIEW + Group.PARAMS + ")V" -> window.setContentView(view(a[0]), (Lp) ((Obj) a[1]).data);
