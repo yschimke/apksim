@@ -242,12 +242,12 @@ its certificate). Any option turns it on; without one, the hooks cost one static
   VOLUME_CHANGED_ACTION (STREAM_MUTE_CHANGED_ACTION) when setStreamVolume or adjustStreamVolume changes a stream, and
   in running instances applies the change to the sound (docs/internals/media.md, `StreamGains`, issue 755).
   Robolectric prints every broadcast it sends to stderr, so a sticky nobody listens for yet is only kept.
-- A sandbox or container with no network interface, whose JVM has a proxy (`--jvm -Dhttps.proxyHost=...`, `http.` or
+- A sandbox or container with no network interface but the loopback, whose JVM has a proxy (`--jvm -Dhttps.proxyHost=...`, `http.` or
   `socksProxyHost`), is online: `HostNetworks` shows a stand-in Wi-Fi there (`wlan0`, 10.0.2.16/24). Without it the app was
   told of no network, so WorkManager never ran work that needs one, and an app that picks a network for its requests
   sent none. Checked: `SystemSourcesTest` in a container with `--network none` (`scripts/ci-tests.sh`): 11 of its 18
   tests failed before. With neither an interface nor a proxy there is still no network, as before. Not done: the app's own
-  `NetworkInterface` calls, which still see only the loopback.
+  `NetworkInterface` and native `getifaddrs` calls, which still see only the loopback.
 - WifiManager as a connected API 31+ device's (`SimWifi`; issue 96's actual cause): getMaxSignalLevel() 4 and
   calculateSignalLevel(rssi) on RssiUtil's default thresholds (-88/-77/-66/-55), the static
   calculateSignalLevel(rssi, n) by the classic -100..-55 formula, getConnectionInfo at -50 dBm, 5180 MHz, 866 Mbps while

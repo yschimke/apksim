@@ -30,7 +30,7 @@ import org.robolectric.shadows.ShadowNetworkCapabilities;
  * name, so without this a WebRTC call only ever offered loopback candidates. The interface with the
  * default route becomes Wi-Fi; tunnel interfaces with an IPv4 address (WireGuard-style VPNs) become VPNs that also carry the
  * underlying Wi-Fi's transport, WifiInfo and signal, as a device's VPN network does (issue 347); VPN-only without one.
- * Without any interface but with a proxy for the JVM, a stand-in Wi-Fi is there ({@link #proxied}).
+ * Without any interface but the loopback, and with a proxy for the JVM, a stand-in Wi-Fi is there ({@link #proxied}).
  */
 final class HostNetworks {
   private HostNetworks() {}
@@ -117,7 +117,7 @@ final class HostNetworks {
       }
       if (Boolean.getBoolean("apksim.verbose")) System.err.println("[apksim] network " + ni.getName() + " as " + info.getTypeName());
     }
-    if (active == null && underlying == null && proxied()) {
+    if (noInterface(interfaces) && proxied()) {
       active = NetInfos.connected(ConnectivityManager.TYPE_WIFI);
       LinkAddress address = new LinkAddress(InetAddress.ofLiteral("10.0.2.16"), 24);  // as an emulator's Wi-Fi
       activeCaps = capabilities(false, true, address.getAddress());
@@ -158,6 +158,12 @@ final class HostNetworks {
     } catch (java.net.SocketException e) {
       return List.of();
     }
+  }
+
+  /** Only a loopback, as in a sandbox or container without a network: not a computer whose Wi-Fi is off. */
+  private static boolean noInterface(List<NetworkInterface> interfaces) throws java.net.SocketException {
+    for (NetworkInterface ni : interfaces) if (ni.isUp() && !ni.isLoopback()) return false;
+    return true;
   }
 
   /**
