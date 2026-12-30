@@ -872,7 +872,7 @@ final class Web extends Box.Absolute {
     @Override public void onEvent(long id, int type, long[] n, String[] s) {
       Web web = ref.get();
       if (web == null) {
-        if (type == BrowserProvider.EV_BRIDGE && owner != null) owner.answerBridge(n[2], null);
+        if ((type == BrowserProvider.EV_BRIDGE || type == BrowserProvider.EV_DIALOG) && owner != null) owner.answerBridge(n[2], null);
         if (type == BrowserProvider.EV_TASK_GONE) WebRequests.gone(n[2]);
         return;
       }
@@ -916,6 +916,9 @@ final class Web extends Box.Absolute {
               if (owner != null) owner.answerBridge(n[2], reply);
             }
           });
+        }
+        case BrowserProvider.EV_DIALOG -> {  // no dialogs here yet: each is dismissed
+          if (owner != null) owner.answerBridge(n[2], null);
         }
         default -> vm.framework.loopers.postMain(() -> {
           Web current = ref.get();
