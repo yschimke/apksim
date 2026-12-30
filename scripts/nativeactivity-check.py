@@ -48,11 +48,6 @@ assert said(["NATIVEACTIVITY start", "[apksim] NATIVEACTIVITY frames 2", "   259
 failures = 0
 
 
-def said(lines):
-    """What the fixture said. A thread of its own prints too, so a line of apksim's can have begun on the same line."""
-    return [line.split(PREFIX, 1)[1] for line in lines if PREFIX in line]
-
-
 def check(what, ok, shown=""):
     global failures
     print(("ok   " if ok else "FAIL ") + what)
