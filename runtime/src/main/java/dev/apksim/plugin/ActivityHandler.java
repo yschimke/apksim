@@ -8,7 +8,8 @@ import android.content.Intent;
 public interface ActivityHandler {
   /**
    * The app started INTENT. On the main thread, once the call that started it is over. FROM is the activity that did, as it is by
-   * then if it was recreated, the one it forwards the result to with FLAG_ACTIVITY_FORWARD_RESULT, or null when that isn't known; a dialog of the plugin's can go over it. Anything thrown here is logged and answered as cancelled.
+   * then if it was recreated, the one it forwards the result to with FLAG_ACTIVITY_FORWARD_RESULT, or null when that isn't known. A dialog of the plugin's can go
+   * over it unless it is finishing or destroyed, as one that called finish() after the start is. Anything thrown here is logged and answered as cancelled.
    */
   void onStart(Activity from, Intent intent, Result result);
 

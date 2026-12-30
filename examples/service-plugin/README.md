@@ -43,7 +43,7 @@ and runs both on a headless launch and in a four-test suite. Neither JAR include
    aside. The handler gets the
    intent, the activity that asked, to show a dialog over, and a `Result` to call once, now or
    later. [Screens.java](../../scripts/service-plugin/Screens.java) is a small one.
-5. Release listeners, threads and other resources in `close`. It can run after partial
+6. Release listeners, threads and other resources in `close`. It can run after partial
    installation or off the main thread. Each instrumentation test gets a new instance and
    class loader, unless it is lasting (below). Process termination by force cannot guarantee cleanup.
 

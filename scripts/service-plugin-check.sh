@@ -118,10 +118,10 @@ grep -q 'outside activity 12 -1 answer' "$out/run.log"
 grep -q 'system: result 77 -1 ' "$out/run.log"
 test "$(grep -c 'system: result 77' "$out/run.log")" -eq 1
 run --plugin "$out/screens.jar" --instrument testapks/result-fixture/result-fixture-test.apk
-grep -q '^OK (5 tests)' "$out/run.log"
-# 11 starts in each of the two whole runs, 1 before the recreation, 1 in the onCreate that sleeps, and 1 beside the monitor,
-# which blocks the rest: the Wi-Fi settings.
-test "$(grep -c 'screen asked from' "$out/run.log")" -eq 25
+grep -q '^OK (6 tests)' "$out/run.log"
+# 11 starts in each of the two whole runs, 1 before the recreation, 1 in the onCreate that sleeps, 1 beside the monitor,
+# which blocks the rest (the Wi-Fi settings), and 201 while another thread's are blocked.
+test "$(grep -c 'screen asked from' "$out/run.log")" -eq 226
 app=testapks/manifest-fixture/manifest-fixture.apk
 # Control commands: over the control port, and from a test's shell.
 "$JDK/bin/javac" --release 22 -cp "$cp" -d "$out/commands" scripts/service-plugin/Commands.java

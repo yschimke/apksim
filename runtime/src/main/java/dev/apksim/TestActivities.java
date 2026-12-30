@@ -2326,11 +2326,10 @@ public final class TestActivities {
       // Robolectric sends a PendingIntent.getActivity's start with request code 0 and no activity to answer: that is no start
       // for a result, but for startIntentSenderForResult's. Tests see the start as Robolectric records it.
       int asked = target == null && ShadowSimActivity.sending == null && !testRun() ? -1 : requestCode;
-      int blocked = Main.HAS_PLUGINS ? ServicePlugins.blocked(self) : 0;
-      Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, asked, options);
-      if (Main.HAS_PLUGINS && testRun() && r == null && ServicePlugins.blocked(self) == blocked) {
-        ServicePlugins.startActivity(who, from, null, intent, requestCode);
-      }
+      Instrumentation.ActivityResult r = Main.HAS_PLUGINS && testRun()
+          ? ServicePlugins.afterMonitors(self, () -> super.execStartActivity(who, contextThread, token, target, intent, asked, options),
+              () -> ServicePlugins.startActivity(who, from, null, intent, requestCode))
+          : super.execStartActivity(who, contextThread, token, target, intent, asked, options);
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       AppTasks.requested(intent, who);
       if (testRun() && r == null && ExternalBinders.hasActivities()) {
@@ -2357,11 +2356,10 @@ public final class TestActivities {
       Activity from = who instanceof Activity a ? a : null;
       if (Main.HAS_PLUGINS && !testRun() && ServicePlugins.startActivity(who, from, target, intent, requestCode)) return null;
       if (Glasses.on()) Glasses.asked(intent, who);  // before Host can take the start
-      int blocked = Main.HAS_PLUGINS ? ServicePlugins.blocked(self) : 0;
-      Instrumentation.ActivityResult r = super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
-      if (Main.HAS_PLUGINS && testRun() && r == null && ServicePlugins.blocked(self) == blocked) {
-        ServicePlugins.startActivity(who, from, target, intent, requestCode);
-      }
+      Instrumentation.ActivityResult r = Main.HAS_PLUGINS && testRun()
+          ? ServicePlugins.afterMonitors(self, () -> super.execStartActivity(who, contextThread, token, target, intent, requestCode, options),
+              () -> ServicePlugins.startActivity(who, from, target, intent, requestCode))
+          : super.execStartActivity(who, contextThread, token, target, intent, requestCode, options);
       Restarts.started(intent);
       AppTasks.requested(intent, who);
       Permissions.asked(who, target, intent, requestCode);

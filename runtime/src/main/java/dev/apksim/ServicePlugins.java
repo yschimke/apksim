@@ -41,6 +41,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.jar.JarFile;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
@@ -276,13 +277,26 @@ final class ServicePlugins {
   }
 
   /**
-   * How many starts the test's blocking ActivityMonitors have taken. Such a start opens nothing, but Instrumentation returns null for it as for
-   * any other when no result is wanted or given.
+   * START in a test run, then OFFER unless one of the test's ActivityMonitors took it. A blocking one opens nothing, but Instrumentation returns
+   * null for it as for any other start when no result is wanted or given, so its hits tell. They count every thread's starts: hence the lock,
+   * under which Instrumentation counts them.
    */
-  static int blocked(Instrumentation instrumentation) {
+  static Instrumentation.ActivityResult afterMonitors(Instrumentation instrumentation, Supplier<Instrumentation.ActivityResult> start, Runnable offer) {
+    Instrumentation.ActivityResult r;
+    boolean taken;
+    synchronized (ReflectionHelpers.<Object>getField(instrumentation, "mSync")) {
+      int before = blocked(instrumentation);
+      r = start.get();
+      taken = r != null || blocked(instrumentation) != before;
+    }
+    if (!taken) offer.run();
+    return r;
+  }
+
+  private static int blocked(Instrumentation instrumentation) {
     List<Instrumentation.ActivityMonitor> monitors = ReflectionHelpers.getField(instrumentation, "mActivityMonitors");
     int hits = 0;
-    if (monitors != null) for (Instrumentation.ActivityMonitor m : List.copyOf(monitors)) if (m.isBlocking()) hits += m.getHits();
+    if (monitors != null) for (Instrumentation.ActivityMonitor m : monitors) if (m.isBlocking()) hits += m.getHits();
     return hits;
   }
 
@@ -323,7 +337,7 @@ final class ServicePlugins {
   }
 
   static synchronized void closeAll() {
-    TileRenderers.clear();
+    if (!active.isEmpty()) TileRenderers.clear();
     activities.clear();
     forwarding.clear();
     rebuilt.clear();
@@ -408,6 +422,11 @@ final class ServicePlugins {
       } else {
         ExternalBinders.register(component, matcher, handler::onBind);
       }
+    }
+
+    @Override public void addTileRenderer(TileRenderer renderer) {
+      checkInstall();
+      TileRenderers.add(renderer);
     }
 
     @Override public void addTileRenderer(TileRenderer renderer) {
