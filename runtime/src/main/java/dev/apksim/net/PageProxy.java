@@ -762,6 +762,8 @@ public final class PageProxy {
     try {
       InetSocketAddress through = local || answered ? null : jvmProxy(way);
       if (through != null) {
+        // The proxy may be on this machine, which stays in reach.
+        if (Net.offline()) throw new ConnectException("failed to connect to " + host + " (port " + port + "): connect failed: ENETUNREACH (Network is unreachable)");
         Socket raw = tunnel(c, through, way);
         c.reaching = false;
         return raw;
@@ -922,12 +924,14 @@ public final class PageProxy {
    * the app's own requests go through it, and in a sandbox it may be the only way out, where no name can be looked up.
    */
   private static InetSocketAddress jvmProxy(Way way) {
-    String p = way.tls ? "https" : "http", host = System.getProperty(p + ".proxyHost", "");
+    // A tunnel's first bytes, which say whether it is TLS, come after the server is connected to: till then the port says.
+    String p = way.tls || way.port != 80 ? "https" : "http", host = System.getProperty(p + ".proxyHost", "");
+    if (host.isEmpty() && !way.tls && way.port != 80 && way.port != 443) host = System.getProperty((p = "http") + ".proxyHost", "");
     if (host.isEmpty() || way.literal != null && (way.literal.isLoopbackAddress() || way.literal.isAnyLocalAddress())) return null;
     for (String not : System.getProperty("http.nonProxyHosts", "").toLowerCase(Locale.ROOT).split("\\|")) {  // for both, as in the JDK
       if (!not.isEmpty() && way.host.matches(java.util.regex.Pattern.quote(not).replace("*", "\\E.*\\Q"))) return null;
     }
-    return new InetSocketAddress(host, Integer.getInteger(p + ".proxyPort", way.tls ? 443 : 80));
+    return new InetSocketAddress(host, Integer.getInteger(p + ".proxyPort", p.equals("https") ? 443 : 80));
   }
 
   /** A connection to where `way` leads by a CONNECT to `through`, which looks the name up. */
