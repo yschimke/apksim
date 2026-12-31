@@ -151,7 +151,7 @@ public final class ArmApkTest {
     int rounds = Integer.parseInt(args[2]);
     Apk apk = Apk.read(path);
     Vm vm = new Vm(apk.files(), apk.manifest().packageName());
-    vm.natives.enable(path, true);
+    NativeWay.enable(vm, path);
     ArmRuntime rt = vm.natives.armRuntime();
     if (name.equals("compose")) compose(vm);
     else {

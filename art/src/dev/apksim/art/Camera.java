@@ -127,7 +127,7 @@ final class Camera {
   private void loadInitialSource() {
     if (initialMode.startsWith("fake=")) {
       String path = initialMode.substring(5);
-      try (InputStream in = Files.newInputStream(Path.of(path))) {
+      try (InputStream in = Files.newInputStream(Standby.path(path))) {
         String reply = image(path, in);
         if (reply.startsWith("error:")) {
           System.err.println("[apksim] camera: " + reply.substring(7) + "; showing the test pattern");
@@ -974,7 +974,7 @@ final class Camera {
     if (trimmed.startsWith("image ")) {
       String path = trimmed.substring(6).trim();
       if (path.isEmpty()) return "error: usage: camera image PATH";
-      try (InputStream in = Files.newInputStream(Path.of(path))) {
+      try (InputStream in = Files.newInputStream(Standby.path(path))) {
         return image(path, in);
       } catch (IOException e) {
         return "error: cannot read an image from " + path;

@@ -50,16 +50,20 @@ public class ReleaseProbe implements PortablePlugin {
         jar.write(home / "ReleaseProbe.class", "ReleaseProbe.class")
 
 
-def launch(launcher, home, art, native=False):
+def launch(launcher, home, art, native=False, processor=False):
     name = "art" if art else "default"
     shot = home / "state/first frame.png"
     shot.unlink(missing_ok=True)
     env = dict(environment(home), JAVA_TOOL_OPTIONS="-Xlog:class+load=info")
     options = ["--engine", "art"] if art else []
-    fixture = "arm64" if native else "keyboard"
+    fixture = "arm64" if native or processor else "keyboard"
+    if processor:
+        options += ["--allow-native"]  # no --no-network: that takes the translator
+    else:
+        options += ["--no-network"]
     if native:
         options += ["--allow-native", "--translate-arm64", "--plugin", "probe plugin.jar"]
-    result = subprocess.run([launcher, *options, "--headless", "--no-network", "--timeout", "60",
+    result = subprocess.run([launcher, *options, "--headless", "--timeout", "60",
                              "--exit-after-first-frame", "--shot", shot, fixture + ".apk"],
                             cwd=home, env=env, capture_output=True,
                             text=True, errors="replace", timeout=90)
@@ -69,6 +73,8 @@ def launch(launcher, home, art, native=False):
     expected = [entry, "[apksim] first-frame"]
     if native:
         expected += ["interpreting ARM64", "release probe installed for dev.apksim.armprobe"]
+    if processor:
+        expected += ["running ARM64 Android libraries natively", "inside the sandbox"]
     if result.returncode or not all(marker in log for marker in expected) or not shot.is_file():
         lines = [line for line in log.splitlines() if "[class,load]" not in line or ".Main source:" in line]
         raise SystemExit(f"{name} {fixture} launch failed (exit {result.returncode}, expected {expected})\n"
@@ -105,7 +111,8 @@ def main():
     release = parser.parse_args().install.resolve()
     for file in ("apksim", "work/release", "work/jre/bin/java", "work/jre/bin/javac", "scripts/ArtMaestro.java",
                  "scripts/maestro.py", "work/art.classlist", "scripts/art-jdk.sh", "scripts/art-sandbox.sh", "art/jvm.options",
-                 "art/jvm-c2.options", "art/jvm-native.options", "work/runtime/libwebview.dylib"):
+                 "art/jvm-c2.options", "art/jvm-native.options", "work/runtime/libwebview.dylib",
+                 "work/runtime/libartmetal.dylib", "work/runtime/libartelf.dylib"):
         if not (release / file).is_file() or not (release / file).stat().st_size:
             raise SystemExit(f"Missing from macOS release: {file}")
     if (release / "work/art.classlist").stat().st_mode & 0o444 != 0o444:
@@ -155,6 +162,7 @@ def main():
         launch(launcher, home, art=True, native=True)
         if archive.stat().st_ino != relocated.st_ino:
             raise SystemExit("Plugin launch replaced the archive under test")
+        launch(launcher, home, art=True, processor=True)
         launch(launcher, home, art=False)
 
 

@@ -51,9 +51,15 @@ class Device:
         opus = self.connect()
         self("audiowatch opus", opus)
         threading.Thread(target=lambda: [self.packets.append(time.time()) for _ in opus], daemon=True).start()
+        self.listeners = [self.feed, opus]
 
     def connect(self):
         return socket.create_connection(("127.0.0.1", self.port), 240).makefile("rw", encoding="utf-8", newline="\n")
+
+    def listening(self, on):
+        for lines in self.listeners:
+            lines.write(f"stream {'on' if on else 'off'}\n")
+            lines.flush()
 
     def __call__(self, command, lines=None):
         lines = lines or self.lines
@@ -101,7 +107,7 @@ class Device:
         check(what or way, good, f"{hz:.0f} Hz for {length:.2f} s, peak {peak} (should be {pitch} Hz for {seconds} s)")
 
     def said(self):
-        """The app's log from now on."""
+        """The app's log, what it said before included."""
         lines, log = self.connect(), []
         check("logwatch", self("logwatch", lines) == "ok logwatch")
         threading.Thread(target=lambda: log.extend(lines), daemon=True).start()
@@ -163,7 +169,7 @@ def ways(d):
     d.play("speed")
     hz, _, length = d.heard(2.5, 0.3)
     check("a speed of 2", abs(hz - 1200) < 60 and length < 1.4, f"{hz:.0f} Hz")
-    m = said(log, r"completed after \d+ ms, at (\d+) of (\d+)", 5)
+    m = said(d, log, r"completed after \d+ ms, at (\d+) of (\d+)", 5)
     check("which ends at the sound's end", bool(m) and m[1] == m[2], m and m[0])
     d.play("early")
     hz, _, _ = d.heard(1, 0.2)
@@ -202,6 +208,10 @@ def ways(d):
     d.heard(2)
     m = [int(x[1]) for line in list(log) if (x := re.search(r"readers (\d+)", line))]
     check("one thread at a time in the app's MediaDataSource", bool(m) and max(m) == 1, f"{max(m, default=0)} at once")
+    d.heard(5)  # until that one is silent
+    d.play("source-late")
+    length = d.heard(4.5)[2]
+    check("a sound whose file is slow to open keeps to the player's clock", 1.5 < length < 2.5, f"{length:.2f} s of 3 are left after 0.8 s")
     d.play("next")
     first, second = d.heard(0.5)[0], d.heard(3, 1.3)
     check("setNextMediaPlayer", abs(first - 1100) < 60 and abs(second[0] - 600) < 20 and second[1] > 5000, f"{first:.0f} Hz, then {second[0]:.0f} Hz")
@@ -227,10 +237,53 @@ def ways(d):
     log = d.said()
     d.play("effects-steal")
     first, second = d.heard(0.7)[0], d.heard(3, 1.5)
-    m = said(log, r"steal: (.*)", 3)
+    m = said(d, log, r"steal: (.*)", 3)
     check("maxStreams and priority, and unload while it plays", abs(first - 600) < 40 and abs(second[0] - 1200) < 60 and second[2] < 1
           and bool(m) and m.group(1) == "first true, refused true, second true, unloaded true",
           f"{first:.0f} Hz, then {second[0]:.0f} Hz for {second[2]:.2f} s; {m and m.group(1)}")
+    d.heard(5)
+    d.play("effects-slot")
+    m = said(d, log, r"slot: free after (\d+) ms", 5)
+    check("a stream has its place until its sound has played", m and int(m[1]) >= 795, f"{m and m[1]} ms of 800")
+    d.heard(2.5)
+    for _ in range(4):  # a third stream just as the second ends; a busy computer may come too late for it
+        log = d.said()
+        d.play("effects-oldest")
+        rest = d.heard(2.9, 2)[2]
+        m = said(d, log, r"oldest: after (\d+) ms", 2)
+        if m and int(m[1]) < 795:
+            break
+        d.heard(4)
+    check("the oldest stream gives way, not one that is ending", m and rest == 0, f"{rest:.2f} s of it left, asked after {m and m[1]} ms")
+    d.play("effects-late")
+    m = said(d, log, r"late: (\d) of 4 go on", 5)
+    check("setLoop in a sound's last moments has it go on", m and int(m[1]) == 4, f"{m and m[1]} of 4")
+    d.play("effects-big")
+    m = said(d, log, r"big: (-?\d+) MB stay", 8)
+    check("a sound unloaded while it plays is let go of at its end", m and int(m[1]) < 6, f"{m and m[1]} MB of 16")
+    d.play("effects-mix")  # last: it turns the volume down. The tone has whole cycles in each block, so the four are in step
+    peak = d.heard(1.5, 0.5)[1]
+    m = said(d, log, r"mix: volume (\d+) of (\d+)", 3)
+    want = 4 * 12285 * int(m[1]) / int(m[2]) if m else 0
+    check("streams are mixed before the volume, and clipped after", m and abs(peak - want) < want * 0.03, f"peak {peak} (should be {want:.0f})")
+    d.heard(4)
+    least = 9999
+    for wait in 0.3, 0.312, 0.324, 0.336:  # the pool looks at the clock every 50 ms
+        log = d.said()
+        d.play("effects-slot")
+        while not d.chunks and time.time() < d.pressed + 5:
+            time.sleep(0.005)
+        time.sleep(wait)
+        d.listening(False)
+        m = said(d, log, r"slot: free after (\d+) ms", 5)
+        least = min(least, int(m[1]) if m else 0)
+        time.sleep(1)  # the one that took its place
+        d.listening(True)
+    check("as long when its listener leaves meanwhile", 795 <= least < 9999, f"{least} ms of 800")
+    d.listening(False)
+    d.play("effects-clock")
+    m = said(d, log, r"clock: free after (\d+) ms", 9)
+    check("and as long with nobody listening, beside another", m and int(m[1]) >= 764, f"{m and m[1]} ms of 769")
 
 
 class Voice:
@@ -271,11 +324,12 @@ class Voice:
         self.thread.join()
 
 
-def said(log, pattern, seconds):
+def said(d, log, pattern, seconds):
+    """The first line since the button was pressed that has the pattern."""
     until = time.time() + seconds
     while True:
         for line in list(log):
-            if m := re.search(pattern, line):
+            if int(line.split()[1]) / 1e9 >= d.pressed and (m := re.search(pattern, line)):
                 return m
         if time.time() > until:
             return None
@@ -288,7 +342,7 @@ def microphone(d, memo=True):
     d.play("record")
     voice.wait("mic recording")
     voice.begin(700)
-    m = said(log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
+    m = said(d, log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
     got = [int(x) for x in m.groups()] if m else None
     check("AudioRecord hears what is sent", bool(got) and got[0] == 48000 and abs(got[1] - 700) < 5 and abs(got[2] - 9000) < 200, got)
     voice.wait("mic idle")
@@ -301,7 +355,7 @@ def microphone(d, memo=True):
         d.play("memo-stop")
         voice.wait("mic idle")
         hz, peak, length = d.heard(3, 0.3)  # without the encoder's lead-in and the tone's hard start
-        m = said(log, r"memo of (\d+) ms, amplitude (\d+)", 5)
+        m = said(d, log, r"memo of (\d+) ms, amplitude (\d+)", 5)
         got = [int(x) for x in m.groups()] if m else None
         # (a tone that is sent late on a busy computer leaves gaps, whose clicks count too: 3%, as in tone)
         check("MediaRecorder records it", abs(hz - 700) < 700 * 0.03 and 0.9 < length < 1.6, f"{hz:.0f} Hz for {length:.2f} s, peak {peak}")
@@ -311,7 +365,7 @@ def microphone(d, memo=True):
         log.clear()
         d.play("record")
         voice.wait("mic recording")
-        m = said(log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
+        m = said(d, log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
         got = [int(x) for x in m.groups()] if m else None
         check("and does the next time", bool(got) and abs(got[1] - 700) < 5 and abs(got[2] - 9000) < 200, got)
         voice.end()
@@ -320,7 +374,7 @@ def microphone(d, memo=True):
         voice.wait("mic recording")
         voice.say(f"pcm 8000 {base64.b64encode(struct.pack('<h', 3000) * 32000).decode()}")
         voice.say("end")
-        m = said(log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
+        m = said(d, log, r"recorded (\d+) samples, last second (\d+) Hz, peak (\d+)", 8)
         got = [int(x) for x in m.groups()] if m else None
         check("four seconds sent at once are heard to their end", got == [48000, 0, 3000], got)
 

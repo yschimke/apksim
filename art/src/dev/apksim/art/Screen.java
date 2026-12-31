@@ -33,6 +33,9 @@ final class Screen {
   Obj resultData;
   ArtManifest.Info info;
   Screen caller;
+  int processId;
+  Obj remote; // process Binder, only on the hub's stand-in
+  boolean remoteEnded, remoteTransparent;
   Screen parent; // an embedded activity lives in a parent's content, outside the task stack
   boolean childDestroyed;
   final ArrayDeque<Framework.Result> results = new ArrayDeque<>();
@@ -116,6 +119,7 @@ final class Screen {
 
   /** Whether what is behind this activity shows through. */
   boolean translucent() {
+    if (remote != null) return remoteTransparent;
     // Both APKs use package id 0x7f. A helper activity's theme belongs to the test APK.
     if (info != null && Launches.ofTest(fw, name())) {
       Resources resources = vm.instrumentation.test;

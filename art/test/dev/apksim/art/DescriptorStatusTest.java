@@ -16,7 +16,7 @@ public final class DescriptorStatusTest {
   private final ArmCpu cpu;
 
   private DescriptorStatusTest(Vm vm) throws Exception {
-    vm.natives.enable(Path.of("testapks/arm64-fixture/arm64-fixture.apk"), true);
+    NativeWay.enable(vm, Path.of("testapks/arm64-fixture/arm64-fixture.apk"));
     rt = vm.natives.armRuntime();
     state = rt.new State();
     rt.attach(state);

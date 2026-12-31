@@ -23,6 +23,7 @@ final class Behind {
   void lock() {
     launcherBack = null;
     locked = true;
+    fw.launcher.hideForLock();
     if (!away) leave(false);
     else if (fw.vm.processes != null) fw.vm.processes.processStateChanged();
   }
@@ -31,7 +32,17 @@ final class Behind {
   void leave(boolean user) {
     launcherBack = null;
     Screen top = fw.stack.peek();
-    if (away || top == null) return;
+    if (away) {
+      if (user && !locked && fw.launcher.enabled()) fw.launcher.enter(true);
+      return;
+    }
+    if (top == null) {
+      if (fw.launcher.enabled()) {
+        away = true;
+        if (!locked) fw.launcher.enter(user);
+      }
+      return;
+    }
     away = true;
     if (user) top.leaving = true;
     fw.keyboard(false);
@@ -40,6 +51,7 @@ final class Behind {
     fw.pause(top);
     for (Screen s : visible) fw.stop(s);
     for (Object to : fw.trimmed()) if (fw.vm.hasMethod(to, "onTrimMemory", "(I)V")) fw.vm.call(to, "onTrimMemory", "(I)V", 20); // TRIM_MEMORY_UI_HIDDEN
+    if (!locked && fw.launcher.enabled()) fw.launcher.enter(user);
     if (fw.vm.processes != null) fw.vm.processes.processStateChanged();
   }
 
@@ -47,6 +59,14 @@ final class Behind {
   void back() {
     launcherBack = null;
     if (!away) return;
+    if (fw.stack.isEmpty() && fw.launcher.enabled()) {
+      if (locked) {
+        locked = false;
+        fw.launcher.showDefault();
+      }
+      return;
+    }
+    fw.launcher.leave();
     away = locked = false;
     for (int i = visible.size() - 1; i >= 0; i--) if (fw.stack.contains(visible.get(i)) && !visible.get(i).recreate) fw.restart(visible.get(i));
     Screen top = fw.stack.peek();
@@ -74,9 +94,16 @@ final class Behind {
   }
 
   /** Commands that say or change something while the app is not on the screen. */
-  private static final Set<String> ANYTIME = Set.of("config", "display", "frames", "fps", "resume", "home", "lock", "unlock",
-      "activity", "stack", "open", "logcat", "stats", "permission", "process-death", "shot", "nodes", "ping",
+  private static final Set<String> ANYTIME = Set.of("config", "display", "frames", "fps", "renderer", "resume", "home", "lock", "unlock",
+      "activity", "stack", "open", "logcat", "stats", "permission", "process-death", "shot", "redraw", "nodes", "ping",
       "jobs", "services", "network", "biometrics", "camera", "sensor", "appearance", "locale", "fontscale", "timezone",
-      "animscale", "clock", "system", "tabshell", "settings");
-  boolean refuses(String verb) { return away && !ANYTIME.contains(verb); }
+      "animscale", "clock", "system", "tabshell", "settings", "device", "rotate", "launcher", "notifications", "tile",
+      "watchface", "complication", "ambient", "restart");
+  private static final Set<String> LAUNCHER_INPUT = Set.of("tap", "tap-text", "swipe", "drag", "touch", "rotary", "wheel",
+      "back", "key", "type", "type64");
+  boolean refuses(String verb) {
+    if (!away) return false;
+    if (ANYTIME.contains(verb)) return false;
+    return !(fw.launcher.isShown() && LAUNCHER_INPUT.contains(verb));
+  }
 }

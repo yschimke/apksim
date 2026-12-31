@@ -17,6 +17,8 @@ final class KitNatives {
     if (owner.equals("Landroid/media/MediaCodec;")) return MediaCodecPeer.call(vm, key, a);
     if (owner.equals("Landroid/media/MediaMuxer;")) return MediaOutput.call(vm, key, a);
     if (owner.equals("Landroid/media/MediaExtractor;")) return MediaSamples.call(vm, key, a);
+    if (owner.equals("Landroid/media/AudioOutput;")) return AudioMixer.of(vm).call(key, a);
+    if (owner.equals("Landroid/media/MediaRecorder;")) return Microphone.of(vm).recorder(vm, key, a);
     if (owner.equals("Landroid/media/AudioRecord;")) return Microphone.call(vm, key, a);
     if (owner.equals(MEMORY)) {
       ArmMemory mem = memory(vm, a[0]);
@@ -47,6 +49,31 @@ final class KitNatives {
       }
       case Web.GLUE + ".replyWebMessage(Landroid/webkit/WebView;ILjava/lang/String;Ljava/lang/String;)V" -> {
         ((Web) ((Vm.Obj) a[0]).data).replyWebMessage((int) a[1], (String) Interpreter.identity(a[2]), (String) Interpreter.identity(a[3]));
+        yield null;
+      }
+      case Web.GLUE + ".setProxyOverride(Landroid/webkit/CookieManager;[[Ljava/lang/String;[Ljava/lang/String;Z)V" -> {
+        long profileId = Web.store(a[0]);
+        Object[] rawRules = (Object[]) a[1];
+        String[][] rules = rawRules == null ? null : new String[rawRules.length][];
+        if (rawRules != null) {
+          for (int i = 0; i < rawRules.length; i++) {
+            Object[] row = (Object[]) rawRules[i];
+            if (row != null) {
+              rules[i] = new String[row.length];
+              for (int j = 0; j < row.length; j++) rules[i][j] = (String) Interpreter.identity(row[j]);
+            }
+          }
+        }
+        Object[] rawBypass = (Object[]) a[2];
+        String[] bypass = rawBypass == null ? null : new String[rawBypass.length];
+        if (rawBypass != null) {
+          for (int i = 0; i < rawBypass.length; i++) bypass[i] = (String) Interpreter.identity(rawBypass[i]);
+        }
+        vm.webTransport.setProxyOverride(profileId, rules, bypass, (int) a[3] != 0);
+        yield null;
+      }
+      case Web.GLUE + ".clearProxyOverride(Landroid/webkit/CookieManager;)V" -> {
+        vm.webTransport.clearProxyOverride(Web.store(a[0]));
         yield null;
       }
       case "Landroid/webkit/WebMessagePort;.nativePost(Landroid/webkit/WebView;IILjava/lang/String;[Landroid/webkit/WebMessagePort;)V" -> {

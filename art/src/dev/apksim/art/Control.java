@@ -19,15 +19,26 @@ final class Control implements AutoCloseable {
   // and late accessibility trees, so a driver can send its next command to the new guest.
   private final java.util.Set<Request> pending = ConcurrentHashMap.newKeySet();
 
+  private Request take(long until) throws InterruptedException {
+    for (;;) {
+      long left = until - System.nanoTime();
+      Request request = requests.poll(Pacing.step(left), TimeUnit.NANOSECONDS);
+      if (request != null || left <= 0) return request;
+    }
+  }
+
   Request poll(long nanos) throws InterruptedException {
-    Request request = requests.poll(nanos, TimeUnit.NANOSECONDS);
+    Request request = take(System.nanoTime() + nanos);
     if (request == null || request.line == null) return null; // a wake from either generation
     pending.add(request);
     request.answer.whenComplete((answer, failure) -> pending.remove(request));
     return request;
   }
 
+  volatile AudioFeed audio;
+
   void restarted() {
+    if (audio != null) audio.close();
     for (Request request : pending) {
       String prefix = request.line.startsWith("checked ") ? "failed " : "";
       request.answer.complete(prefix + "error: app restarted");
@@ -64,8 +75,8 @@ final class Control implements AutoCloseable {
         Files.deleteIfExists(dir.resolve("launch.info"));
       }
       dir.toFile().deleteOnExit();
-      String owner = System.getenv().getOrDefault("APKSIM_OWNER", "Local");
-      String info = "apk=" + apk.toAbsolutePath().toString().replaceAll("\\p{Cntrl}", " ")
+      String owner = System.getProperty("apksim.owner", System.getenv().getOrDefault("APKSIM_OWNER", "Local"));
+      String info = "apk=" + Standby.original(apk).toString().replaceAll("\\p{Cntrl}", " ")
           + "\ndevice=" + device + "\nowner=" + owner.replaceAll("\\p{Cntrl}", " ") + "\nengine=art\n";
       Files.writeString(dir.resolve("launch.info"), info, StandardOpenOption.CREATE_NEW).toFile().deleteOnExit();
       Files.writeString(dir.resolve("control.port"), Integer.toString(port), StandardOpenOption.CREATE_NEW).toFile().deleteOnExit();
@@ -90,7 +101,7 @@ final class Control implements AutoCloseable {
     t.start();
   }
 
-  private static String read(Reader in) throws IOException {
+  static String read(Reader in) throws IOException {
     StringBuilder b = new StringBuilder();
     for (int c; (c = in.read()) != -1;) {
       if (c == '\n') return b.toString();
@@ -115,6 +126,10 @@ final class Control implements AutoCloseable {
           }
           if (auth) { out.println("ok"); continue; }
         }
+        if (line.equals("audiowatch") && audio != null) {
+          audio.serve(s, in, out);
+          return;
+        }
         Request r = new Request(line);
         requests.put(r);
         try {
@@ -133,5 +148,6 @@ final class Control implements AutoCloseable {
 
   @Override public void close() throws IOException {
     if (server != null) server.close();
+    if (audio != null) audio.close();
   }
 }

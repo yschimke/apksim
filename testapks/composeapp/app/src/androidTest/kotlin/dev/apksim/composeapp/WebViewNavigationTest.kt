@@ -194,6 +194,10 @@ class WebViewNavigationTest {
     load(web, start)
     heard.clear()
     evaluate(web, go("#place"))
+    // WebKit before macOS 26 has the next pages take the place of a text's #place in its list, so its history.back() would
+    // pass over them. After a page with an address it adds them.
+    onMain { web.loadUrl("data:text/html,<title>Between</title>") }
+    waitFor("a page with an address") { heard.any { it.startsWith("finished data:") } }
     onMain { web.loadUrl("about:blank") }
     waitFor("the app's page") { heard.contains("finished about:blank") }
     onMain { web.reload() }

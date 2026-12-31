@@ -64,8 +64,14 @@ final class Monitors {
   }
 
   static boolean handles(String key) {
-    return switch (key) {
-      case "notify()V", "notifyAll()V", "wait()V", "wait(J)V", "wait(JI)V" -> true;
+    int end = key.indexOf('(');
+    return handles(key.substring(0, end), key.substring(end));
+  }
+
+  static boolean handles(String name, String descriptor) {
+    return switch (name) {
+      case "notify", "notifyAll" -> descriptor.equals("()V");
+      case "wait" -> descriptor.equals("()V") || descriptor.equals("(J)V") || descriptor.equals("(JI)V");
       default -> false;
     };
   }

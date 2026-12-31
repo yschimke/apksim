@@ -4,6 +4,8 @@ import android.app.ActivityThread;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import com.google.wear.services.ambient.AmbientManager;
+import com.google.wear.services.complications.ComplicationsManager;
+import com.google.wear.services.tiles.TilesManager;
 
 /** The ambient part of the optional wear-sdk library. */
 public final class Sdk {
@@ -47,6 +49,11 @@ public final class Sdk {
   public static <T> T getWearManager(Context context, Class<T> type) {
     if (context == null || !context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WATCH)) return null;
     if (type == AmbientManager.class) return type.cast(AmbientManager.INSTANCE);
+    if (type == ComplicationsManager.class) return type.cast(ComplicationsManager.INSTANCE);
+    if (type == TilesManager.class) {
+      T manager = context.getSystemService(type);
+      return manager != null ? manager : type.cast(TilesManager.INSTANCE);
+    }
     return null;
   }
 

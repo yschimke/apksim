@@ -1017,7 +1017,14 @@ static int is_detached(pthread_t t) {
 static void thread_exiting(void *unused) { set_detached(pthread_self(), 0); }
 static void make_exit_key(void) { pthread_key_create(&exit_key, thread_exiting); }
 
-typedef struct { void *(*fn)(void *); void *arg, *signals; } ThreadStart;
+typedef struct { void *(*fn)(void *); void *arg, *signals; char *base; size_t size; } ThreadStart;
+#ifdef APKSIM_ART_BRIDGE
+// Java's part of a thread's stack, more than what the app asks for: the engine answers its calls there.
+enum { JAVA_STACK = 512 * 1024 };
+void *art_run_on(void *(*fn)(void *), void *argument, uintptr_t sp);
+static __thread char *own_base;  // the stack the app gave this thread
+static __thread size_t own_size;
+#endif
 void jt_alt_install(void);  // jnibridge.c: an alternate signal stack, so a stack overflow is reported (issue 876)
 static void *thread_start(void *p) {
   ThreadStart s = *(ThreadStart *)p;
@@ -1025,6 +1032,9 @@ static void *thread_start(void *p) {
   jt_alt_install();
   signals_begin(s.signals);
   pthread_setspecific(exit_key, (void *)1);  // so thread_exiting runs
+#ifdef APKSIM_ART_BRIDGE
+  if (s.base) return own_base = s.base, own_size = s.size, art_run_on(s.fn, s.arg, (uintptr_t)s.base + s.size);
+#endif
   return s.fn(s.arg);
 }
 // Under the lock: once detached, the thread may exit (its record dropped under the lock) and its pthread_t go to a new
@@ -1043,6 +1053,9 @@ static int s_getattr_np(pthread_t t, AAttr *a) {
   s_attr_init(a);
   a->stack = pthread_get_stacksize_np(t);
   a->base = (char *)pthread_get_stackaddr_np(t) - a->stack;
+#ifdef APKSIM_ART_BRIDGE
+  if (own_base && pthread_equal(t, pthread_self())) a->base = own_base, a->stack = own_size;
+#endif
   a->detach = is_detached(t);  // Android's PTHREAD_CREATE_DETACHED is 1
   return 0;
 }
@@ -1053,6 +1066,13 @@ static int s_pthread_create(pthread_t *t, const AAttr *a, void *(*fn)(void *), v
   pthread_attr_init(&h);
   size_t stack = a && a->stack ? a->stack : 1 << 20;
   size_t page = 16384;
+#ifdef APKSIM_ART_BRIDGE
+  int r = pthread_attr_setstacksize(&h, ((a && a->base ? 0 : stack) + JAVA_STACK + page - 1) & ~(page - 1));
+  if (r || (a && a->base && stack < page)) {
+    pthread_attr_destroy(&h);
+    return d2a_errno(EINVAL);
+  }
+#else
   if (a && a->base) {
     // The app's own stack: if macOS refuses it (alignment, size), say so rather than run on another one.
     int r = pthread_attr_setstack(&h, a->base, stack);
@@ -1063,13 +1083,17 @@ static int s_pthread_create(pthread_t *t, const AAttr *a, void *(*fn)(void *), v
   } else {
     pthread_attr_setstacksize(&h, (stack + page - 1) & ~(page - 1));
   }
+#endif
   int detach = a && a->detach;
   if (detach) pthread_attr_setdetachstate(&h, PTHREAD_CREATE_DETACHED);
   ThreadStart *s = malloc(sizeof *s);
   pthread_mutex_lock(&detached_lock);
   void *signals = signals_new_thread();
-  *s = (ThreadStart){fn, arg, signals};
-  int r = pthread_create(t, &h, thread_start, s);
+  *s = (ThreadStart){fn, arg, signals, a ? a->base : NULL, stack};
+#ifndef APKSIM_ART_BRIDGE
+  int
+#endif
+  r = pthread_create(t, &h, thread_start, s);
   signals_made(signals, r ? NULL : *t, r);
   if (r) free(s);
   else set_detached_locked(*t, detach);
@@ -1129,7 +1153,15 @@ static int s_getschedparam(pthread_t t, int *policy, int *param) {
 static int s_atfork(void (*a)(void), void (*b)(void), void (*c)(void), void *d) { return 0; }
 // As Process.myTid and /proc/self/task have it (devicepaths.c): the main thread's is the process's id.
 static long (*thread_number)(void), (*thread_number_of)(pthread_t);
+#ifdef APKSIM_ART_BRIDGE
+long art_gettid(void), art_gettid_of(pthread_t t);
+int art_name_thread(pthread_t t, const char *name), art_thread_name(pthread_t t, char *name);
+#endif
 __attribute__((constructor)) static void find_thread_number(void) {
+#ifdef APKSIM_ART_BRIDGE
+  thread_number = art_gettid, thread_number_of = art_gettid_of, name_thread = art_name_thread, thread_name = art_thread_name;
+  return;
+#endif
   thread_number = (long (*)(void))dlsym(RTLD_DEFAULT, "apksim_thread_id");  // that library is in the process from its start
   thread_number_of = (long (*)(pthread_t))dlsym(RTLD_DEFAULT, "apksim_thread_id_of");
   name_thread = (int (*)(pthread_t, const char *))dlsym(RTLD_DEFAULT, "apksim_name_thread");
@@ -1591,7 +1623,11 @@ static clockid_t clock_a2d(int id) {
     case 2: return CLOCK_PROCESS_CPUTIME_ID;
     case 3: return CLOCK_THREAD_CPUTIME_ID;
     case 4: return CLOCK_MONOTONIC_RAW;
+#ifdef APKSIM_ART_BRIDGE
+    default: return CLOCK_UPTIME_RAW;  // System.nanoTime's, from which the engine's own deadlines and event times come
+#else
     default: return CLOCK_MONOTONIC;
+#endif
   }
 }
 static int s_clock_getres(int id, struct timespec *t) { return clock_getres(clock_a2d(id), t); }
@@ -1605,7 +1641,13 @@ static int s_clock_gettime(int id, struct timespec *t) {
 // for recursion and aborted ("__cxa_guard_acquire detected recursive initialization"), now and then at WebRTC start.
 // The same calls as a library's own `svc` (rawsyscalls.c).
 static long s_syscall(long n, long a, long b, long c, long d, long e, long f) {
+#ifdef APKSIM_ART_BRIDGE
+  extern int art_syscall(long n, const long *arguments, long *answer);
+  long r, arguments[6] = {a, b, c, d, e, f};
+  if (!art_syscall(n, arguments, &r)) r = linux_syscall(n, a, b, c, d, e, f);
+#else
   long r = linux_syscall(n, a, b, c, d, e, f);
+#endif
   if (r >= 0 || r < -4095) return r;
   set_errno(a2d_errno((int)-r));
   return -1;
@@ -2448,6 +2490,17 @@ static void *bionic_libc_lookup(const char *name) {
   return native_fallthrough && bionic_host_has(name) ? dlsym(RTLD_DEFAULT, name) : NULL;
 }
 
+#ifdef APKSIM_ART_BRIDGE
+// The ART engine's: artbridge.c has bionic_lookup, which asks the engine first. It keeps audio, graphics, assets, loopers
+// and files for itself.
+void *bionic_own_lookup(const char *name) {
+  a_stdin = stdin;
+  a_stdout = stdout;
+  a_stderr = stderr;
+  pthread_once(&abort_once, install_abort_handler);
+  return esync_wrap(name, bionic_libc_lookup(name));
+}
+#else
 void *bionic_lookup(const char *name) {
   a_stdin = stdin;
   a_stdout = stdout;
@@ -2477,3 +2530,4 @@ void *bionic_lookup(const char *name) {
   return p;
 #endif
 }
+#endif

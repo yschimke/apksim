@@ -99,6 +99,7 @@ final class ArmHeap {
   long allocate(long size, long alignment) {
     if (alignment <= 0 || alignment > 1L << 32 || (alignment & alignment - 1) != 0)
       throw new IllegalArgumentException("invalid ARM64 alignment");
+    if (mem.host != null) return mem.hostAllocate(size, alignment);
     if (size < 0 || size > ArmMemory.LIMIT) throw new IllegalArgumentException("ARM64 guest memory limit exceeded");
     int kind = size > SMALL || alignment > SMALL ? SIZES.length : CLASS[(int) (size + 15 >>> 4)];
     while (kind < SIZES.length && (SIZES[kind] & alignment - 1) != 0) kind++;
@@ -134,6 +135,7 @@ final class ArmHeap {
 
   void free(long address) {
     if (address == 0) return;
+    if (mem.host != null) { mem.hostFree(address); return; }
     synchronized (mem) {
       Span s = address > 0 && address < END ? spans[(int) (address / SPAN)] : null;
       if (s == null) {
@@ -161,6 +163,7 @@ final class ArmHeap {
 
   /** The bytes a block can hold, or -1 if the address is not a live block. */
   long size(long address) {
+    if (mem.host != null) return mem.host.size(address);
     synchronized (mem) {
       Span s = address > 0 && address < END ? spans[(int) (address / SPAN)] : null;
       if (s == null) return large.getOrDefault(address, -1L);

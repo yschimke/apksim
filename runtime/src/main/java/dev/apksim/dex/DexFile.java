@@ -34,6 +34,10 @@ public final class DexFile {
     volatile Boolean namesArtMembers;
     volatile String[] strings;
     volatile MethodRef[] methods;
+    volatile Proto[] protos;
+    volatile int[] protoHashes;
+    /** For {@link #indexClasses}: each class definition's index + 1 at its descriptor's hash, or the next free place. */
+    volatile int[] classTable;
     volatile FieldRef[] fields;
     volatile String[] internalTypes;
     volatile int[] defsByType;
@@ -107,6 +111,8 @@ public final class DexFile {
   public void clearCaches() {
     shared.strings = null;
     shared.methods = null;
+    shared.protos = null;
+    shared.protoHashes = null;
     shared.fields = null;
     shared.internalTypes = null;
     shared.typeIndex = null;
@@ -262,6 +268,77 @@ public final class DexFile {
     return all[t];
   }
 
+  /**
+   * Makes a table for {@link #classDefIndexOf}. It reads every class's name, 1 to 2 ms for the largest files, so it is for a
+   * reader that looks up thousands of classes by name in many files, and for a thread nobody waits for.
+   */
+  public void indexClasses() {
+    int[] table = new int[Integer.highestOneBit(Math.max(4, classDefsSize * 3))];
+    for (int i = 0; i < classDefsSize; i++) {
+      int at = stringHash(i32(typeIds + i32(classDefOffset(i)) * 4)) & table.length - 1;
+      while (table[at] != 0) at = at + 1 & table.length - 1;
+      table[at] = i + 1;
+    }
+    shared.classTable = table;
+  }
+
+  /** The class definition index of a descriptor ("La/b/C;") in this DEX, or -1. */
+  public int classDefIndexOf(String descriptor) {
+    int[] table = shared.classTable;
+    if (table == null || shared.namedClasses != null) return classDefIndex(internal(descriptor));
+    for (int at = descriptor.hashCode() & table.length - 1, def; (def = table[at]) != 0; at = at + 1 & table.length - 1)
+      if (isString(i32(typeIds + i32(classDefOffset(def - 1)) * 4), descriptor)) return def - 1;
+    return -1;
+  }
+
+  /** What {@link String#hashCode} of string {@code idx} is, without making the string when it is ASCII. */
+  private int stringHash(int idx) {
+    String[] all = shared.strings;
+    String known = all == null ? null : all[idx];
+    if (known != null) return known.hashCode();
+    int p = i32(stringIds + idx * 4), h = 0;
+    while (d.get(p++) < 0) {
+      // Skip the ULEB128 length.
+    }
+    for (int b; (b = d.get(p++)) != 0; h = 31 * h + b) if (b < 0) return readString(idx).hashCode();
+    return h;
+  }
+
+  /** The hash code of a signature's descriptor, from those of its types. */
+  private int protoHash(int idx) {
+    int[] all = shared.protoHashes;
+    if (all == null) shared.protoHashes = all = new int[field32(0x48)];
+    int h = all[idx];
+    if (h != 0) return h;
+    int p = protoIds + idx * 12, list = i32(p + 8);
+    h = '(';
+    for (int i = 0, n = list == 0 ? 0 : i32(list); i < n; i++) h = hashOn(h, type(u16(list + 4 + i * 2)));
+    return all[idx] = hashOn(31 * h + ')', type(i32(p + 4)));
+  }
+
+  /** The hash code of a text that hashes to {@code before} with {@code more} after it. */
+  private static int hashOn(int before, String more) {
+    int power = 1;
+    for (int n = more.length(), base = 31; n != 0; n >>= 1, base *= base) if ((n & 1) != 0) power *= base;
+    return before * power + more.hashCode();
+  }
+
+  private boolean isString(int idx, String text) {
+    String[] all = shared.strings;
+    String known = all == null ? null : all[idx];
+    if (known != null) return known.equals(text);
+    int p = i32(stringIds + idx * 4), n = text.length();
+    while (d.get(p++) < 0) {
+      // Skip the ULEB128 length.
+    }
+    for (int i = 0; i < n; i++) {
+      int b = d.get(p + i);
+      if (b < 0) return readString(idx).equals(text);
+      if (b != text.charAt(i) || b == 0) return false;
+    }
+    return d.get(p + n) == 0;
+  }
+
   /** The superclass of class definition {@code def} as an internal name, or null (null for java.lang.Object's own; an interface's is java/lang/Object). */
   public String superclassOf(int def) {
     int t = i32(classDefOffset(def) + 8);
@@ -336,6 +413,31 @@ public final class DexFile {
       }
     }
     return null;
+  }
+
+  /** The descriptors of the native methods the class declares under that name. */
+  public java.util.List<String> nativeMethods(int def, String name) {
+    java.util.List<String> out = new java.util.ArrayList<>();
+    int data = i32(classDefOffset(def) + 24);
+    if (data == 0) return out;
+    Cursor cur = new Cursor(data);
+    int fields = cur.uleb() + cur.uleb(), direct = cur.uleb(), virtual = cur.uleb();
+    for (int i = 0; i < fields; i++) {
+      cur.uleb();
+      cur.uleb();
+    }
+    for (int n : new int[] {direct, virtual}) {
+      int idx = 0;
+      for (int i = 0; i < n; i++) {
+        idx += cur.uleb();
+        int access = cur.uleb();
+        cur.uleb();
+        if ((access & 0x100) == 0) continue;
+        MethodRef m = method(idx);
+        if (m.name().equals(name)) out.add(m.descriptor());
+      }
+    }
+    return out;
   }
 
   /**
@@ -751,25 +853,38 @@ public final class DexFile {
 
   /** A field reference; ownerInternal is the owner as an internal name (com/example/Foo). */
   public static final class FieldRef {
-    private final String owner, type, name, ownerInternal;
+    private final String owner, type, name;
+    private String ownerInternal;
 
     public FieldRef(String owner, String type, String name) {
       this.owner = owner;
       this.type = type;
       this.name = name;
-      ownerInternal = internal(owner);
     }
 
     public String owner() { return owner; }
     public String type() { return type; }
     public String name() { return name; }
-    public String ownerInternal() { return ownerInternal; }
+    public String ownerInternal() {
+      String s = ownerInternal;
+      return s != null ? s : (ownerInternal = internal(owner));
+    }
 
     @Override
     public String toString() {
       return owner + "." + name + ":" + type;
     }
   }
+
+  /** Whether the field has this name and type, worked out without making either string. */
+  public boolean fieldIs(int idx, String name, String type) {
+    int p = fieldIds + idx * 8;
+    return isString(i32(p + 4), name)
+        && (shared.typeNames == null ? isString(i32(typeIds + u16(p + 2) * 4), type) : type(u16(p + 2)).equals(type));
+  }
+
+  /** The first character of a field's type: L or [ for a reference. */
+  public char fieldKind(int idx) { return type(u16(fieldIds + idx * 8 + 2)).charAt(0); }
 
   public FieldRef field(int idx) {
     FieldRef[] all = shared.fields;
@@ -782,29 +897,59 @@ public final class DexFile {
 
   /** A method reference, with its descriptor and the owner's internal name worked out once. */
   public static final class MethodRef {
-    private final String owner, name, ret, descriptor, ownerInternal;
-    private final String[] params;
+    private final String owner, name;
+    private final Proto proto;
+    private String ownerInternal;
 
-    MethodRef(String owner, String name, String[] params, String ret) {
+    MethodRef(String owner, String name, String[] params, String ret) { this(owner, name, new Proto(params, ret)); }
+
+    private MethodRef(String owner, String name, Proto proto) {
       this.owner = owner;
       this.name = name;
-      this.params = params;
-      this.ret = ret;
-      descriptor = DexFile.descriptor(params, ret);
-      ownerInternal = internal(owner);
+      this.proto = proto;
     }
 
     public String owner() { return owner; }
     public String name() { return name; }
-    public String[] params() { return params; }
-    public String ret() { return ret; }
-    public String descriptor() { return descriptor; }
-    public String ownerInternal() { return ownerInternal; }
+    public String[] params() { return proto.params; }
+    public String ret() { return proto.ret; }
+    public String descriptor() { return proto.descriptor; }
+    public String ownerInternal() {
+      String s = ownerInternal;
+      return s != null ? s : (ownerInternal = internal(owner));
+    }
 
     @Override
     public String toString() {
-      return owner + "." + name + descriptor;
+      return owner + "." + name + proto.descriptor;
     }
+  }
+
+  /** What the methods with one signature share: a file names about seven methods for each. */
+  private static final class Proto {
+    final String[] params;
+    final String ret, descriptor;
+
+    Proto(String[] params, String ret) {
+      this.params = params;
+      this.ret = ret;
+      descriptor = DexFile.descriptor(params, ret);
+    }
+  }
+
+  private Proto proto(int idx) {
+    Proto[] all = shared.protos;
+    if (all == null) shared.protos = all = new Proto[field32(0x48)];
+    Proto known = all[idx];
+    if (known != null) return known;
+    int p = protoIds + idx * 12;
+    return all[idx] = new Proto(protoParams(p), type(i32(p + 4)));
+  }
+
+  /** 31 times the hash code of method {@code idx}'s name plus its descriptor's, worked out without either string. */
+  public int methodHash(int idx) {
+    int p = methodIds + idx * 8;
+    return 31 * stringHash(i32(p + 4)) + protoHash(u16(p + 2));
   }
 
   public MethodRef method(int idx) {
@@ -813,8 +958,7 @@ public final class DexFile {
     MethodRef m = all[idx];
     if (m != null) return m;
     int p = methodIds + idx * 8;
-    int proto = protoIds + u16(p + 2) * 12;
-    return all[idx] = new MethodRef(type(u16(p)), string(i32(p + 4)), protoParams(proto), type(i32(proto + 4)));
+    return all[idx] = new MethodRef(type(u16(p)), string(i32(p + 4)), proto(u16(p + 2)));
   }
 
   /** Type [idx] as an internal name: com/example/Foo for Lcom/example/Foo;, an array's descriptor as it is. */

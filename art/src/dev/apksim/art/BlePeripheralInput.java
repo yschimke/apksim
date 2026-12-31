@@ -15,7 +15,7 @@ final class BlePeripheralInput {
   static String launch(String value) {
     if (value.equals("battery") || value.startsWith("battery:") || value.equals("heart-rate")
         || value.startsWith("heart-rate:") || value.startsWith("[") || value.startsWith("{")) return value;
-    Path path = Path.of(value).toAbsolutePath();
+    Path path = Standby.path(value);
     try {
       if (!Files.isRegularFile(path)) throw new IOException("expected a preset or a JSON file");
       try (InputStream in = Files.newInputStream(path)) { return read(in); }

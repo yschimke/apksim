@@ -11,6 +11,8 @@ final class TypeLink {
   private DexClass cls;
   private volatile boolean resolved;
 
+  /** The answers of a class that nobody has asked about, never written to. */
+  static final TypeLink[] EMPTY = new TypeLink[1];
   private static int ids;
   /** Spreads types over the per-class answers. Equal numbers only cost speed. */
   private final int id = ids++;
@@ -47,15 +49,38 @@ final class TypeLink {
     return known;
   }
 
+  /**
+   * The table with this type in it. One that has another type in the slot is copied into a larger one, up to a size where
+   * even the classes at the bottom of an app's hierarchy, asked about dozens of types, keep all their answers. A table
+   * that another thread replaced meanwhile loses an answer, which is found again.
+   */
+  private TypeLink[] with(TypeLink[] table) {
+    if (table == EMPTY) table = new TypeLink[4];
+    int size = table.length;
+    while (size < 128) {
+      TypeLink there = table[id & table.length - 1];
+      if (there == null || there == this || (there.id & size - 1) != (id & size - 1)) break;
+      size *= 2;
+    }
+    if (size != table.length) {
+      TypeLink[] grown = new TypeLink[size];
+      for (TypeLink t : table) if (t != null) grown[t.id & size - 1] = t;
+      table = grown;
+    }
+    table[id & table.length - 1] = this;
+    return table;
+  }
+
   /** instanceof, for a value which is not null. */
   boolean accepts(Object value) {
     if (value instanceof Inst o) {
       DexClass c = o.cls;
-      int at = id & c.is.length - 1;
-      if (c == yes || c.is[at] == this) return true;
-      if (c.isNot[at] == this) return false;
+      if (c == yes) return true;
+      TypeLink[] is = c.is, isNot = c.isNot;
+      if (is[id & is.length - 1] == this) return true;
+      if (isNot[id & isNot.length - 1] == this) return false;
       boolean result = answer(c, c.type, null); // Inst.Keyed is Comparable to the host whatever its class says
-      (result ? c.is : c.isNot)[at] = this;
+      if (result) c.is = with(is); else c.isNot = with(isNot);
       if (result) yes = c;
       return result;
     }

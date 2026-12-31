@@ -75,6 +75,7 @@ final class Effects {
   private static int box(double sigma) { return Math.max(0, Math.min(256, (int) Math.round((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2))); }
 
   private static BufferedImage blur(BufferedImage in, int rx, int ry) {
+    if (in instanceof GpuFrame.Layer l) return l.frame.blur(l, rx, ry);
     int w = in.getWidth(), h = in.getHeight();
     int[] src = Bitmaps.pixels(in), channel = new int[src.length];
     BufferedImage out = GuestCanvas.buffer(w, h);
@@ -122,9 +123,15 @@ final class Effects {
             if (edge.equals("DECAL")) return new Result(blur(in.image, rx, ry), in.x, in.y);
             // Other edge treatments extend the content past its bounds before blurring.
             int px = 3 * rx, py = 3 * ry, w = in.image.getWidth(), h = in.image.getHeight();
-            BufferedImage wide = GuestCanvas.buffer(w + 2 * px, h + 2 * py);
             Shading.Image source = new Shading.Image(in.image, edge, edge);
             source.filter = false;
+            if (in.image instanceof GpuFrame.Layer l) {
+              GpuFrame.Layer wide = redraw(l, w + 2 * px, h + 2 * py, source, -px, -py, null, Blend.SRC);
+              Shading.Image middle = new Shading.Image(l.frame.blur(wide, rx, ry), px, py, w, h, "DECAL", "DECAL");
+              middle.filter = false;
+              return new Result(redraw(l, w, h, middle, 0, 0, null, Blend.SRC), in.x, in.y);
+            }
+            BufferedImage wide = GuestCanvas.buffer(w + 2 * px, h + 2 * py);
             int[] p = Bitmaps.pixels(wide);
             for (int j = 0, i = 0; j < wide.getHeight(); j++) for (int k = 0; k < wide.getWidth(); k++) p[i++] = source.at(k - px, j - py);
             wide = blur(wide, rx, ry);
@@ -150,6 +157,7 @@ final class Effects {
       case "createColorFilterEffect" -> {
         Blend.Tone tone = Blend.tone(a[0]);
         Effect filter = (in, t) -> {
+          if (in.image instanceof GpuFrame.Layer l) return new Result(redraw(l, l.getWidth(), l.getHeight(), plain(l), 0, 0, tone, Blend.SRC), in.x, in.y);
           BufferedImage out = GuestCanvas.buffer(in.image.getWidth(), in.image.getHeight());
           int[] p = Bitmaps.pixels(in.image), q = Bitmaps.pixels(out);
           for (int i = 0; i < p.length; i++) q[i] = tone.apply(p[i]);
@@ -181,12 +189,13 @@ final class Effects {
           Mat device = new Mat(java.awt.geom.AffineTransform.getTranslateInstance(in.x, in.y));
           Mat inverse = t.inverse();
           if (inverse != null) content.local(new Mat(inverse).pre(device));
-          ((Shader) shader.data).child(input, content);
-          return draw(in, t, c -> {
+          Shader program = (Shader) shader.data;
+          Object before = program.child(input, content);
+          try { return draw(in, t, c -> {
             GuestCanvas.Ink ink = new GuestCanvas.Ink(0xff000000);
             ink.shader = shader;
             c.cover(ink);
-          });
+          }); } finally { program.child(input, before); } // the layer is gone after this frame
         });
       }
       case "createBlendModeEffect" -> {
@@ -196,6 +205,11 @@ final class Effects {
           public int margin(Mat t) { return Math.max(dst == null ? 0 : dst.margin(t), src == null ? 0 : src.margin(t)); }
           public Result apply(Result in, Mat t) {
             Result below = dst == null ? in : dst.apply(in, t), above = src == null ? in : src.apply(in, t);
+            if (in.image instanceof GpuFrame.Layer l) {
+              GpuFrame.Layer made = redraw(l, l.getWidth(), l.getHeight(), plain(below.image), in.x - below.x, in.y - below.y, null, Blend.SRC);
+              paint(l.frame, made, plain(above.image), in.x - above.x, in.y - above.y, null, mode);
+              return new Result(made, in.x, in.y);
+            }
             BufferedImage out = GuestCanvas.buffer(in.image.getWidth(), in.image.getHeight());
             int[] q = Bitmaps.pixels(out);
             int w = out.getWidth();
@@ -216,7 +230,28 @@ final class Effects {
     return x < 0 || y < 0 || x >= r.image.getWidth() || y >= r.image.getHeight() ? 0 : Bitmaps.pixels(r.image)[y * r.image.getWidth() + x];
   }
 
+  private static Shading.Image plain(BufferedImage image) {
+    Shading.Image out = new Shading.Image(image, "DECAL", "DECAL");
+    out.filter = false;
+    return out;
+  }
+
+  /** On the GPU: a new layer covered by an image, whose pixel x, y comes to the corner. */
+  private static GpuFrame.Layer redraw(GpuFrame.Layer of, int w, int h, Shading.Image source, int x, int y, Blend.Tone tone, Blend mode) {
+    GpuFrame.Layer out = of.frame.layer(w, h);
+    paint(of.frame, out, source, x, y, tone, mode);
+    return out;
+  }
+  private static void paint(GpuFrame frame, GpuFrame.Layer to, Shading.Image source, int x, int y, Blend.Tone tone, Blend mode) {
+    frame.draw(to, new Rectangle(0, 0, to.getWidth(), to.getHeight()), null, source, new Mat(java.awt.geom.AffineTransform.getTranslateInstance(-x, -y)), 255, 1, tone, mode);
+  }
+
   private static Result draw(Result in, Mat t, java.util.function.Consumer<GuestCanvas> content) {
+    if (in.image instanceof GpuFrame.Layer l) {
+      GpuFrame.Layer out = l.frame.layer(l.getWidth(), l.getHeight());
+      try (GuestCanvas c = GuestCanvas.on(out, new Mat(java.awt.geom.AffineTransform.getTranslateInstance(-in.x, -in.y)).pre(t))) { content.accept(c); }
+      return new Result(out, in.x, in.y);
+    }
     BufferedImage out = GuestCanvas.buffer(in.image.getWidth(), in.image.getHeight());
     java.awt.Graphics2D g = GuestCanvas.graphics(out);
     g.translate(-in.x, -in.y);

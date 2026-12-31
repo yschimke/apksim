@@ -1,5 +1,6 @@
 """Build plugin JARs once, with JDK 17 APIs. Exercise the same bytes on each requested engine."""
 from pathlib import Path
+import os
 import subprocess
 import zipfile
 
@@ -67,6 +68,7 @@ def check_plugins(tmp, launchers, test_classes=None):
     tests = app.with_name("manifest-fixture-test.apk")
 
     client = build_plugin(tmp, probe / "Probe.java", "check.Probe")
+    extensions = build_plugin(tmp, probe / "ArtExtensions.java", "check.ArtExtensions")
     registration = registration_probe(tmp)
     lifecycle = build_plugin(tmp, probe / "PortableProbe.java", "check.PortableProbe")
     lasting = [build_plugin(tmp, probe / (name + ".java"), "check." + name, lasting=True)
@@ -84,7 +86,7 @@ def check_plugins(tmp, launchers, test_classes=None):
         jar = build_plugin(tmp, service / (name + ".java"), "example." + name, name == "PortableGreeting")
         if test_classes:
             subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-cp", test_classes,
-                            "dev.apksim.art.ServicePluginTest", jar, client], check=True, timeout=50)
+                            "dev.apksim.art.ServicePluginTest", jar, client, extensions], check=True, timeout=50)
         for command in launchers:
             plugins = [jar, client, registration, lifecycle, *lasting]
             flags = [part for plugin in plugins for part in ("--plugin", plugin)]
@@ -104,4 +106,8 @@ def check_plugins(tmp, launchers, test_classes=None):
 if __name__ == "__main__":
     import tempfile
     with tempfile.TemporaryDirectory(dir="work", prefix="shared plugins ") as tmp:
-        check_plugins(Path(tmp), [["./apksim", "--no-defaults"], ["./apksim", "--no-defaults", "--engine", "art"]])
+        engine = Path("work/art.jar")
+        subprocess.run([art_jdk.tool("javac"), "--release", "17", "-cp", engine, "-d", tmp,
+                        "art/test/dev/apksim/art/ServicePluginTest.java"], check=True)
+        check_plugins(Path(tmp), [["./apksim", "--no-defaults"], ["./apksim", "--no-defaults", "--engine", "art"]],
+                      os.pathsep.join([str(engine), tmp]))

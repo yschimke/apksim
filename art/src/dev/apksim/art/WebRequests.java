@@ -73,7 +73,6 @@ final class WebRequests {
 
   static boolean local(String scheme) { return scheme.equals("file") || scheme.equals("content"); }
   static boolean ofTheApk(String path) { return path != null && (path.startsWith("/android_asset/") || path.startsWith("/android_res/")); }
-
   // ---- EV_TASK (file:// and content://) ----
 
   static void startFile(Web v, long key, String url, String range, boolean main) {
@@ -253,7 +252,7 @@ final class WebRequests {
       return NO_BODY;
     }
     String cookie = v.cookieFor(url);
-    try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, url, method, headers, body, cookie,
+    try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, v.profileId(), url, method, headers, body, cookie,
         setCookie -> v.keepCookie(url, setCookie), sock -> { try { call.track(sock); } catch (IOException e) { throw new UncheckedIOException(e); } })) {
       String to = WebTransport.redirectTarget(url, res);
       if (to != null) {
@@ -300,7 +299,7 @@ final class WebRequests {
       respHeaders = app.headers;
       if (app.body != null) closeQuietly(app.body);
     } else {
-      try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, url, "OPTIONS", pre, null, null,
+      try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, v.profileId(), url, "OPTIONS", pre, null, null,
           ignored -> {}, sock -> { try { call.track(sock); } catch (IOException e) { throw new UncheckedIOException(e); } })) {
         status = res.status();
         respHeaders = res.headers();
@@ -381,7 +380,7 @@ final class WebRequests {
           }
           String current = url;
           String cookie = v.cookieFor(current);
-          try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, current, method, headers, null, cookie,
+          try (WebTransport.Response res = v.vm.webTransport.fetch(v.vm, v.profileId(), current, method, headers, null, cookie,
               setCookie -> v.keepCookie(current, setCookie), ignored -> {})) {
             String to = WebTransport.redirectTarget(url, res);
             if (to == null) {
@@ -409,9 +408,18 @@ final class WebRequests {
 
   // ---- Response conversion, range slicing, streaming ----
 
-  private record Answer(int status, String reason, Map<String, String> headers, InputStream body, boolean sized) {}
+  static final class Answer {
+    final int status;
+    final String reason;
+    final Map<String, String> headers;
+    final InputStream body;
+    final boolean sized;
+    Answer(int status, String reason, Map<String, String> headers, InputStream body, boolean sized) {
+      this.status = status; this.reason = reason; this.headers = headers; this.body = body; this.sized = sized;
+    }
+  }
 
-  private static Answer answer(Vm vm, Obj r) {
+  static Answer answer(Vm vm, Obj r) {
     Object data = vm.call(r, "getData", "()Ljava/io/InputStream;");
     boolean nothing = data == null;
     int code = (int) vm.call(r, "getStatusCode", "()I");

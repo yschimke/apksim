@@ -1,5 +1,6 @@
 package dev.apksim.art;
 
+import dev.apksim.video.MacCodecs;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -57,13 +58,19 @@ final class Microphone {
     return vm.state(Microphone.class, Microphone::new);
   }
 
-  private void set(Input in, String as) {
+  private final java.util.Set<Recording> recordings = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+  private synchronized void set(Input in, String as) {
+    for (Recording r : recordings) {
+      if (!r.paused) r.capture(r.elapsed + (System.nanoTime() - r.start) / 1000);
+      r.origin = r.frames;
+    }
     input = in;
     name = as;
   }
 
   private String loadHostFile(String path) {
-    Path p = Path.of(path).toAbsolutePath();
+    Path p = Standby.path(path);
     try {
       if (!Files.isRegularFile(p) || !Files.isReadable(p))
         return "error: " + p + " is missing, or the sandbox cannot read it";
@@ -161,6 +168,84 @@ final class Microphone {
       int a = samples[(int) i], z = i + 1 < samples.length ? samples[(int) i + 1] : 0;
       return (short) Math.round(a + (z - a) * (at - i));
     }
+  }
+
+  /** Synthetic and WAV inputs are deterministic. Consume each interval up to a source change,
+   * pause or stop, even if the guest main looper was blocked for the entire recording. */
+  private final class Recording {
+    final MacCodecs encoder;
+    final int channels, rate;
+    long frames, origin, elapsed, start = System.nanoTime();
+    boolean paused, drained;
+
+    Recording(int rate, int channels, int bitrate) {
+      this.channels = channels;
+      this.rate = rate;
+      encoder = MacCodecs.open("audio/mp4a-latm", true, 0, 0, bitrate > 0 ? bitrate : 64000 * channels,
+          0, 0, 0, 0, rate, channels, false, null, null, 0, false);
+      encoder.poll(); // MediaRecorder has already supplied the AudioSpecificConfig to the muxer.
+    }
+
+    void capture(long us) {
+      long end = us * rate / 1_000_000;
+      while (frames < end) {
+        int count = (int) Math.min(1024, end - frames);
+        ByteBuffer pcm = ByteBuffer.allocate(count * channels * 2).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < count; i++) {
+          short sample = input.at(frames + i - origin, rate);
+          for (int c = 0; c < channels; c++) pcm.putShort(sample);
+        }
+        encoder.queue(pcm.array(), frames * 1_000_000 / rate, 0);
+        frames += count;
+      }
+    }
+
+    byte[] next(boolean end) {
+      if (end && !drained) {
+        encoder.queue(new byte[0], frames * 1_000_000 / rate, 4);
+        drained = true;
+      }
+      MacCodecs.Packet packet = encoder.poll();
+      return packet == null || packet.bytes().length == 0 ? null : packet.bytes();
+    }
+  }
+
+  synchronized Object recorder(Vm vm, String key, Object[] a) {
+    Vm.Obj self = (Vm.Obj) a[0];
+    Recording r = (Recording) self.data;
+    try {
+      switch (key) {
+        case "beginMic(III)Z" -> {
+          if (!vm.framework.context.identity.audio().equals("off")
+              && vm.framework.context.permission("android.permission.RECORD_AUDIO") == 0
+              && (int) a[1] <= 48000 && MacCodecs.supported("audio/mp4a-latm", true)) {
+            r = new Recording((int) a[1], (int) a[2], (int) a[3]);
+            recordings.add(r);
+            self.data = r;
+            return 1;
+          }
+          return 0;
+        }
+        case "captureMic(JZ)V" -> {
+          if (r != null) {
+            r.elapsed = (long) a[1];
+            if (!r.paused) r.capture(r.elapsed);
+            r.paused = (int) a[3] != 0;
+            r.start = System.nanoTime();
+          }
+        }
+        case "nextAac(Z)[B" -> { return r == null ? null : r.next((int) a[1] != 0); }
+        case "closeMic()V" -> {
+          if (r != null) {
+            recordings.remove(r);
+            r.encoder.close();
+            self.data = null;
+          }
+        }
+        default -> throw new UnsupportedOperationException(key);
+      }
+    } catch (IllegalArgumentException | IllegalStateException error) { throw new Vm.Thrown(error); }
+    return null;
   }
 
   final class Capture {

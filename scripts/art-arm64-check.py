@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the trusted ARM64-only APK on ART and verify the DEX, JNI and displayed results.
+On an Apple silicon Mac it runs the libraries both ways, on the processor and interpreted.
 
 --cycles N repeats the activity and checks idle memory after cooldown. On Linux x86-64
 --compare N also runs the same DEX with both C libraries rebuilt for the default engine.
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import socket
 import statistics
 import subprocess
@@ -63,7 +65,7 @@ def reference(tmp):
     return target
 
 
-def test_instance(port, arm, cycles):
+def test_instance(port, arm, cycles, native=False):
     with socket.create_connection(("127.0.0.1", port), 30) as sock, sock.makefile("rw", encoding="utf-8") as f:
         def send(command, want=""):
             f.write(command + "\n")
@@ -77,8 +79,10 @@ def test_instance(port, arm, cycles):
             fields = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", line)}
             check(fields["footprintMb"] > 0 and fields["heapUsedMb"] >= 0, line)
             if arm:
-                check(fields["arm64Instructions"] > 0 and fields["arm64Calls"] >= CALLS, line)
-                check(fields["arm64Bytes"] > 0, line)
+                check(fields["arm64Calls"] >= CALLS, line)
+                # Either every instruction went through the interpreter or none did.
+                check(fields.get("arm64Native", 0) == native and (fields["arm64Instructions"] == 0) == native, line)
+                check(native or fields["arm64Bytes"] > 0, line)
             print(line, flush=True)
             return fields
 
@@ -93,7 +97,7 @@ def test_instance(port, arm, cycles):
             end = stats()
             check(end["frames"] - start["frames"] >= cycles, "missing recreation frames")
             check(end["arm64Calls"] - start["arm64Calls"] >= cycles * CALLS, "missing native calls")
-            check(end["arm64Instructions"] > start["arm64Instructions"], "no additional ARM64 execution")
+            check(native or end["arm64Instructions"] > start["arm64Instructions"], "no additional ARM64 execution")
             check(end["arm64Bytes"] == start["arm64Bytes"], "guest memory leaked after worker shutdown")
             time.sleep(32)  # Include the idle trim cooldown.
             check(stats()["footprintMb"] <= start["footprintMb"] + 32, "idle growth exceeds 32 MiB")
@@ -101,9 +105,11 @@ def test_instance(port, arm, cycles):
         return start["footprintMb"]
 
 
-def run(tmp, launcher, apk, cycles=0, warmup=False):
+def run(tmp, launcher, apk, cycles=0, warmup=False, native=False):
     arm = apk == APK
     args = ["--engine", "art", "--allow-native", "--translate-arm64", "--no-network"] if arm else ["--engine", "apksim"]
+    if native:
+        args = ["--engine", "art", "--allow-native", "--move-shared-data"]
     args += ["--headless", "--no-autofill", "--timeout", str(90 + 2 * cycles)]
     if warmup:
         subprocess.run([*launcher, *args, "--exit-after-first-frame", apk], check=True, timeout=60, cwd=ROOT, env=ENV)
@@ -122,12 +128,27 @@ def run(tmp, launcher, apk, cycles=0, warmup=False):
                 break
             check(proc.poll() is None and time.monotonic() < deadline, lines[-2000:])
             time.sleep(0.05)
-        print("ART arm64" if arm else "default x86_64", frame[0], flush=True)
-        rss = test_instance(int(port[1]), arm, cycles)
+        said = "running ARM64 Android libraries natively" if native else "interpreting ARM64 Android libraries"
+        check(not arm or said in lines, lines[-2000:])
+        print("ART arm64 on the processor" if native else "ART arm64" if arm else "default x86_64", frame[0], flush=True)
+        rss = test_instance(int(port[1]), arm, cycles, native)
         check(proc.wait(20) == 0, log.read_text(errors="replace")[-2000:])
         return rss
     finally:
         art_jdk.stop_launcher(proc)
+
+
+def check_native_choices(launcher, tmp):
+    """What keeps the libraries off the processor: an offline launch, a missing loader."""
+    result = subprocess.run([*launcher, "--engine", "art", "--headless", "--allow-native", "--no-network", "--exit-after-first-frame", APK],
+                            cwd=ROOT, env=ENV, capture_output=True, timeout=45)
+    check(result.returncode == 2 and b"first-frame" not in result.stderr, (result.returncode, result.stderr))
+    shutil.copy(ROOT / "work/art.jar", tmp / "art.jar")  # without runtime/libartelf.dylib beside it
+    result = subprocess.run([art_jdk.tool("java"), "@art/jvm.options", "-Djava.awt.headless=true", "-jar", tmp / "art.jar", "--headless",
+                             "--allow-native", "--exit-after-first-frame", APK], cwd=ROOT, env=ENV, capture_output=True, timeout=60)
+    check(result.returncode == 0 and b"first-frame" in result.stderr
+          and b"interpreting ARM64 Android libraries: this installation has no runtime/libartelf.dylib" in result.stderr, result.stderr[-2000:])
+    print("An offline launch without --translate-arm64 is refused, and a missing loader leaves the libraries to the interpreter")
 
 
 def main():
@@ -158,6 +179,9 @@ def main():
             check(art <= default / 2, "ARM64 translation saved less than 50% idle RSS")
         if args.cycles or not args.compare:
             run(tmp, launcher, APK, args.cycles)
+            if sys.platform == "darwin" and platform.machine() == "arm64" and (ROOT / "work/runtime/libartelf.dylib").exists():
+                run(tmp, launcher, APK, args.cycles, native=True)
+                check_native_choices(launcher, tmp)
     print("ARM64 APK checks passed")
 
 

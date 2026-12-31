@@ -18,9 +18,9 @@ run() { bash "$T/load.sh" "$@"; }
 [[ "$(run --activity A "path with space.apk")" == "--anim-scale|0.5|--window|hidden x|--activity|A|path with space.apk|" ]] || fail "defaults first"
 [[ "$(run --config fast --window back a.apk)" == "--anim-scale|0.5|--window|hidden x|--appearance|dark|--window|front|--window|back|a.apk|" ]] || fail "config then command line"
 [[ "$(run --no-defaults a.apk)" == "a.apk|" ]] || fail "--no-defaults"
-$C "$T/c" set art --engine art --ez first TRUE >/dev/null
+$C "$T/c" set art --engine art --renderer software --ez first TRUE >/dev/null
 $C "$T/c" add art --ez second fAlSe >/dev/null
-[[ "$(run --no-defaults --config art a.apk)" == "--engine|art|--ez|first|TRUE|--ez|second|fAlSe|a.apk|" ]] || fail "art extras"
+[[ "$(run --no-defaults --config art a.apk)" == "--engine|art|--renderer|software|--ez|first|TRUE|--ez|second|fAlSe|a.apk|" ]] || fail "art extras"
 echo "--ez broken" >> "$T/c/configs/art.conf"
 run --config art a.apk 2>/dev/null && fail "incomplete saved extra"
 for opt in --allow-native --translate-arm64 --webview; do
@@ -29,7 +29,7 @@ for opt in --allow-native --translate-arm64 --webview; do
     run --config art a.apk 2>/dev/null && fail "accepted saved $line"
   done
 done
-for opt in --engine --plugin --ez; do
+for opt in --engine --renderer --plugin --ez; do
   echo "--headless $opt" > "$T/c/configs/art.conf"
   run --config art a.apk 2>/dev/null && fail "accepted option in second word: $opt"
 done
@@ -39,6 +39,9 @@ printf -- "--headless \r\n" >> "$T/c/defaults.conf"
 [[ "$(run a.apk)" == *"--headless|a.apk|" ]] || fail "trailing whitespace"
 APKSIM_NO_DEFAULTS=1 bash "$T/load.sh" a.apk | grep -qx "a.apk|" || fail "APKSIM_NO_DEFAULTS"
 $C "$T/c" set fast --plugin service.jar 2>/dev/null && fail "--plugin saved"
+$C "$T/c" set --renderer software 2>/dev/null && fail "--renderer saved in defaults"
+echo "--renderer software" > "$T/c/defaults.conf"
+run a.apk 2>/dev/null && fail "renderer from defaults"
 $C "$T/c" set --ez flag true 2>/dev/null && fail "--ez saved in defaults"
 $C "$T/c" add defaults --ez flag true 2>/dev/null && fail "--ez added to defaults"
 echo "--ez flag true" > "$T/c/defaults.conf"

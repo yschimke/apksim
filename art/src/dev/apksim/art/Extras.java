@@ -139,7 +139,30 @@ final class Extras {
   @Override public String toString() { synchronized (values) { return "Bundle[" + values + "]"; } }
 
   static Object call(Vm vm, String owner, String method, Obj self, Object[] a) {
-    if (self == null) return Platform.MISSING;
+    if (self == null) {
+      if (owner.equals(PERSISTABLE) && method.equals("readFromStream(Ljava/io/InputStream;)" + PERSISTABLE)) {
+        Obj out = vm.allocate(PERSISTABLE);
+        out.data = new Extras();
+        if (a[0] instanceof java.io.InputStream in) {
+          try {
+            byte[] bytes = in.readAllBytes();
+            if (bytes.length > 0) {
+              Obj p = (Obj) vm.callStatic(Parcels.TYPE, "obtain", "()" + Parcels.TYPE);
+              try {
+                vm.call(p, "unmarshall", "([BII)V", bytes, 0, bytes.length);
+                vm.call(p, "setDataPosition", "(I)V", 0);
+                Object read = vm.call(p, "readPersistableBundle", "()" + PERSISTABLE);
+                if (read instanceof Obj ro) return ro;
+              } finally {
+                vm.call(p, "recycle", "()V");
+              }
+            }
+          } catch (Exception ignored) {}
+        }
+        return out;
+      }
+      return Platform.MISSING;
+    }
     if (method.startsWith("<init>")) {
       switch (method) {
         case "<init>()V", "<init>(I)V", "<init>(Ljava/lang/ClassLoader;)V" -> {
@@ -179,6 +202,20 @@ final class Extras {
       case "hasFileDescriptors()Z" ->
           extras.values.values().stream().anyMatch(v -> v instanceof Obj o && o.type.equals("Landroid/os/ParcelFileDescriptor;")) ? 1 : 0;
       case "describeContents()I" -> 0;
+      case "writeToStream(Ljava/io/OutputStream;)V" -> {
+        if (a[0] != null) {
+          Obj p = (Obj) vm.callStatic(Parcels.TYPE, "obtain", "()" + Parcels.TYPE);
+          try {
+            vm.call(p, "writePersistableBundle", "(" + PERSISTABLE + ")V", self);
+            byte[] bytes = (byte[]) vm.call(p, "marshall", "()[B");
+            if (bytes != null && bytes.length > 0) vm.call(a[0], "write", "([B)V", (Object) bytes);
+          } catch (RuntimeException ignored) {
+          } finally {
+            vm.call(p, "recycle", "()V");
+          }
+        }
+        yield null;
+      }
       case "toString()" + S -> self.type.equals(PERSISTABLE) ? "Persistable" + extras : extras.toString();
       default -> Platform.MISSING;
     };

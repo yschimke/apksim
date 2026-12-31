@@ -27,6 +27,7 @@ public class Intent {
     if (from.extras != null) extras = new LinkedHashMap<>(from.extras);
   }
   public Intent setComponent(ComponentName value) { component = value; return this; }
+  public Intent setClassName(Context context, String name) { return setClassName(context.getPackageName(), name); }
   public Intent setClassName(String pkg, String name) { return setComponent(new ComponentName(pkg, name)); }
   public Intent setAction(String value) { action = value; return this; }
   public Intent setPackage(String value) { pkg = value; return this; }

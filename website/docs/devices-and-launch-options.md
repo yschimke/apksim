@@ -194,8 +194,8 @@ Finder (opt-in). Details: [saved options](https://github.com/aglose/apksim/blob/
 | `--processes one\|declared` | `declared` runs the app's `android:process` activities, services, receivers and providers in processes of their own ([limits](limitations.md#processes-of-their-own)); `one`, the default, runs them in the app's |
 | `--peer OTHER.apk` | Another app on this app's device, in its PackageManager from its first line (repeatable) |
 | `--engine apksim\|art\|droidsim` | [`art`](art.md) runs the experimental DEX interpreter for trusted APKs. The Apple Silicon macOS package includes it. Robolectric remains the default. `droidsim` runs the app in the simulator of Google's Android CLI, which you install yourself, with the options and control commands it has an equivalent for ([Google's droidsim as the engine](droidsim-engine.md)) |
-| `--allow-native` | The optional `art` engine may load [JNI libraries](art-jni.md) with full host access. Use only for a trusted APK. With `--no-network`, also pass `--translate-arm64` to keep native code inside the interpreter. |
-| `--translate-arm64` | Force the ARM64 library slice with `--engine art --allow-native`. ARM64-only APKs select this automatically on macOS, Linux amd64 and Windows x64. |
+| `--allow-native` | The optional `art` engine may load [JNI libraries](art-jni.md) with full host access, on a Mac inside its sandbox. An Apple silicon Mac runs the APK's ARM64 libraries on its processor. Use only for a trusted APK. With `--no-network`, also pass `--translate-arm64` to keep native code inside the interpreter. |
+| `--translate-arm64` | Interpret the ARM64 libraries with `--engine art --allow-native`, without access to the host. ARM64-only APKs select this automatically on Linux amd64 and Windows x64, and on a Mac when a library cannot run natively. |
 | `--no-relaunch-on-exit` | An app that restarts its own process ends the instance instead of being launched again ([App restarts](restart.md)) |
 
 **`--activity`** takes an activity that is exported or not, named by package and class, as `.Act`, by its full
@@ -452,7 +452,7 @@ rate. It is the biggest saving for many headless instances: the test app's Shade
 | Option | Effect |
 |---|---|
 | `--skip-library NAME` | The app's `System.loadLibrary(NAME)` throws `UnsatisfiedLinkError`, as for a library the APK lacks, for an SDK whose native part is optional and that catches it. Repeatable |
-| `--move-shared-data` | macOS: load a 4 KB-aligned native library whose writable data shares a 16 KB page with its code by moving that data (experimental). Without it such a library fails with a catchable `UnsatisfiedLinkError` |
+| `--move-shared-data` | macOS: load a 4 KB-aligned native library whose writable data shares a 16 KB page with its code by moving that data (experimental). Without it such a library fails with a catchable `UnsatisfiedLinkError`. With `--engine art` the whole app's libraries are then interpreted |
 
 ### Network and safety
 

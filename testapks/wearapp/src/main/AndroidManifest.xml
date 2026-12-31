@@ -103,5 +103,21 @@
             </intent-filter>
         </service>
         <receiver android:name=".CounterWidgetReceiver" android:exported="false" />
+        <service android:name=".NestedCardWidgetService" android:exported="true" android:label="Card widget"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.glance.wear.action.BIND_WIDGET_PROVIDER" />
+            </intent-filter>
+            <meta-data android:name="androidx.glance.wear.widget.provider" android:resource="@xml/counter_widget" />
+        </service>
+        <receiver android:name=".NestedCardWidgetReceiver" android:exported="false" />
+        <service android:name=".PairedButtonsWidgetService" android:exported="true" android:label="Buttons widget"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.glance.wear.action.BIND_WIDGET_PROVIDER" />
+            </intent-filter>
+            <meta-data android:name="androidx.glance.wear.widget.provider" android:resource="@xml/counter_widget" />
+        </service>
+        <receiver android:name=".PairedButtonsWidgetReceiver" android:exported="false" />
     </application>
 </manifest>

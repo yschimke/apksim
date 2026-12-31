@@ -18,7 +18,7 @@ class DexMethod extends CallTarget {
   /** Guest instructions interpreted here. Approximate when several threads run the method. */
   long count;
   /** Hand the method to the compiler when count passes this. */
-  long limit = Jit.THRESHOLD;
+  long limit = Jit.USED;
   /** Set together with entry once the method has been compiled. */
   CallCode compiled;
   /** Compiled versions that start at a loop header, for a method which stays in one invocation. */
@@ -102,5 +102,5 @@ class DexMethod extends CallTarget {
     return result;
   }
 
-  @Override public String toString() { return owner.type + "." + key.key; }
+  @Override public String toString() { return owner.type + "." + key.text(); }
 }

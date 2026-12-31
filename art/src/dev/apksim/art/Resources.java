@@ -90,9 +90,9 @@ final class Resources {
   private synchronized Table table(int id) {
     Table t;
     if (id >>> 24 == 1) {
-      byte[] built = platform == null ? platformFile("resources.arsc") : null;
+      ByteBuffer built = platform == null ? JarFiles.resources() : null;
       if (platform == null && built == null) throw new IllegalStateException("art.jar lacks framework/resources.arsc, run scripts/build-art.sh");
-      if (platform == null) platform = new Table(ByteBuffer.wrap(built).order(ByteOrder.LITTLE_ENDIAN), true, this::wanted);
+      if (platform == null) platform = new Table(built.order(ByteOrder.LITTLE_ENDIAN), true, this::wanted);
       t = platform;
     } else t = app();
     return t;

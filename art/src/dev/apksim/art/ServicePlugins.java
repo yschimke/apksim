@@ -83,6 +83,7 @@ public final class ServicePlugins implements AutoCloseable {
   public interface BinderHandle {
     String interfaceDescriptor();
     boolean isAlive();
+    boolean transactParcel(int code, Parcel data, Parcel reply, int flags) throws IOException;
     boolean transact(int code, Consumer<Parcel> data, Consumer<Parcel> reply, int flags) throws IOException;
     void linkToDeath(Runnable onDeath);
     boolean unlinkToDeath(Runnable onDeath);
@@ -117,6 +118,8 @@ public final class ServicePlugins implements AutoCloseable {
     void writeBinderHandle(BinderHandle handle);
     void writeExceptionValue(RuntimeException exception);
   }
+  public record ActiveTile(Name service, int id, int container) {}
+  public record ActivityReply(int code, Request data) {}
   public interface Adapter extends AutoCloseable {
     void configure(ServicePlugins host, List<Path> paths) throws IOException;
     void install(String packageName);
@@ -127,6 +130,14 @@ public final class ServicePlugins implements AutoCloseable {
     List<Service> services(String pkg);
     List<Service> query(Request request);
     Binding bind(Request request);
+    String command(String verb, String arg);
+    ActivityReply activity(Request request);
+    boolean hasRenderer(boolean tile);
+    List<ActiveTile> activeTiles();
+    boolean showTile(String name, int id, boolean widget, int container);
+    boolean showFace(Path apk);
+    java.awt.image.BufferedImage renderWear(int width, int height);
+    String wearAction(String verb, String arg);
     @Override void close();
   }
 
@@ -187,6 +198,10 @@ public final class ServicePlugins implements AutoCloseable {
         catch (Throwable e) { System.err.println("[apksim] service plugin host cleanup failed: " + e); }
       }
       adapter.reset();
+      surface = selected = null;
+      tileIds.clear();
+      tilesManager = null;
+      nextTile = 0;
     } finally {
       vm.framework.plugins = null;
       vm = null;
@@ -217,6 +232,172 @@ public final class ServicePlugins implements AutoCloseable {
   }
 
   // ---- Host capabilities exposed to artbridge ----
+
+  // Direct control and a launcher share the renderer. Only a direct show takes over the activity surface.
+  final Set<Path> faces = new LinkedHashSet<>();
+  private Obj tilesManager;
+
+  // Glance asks for the user's widget handles before sending new content to the watch.
+  Obj tilesManager() {
+    if (tilesManager != null) return tilesManager;
+    tilesManager = new Obj("Lcom/google/wear/services/tiles/TilesManager;");
+    tilesManager.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) {
+        return key.equals("getActiveTiles(Ljava/util/concurrent/Executor;Landroid/os/OutcomeReceiver;)V");
+      }
+      @Override public Object call(Vm guest, String key, Object[] words) {
+        List<Obj> active = new ArrayList<>();
+        for (ActiveTile tile : adapter.activeTiles()) {
+          Obj provider = tileObject("TileProvider", Map.of("getComponentName()Landroid/content/ComponentName;",
+              Component.peer(tile.service().component()), "getContainerType()I", tile.container()));
+          active.add(tileObject("TileInstance", Map.of("getId()I", tile.id(),
+              "getTileProvider()Lcom/google/wear/services/tiles/TileProvider;", provider)));
+        }
+        Tasks.execute(guest, words[1], () -> guest.call(words[2], "onResult", "(Ljava/lang/Object;)V", active));
+        return null;
+      }
+    };
+    return tilesManager;
+  }
+
+  private static Obj tileObject(String type, Map<String, Object> properties) {
+    Obj object = new Obj("Lcom/google/wear/services/tiles/" + type + ";");
+    object.data = new Dynamic.Target() {
+      @Override public boolean matches(String key) { return properties.containsKey(key); }
+      @Override public Object call(Vm vm, String key, Object[] words) { return properties.get(key); }
+    };
+    return object;
+  }
+
+  private final Map<String, Integer> tileIds = new LinkedHashMap<>();
+  private int nextTile;
+  private String surface;
+  private String selected;
+
+  private Path facePath(String path) {
+    Path file = Path.of(path).toAbsolutePath().normalize();
+    if (!faces.contains(file)) throw new SecurityException("supply the APK with --watchface-apk");
+    return file;
+  }
+
+  public String archivePackage(String path) throws IOException {
+    return Apk.manifest(new ApkIndex(facePath(path))).packageName();
+  }
+
+  public String formatPackage(Path path) throws IOException {
+    ArtManifest manifest = Apk.manifest(new ApkIndex(facePath(path.toString())));
+    if (manifest.appInfo() == null || !manifest.appInfo().properties().containsKey("com.google.wear.watchface.format.version"))
+      throw new IllegalArgumentException(manifest.packageName().equals(vm.framework.context.pkg)
+          ? "that is the app itself, which is not in the Watch Face Format" : "not in the Watch Face Format");
+    return manifest.packageName();
+  }
+
+  public PluginWallpaper.Runtime wallpaperRuntime(String path) throws IOException {
+    return new PluginWallpaper.Runtime(facePath(path));
+  }
+
+  public int viewWidth() { return vm.framework.width; }
+  public int viewHeight() { return vm.framework.height; }
+
+  boolean showingWear() { return surface != null; }
+
+  String wearCommand(String verb, String arg) {
+    if (verb.equals("tile") || verb.equals("watchface")) {
+      boolean tile = verb.equals("tile");
+      if (!adapter.hasRenderer(tile)) return null;
+      if (arg.equals("list")) {
+        if (!tile) return String.join(" ", faces.stream().map(Path::toString).toList());
+        if (vm.framework.manifest == null) return "no tiles";
+        return String.join(" ", vm.framework.manifest.components(Kind.SERVICE).stream()
+            .filter(info -> Packages.of(vm).enabled(info) && info.filters().stream().anyMatch(f ->
+                f.actions.contains("androidx.glance.wear.action.BIND_WIDGET_PROVIDER")
+                || f.actions.contains("androidx.wear.tiles.action.BIND_TILE_PROVIDER")))
+            .map(Info::name).toList());
+      }
+      if (arg.startsWith("show ")) {
+        String spec = arg.substring(5).trim();
+        if (tile) {
+          String[] args = spec.split("\\s+");
+          String pkg = vm.framework.context.pkg;
+          String name = args[0].startsWith(".") ? pkg + args[0] : args[0].contains(".") ? args[0] : pkg + "." + args[0];
+          Info info = vm.framework.manifest == null ? null : vm.framework.manifest.component(true, name);
+          if (info == null || !Packages.of(vm).enabled(info)) return "error: unavailable service";
+          boolean widget = info.filters().stream().anyMatch(f -> f.actions.contains("androidx.glance.wear.action.BIND_WIDGET_PROVIDER"));
+          if (!widget && info.filters().stream().noneMatch(f -> f.actions.contains("androidx.wear.tiles.action.BIND_TILE_PROVIDER")))
+            return "error: not a tile service";
+          int container = args.length == 1 ? -1 : switch (args[1]) {
+            case "tile" -> 0;
+            case "large" -> 1;
+            case "small" -> 2;
+            default -> -2;
+          };
+          if (container == -2 || args.length > 2) return "error: tile show SERVICE [tile|large|small]";
+          int id = tileIds.getOrDefault(name, nextTile + 1);
+          if (!showTile(name, id, widget, container)) return null;
+          nextTile = Math.max(id, nextTile);
+          tileIds.put(name, id);
+          selected = name;
+        } else {
+          Path path = Path.of(spec).toAbsolutePath().normalize();
+          if (!faces.contains(path)) return "error: supply the face at launch with --watchface-apk";
+          if (!showFace(path)) return null;
+          selected = null;
+        }
+        surface = verb;
+        return tile ? "ok" : adapter.wearAction("opened", "");
+      }
+      if (!verb.equals(surface)) return surface == null && arg.isEmpty() ? "no " + verb : null;
+      if (arg.isEmpty() || arg.equals("status")) return wearAction("status", "");
+      if (arg.equals("refresh")) return wearAction(arg, "");
+      if (arg.equals("hide") || arg.equals("close") || arg.equals("remove")) {
+        if (arg.equals("remove")) tileIds.remove(selected);
+        surface = null;
+        return wearAction(arg.equals("remove") ? "remove" : "close", "");
+      }
+    }
+    if (surface == null) return null;
+    return switch (verb) {
+      case "back" -> { surface = null; yield wearAction("close", ""); }
+      case "tap" -> {
+        int[] point = Commands.numbers(arg, 2, 2);
+        if (point == null) yield "error: usage: tap X Y";
+        yield point[0] >= 0 && point[1] >= 0 && point[0] < vm.framework.width && point[1] < vm.framework.height
+            ? wearAction("tap", arg) : "ok";
+      }
+      case "nodes" -> "[0,0," + vm.framework.width + "," + vm.framework.height + "] text=\""
+          + wearAction("text", "").replace('\n', ' ').replace('\r', ' ').replace('"', '\'') + "\"";
+      case "ambient" -> {
+        if (surface.equals("watchface") && (arg.equals("on") || arg.equals("off"))) yield wearAction(verb, arg);
+        yield null;
+      }
+      default -> null;
+    };
+  }
+
+  public void invalidateView() {
+    Vm current = vm;
+    if (current != null) current.framework.dirty = true;
+  }
+
+  boolean showTile(String name, int id, boolean widget, int container) {
+    boolean shown = adapter.showTile(name, id, widget, container);
+    if (shown) invalidateView();
+    return shown;
+  }
+
+  boolean showFace(Path apk) {
+    boolean shown = adapter.showFace(apk);
+    if (shown) invalidateView();
+    return shown;
+  }
+
+  java.awt.image.BufferedImage renderWear(int width, int height) { return adapter.renderWear(width, height); }
+
+  String wearAction(String verb, String arg) {
+    String result = adapter.wearAction(verb, arg);
+    if (result != null && !verb.equals("status") && !verb.equals("text")) invalidateView();
+    return result;
+  }
 
   public void post(Runnable task) {
     Vm current = vm;
@@ -379,6 +560,14 @@ public final class ServicePlugins implements AutoCloseable {
     return reg;
   }
 
+  String command(String verb, String arg) { return adapter.command(verb, arg); }
+
+  Framework.Result activity(Obj intent, int request) {
+    ActivityReply reply = adapter.activity(Request.from(this, intent));
+    return reply == null ? null : new Framework.Result(request, reply.code(),
+        reply.data() == null ? null : toGuestIntent(vm, reply.data()));
+  }
+
   public boolean startAppActivity(Request request) {
     Vm current = vm;
     if (current == null) return false;
@@ -485,6 +674,15 @@ public final class ServicePlugins implements AutoCloseable {
 
     @Override public boolean isAlive() {
       return (int) targetVm.call(binder, "isBinderAlive", "()Z") != 0;
+    }
+
+    @Override public boolean transactParcel(int code, Parcel data, Parcel reply, int flags) throws IOException {
+      if (vm != targetVm || !(data instanceof GuestParcel d) || d.current != targetVm
+          || reply != null && (!(reply instanceof GuestParcel r) || r.current != targetVm)) throw new IOException("stale binding");
+      try {
+        return (int) targetVm.call(binder, "transact", "(I" + Parcels.TYPE + Parcels.TYPE + "I)Z",
+            code, d.peer, reply == null ? null : ((GuestParcel) reply).peer, flags) != 0;
+      } catch (Vm.Thrown e) { throw new IOException(e.getMessage(), e); }
     }
 
     @Override public boolean transact(int code, Consumer<Parcel> dataWriter, Consumer<Parcel> replyReader, int flags)

@@ -34,7 +34,7 @@ public final class NativeActivityTest {
     vm.resources.configure(APK, "en-US");
     vm.framework.manifest = archive.manifest();
     vm.framework.device("phone");
-    if (enabled) vm.natives.enable(APK, true);
+    if (enabled) NativeWay.enable(vm, APK);
     try (var databases = vm.framework.database; var threads = vm.threads) {
       vm.framework.application(null);
       vm.framework.launch("L" + archive.manifest().activityName(alias).replace('.', '/') + ";");

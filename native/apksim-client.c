@@ -6,6 +6,15 @@
 //   apksim-client sock ROOT FLAGS [N]                    print the standby socket path for ROOT and FLAGS (N: the
 //                                                        paths of pool slots 0 to N-1, a line each)
 //   apksim-client detach LOG CMD ARG...                  run CMD in a session of its own, output to LOG
+//   apksim-client launch-art LAUNCHER ROOT FLAGS -- ARG... [-- ORIG...]
+//                                                        as launch, for `--engine art`: the last ARG is the APK, which
+//                                                        goes along open, and the next standby is started from here
+//   apksim-client listen SOCK CMD ARG...                 run CMD in this process with SOCK listening on descriptor 3
+//
+// The ART engine's standby runs in that engine's sandbox, whose profile is fixed before the APK is known and lets it
+// neither write the socket's folder nor read an APK. So the name is bound here, outside the sandbox, the launch brings
+// its APK as an open descriptor, and this process removes the names once the launch is taken. A connect succeeds as
+// soon as the name exists, so that standby says it is ready with a first byte ('G').
 //
 // A standby is per apksim folder and sandbox flags (FLAGS: "", "n" no network, "s" no sandbox): those are fixed
 // when its JVM starts. Several may wait for the same folder and flags (APKSIM_STANDBYS, a pool of up to POOL_MAX
@@ -24,6 +33,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // Pool slots a launch looks in (APKSIM_STANDBYS is capped to this by the launcher). A connect to a name nobody
@@ -140,10 +150,68 @@ static int read_answer(int fd, unsigned char x[5], int *fds, int *n) {
   return r < 5 ? read_full(fd, x + r, (size_t) (5 - r)) : 0;
 }
 
+// Waits until the other end of fd has closed, at most ms.
+static void await_end(int fd, int ms) {
+  struct pollfd pf = {fd, POLLIN, 0};
+  long long until = now_ms() + ms;
+  char b;
+  while (now_ms() < until) {
+    if (poll(&pf, 1, 200) <= 0) continue;
+    ssize_t r = read(fd, &b, 1);
+    if (r == 0 || (r < 0 && errno != EINTR)) break;
+  }
+}
+
+// ART: starts the next standby, ms from now, so that its boot does not compete with this launch. An instance in the
+// sandbox may start nothing. Only what finds the engine and its folders is passed on: what else this launch's
+// environment has must not reach the next one.
+static void refill(const char *launcher, const char *flags, int ms) {
+  pid_t pid = fork();
+  if (pid > 0) while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+  if (pid != 0) return;
+  if (fork() != 0) _exit(0);  // not this process's child: it would stay a zombie as long as the app runs
+  setsid();
+  signal(SIGHUP, SIG_IGN);
+  int null = open("/dev/null", O_RDWR);
+  for (int i = 0; i < 3; i++) dup2(null, i);
+  for (int i = 3; i < 256; i++) close(i);
+  static const char *const keep[] = {"HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "SHELL",
+      "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "APKSIM_HOME", "APKSIM_JDK", "APKSIM_SKINS_DIR", "APKSIM_SKINS",
+      "APKSIM_NO_PIN", "MallocSpaceEfficient", "DISPLAY", "XAUTHORITY", "APKSIM_ART_WINDOW_STANDBY", NULL};
+  char *env[32];
+  int n = 0;
+  for (int i = 0; keep[i]; i++) {
+    const char *value = getenv(keep[i]);
+    size_t len = strlen(keep[i]) + (value ? strlen(value) : 0) + 2;
+    if (value && (env[n] = malloc(len))) snprintf(env[n++], len, "%s=%s", keep[i], value);
+  }
+  env[n++] = "APKSIM_STANDBY=1";
+  env[n] = NULL;
+  usleep((useconds_t) ms * 1000);
+  char *args[] = {(char *) launcher, "--spawn-standby", (char *) flags, "1", NULL};
+  execve(launcher, args, env);
+  _exit(127);
+}
+
+// ART: whether the standby at the other end is ready, waiting at most ms for it to finish booting.
+static int greeted(int fd, long long ms) {
+  struct pollfd pf = {fd, POLLIN, 0};
+  long long until = now_ms() + ms;
+  char b;
+  for (;;) {
+    long long left = until - now_ms();
+    int r = poll(&pf, 1, left > 0 ? (int) left : 0);
+    if (r < 0 && errno == EINTR) continue;
+    return r > 0 && read(fd, &b, 1) == 1 && b == 'G';
+  }
+}
+
 // Hands the launch to the standby at the other end of fd. Returns -1 if it did not take it (it declined, or another
 // launch got it first: a standby accepts one connection and closes its socket, so a second launch that connected in
 // the meantime is never answered), and the instance's exit code once it has; an app's restart execs the launcher.
-static int handoff(int fd, long long t0, const char *launcher, int argc, char **argv, int sep, int *code) {
+// ART: the APK's descriptor, and a test APK's, go along behind the stdio, and the names of the standby taken are removed (taken).
+static int handoff(int fd, long long t0, const char *launcher, int argc, char **argv, int sep, const int *apks, int napk,
+                   const char *taken, int *code) {
   // Message: T0, the working directory, then the launch's arguments, NUL-separated.
   char cwd[4096];
   if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0;
@@ -159,7 +227,8 @@ static int handoff(int fd, long long t0, const char *launcher, int argc, char **
   for (int i = 6; i < sep; i++) p = stpcpy(p, argv[i]) + 1;
   uint32_t n = (uint32_t) len;
   int fds[3 + HAND_MAX] = {0, 1, 2};
-  int handed = handed_fds(fds + 3);
+  int handed = napk == 0 ? handed_fds(fds + 3) : napk;
+  for (int i = 0; i < napk; i++) fds[3 + i] = apks[i];
   size_t fdlen = (size_t) (3 + handed) * sizeof(int);
   char control[CMSG_SPACE(sizeof fds)];
   memset(control, 0, sizeof control);
@@ -182,9 +251,17 @@ static int handoff(int fd, long long t0, const char *launcher, int argc, char **
     // The launch is the standby's now. Wait for its exit code; Ctrl-C or a kill ends this process, and the
     // instance, seeing the connection close, quits too.
     for (int i = 0; i < handed; i++) close(fds[3 + i]);  // the instance's own now: they close when it closes them
+    if (taken) {
+      char pidfile[1100];
+      snprintf(pidfile, sizeof pidfile, "%s.pid", taken);
+      unlink(taken);
+      unlink(pidfile);
+      refill(launcher, argv[4], 2000);
+    }
     unsigned char x[5];
     int next[HAND_MAX], nnext = 0;
     if (read_answer(fd, x, next, &nnext) != 0) return *code = 134, 1;  // the instance died without an exit code (crashed)
+    if (x[0] == 'X' && taken) await_end(fd, 5000);  // its port and scratch folder are free when the shell goes on
     if (x[0] == 'X') return *code = (x[1] << 24) | (x[2] << 16) | (x[3] << 8) | x[4], 1;
     if (x[0] == 'R') {
       // The app restarted its process (Restarts.java, issue 658): the same launch again, from this process, which
@@ -200,14 +277,7 @@ static int handoff(int fd, long long t0, const char *launcher, int argc, char **
       }
       // Until the old instance has gone (its end closes the connection): it holds the data slot and the port. At
       // most 10 s; the new instance then waits for the slot itself.
-      struct pollfd pf = {fd, POLLIN, 0};
-      long long until = now_ms() + 10000;
-      char b;
-      while (now_ms() < until) {
-        if (poll(&pf, 1, 200) <= 0) continue;
-        ssize_t r = read(fd, &b, 1);
-        if (r == 0 || (r < 0 && errno != EINTR)) break;
-      }
+      await_end(fd, 10000);
       close(fd);
       setenv("APKSIM_RESTART", payload, 1);
       char now[32];
@@ -227,6 +297,103 @@ static int handoff(int fd, long long t0, const char *launcher, int argc, char **
   free(body);
   close(fd);
   return 0;
+}
+
+// The same arguments through the launcher, for a cold launch.
+static int cold(const char *launcher, long long t0, int argc, char **argv, int sep) {
+  setenv("APKSIM_STANDBY", "cold", 1);
+  char t0buf[32];
+  snprintf(t0buf, sizeof t0buf, "%lld", t0);
+  setenv("APKSIM_T0", t0buf, 1);
+  char **args = calloc((size_t) argc + 2, sizeof(char *));
+  int k = 0;
+  args[k++] = (char *) launcher;
+  for (int i = sep + 1; i < argc; i++) args[k++] = argv[i];
+  args[k] = NULL;
+  execv(launcher, args);
+  perror("apksim-client: exec launcher");
+  return 127;
+}
+
+static int launch_art(int argc, char **argv) {
+  const char *launcher = argv[2], *root = argv[3], *flags = argv[4], *why = "no standby is waiting";
+  int sep = argc;
+  for (int i = 6; i < argc; i++) {
+    if (strcmp(argv[i], "--") == 0) {
+      sep = i;
+      break;
+    }
+  }
+  const char *t0env = getenv("APKSIM_T0");
+  long long t0 = t0env && *t0env ? atoll(t0env) : now_ms();
+  char path[1024], pidfile[1100];
+  sock_path(path, sizeof path, root, flags, 0);
+  snprintf(pidfile, sizeof pidfile, "%s.pid", path);
+  struct stat st;
+  // The app's APK is the last argument. The launcher names a test APK in one of the options in front.
+  const char *names[2] = {sep > 6 ? argv[sep - 1] : "", NULL}, test[] = "-Dapksim.art.test=";
+  int apks[2], napk = 1;
+  for (int i = 6; i < sep && strncmp(argv[i], "-D", 2) == 0; i++)
+    if (strncmp(argv[i], test, sizeof test - 1) == 0) names[1] = argv[i] + sizeof test - 1, napk = 2;
+  for (int i = 0; i < napk; i++) {
+    apks[i] = open(names[i], O_RDONLY | O_CLOEXEC);
+    if (apks[i] < 0 || fstat(apks[i], &st) != 0 || !S_ISREG(st.st_mode)) return cold(launcher, t0, argc, argv, sep);  // which says what is wrong
+  }
+  int fd = try_connect(path);
+  if (fd >= 0) {
+    // One just started saves nothing, and one that takes far longer than a cold launch is on a busy machine.
+    long long age = age_ms(pidfile);
+    long long ms = age < 700 ? 100 : age < 4000 ? 4000 - age : 500;
+    int code;
+    if (!greeted(fd, ms)) close(fd), why = "the standby is still booting, or another launch took it";
+    else if (handoff(fd, t0, launcher, argc, argv, sep, apks, napk, path, &code)) return code;
+    else why = "the standby declined the launch";
+  } else if (age_ms(pidfile) > 10000) {
+    // Its names outlived it: they are not its own to remove. Another process may have its PID by now.
+    unlink(path);
+    unlink(pidfile);
+  }
+  for (int i = 0; i < napk; i++) close(apks[i]);
+  if (getenv("APKSIM_COLD_WHY_LOG")) fprintf(stderr, "[apksim] cold launch: %s (standby name \"%s\")\n", why, flags);
+  refill(launcher, flags, 3000);
+  return cold(launcher, t0, argc, argv, sep);
+}
+
+// Binds SOCK and becomes CMD, which finds it listening on descriptor 3. The launcher has claimed SOCK.pid for this PID.
+static int listen_for(int argc, char **argv) {
+  const char *path = argv[2];
+  char tmp[1100];
+  snprintf(tmp, sizeof tmp, "%s.pid", path);
+  FILE *f = fopen(tmp, "r");
+  long pid = 0;
+  if (!f || fscanf(f, "%ld", &pid) != 1 || pid != (long) getpid()) {
+    fprintf(stderr, "[apksim] standby: another standby took this slot, quitting\n");
+    return 0;
+  }
+  fclose(f);
+  // Under a temporary name and then renamed, so that a client never finds the name before it accepts.
+  snprintf(tmp, sizeof tmp, "%s.%d", path, (int) getpid());
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof addr);
+  addr.sun_family = AF_UNIX;
+  int fd = -1;
+  if (strlen(tmp) >= sizeof addr.sun_path) errno = ENAMETOOLONG;
+  else {
+    strcpy(addr.sun_path, tmp);
+    unlink(tmp);
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd >= 0 && bind(fd, (struct sockaddr *) &addr, sizeof addr) == 0 && chmod(tmp, 0600) == 0 && listen(fd, 4) == 0 &&
+        rename(tmp, path) == 0 && (fd == 3 || dup2(fd, 3) == 3)) {
+      if (fd != 3) close(fd);
+      execvp(argv[3], argv + 3);
+      unlink(path);
+    }
+  }
+  perror("[apksim] standby");
+  unlink(tmp);
+  snprintf(tmp, sizeof tmp, "%s.pid", path);
+  unlink(tmp);
+  return 1;
 }
 
 static int launch(int argc, char **argv) {
@@ -252,7 +419,7 @@ static int launch(int argc, char **argv) {
   for (int s = 0; s < POOL_MAX; s++) {
     if ((fd = try_connect(path[s])) < 0) continue;
     int code;
-    if (handoff(fd, t0, launcher, argc, argv, sep, &code)) return code;
+    if (handoff(fd, t0, launcher, argc, argv, sep, NULL, 0, NULL, &code)) return code;
     fd = -1, declined = 1;
   }
   // None ready, but one booting (~2.2 s to ready, a cold launch ~1.3 s): wait for the oldest that is past the first
@@ -272,7 +439,7 @@ static int launch(int argc, char **argv) {
     }
     if (fd >= 0) {
       int code;
-      if (handoff(fd, t0, launcher, argc, argv, sep, &code)) return code;
+      if (handoff(fd, t0, launcher, argc, argv, sep, NULL, 0, NULL, &code)) return code;
       declined = 1;
     }
   }
@@ -287,18 +454,7 @@ static int launch(int argc, char **argv) {
     } else snprintf(why, sizeof why, "no standby named %s (%s)", flags, path[0]);
     setenv("APKSIM_COLD_WHY", why, 1);
   }
-  setenv("APKSIM_STANDBY", "cold", 1);
-  char t0buf[32];
-  snprintf(t0buf, sizeof t0buf, "%lld", t0);
-  setenv("APKSIM_T0", t0buf, 1);
-  char **args = calloc((size_t) argc + 2, sizeof(char *));
-  int k = 0;
-  args[k++] = (char *) launcher;
-  for (int i = sep + 1; i < argc; i++) args[k++] = argv[i];
-  args[k] = NULL;
-  execv(launcher, args);
-  perror("apksim-client: exec launcher");
-  return 127;
+  return cold(launcher, t0, argc, argv, sep);
 }
 
 int main(int argc, char **argv) {
@@ -330,6 +486,8 @@ int main(int argc, char **argv) {
     _exit(127);
   }
   if (argc >= 6 && strcmp(argv[1], "launch") == 0 && strcmp(argv[5], "--") == 0) return launch(argc, argv);
-  fprintf(stderr, "usage: apksim-client launch LAUNCHER ROOT FLAGS -- ARG... [-- ORIG...] | sock ROOT FLAGS [N] | detach LOG CMD...\n");
+  if (argc >= 7 && strcmp(argv[1], "launch-art") == 0 && strcmp(argv[5], "--") == 0) return launch_art(argc, argv);
+  if (argc >= 4 && strcmp(argv[1], "listen") == 0) return listen_for(argc, argv);
+  fprintf(stderr, "usage: apksim-client launch|launch-art LAUNCHER ROOT FLAGS -- ARG... [-- ORIG...] | listen SOCK CMD... | sock ROOT FLAGS [N] | detach LOG CMD...\n");
   return 2;
 }

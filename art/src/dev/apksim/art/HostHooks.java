@@ -21,7 +21,7 @@ final class HostHooks {
     }
   }
 
-  private static final Table TABLE = new Table();
+  static final Table TABLE = new Table();
   static {
     GuestSystem.install(TABLE);
     GuestEnums.install(TABLE);

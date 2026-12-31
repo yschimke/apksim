@@ -23,12 +23,32 @@ public final class ServicePluginTest {
           exercise(vm);
           typedParcels(vm, plugins);
           location(vm, plugins);
+          if (args.length >= 3) extensions(vm, plugins);
         } finally {
           plugins.reset();
         }
       }
     }
     System.out.println("ServicePluginTest: passed");
+  }
+
+  private static void extensions(Vm vm, ServicePlugins plugins) throws Exception {
+    Framework fw = vm.framework;
+    fw.launch("Landroid/app/Activity;");
+    if (!fw.command("example.echo two words").equals("hello two words")
+        || !fw.command("example.multiline").startsWith("error:")
+        || !fw.command("activity").equals("android.app.Activity")) throw new AssertionError("command routing");
+    Obj intent = Intents.explicit("example.external", "example.external.Chooser");
+    if (plugins.activity(intent, 8) != null) throw new AssertionError("unexpected match");
+    Intents.of(intent).action = "example.choose";
+    Screen caller = fw.stack.element();
+    fw.pause(caller);
+    Launches.start(vm, caller.activity, intent, 8);
+    fw.tick();
+    Framework.Result result = caller.results.remove();
+    if (result.request() != 8 || result.code() != -1 || !"example.answer".equals(Intents.of(result.data()).action)
+        || !"hello".equals(vm.call(result.data(), "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;", "text")))
+      throw new AssertionError("activity result " + result);
   }
 
   private static void location(Vm vm, ServicePlugins plugins) throws Exception {

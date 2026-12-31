@@ -151,6 +151,26 @@ expect 'a restart' '.PlainFace not loaded' 'launcher apps' restart 'wait 1000' w
 sent 'taking it away' 'result=1' "DEBUG_SURFACE --es operation unset-complication --ecn component $app/$app.ClockComplication"
 expect 'the other one alone' 'CountComplication SHORT_TEXT' watchface
 if drive watchface | grep -q ClockComplication; then wrong 'the complication is still there'; fi
+unset() { echo "DEBUG_SURFACE --es operation unset-complication --ecn component $app/$1"; }
+sent 'taking away one there is not' "result=2, data=\"unset-complication failed. $(drive 'complication show NoComplication' | sed "s|.*error: ||; s| NoComp| $app/NoComp|")\"" "$(unset NoComplication)"
+# By its bare name, and out of a slot that the style has off too, which would have it once it is on.
+expect 'a slot that is off' 'slot 103 off' watchface
+sent 'taking away one by its bare name' 'result=1' "$(unset CountComplication)"
+expect 'a style with that slot' '-> ok' 'watchface style slots=count' 'settle 10000 300'
+until_it 'its slot' 'slot 103 [' watchface
+if drive watchface | grep -q CountComplication; then wrong 'the complication is still there, or came back with its slot'; fi
+expect 'one chosen for a slot that is on' '-> ok' 'watchface set 103 CountComplication'
+expect 'which goes off' '-> ok' 'watchface style slots=unread' 'settle 10000 300'
+until_it 'its slot, off' 'slot 103 off' watchface
+sent 'taking that one away' 'result=1' "$(unset .CountComplication)"
+expect 'the style again' '-> ok' 'watchface style slots=count' 'settle 10000 300'
+until_it 'its slot' 'slot 103 [' watchface
+if drive watchface | grep -q CountComplication; then wrong 'the complication came back with its slot'; fi
+# A face whose control service has no answer is a wallpaper after 20 s, with no slots to take anything out of.
+sent 'a face without slots' 'result=1' "DEBUG_SURFACE --es operation set-watchface --ecn component $app/$app.BareFace"
+expect 'as a wallpaper' '.BareFace shown (its control service gave no face in 20 s)' watchface
+sent 'taking a complication out of it' 'result=1' "$(unset ClockComplication)"
+expect 'the face, still there' '.BareFace shown' watchface
 sent 'no watch face' 'result=1' 'DEBUG_SURFACE --es operation unset-watchface'
 expect 'the clock' 'no watch face' watchface
 sent 'none to take away' 'result=2, data="unset-watchface failed. no watch face is set"' 'DEBUG_SURFACE --es operation unset-watchface'

@@ -33,6 +33,11 @@ final class ArmMaps {
 
   synchronized long map(long hint, long size, int prot, boolean fixed) {
     if (size <= 0 || size > HIGH - LOW || !valid(prot)) return -1;
+    if (mem.host != null) {
+      long at = mem.host.map(hint, size, fixed);
+      if (at != -1 && (prot & 3) != 3) mem.host.protect(at, size, prot);
+      return at;
+    }
     long length = pages(size), base = LOW;
     if (prot != 0 && !room(length)) return -1;
     if (fixed) {
@@ -71,6 +76,7 @@ final class ArmMaps {
   // Resize in place, or move if the caller allows it.
   synchronized long resize(long base, long oldSize, long newSize, boolean move) {
     if (oldSize <= 0 || newSize <= 0 || (base & 4095) != 0) return -22;
+    if (mem.host != null) return -12;
     long end = base + pages(oldSize), next = base + pages(newSize);
     if (!contains(base, end)) return -14;
     if (next <= end) {
@@ -96,6 +102,7 @@ final class ArmMaps {
 
   /** mprotect, here or on a library's own pages. */
   synchronized boolean protect(long base, long length, int prot) {
+    if (mem.host != null) return length > 0 && mem.host.protect(base, length, prot);
     if (length <= 0 || (base & 4095) != 0 || base < 0 || length > HIGH - base || !valid(prot)) return false;
     long end = base + pages(length);
     if (base < LOW) {
@@ -113,6 +120,7 @@ final class ArmMaps {
   }
 
   synchronized boolean release(long base, long length) {
+    if (mem.host != null) return length > 0 && mem.host.unmap(base, length);
     if (length <= 0 || (base & 4095) != 0 || base < LOW || base > HIGH || length > HIGH - base) return false;
     long end = base + pages(length);
     mem.discard(base, end, false);
@@ -122,6 +130,7 @@ final class ArmMaps {
 
   /** MADV_DONTNEED: the pages stay mapped and read as zero. */
   synchronized boolean drop(long base, long length) {
+    if (mem.host != null) return true;
     if ((base & 4095) != 0 || length < 0 || base < LOW || length > HIGH - base) return false;
     mem.discard(base, base + pages(length), true);
     return true;

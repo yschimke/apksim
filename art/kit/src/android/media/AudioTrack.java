@@ -5,16 +5,12 @@ import android.media.metrics.LogSessionId;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
-import android.util.Log;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 
-/**
- * Sound that an app makes itself. This device has no audio output, which the log says once: a track takes the samples
- * at the rate it would play them, so that an app's own clock runs on, and nothing is heard.
- */
+/** PCM output with a playback clock that also runs without a speaker. */
 public class AudioTrack implements AudioRouting, VolumeAutomation {
   public static final int DUAL_MONO_MODE_LL = 2, DUAL_MONO_MODE_LR = 1, DUAL_MONO_MODE_OFF = 0, DUAL_MONO_MODE_RR = 3,
       ENCAPSULATION_METADATA_TYPE_DVB_AD_DESCRIPTOR = 2, ENCAPSULATION_METADATA_TYPE_FRAMEWORK_TUNER = 1,
@@ -26,7 +22,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
       PLAYSTATE_STOPPED = 1, STATE_INITIALIZED = 1, STATE_NO_STATIC_DATA = 2, STATE_UNINITIALIZED = 0, SUCCESS = 0,
       SUPPLEMENTARY_AUDIO_PLACEMENT_LEFT = 1, SUPPLEMENTARY_AUDIO_PLACEMENT_NORMAL = 0,
       SUPPLEMENTARY_AUDIO_PLACEMENT_RIGHT = 2, WRITE_BLOCKING = 0, WRITE_NON_BLOCKING = 1;
-  private static boolean told;
+  private final AudioOutput output = new AudioOutput();
   private static int sessions = 100001;
 
   private final AudioAttributes attributes;
@@ -34,7 +30,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
   private final int mode, session, frame, performance;
   private int capacity, limit, state, playing = PLAYSTATE_STOPPED, rate, underruns, threshold;
   private long written, base, start; // frames written, frames played before the current start, when that was
-  private float speed = 1, volume = 1;
+  private float speed = 1, left = 1, right = 1;
   private PlaybackParams params = new PlaybackParams().setSpeed(1f).setPitch(1f).setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_FAIL);
   private AudioDeviceInfo preferred;
   private LogSessionId logSession = LogSessionId.LOG_SESSION_ID_NONE;
@@ -103,10 +99,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
   public synchronized void play() throws IllegalStateException {
     if (state != STATE_INITIALIZED) throw new IllegalStateException("play() called on uninitialized AudioTrack.");
     if (playing == PLAYSTATE_PLAYING) return;
-    synchronized (AudioTrack.class) {
-      if (!told) Log.w("AudioTrack", "This device has no audio output: sound keeps its time and is not heard");
-      told = true;
-    }
+    output.play(rate * speed, left, right, mode == MODE_STATIC ? (int) base : -1);
     start = System.nanoTime();
     playing = PLAYSTATE_PLAYING;
     notifyAll();
@@ -114,12 +107,14 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
   }
   public synchronized void pause() throws IllegalStateException {
     if (state != STATE_INITIALIZED) throw new IllegalStateException("pause() called on uninitialized AudioTrack.");
+    output.pause();
     hold();
     if (playing == PLAYSTATE_PLAYING) playing = PLAYSTATE_PAUSED;
     notifyAll();
   }
   public synchronized void stop() throws IllegalStateException {
     if (state != STATE_INITIALIZED) throw new IllegalStateException("stop() called on uninitialized AudioTrack.");
+    if (mode == MODE_STATIC) output.pause(); else output.clear();
     playing = PLAYSTATE_STOPPED;
     base = 0;
     if (mode == MODE_STREAM) written = 0;
@@ -127,11 +122,13 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
   }
   public synchronized void flush() {
     if (state != STATE_INITIALIZED || mode != MODE_STREAM || playing == PLAYSTATE_PLAYING) return;
+    output.clear();
     written = base = 0;
     notifyAll();
   }
   public synchronized void release() {
     if (state == STATE_INITIALIZED && playing != PLAYSTATE_STOPPED) stop();
+    output.clear();
     state = STATE_UNINITIALIZED;
     playing = PLAYSTATE_STOPPED;
     if (handler != null) handler.removeCallbacksAndMessages(this);
@@ -140,10 +137,11 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
 
   // Samples
 
-  private synchronized int put(int frames, boolean block) {
+  private synchronized int put(Object data, int offset, int frames, boolean block) {
     if (state == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
     if (mode == MODE_STATIC) {
       int n = Math.min(frames, capacity);
+      output.write(data, offset, n * frame, format.getEncoding(), format.getChannelCount(), true);
       written = n;
       state = STATE_INITIALIZED;
       return n;
@@ -152,37 +150,43 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     while (done < frames) {
       if (playing == PLAYSTATE_PLAYING && head() == written && written > 0 && done == 0) underruns++;
       int free = (int) Math.min(frames - done, limit - (written - head()));
-      if (free > 0) { written += free; done += free; continue; }
+      if (state == STATE_UNINITIALIZED) break;
+      if (free > 0) {
+        output.write(data, offset + done * frame, free * frame, format.getEncoding(), format.getChannelCount(), false);
+        written += free;
+        done += free;
+        continue;
+      }
       if (!block || playing != PLAYSTATE_PLAYING || state == STATE_UNINITIALIZED) break;
       try { wait(Math.max(1, Math.min(20, (long) (Math.min(frames - done, limit / 4 + 1) * 1000L / (rate * speed))))); }
       catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
     }
     return done;
   }
-  private int bytes(int count, int size, int writeMode) {
-    int n = put(count * size / frame, writeMode == WRITE_BLOCKING);
+  private int bytes(Object data, int offset, int count, int size, int writeMode) {
+    int n = put(data, offset * size, count * size / frame, writeMode == WRITE_BLOCKING);
     return n < 0 ? n : n * frame / size;
   }
   private boolean encoding(int e) { return format.getEncoding() == e; }
   public int write(byte[] audioData, int offsetInBytes, int sizeInBytes) { return write(audioData, offsetInBytes, sizeInBytes, WRITE_BLOCKING); }
   public int write(byte[] audioData, int offsetInBytes, int sizeInBytes, int writeMode) {
     if (writeMode != WRITE_BLOCKING && writeMode != WRITE_NON_BLOCKING || audioData == null || offsetInBytes < 0 || sizeInBytes < 0 || offsetInBytes + sizeInBytes < 0 || offsetInBytes + sizeInBytes > audioData.length) return ERROR_BAD_VALUE;
-    return bytes(sizeInBytes, 1, writeMode);
+    return bytes(audioData, offsetInBytes, sizeInBytes, 1, writeMode);
   }
   public int write(short[] audioData, int offsetInShorts, int sizeInShorts) { return write(audioData, offsetInShorts, sizeInShorts, WRITE_BLOCKING); }
   public int write(short[] audioData, int offsetInShorts, int sizeInShorts, int writeMode) {
     if (encoding(AudioFormat.ENCODING_PCM_FLOAT)) return ERROR_INVALID_OPERATION;
     if (writeMode != WRITE_BLOCKING && writeMode != WRITE_NON_BLOCKING || audioData == null || offsetInShorts < 0 || sizeInShorts < 0 || offsetInShorts + sizeInShorts < 0 || offsetInShorts + sizeInShorts > audioData.length) return ERROR_BAD_VALUE;
-    return bytes(sizeInShorts, 2, writeMode);
+    return bytes(audioData, offsetInShorts, sizeInShorts, 2, writeMode);
   }
   public int write(float[] audioData, int offsetInFloats, int sizeInFloats, int writeMode) {
     if (!encoding(AudioFormat.ENCODING_PCM_FLOAT)) return ERROR_INVALID_OPERATION;
     if (writeMode != WRITE_BLOCKING && writeMode != WRITE_NON_BLOCKING || audioData == null || offsetInFloats < 0 || sizeInFloats < 0 || offsetInFloats + sizeInFloats < 0 || offsetInFloats + sizeInFloats > audioData.length) return ERROR_BAD_VALUE;
-    return bytes(sizeInFloats, 4, writeMode);
+    return bytes(audioData, offsetInFloats, sizeInFloats, 4, writeMode);
   }
   public int write(ByteBuffer audioData, int sizeInBytes, int writeMode) {
     if (writeMode != WRITE_BLOCKING && writeMode != WRITE_NON_BLOCKING || audioData == null || sizeInBytes < 0 || sizeInBytes > audioData.remaining()) return ERROR_BAD_VALUE;
-    int n = bytes(sizeInBytes, 1, writeMode);
+    int n = bytes(audioData, audioData.position(), sizeInBytes, 1, writeMode);
     if (n > 0) audioData.position(audioData.position() + n);
     return n;
   }
@@ -272,6 +276,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     if (sampleRateInHz <= 0) return ERROR_BAD_VALUE;
     hold();
     rate = sampleRateInHz;
+    output.speed(rate * speed);
     return SUCCESS;
   }
   public synchronized PlaybackParams getPlaybackParams() {
@@ -288,10 +293,17 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
       throw new IllegalArgumentException("unsupported playback params: speed=" + nextSpeed + ", pitch=" + nextPitch);
     hold();
     speed = nextSpeed;
+    output.speed(rate * speed);
     this.params = new PlaybackParams().setSpeed(nextSpeed).setPitch(nextPitch).setAudioFallbackMode(nextFallback);
   }
-  public int setVolume(float gain) { if (state == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION; volume = Math.max(0, Math.min(1, gain)); return SUCCESS; }
-  public int setStereoVolume(float leftGain, float rightGain) { return setVolume(Math.max(leftGain, rightGain)); }
+  public int setVolume(float gain) { return setStereoVolume(gain, gain); }
+  public synchronized int setStereoVolume(float leftGain, float rightGain) {
+    if (state == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
+    left = Math.max(0, Math.min(1, leftGain));
+    right = Math.max(0, Math.min(1, rightGain));
+    output.volume(left, right);
+    return SUCCESS;
+  }
   public int setAuxEffectSendLevel(float level) { return state == STATE_UNINITIALIZED ? ERROR_INVALID_OPERATION : SUCCESS; } // no effect is attached
   public int attachAuxEffect(int effectId) { return state == STATE_UNINITIALIZED ? ERROR_INVALID_OPERATION : effectId == 0 ? SUCCESS : ERROR_BAD_VALUE; }
   public AudioAttributes getAudioAttributes() { return attributes; }

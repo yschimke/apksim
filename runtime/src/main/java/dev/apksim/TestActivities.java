@@ -819,7 +819,7 @@ public final class TestActivities {
       sending.set(realActivity);
       try {
         if (fillIn != null && sender instanceof org.robolectric.fakes.RoboIntentSender robo) {
-          sendFilledIn(robo, fillIn, requestCode, options);
+          sendFilledIn(realActivity, robo, fillIn, requestCode, options);
         } else {
           super.startIntentSenderForResult(sender, requestCode, fillIn, flagsMask, flagsValues, extraFlags, options);
         }
@@ -982,11 +982,11 @@ public final class TestActivities {
     }
   }
 
-  private static void sendFilledIn(org.robolectric.fakes.RoboIntentSender sender, Intent fillIn, int requestCode, Bundle options)
+  private static void sendFilledIn(Context caller, org.robolectric.fakes.RoboIntentSender sender, Intent fillIn, int requestCode, Bundle options)
       throws android.content.IntentSender.SendIntentException {
     try {
       ReflectionHelpers.callInstanceMethod(org.robolectric.shadows.ShadowPendingIntent.class, Shadow.extract(sender.getPendingIntent()), "send",
-          ReflectionHelpers.ClassParameter.from(Context.class, RuntimeEnvironment.getApplication()), ReflectionHelpers.ClassParameter.from(int.class, 0),
+          ReflectionHelpers.ClassParameter.from(Context.class, caller), ReflectionHelpers.ClassParameter.from(int.class, 0),
           ReflectionHelpers.ClassParameter.from(Intent.class, fillIn), ReflectionHelpers.ClassParameter.from(android.app.PendingIntent.OnFinished.class, null),
           ReflectionHelpers.ClassParameter.from(android.os.Handler.class, null), ReflectionHelpers.ClassParameter.from(String.class, null),
           ReflectionHelpers.ClassParameter.from(Bundle.class, options), ReflectionHelpers.ClassParameter.from(int.class, requestCode));
@@ -1510,7 +1510,7 @@ public final class TestActivities {
     @Implementation
     protected void startIntentSender(android.content.IntentSender sender, Intent fillIn, int flagsMask, int flagsValues, int extraFlags, Bundle options)
         throws android.content.IntentSender.SendIntentException {
-      if (sender instanceof org.robolectric.fakes.RoboIntentSender robo) sendFilledIn(robo, fillIn, -1, options);
+      if (sender instanceof org.robolectric.fakes.RoboIntentSender robo) sendFilledIn(self, robo, fillIn, -1, options);
       else sender.sendIntent(self, 0, fillIn, null, null);
     }
 

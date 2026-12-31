@@ -49,7 +49,10 @@ final class Bitmaps {
   /** What is left of a recycled bitmap: it still answers its size. */
   record Gone(int width, int height) {}
 
-  static int[] pixels(BufferedImage image) { return ((DataBufferInt) image.getRaster().getDataBuffer()).getData(); }
+  static int[] pixels(BufferedImage image) {
+    if (image instanceof GpuFrame.Layer layer) return layer.pixels();
+    return ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+  }
 
   static BufferedImage image(Object bitmap) {
     if (bitmap == null) throw new Vm.Thrown(new NullPointerException("bitmap"));

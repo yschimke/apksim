@@ -981,12 +981,39 @@ jobs:
       - name: Local service plugins and per-test teardown
         if: ${{ !cancelled() }}
         run: scripts/service-plugin-check.sh
+      - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: wearapp
+          path: testapks/wearapp/build/outputs/apk
       - name: ART interpreter, framework and fixture tests
+        env:
+          APKSIM_TEST_ART_WEBVIEW: "1"
         if: ${{ !cancelled() }}
         run: |
+          # The artifact flattens the face APKs. LauncherTest uses Gradle's module layout.
+          wear=testapks/wearapp
+          test -s "$wear/build/outputs/apk/debug/wearapp-debug.apk"
+          for face in watchface formatface; do
+            test -s "$wear/build/outputs/apk/$face-debug.apk"
+            mkdir -p "$wear/$face/build/outputs/apk/debug"
+            cp "$wear/build/outputs/apk/$face-debug.apk" "$wear/$face/build/outputs/apk/debug/"
+          done
           art/kit/build.sh --check
           scripts/build-art.sh
+          # A virtual runner has no GPU or a paravirtual one, on which ART draws in software. On Apple's, Metal must work.
+          APKSIM_TEST_ART_METAL=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true ? 1 : 0)')
+          export APKSIM_TEST_ART_METAL
           python3 scripts/art-check.py
+      - name: ART runs an ARM64-only APK's libraries on the processor
+        if: ${{ !cancelled() }}
+        run: python3 scripts/art-arm64-check.py
+      - name: ART WebView file and navigation callbacks
+        if: ${{ !cancelled() }}
+        run: python3 scripts/art-guest-check.py --webview-callbacks-only
+      - name: ART audio through the JVM client
+        if: ${{ !cancelled() }}
+        run: scripts/client-check.sh --art-audio
       - uses: actions/download-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -1030,8 +1057,9 @@ jobs:
           APKSIM_STANDBY: '0'
         run: python3 scripts/jsengine-check.py --out work/native-check/jsengine
       # AudioToolbox's and VideoToolbox's halves of what the image's suite checks of libavcodec's and OpenH264's, and
-      # libexpatparser over macOS's Expat, which the image's suite checks over Ubuntu's.
-      - name: MediaCodec's encoders, indexed video frames, Opus and the SAX parser on the Mac's libraries
+      # libexpatparser over macOS's Expat, which the image's suite checks over Ubuntu's. PdfRenderer's pages (-e pdf) only the
+      # Mac draws.
+      - name: MediaCodec's encoders, indexed video frames, Opus, the SAX parser and PDF pages on the Mac's libraries
         if: ${{ !cancelled() }}
         env:
           APKSIM_STANDBY: '0'
@@ -1039,7 +1067,8 @@ jobs:
           O=testapks/composeapp/app/build/outputs/apk
           python3 scripts/instrument.py $O/debug/app-debug.apk $O/androidTest/debug/app-debug-androidTest.apk \
             --xml work/native-check/codecs.xml \
-            -e class dev.apksim.composeapp.MediaCodecsTest,dev.apksim.composeapp.MediaFilesTest,dev.apksim.composeapp.XmlSaxTest
+            -e class dev.apksim.composeapp.MediaCodecsTest,dev.apksim.composeapp.MediaFilesTest,dev.apksim.composeapp.XmlSaxTest,dev.apksim.composeapp.PdfRendererTest \
+            -e pdf true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

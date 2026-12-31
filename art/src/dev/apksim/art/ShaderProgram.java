@@ -72,7 +72,7 @@ abstract class ShaderProgram {
   }
   /** Rounds while {@code live} is set after the test. With {@code post} the first round comes before the first test. */
   static final class Loop extends Op {
-    private final boolean post;
+    final boolean post;
     private final List<Op> test, round;
     Loop(int live, List<Op> test, List<Op> round, boolean post) {
       reads = new int[]{live};
@@ -126,7 +126,7 @@ abstract class ShaderProgram {
   }
 
   /** Without the operations whose results nothing reads. */
-  private static List<Op> useful(List<Op> ops, int[] kept) {
+  static List<Op> useful(List<Op> ops, int[] kept) {
     for (int pass = 0; ; pass++) {
       BitSet read = new BitSet();
       for (int r : kept) read.set(r);

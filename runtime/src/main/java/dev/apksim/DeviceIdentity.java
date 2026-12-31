@@ -77,6 +77,7 @@ final class DeviceIdentity {
     // Before --build FINGERPRINT=...; a test run's stays Robolectric's (TestActivities.xrFingerprint).
     if (Device.headset() && !TestActivities.testRun()) ReflectionHelpers.setStaticField(Build.class, "FINGERPRINT", TestActivities.HEADSET);
     buildFields();
+    SysProps.buildToNative();
     String serial = serial();
     ShadowBuild.setSerial(serial);
     ReflectionHelpers.setStaticField(Build.class, "SERIAL", serial);
@@ -177,6 +178,13 @@ final class DeviceIdentity {
     }
   }
 
+  /** The parts of a comma list, as a String[] field takes them. */
+  static List<String> list(String value) {
+    List<String> parts = new ArrayList<>();
+    for (String p : value.split(",")) if (!p.isBlank()) parts.add(p.trim());
+    return parts;
+  }
+
   /** Sets Build.NAME, or Build.VERSION.NAME for "VERSION.NAME", from [value] in the field's type. */
   static void setBuildField(String name, String value) throws ReflectiveOperationException {
     Class<?> owner = Build.class;
@@ -201,11 +209,8 @@ final class DeviceIdentity {
     else if (t == int.class) v = Integer.parseInt(value);
     else if (t == long.class) v = Long.parseLong(value);
     else if (t == boolean.class) v = Boolean.parseBoolean(value);
-    else if (t == String[].class) {
-      List<String> parts = new ArrayList<>();
-      for (String p : value.split(",")) if (!p.isBlank()) parts.add(p.trim());
-      v = parts.toArray(new String[0]);
-    } else throw new IllegalArgumentException("field type " + t.getName() + " is not supported");
+    else if (t == String[].class) v = list(value).toArray(new String[0]);
+    else throw new IllegalArgumentException("field type " + t.getName() + " is not supported");
     ReflectionHelpers.setStaticField(owner, field, v);
   }
 }

@@ -52,7 +52,8 @@ final class Hosts {
   private static final class Host {
     final Class<?> type;
     final Constructor<?> make;
-    final Map<String, List<Method>> named = new HashMap<>();
+    /** Only for a method's first call. Those of all hosts are 6 MB, so a quiet app drops them. */
+    private volatile Map<String, List<Method>> named;
     final Map<String, Call> calls = new ConcurrentHashMap<>(), statics = new ConcurrentHashMap<>();
     final Map<String, Field> fields = new ConcurrentHashMap<>();
 
@@ -65,16 +66,29 @@ final class Hosts {
       }
       if (found != null) found.setAccessible(true);
       make = Modifier.isAbstract(type.getModifiers()) ? null : found;
-      for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass())
-        for (Method m : c.getDeclaredMethods()) {
-          if (m.isSynthetic() || Modifier.isPrivate(m.getModifiers()) || m.isAnnotationPresent(Internal.class)) continue;
-          named.computeIfAbsent(m.getName(), key -> new ArrayList<>()).add(m);
-        }
+    }
+
+    /** The methods with a name, the most derived class's first, or null. */
+    List<Method> named(String name) {
+      Map<String, List<Method>> known = named;
+      if (known == null) {
+        known = new HashMap<>();
+        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass())
+          for (Method m : c.getDeclaredMethods()) {
+            if (m.isSynthetic() || Modifier.isPrivate(m.getModifiers()) || m.isAnnotationPresent(Internal.class)) continue;
+            known.computeIfAbsent(m.getName(), key -> new ArrayList<>()).add(m);
+          }
+        named = known;
+      }
+      return known.get(name);
     }
   }
 
   private record Call(HostCode code, Class<?>[] params, Class<?> result, boolean isStatic, int own) {}
   private static final Call MISSING = new Call(null, null, null, false, 0);
+
+  /** What is only read to find something for the first time, and can be read again. */
+  static void trim() { for (Host h : SHAPES.values()) h.named = null; }
 
   private static Host shape(Class<?> type) { return SHAPES.computeIfAbsent(type, Host::new); }
 
@@ -119,7 +133,7 @@ final class Hosts {
     String[] want = params(desc);
     Method best = null;
     int score = -1;
-    List<Method> candidates = host.named.get(name);
+    List<Method> candidates = host.named(name);
     if (candidates != null) for (Method m : candidates) {
       if (Modifier.isStatic(m.getModifiers()) != isStatic) continue;
       Class<?>[] have = m.getParameterTypes();
@@ -187,7 +201,7 @@ final class Hosts {
       // A call through an interface or a class nobody hosts, on an object that has a host.
       if (self == null || name.equals("<init>") || !(self.data instanceof Peer) || owner.startsWith("Ljava/")) return NONE;
       type = self.data.getClass();
-      if (shape(type).calls.computeIfAbsent(called.key, key -> find(shape(self.data.getClass()), called.name, desc, false)) == MISSING) return NONE;
+      if (shape(type).calls.computeIfAbsent(called.text(), key -> find(shape(self.data.getClass()), called.name, desc, false)) == MISSING) return NONE;
     }
     Host host = shape(type);
     if (name.equals("<init>")) {
@@ -206,11 +220,11 @@ final class Hosts {
     boolean isStatic = self == null;
     Host target = host;
     String method = name;
-    Call call = (isStatic ? host.statics : host.calls).computeIfAbsent(called.key, key -> find(target, method, desc, isStatic));
+    Call call = (isStatic ? host.statics : host.calls).computeIfAbsent(called.text(), key -> find(target, method, desc, isStatic));
     if (call == MISSING) {
       if (self != null && self.data instanceof Web.Settings) { Object set = Web.setting(vm, self, name, desc, a); if (set != NONE) return set; }
       if (method.equals("init") && desc.equals("()V")) return null;
-      if (OBJECT.contains(called.key)) return NONE;
+      if (OBJECT.contains(called.text())) return NONE;
       throw new UnsupportedOperationException(owner + "." + (method.equals("init") ? "<init>" : method) + desc);
     }
     Object[] args = new Object[a.length + (isStatic ? call.own : 1)];
@@ -223,6 +237,16 @@ final class Hosts {
     for (int i = 0; i < a.length; i++) args[p++] = in(call.params[i], a[i]);
     try { return out(call.code.call(args), call.result); }
     catch (Throwable t) { throw sneak(t); }
+  }
+
+  /** The Java method that invoke would call for this receiver. Null when more than its type decides that. */
+  static Method direct(String owner, Obj self, MethodKey called) {
+    if (called.name.equals("<init>") || owner.equals(NativeActivity.TYPE)) return null;
+    Class<?> type = HOSTS.get(owner);
+    if (self == null ? type == null : type != null ? !type.isInstance(self.data) : !(self.data instanceof Peer) || owner.startsWith("Ljava/")) return null;
+    Host host = shape(self == null ? type : self.data.getClass());
+    Call call = (self == null ? host.statics : host.calls).computeIfAbsent(called.text(), key -> find(host, called.name, called.descriptor, self == null));
+    return call == MISSING || call.own > 1 ? null : (Method) call.code.executable();
   }
 
   @SuppressWarnings("unchecked")

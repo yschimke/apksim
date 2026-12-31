@@ -7,14 +7,16 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 The optional [JNI path](../art-jni.md) starts only with `--engine art --allow-native`. `GuestNatives`
 selects one ABI per VM. On macOS and x64 Linux and Windows, APKs with ARM64 libraries and no matching host build use
-`ArmRuntime`, as do launches
-with `--translate-arm64`. `ArmElf` streams ELF segments into `ArmMemory`, resolves dependencies and
+`ArmRuntime`, as do launches with `--translate-arm64`. On an Apple silicon Mac that runtime runs the code on the
+processor when it can ("The ART engine" below). The rest of this section is about the interpreter. `ArmElf` streams ELF segments into `ArmMemory`, resolves dependencies and
 relocations, installs static TLS and runs constructors. `ArmCpu` and `ArmSimd` decode AArch64 in place.
 `ArmJni` maps guest table calls to DEX objects and callbacks. `ArmLibc` handles selected Bionic calls.
 Guest addresses never become host pointers. The interpreter handles guest file descriptors, file
 status after unlink, local socket pairs, a subset of pthread synchronization and NEON shift-accumulate
 instructions. A translated bundled SQLite driver executed opens, prepares and steps on macOS.
-These paths have no external networking or accelerated EGL display. Host JNI remains incompatible
+These paths have no external networking. Their EGL contexts are on the GPU where ANGLE is (rendering.md "ART on the GPU").
+`native/artmetal.m` (`libartmetal.dylib`, built by `build-native.sh`) is the ART engine's Metal renderer, called through
+`java.lang.foreign`. `native/vulkanprobe.c` is in no build: `scripts/art-vulkan-probe.sh` compiles it. Host JNI remains incompatible
 with `--no-network`. An explicit `--translate-arm64` prevents host fallback. Worker shutdown frees the thread's stack and TLS.
 
 `ArmWindow` keeps a native producer's requested buffer size separate from the consumer's. A zero pair
@@ -67,7 +69,49 @@ the load. The guest sees the PID for this thread through Bionic gettid, pthread_
 syscall wrapper for SYS_gettid. Other threads keep their Linux IDs. This leaves the host kernel,
 inlined system calls and host JNI libraries untouched. The standalone bridge also exposes
 `ro.build.version.sdk` for NDK headers that inline the API level lookup (#1366).
+Interpreted ARM64 code gets every other property from the guest's `android.os.SystemProperties` (`ArmLibc.property`, #1672), so it
+reads what Java does; the host JNI path has only the API level and the codename.
 Run `python3 scripts/art-issues.py --native --case NativeIds` after rebuilding both the jar and the bridge.
+
+### The ART engine: ARM64 libraries on the processor
+
+`libartelf.dylib` is this directory's ELF loader and bionic shim built with `APKSIM_ART_BRIDGE` and without the parts that
+belong to the default engine (its JNI bridge, windows, GL, assets, audio). `artbridge.c` joins it to the engine's Java:
+
+- **One implementation of Android, two processors.** `ArmRuntime.answer`, `ArmJni`, `ArmLibc`, `ArmWindow` and the rest are
+  the interpreter's, and answer a natively run library too. JNIEnv, JavaVM and every import the engine serves are assembly stubs that
+  save the AAPCS64 argument registers in a `Frame` and call `HostArm.enter(index, frame)`. `ArmMemory` then reads and
+  writes real addresses (`ArmRaw`'s address accessors). It refuses only the first 64 KB, as null with an offset.
+- **Who serves an import** (`HostImports.of`): memory, strings, maths, malloc, pthread, semaphores, clocks, signals and `dl*`
+  are bionic's (a call to Java for each would cost more than it does, and TLS and setjmp must be native). Whatever else `ArmLibc` binds
+  is the engine's, so files, sockets, looper, windows and identity are the guest's. The remainder is bionic's, or missing.
+- **A stub may be on a stack the JVM does not know:** a coroutine's, one the app gave a thread, or the small one a raw `svc`
+  runs on. HotSpot checks sp against the thread's stack, so `on_java_stack` moves to the thread's own: below the sp
+  the `svc` came from, or else half way down. Threads that a library starts get 512 KB more than it asked for.
+- **Threads** attach as daemons at their first call and detach in a key destructor. Thread ids are `0x3fffffff - id` in both ways:
+  a PI futex keeps its owner in 30 bits.
+- **Signals:** `bionic_signals.c` remembers handlers and answers `sigaction`, as in the default engine. HotSpot's own are the ones installed.
+- **Shared mappings** of guest files are `ArmMemory.Alias`: the Java array, a native copy and a snapshot, merged by
+  `sync()` at each call boundary. Only bytes that differ from the snapshot move, so both sides can write to one page.
+  All of a mapping is read then, so unmapping or protecting a part of one succeeds and changes nothing (`in_shared`).
+- **Memory the engine allocates is zeroed**, as the interpreter's is: its strings and structures leave out their last zeros.
+- **Each VM has its own copy** of the dylib and a class loader for it, since the loader's tables are static. The copies
+  are in a temporary folder of the launch. A closed VM's copy stays loaded, with its thread keys (a process has about 500). When
+  fewer than 160 are left, after some 110 small apps, `start0` refuses and later apps of the process are interpreted.
+
+`HostArm.prepare` decides before any code runs. It extracts the libraries and asks `elf_refuses` about each: the page layout,
+with a dry run of `--move-shared-data` on a scratch copy, and a Go build ID. One refusal and the whole app is interpreted, with
+the reason in the log. `--translate-arm64` never gets here, and neither do `--no-network` and `--network replay`: a native
+library could connect past the engine. Child DEX loaders keep the interpreter's path and its three options.
+
+The way is a property of the VM, so a check can hold both to the same answers: `NativeWay.enable` in the Java tests
+follows `-Dapksim.art.test.native=true` and fails if the libraries ran the other way.
+
+Checked on an Apple silicon Mac: `HostArmTest` (JNI both ways, two VMs, shared arrays and parts of them, bad addresses, apps until the thread keys run out), the native and input fixtures, the
+sample's loader, descriptor, bitmap and EGL tests (`art-guest-check.py --native-arm64`), a Flutter app and two release apps
+of the corpus. In one run each on a busy Mac the Flutter app's first frame took 5.8 s natively and 20 s interpreted.
+
+Not done: Go, the app's own signal handlers, `MADV_DONTNEED` on .bss, unmapping a closed VM's libraries, mixing the two ways in one app.
 
 ### ARM64 libraries loaded by a child DEX loader
 
@@ -209,6 +253,30 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   `FromReflectedField` work natively on any thread (including attached native threads) without further interception.
   Other `FileDescriptor` fields on ART (`ownerId`, `releaseLock`, `NO_OWNER`) have no OpenJDK counterpart and still
   throw `NoSuchFieldError`. Checked by `fdfieldfixture.c` (`libfdfieldfixture.so`) / `FileDescriptorFieldTest`.
+- **JNI's UTF calls are ART's for the APK's libraries** (`jnistrings.h`, in both bridges; issue 1694): JNI's text is modified
+  UTF-8, where a character above U+FFFF is two surrogates of three bytes each. That is all HotSpot knows; ART
+  (`art/runtime/jni/jni_internal.cc`) also reads the four bytes of standard UTF-8, and `GetStringUTFChars`,
+  `GetStringUTFLength` and `GetStringUTFRegion` write those four for a pair (a surrogate alone keeps its three bytes, U+0000 its
+  `C0 80`). Expo's modules lost every emoji both ways: they give `NewStringUTF` standard UTF-8 (`FrontendConverter.cpp`), of
+  which HotSpot made U+00F0 and three more chars, and they hand what `GetStringUTFChars` returned (`JNIToJSIConverter.h`) to
+  JavaScript as UTF-8, which HotSpot's six bytes are not. fbjni's `make_jstring` and `toStdString` convert by themselves and
+  were right.
+  `NewStringUTF` with bytes that are no UTF-8 is ART's too: the first byte alone says how long a character is, later ones are not
+  checked, and one the end cuts off is a `?`. `NewStringUTF(NULL)` and `GetStringUTFChars(NULL)` are NULL; the other two end
+  the process, as on a device. Not done: CheckJNI, which ends a debuggable app's process on a device at such bytes, and
+  `ThrowNew`, whose message ART reads with `NewStringUTF` and HotSpot still reads itself.
+  The host's libraries share the table and keep HotSpot's answers (the JDK's `Class.forName` gives the JVM a class name by
+  `GetStringUTFRegion`). Who calls (`jni_guest_call`) is asked only for a string in which the two differ, as a tail call takes
+  a stack walk on Linux. That walk sees the app's native method on top for a host library the method called too, so such a
+  library gets ART's answers there and HotSpot's on the Mac. apksim's own code that passes on the app's text (`assets.c`,
+  `atrace.c`, `nativeactivity.c`) therefore calls `app_new_string` and `app_string_chars` (`jniutf.h`), ART's on both. `GetStringUTFRegion` never lets HotSpot write such text for the app: the buffer may have the room
+  `GetStringUTFLength` said, which is ART's.
+  Cost on an M-series Mac, best of 15 rounds, HotSpot's -> ours in ns, for 11 ASCII letters / 1000 CJK characters:
+  `NewStringUTF` 91 -> 98 / 2930 -> 3340, `GetStringUTFChars` 59 -> 58 / 1410 -> 1480, `GetStringUTFRegion` 32 -> 38 /
+  1060 -> 1210, `GetStringUTFLength` 36 -> 61 / 420 -> 800 (one more call for the length, and a look at the chars if it differs).
+  Checked by `utffixture.c` (`libloaderfixture.so`) / `NativeLoaderTest.jniTextHasFourByteCharacters`,
+  `jniTextInATailCallHasFourByteCharacters`, `jniTextThatIsNoUtf8IsReadAsArtReadsIt` and `theHostsJniTextIsUnchanged`, and
+  `assetsReadThroughLibandroid` opens and lists an asset with an emoji in its name.
 - `System.load(path)` from the app's own code loads the file there when it is a library of this machine's and not one of
   the extracted ones; anything else is looked up in the APK by its file name, as all paths were before.
 - A native library calling `load` or `loadLibrary` on System or Runtime, or `System.mapLibraryName`, through JNI uses the same `Natives` entry
@@ -317,7 +385,7 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   nested class (`Outer$Inner`, `_00024` in the symbol) or any other such character was never bound
   (UnsatisfiedLinkError at its first call; issue 813). `loaderfixture.c` `overloaded` /
   `NativeLoaderTest.overloadedNativesWithANestedClassInTheSignatureAreBound`. JNI's own table is HotSpot's apart from the
-  varargs slots, RegisterNatives (`jnibridge.c`), FindClass and NewObjectArray (`jniclasses.h`), GetFieldID (`jnifields.h`), and the library-load / ClassLoader.loadClass hooks (`jniload.h`, `jninames.h`), so
+  varargs slots, RegisterNatives (`jnibridge.c`), FindClass and NewObjectArray (`jniclasses.h`), GetFieldID (`jnifields.h`), the UTF calls (`jnistrings.h`), and the library-load / ClassLoader.loadClass hooks (`jniload.h`, `jninames.h`), so
   `IsAssignableFrom(clazz1, clazz2)` is HotSpot's, and right: "can clazz1 be cast to clazz2", as ART's `c2->IsAssignableFrom(c1)` (issue 812 read it the other way round);
   `loaderfixture.c` `assignable` / `NativeLoaderTest.isAssignableFromFollowsTheJniSpec` pins it.
 - On the Mac every registered ELF method enters through `jnibridge.c`'s `jt_common`, including those with all
@@ -479,11 +547,13 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
 - System properties (`bionic_common.c`, both hosts): `ro.build.version.sdk` is "37", as `android_get_device_api_level`
   says, and `ro.build.version.codename` is "REL", through `__system_property_get`, `_find`, `_read` and `_read_callback`.
   So is each property `--prop` or `setprop` set, from before the app's libraries load and as it changes (`SysProps.attachNative`, adb.md "System properties"); a value over 91 bytes (`ro.` only)
-  comes whole from `_read_callback`, and from the others as bionic's "Must use __system_property_read_callback() to read". Every other name is absent ("" and NULL), which the readers take. The level was absent too but for a Mac with `APKSIM_AAUDIO=1`, and a library that cannot read it may
+  comes whole from `_read_callback`, and from the others as bionic's "Must use __system_property_read_callback() to read". The properties of the `Build` fields (`ro.build.display.id`, `ro.product.model`..., the table in `SysProps`)
+  have what Java's fields have, `--build`'s values too, as the first library loads and again when `DeviceIdentity` has set the fields (`SysProps.buildToNative`, issue 1672): Dart's
+  `Platform.operatingSystemVersion` is `ro.build.display.id` and throws when there is none. A field that is "unknown" has no property. The ABI ones are the host's, or `--build`'s, from the first library on. Every other name is absent ("" and NULL), which the readers take. The level was absent too but for a Mac with `APKSIM_AAUDIO=1`, and a library that cannot read it may
   refuse to go on: MapLibre's `JNI_OnLoad` logged "cannot read the Android API level" and registered no methods. The
   NDK's `__builtin_available` reads both: with no level it takes 10000, and with no codename a preview, so either one
-  missing makes it say yes to every version. The others stay absent: the device's identity is per instance and Java's (`DeviceIdentity`). `check_properties` in
-  `loaderfixture.c`; `propfixture.c` (`DeviceIdentityTest`, `LogTagTest`, `prop-check.py`) for the ones that are set.
+  missing makes it say yes to every version. Still absent: the serial and what no `Build` field has. `check_properties` in
+  `loaderfixture.c`; `propfixture.c` (`DeviceIdentityTest`, `LogTagTest`, `prop-check.py`) for the ones that are set and the `Build` fields'.
 - Also for Flutter (Mac only): `sched_setaffinity` succeeds and changes nothing,
   `sched_getaffinity` gives every CPU, `__sched_cpucount` (CPU_COUNT) counts them, `pthread_getschedparam` gives
   SCHED_OTHER (Linux's 0) at 0; `__openat_2`, `lseek64`, `malloc_usable_size` (`malloc_size`), and `__gnu_strerror_r`
@@ -970,7 +1040,8 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
     a thread writes them (`refill`; a burst once left its rest pending until another signal came). It starts when a signal finds no room, and ends once
     there is room and all are in, or the descriptor is closed.
     So a read that does not wait can find it empty for a moment (EAGAIN) with the rest still to come, which makes it readable again.
-    A forked child starts with nothing pending, as on Linux, so it does not write its parent's there too; and a `read` of less than 128 bytes
+    A forked child starts with nothing pending, as on Linux, so it does not write its parent's there too, but it shares the pipe: a descriptor from before the fork gives it the parent's unread
+    signals, and the parent the child's, where on Linux each reads its own; and a `read` of less than 128 bytes
     takes part of a record where Linux says EINVAL.
   - System calls: the Mac's `syscall()` and raw `svc` go here too (74, 137, 138, 240 besides those of before). On Linux
     `syscall()` is a shim for these alone, which keeps a library's `rt_sigprocmask` from the JVM's thread; a raw `svc` (Go's) is still the kernel's
@@ -1107,6 +1178,7 @@ realm-java 10.19.0 (issue 1179) opens a database, writes, reads, watches for cha
 - `FindClass("io/realm/internal/core/NativeRealmAny")` in its `JNI_OnLoad` answered NULL up to 0.102.0, and Realm asserts on that. The class was found; HotSpot's `FindClass` then ran its static initializer, which calls
   a native method of the library (`nativeGetFinalizerPtr`), bound only once `JNI_OnLoad` is done: UnsatisfiedLinkError, in an ExceptionInInitializerError nobody printed. ART's `FindClass` initializes nothing, and nor does ours since #1109.
   Since #1192 the library's `Java_*` functions are bound before its `JNI_OnLoad` too, so a class that is initialized there (by GetStaticMethodID, say) can call them.
+  The types of a class's native methods come from `getDeclaredMethods()`, which throws when any method of it names a class the app lacks: then from the DEX file (`ElfLoader.nativeMethods`, `MissingFixture`).
 - `posix_fallocate` had no implementation on the Mac. It, `posix_fallocate64`, `fallocate` and `fallocate64` (`bionic_sys.c` `set_aside`, and system call 47) set room aside past the end of what the file has with macOS's
   F_PREALLOCATE, then lengthen the file (not with `FALLOC_FL_KEEP_SIZE`) by a 0 at its new end, and answer as Linux's `vfs_fallocate` does (EBADF, EINVAL, ESPIPE, ENODEV, EFBIG, ENOSPC). `ftruncate` for that cut off what another thread wrote past the end meanwhile. Not done: filling holes inside a file, and the modes that
   punch or move (EOPNOTSUPP). In the Linux image they are glibc's. `libcfixture.c` `room` / `NativeLoaderTest.roomIsSetAsideForAFile`.
@@ -1228,7 +1300,7 @@ native code (issues 899 and 1010), which makes its context and draws into a view
     cache keeps them. A second launch adds none (`flutter-check.py` `shader_cache`).
   - Mesa's driver (LLVM with it) is mapped at the first EGL display. The test app maps none without `--gles on`.
 - *Checks*: `NativeEglTest` (`eglfixture.c`; in `native-loader-check.sh`, skipped with a line where a Mac has no library; in the Linux image it runs with the suite, and a missing EGL fails it): a pbuffer, a program, ten and eleven arguments,
-  window frames in a TextureView, an odd fixed size, alpha 0 in an opaque view, software buffers (RGBA and RGBX), a render thread, two users of the display, what the last one leaves, Java's window as native code ends it, a picture still being read, a pending exception of the app's, one window for one Surface (its size and format, two EGL surfaces on it, four threads), 200 surfaces destroyed during a swap, the display ended during a swap 100 times, a window asked for with four samples, multisampled and invalidated framebuffers (they failed before `msaaresolve.c` with the emulator's ANGLE). `scripts/native-gl-check.py` (by hand): the test app's
+  window frames in a TextureView, an odd fixed size, alpha 0 in an opaque view, software buffers (RGBA and RGBX), a render thread, two users of the display, what the last one leaves, Java's window as native code ends it, a picture still being read, a pending exception of the app's, one window for one Surface (its size and format, two EGL surfaces on it, four threads), 200 surfaces destroyed about a swap that resizes them and the display ended about a swap 100 times (each goes on, for 30 s at most, until more than 20 and more than 10 swaps were met: on a busy computer few are), a window asked for with four samples, multisampled and invalidated framebuffers (they failed before `msaaresolve.c` with the emulator's ANGLE). `scripts/native-gl-check.py` (by hand): the test app's
   `apksim://nativegl` in a running instance, its pixels, 120 frames a second, a rotation, back and again, and a view that native code and a Canvas draw in one turn. `native-stubs-check.py` has the stubs' side.
 - *Not done*: multisampling on Linux (a multisampled renderbuffer behind the window's surface would do). The frame is read back on the thread that swaps, and on a Mac there is one lock for all contexts, so an engine's IO thread waits for its raster thread. Android's native fences, window colour spaces. A pbuffer's EGL_WIDTH is 0 until something is drawn into it
   (ANGLE's; a window's is right). Frames for an ImageReader's Surface, a lone SurfaceTexture's (media.md "Video") and an encoder's arrive, with `eglPresentationTimeANDROID`'s time (media.md "Encoders"; `MediaCodecsTest`). If Java chose stand-in handles before the first native GL import, use `--gles on` from launch (rendering.md "GLES (offscreen)"). Not compared with a device.

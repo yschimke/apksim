@@ -24,6 +24,18 @@ public final class BrowserProviderTest {
     check(!Mac.loading(), "unused browser is busy");
     Vm vm = new Vm(List.of(), "fixture");
     try (var threads = vm.threads) {
+      // A cleared weak view can still have an outstanding native navigation decision.
+      var listener = new Web.PageListener(vm, null);
+      var replies = new java.util.ArrayList<String>();
+      listener.owner = (BrowserProvider.Page) java.lang.reflect.Proxy.newProxyInstance(
+          BrowserProvider.Page.class.getClassLoader(), new Class<?>[]{BrowserProvider.Page.class},
+          (proxy, method, values) -> {
+            replies.add(method.getName() + java.util.Arrays.toString(values));
+            return null;
+          });
+      listener.onEvent(1, BrowserProvider.EV_POLICY, new long[]{0, 1, 37}, new String[0]);
+      listener.onEvent(1, BrowserProvider.EV_DIALOG, new long[]{0, 1, 38}, new String[0]);
+      check(replies.equals(List.of("decide[37, false]", "answerBridge[38, null]")), "abandoned page " + replies);
       ArtJsBridge bridge = new ArtJsBridge(vm);
       String name = "test\"\\\n";
       bridge.add(name, vm.allocate("Ljava/lang/Object;"));

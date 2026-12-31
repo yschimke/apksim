@@ -28,7 +28,7 @@ final class SystemManagers {
 
   private SystemManagers() {}
 
-  static void register(Map<String, Object> types) {
+  static void register(Map<String, Hierarchy.Type> types) {
     String[] none = new String[0];
     types.put(INFLATER, new Hierarchy.Type(Layouts.INFLATER, none, "", none));
     types.put(JOBS, new Hierarchy.Type(Jobs.SCHEDULER, none, "f", none));

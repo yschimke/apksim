@@ -5,6 +5,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Control commands
 
+ART `audiowatch` switches an authenticated control connection to PCM after `ok audiowatch`.
+`AudioFeed` sends `u PRESENTED_US TRACK RATE CHANNELS BASE64` for each voice as its samples
+play. Each listener has a separate sender and a bounded queue of 128 pieces. A slow connection
+loses its oldest pieces. Closing it, restarting the guest or quitting releases the subscription.
+`stream off` and `stream on` pause and resume delivery. The JVM client uses `audio()`.
+
 `CommandLog`, `drive.py` and `ctl.py` hide the endpoint of `system bound ID ENDPOINT HANDLE` because it
 includes the key that admits a connection to another app's Binder server. `ControlCheck` and
 `scripts/control-echo-check.py` cover this, including `checked system bound`.
@@ -684,15 +690,18 @@ Accessibility screen bounds (`Nodes`, `Selector`, `UiDump`, `A11yAudit`, `Journe
 rectangles (`left > right` or `top > bottom`, produced when `View.mapRectFromViewToWindowCoords` clamps a view scrolled
 completely past an ancestor's edge) to `[0,0,0,0]`. `Nodes.Node.onScreen` (`Nodes.isBoundsOnScreen`, `Nodes.hostClip`)
 treats empty bounds, bounds wholly outside the display, and virtual nodes outside their clipping ancestors (respecting
-`clipChildren=false` wrappers and explicit `clipBounds`) as offscreen (`offscreen` in `nodes` and `ui find`, omitted
-from `visible=true`, `nodes tree`'s `v` flag, `a11y`, `ScreenReader`, `Journey`, and `tap-text`). `UiDump` and
-`ShadowSimUiAutomation.ShadowSimInteractionClient` (across `findAccessibilityNodeInfoByAccessibilityId`,
-`findAccessibilityNodeInfosByText`, `findAccessibilityNodeInfosByViewId`, `findFocus`, and `focusSearch`) apply the
-inverted-bound collapse and empty/off-display visibility check without `Nodes`'s virtual-host ancestor clip: `UiDump`
-omits invisible, WebView `AccessibilityNodeInfo.offscreen`, empty, and off-display children, while
-`ShadowSimInteractionClient` marks empty or off-display nodes invisible except for WebView nodes carrying
-`AccessibilityNodeInfo.offscreen` (kept visible so UiAutomation can scroll them into view, webview.md)
-(`scripts/check-clipped-bounds.sh`, `apksim://inspect?scrollClip=1` in `ui-inspect-check.py`, `adb-check.py`, and
+`clipChildren=false` wrappers and transforming explicit `clipBounds` via `View.mapRectFromViewToScreenCoords`) as
+offscreen (`offscreen` in `nodes` and `ui find`, omitted from `visible=true`, `nodes tree`'s `v` flag, `a11y`,
+`ScreenReader`, `Journey`, and `tap-text`; `Autofill` prefers on-screen matches and falls back to an off-screen direct
+match when none is on screen, media.md). `UiDump` and `ShadowSimUiAutomation.ShadowSimInteractionClient`
+(across `findAccessibilityNodeInfoByAccessibilityId`, `findAccessibilityNodeInfosByText`,
+`findAccessibilityNodeInfosByViewId`, `findFocus`, and `focusSearch`) apply the inverted-bound collapse and
+empty/off-display visibility check without `Nodes`'s virtual-host ancestor clip: `UiDump` omits invisible, WebView
+`AccessibilityNodeInfo.offscreen`, empty, and off-display children, while `ShadowSimInteractionClient` marks empty or
+off-display nodes invisible except for WebView nodes carrying `AccessibilityNodeInfo.offscreen` (kept visible so
+UiAutomation can scroll them into view, webview.md) (`scripts/check-clipped-bounds.sh`,
+`apksim://inspect?scrollClip=1`, `apksim://login?clipped=1`, and `apksim://login?belowFold=1` in `ui-inspect-check.py`,
+`adb-check.py`, and
 `UiAutomatorTest`).
 `ui find SELECTOR [limit=N]` (`Selector`, issue 836): the accessibility nodes of the windows `nodes` reads that meet every
 `KEY=VALUE` word, as `{"count":N,"nodes":[...]}`, the first N (20) in `nodes` order, each with its `ui tree` id (as
@@ -902,7 +911,9 @@ of a view), `InspectCompose` (layout nodes by reflection, the accessibility stan
 The optional interpreter uses its own main queue. Each settle request tracks frames, future
 callbacks, WebKit loading and optionally a stable node tree independently. Other clients can
 still issue commands while one waits. Frames and fps count framework draws on the guest clock.
-They do not measure frames presented by a host display.
+They do not measure frames presented by a host display. `renderer` (`Gpu.status`) says what draws windows, AGSL and OpenGL ES, why
+it is software, the GPU's counters, and `surfaceFrames`: the buffers that surfaces took, which is where to count Flutter's or a game's
+frames (`frames` is the UI's own and says nothing about them).
 
 NodeSelector parses and matches the same ui find arguments in both engines. In ART, Inspection
 walks visible windows and their accessible nodes, retaining weak view keys for stable IDs.

@@ -25,7 +25,9 @@ import java.util.function.Supplier;
  *
  * <p>A service plugin ({@code api=1}) has {@link #application}, {@link #addPackage(PackageInfo, List)} and
  * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, {@link #addTileRenderer}, {@link #addActivity} and {@link #addCommand(CommandHandler)}, only during {@code onInstall}, and
- * {@link #testRun}, {@link #openConnection}, {@link #postOnMain} and {@link #loadApk}; the others throw UnsupportedOperationException there.
+ * {@link #testRun}, {@link #openConnection}, {@link #postOnMain} and {@link #loadApk}, and {@link #portable} for one that runs on both engines. The ART engine (docs/art.md) has {@link #addControlCommand},
+ * {@link #addActivityResultHandler(java.util.function.Function)} and {@link #addWatchFaceRenderer} too, but not {@link #addActivity},
+ * {@link #addCommand(CommandHandler)} or {@link #loadApk}. The others throw UnsupportedOperationException there.
  */
 public interface PluginContext {
   /**
@@ -54,6 +56,18 @@ public interface PluginContext {
    */
   default void addBoundService(ComponentName component, Predicate<Intent> matcher, BoundServiceHandler handler) {
     addBoundService(matcher, handler);
+  }
+
+  /** Optional ART extension. Built-in commands take precedence. The handler receives the argument string. */
+  default void addControlCommand(String verb, java.util.function.Function<String, String> handler) {
+    throw new UnsupportedOperationException("custom control commands");
+  }
+
+  record ActivityReply(int code, Intent data) {}
+
+  /** Optional ART extension. Answer an unresolved external startActivityForResult. Return null to decline. */
+  default void addActivityResultHandler(java.util.function.Function<Intent, ActivityReply> handler) {
+    throw new UnsupportedOperationException("external activity results");
   }
 
   /** Registers a handler for activities outside the app that it starts, for a result or not. */
@@ -190,5 +204,10 @@ public interface PluginContext {
   /** Engine-backed portable registry with full Parcel, lifecycle, and host support. */
   default PortablePlugin.Registry portable() {
     return new PortableRegistry(this);
+  }
+
+  /** Optional ART host for a plugin that renders a Watch Face Format resource package. */
+  default void addWatchFaceRenderer(WatchFaceRenderer renderer) {
+    throw new UnsupportedOperationException("watch face renderer");
   }
 }

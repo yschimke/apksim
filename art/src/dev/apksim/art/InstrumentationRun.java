@@ -14,7 +14,7 @@ final class InstrumentationRun {
     // halt skips shutdown hooks. Stop child writers and retire temporary files
     // without waiting for a SQLite lock held by the stuck test.
     try { guest.framework.database.shutdown(guest.processes); }
-    finally { Runtime.getRuntime().halt(1); }
+    finally { Standby.halt(1); }
   }
 
   private static final String JUNIT = "Lorg/junit/", TEST = JUNIT + "Test;", IGNORE = JUNIT + "Ignore;";
@@ -290,9 +290,10 @@ final class InstrumentationRun {
 
   // Null flags keep the default single process. An empty list still requests declared processes.
   record Options(TestBundles.Config bundles, Path coverage, Path testOutputs, boolean testWorker, boolean pooled,
-                 Vm[] activeVm, boolean nativeWebView, List<String> childFlags, TestMovies.Config movies) {
+                 Vm[] activeVm, boolean nativeWebView, boolean moveSharedData, List<String> childFlags,
+                 TestMovies.Config movies) {
     Options(TestBundles.Config bundles, Path coverage, Path testOutputs, boolean testWorker, boolean pooled, Vm[] activeVm) {
-      this(bundles, coverage, testOutputs, testWorker, pooled, activeVm, false, null, null);
+      this(bundles, coverage, testOutputs, testWorker, pooled, activeVm, false, false, null, null);
     }
     static final Options NONE = new Options(null, null, null, false, false, null);
   }
@@ -603,6 +604,7 @@ final class InstrumentationRun {
             app.prompts.policy(permissions);
             environment.apply(vm);
             if (manager != null) manager.attach(vm);
+            vm.natives.moveSharedData = options.moveSharedData;
             if (allowNative) vm.natives.enable(apk, translateArm);
             vm.instrumentation.start(vm, runner, manifest.application());
             for (String b : environment.broadcasts()) Broadcasts.sendShell(vm, b);

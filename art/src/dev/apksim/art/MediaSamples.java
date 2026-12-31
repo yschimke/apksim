@@ -10,6 +10,8 @@ final class MediaSamples {
   private Object source;
   private ContainerReader reader;
 
+  ContainerReader reader() { return reader; }
+
   private void open(Vm vm, Vm.Obj fd, long offset, long length, Object data) throws IOException {
     if (reader != null) throw new IllegalStateException("A data source is already open");
     if (data != null) {

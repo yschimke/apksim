@@ -20,8 +20,7 @@ and none of its classes is loaded.
 ## Shortcuts (`Shortcuts`)
 - **Manifest** shortcuts are read from the launcher activity's `android.app.shortcuts`, as Robolectric's `ShortcutManager` does not have
   them. **Dynamic** and **pinned** ones are the `ShortcutManager`'s. A long press on an icon shows them, and `launcher shortcut ID` starts one.
-- One with several intents starts all of them (`startActivities`), so Back from it leads to the one before. For that the
-  queue of starts had to be read from its oldest: `ApksimResults.first`, which `TaskStackBuilder` needs too.
+- One with several intents starts all of them (`startActivities`), so Back from it leads to the one before (host.md, "in order").
 - `requestPinShortcut` puts the shortcut beside the icons without a question to the user.
 - Robolectric takes a dynamic shortcut out of the dynamic ones when it is pinned, so it is on the home screen and no longer in the long press.
 - A disabled manifest shortcut is not shown and does not start. A disabled pinned one is there, faded.

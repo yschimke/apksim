@@ -24,6 +24,9 @@ final class Sound {
   private final int[] volume = {4, 5, 5, 5, 6, 5, 7, 5, 11, 5, 5};
   private final boolean[] muted = new boolean[HIGHEST.length];
   private final Obj speakerPort, earpiece, microphone;
+  // A host-provided route snapshot takes precedence over the profile, including no outputs.
+  private volatile List<Obj> outputSnapshot;
+  void outputs(List<Obj> ports) { outputSnapshot = ports == null ? null : List.copyOf(ports); }
   private final Map<Object, Object> callbacks = new IdentityHashMap<>();
   private final List<Listener> listeners = new ArrayList<>();
   private final ArrayDeque<Runnable> routeChanges = new ArrayDeque<>();
@@ -50,6 +53,8 @@ final class Sound {
   }
 
   private List<Obj> outputs(Vm vm) {
+    List<Obj> snapshot = outputSnapshot;
+    if (snapshot != null) return snapshot;
     return hasEarpiece(vm) ? List.of(speakerPort, earpiece) : List.of(speakerPort);
   }
 
@@ -132,7 +137,12 @@ final class Sound {
     };
   }
 
-  private Obj communicationDevice(Vm vm) { return speaker || !hasEarpiece(vm) ? speakerPort : earpiece; }
+  private Obj communicationDevice(Vm vm) {
+    List<Obj> devices = outputs(vm);
+    if (devices.isEmpty()) return null;
+    Obj preferred = speaker ? speakerPort : earpiece;
+    return devices.contains(preferred) ? preferred : devices.get(0);
+  }
 
   private void route(Vm vm, boolean loudspeaker) {
     synchronized (this) {
@@ -255,7 +265,9 @@ final class Sound {
       case "getAudioDevicesForAttributes" -> {
         if (a[0] == null) throw new Vm.Thrown(new NullPointerException("attributes"));
         int usage = (int) Beans.value((Obj) a[0], "usage", "I");
-        return List.of(usage == 2 ? communicationDevice(vm) : speakerPort);
+        List<Obj> devices = outputs(vm);
+        if (devices.isEmpty()) return List.of();
+        return List.of(usage == 2 ? communicationDevice(vm) : devices.get(0));
       }
       case "getSpatializer" -> { return vm.framework.context.instance("Landroid/media/Spatializer;"); }
       case "getParameters" -> { return ""; }

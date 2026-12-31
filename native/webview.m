@@ -42,7 +42,7 @@ enum {                 // the same numbers in Mac.java
   EV_EVAL = 8,         // callback | json
   EV_FRAME = 9,        // width, height, EV_INPUT's count when it was taken (pixels: BGRA premultiplied, freed by nativeFree)
   EV_SIZE = 10,        // content width, height (CSS px)
-  EV_DIALOG = 11,      // call | alert, confirm or prompt, message, default text, a frame's address
+  EV_DIALOG = 11,      // call | alert, confirm or prompt, address, message, default text, "frame" when it is not the page's own
   EV_CRASHED = 12,      // 1: no page could be made | why
   EV_BLOCKED = 13,      // | url
   EV_STOPPED = 14,      // nativeStop's token | url
@@ -1976,8 +1976,8 @@ static NSString *methodOf(id load) {
   long long k = nextCall++;
   calls[@(k)] = [done copy];
   callOwner[@(k)] = @(ident);
-  NSString *at = frame && !frame.isMainFrame ? frame.request.URL.absoluteString : nil;  // Java knows the page's own
-  emit(EV_DIALOG, ident, k, 0, 0, @[type, message ?: @"", text ?: @"", at ?: @""]);
+  NSString *at = frame.request.URL.absoluteString ?: web.URL.absoluteString ?: @"";
+  emit(EV_DIALOG, ident, k, 0, 0, @[type, at, message ?: @"", text ?: @"", frame && !frame.isMainFrame ? @"frame" : @""]);
 }
 
 - (void)webView:(WKWebView *)w runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
@@ -2460,6 +2460,18 @@ JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativePrepareProfile(JNIEnv *
       if (whyNot) pagesAreReady();
       else namesAreKept(store->data, ^{ pagesAreReady(); });
     });
+  });
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeClearStorage(JNIEnv *env, jclass c, jlong profile) {
+  onMain(^{
+    PageStore *store = storeFor(profile);
+    if (!store || !store->data) return;
+    NSSet<NSString *> *types = [NSSet setWithObjects:
+        WKWebsiteDataTypeLocalStorage, WKWebsiteDataTypeSessionStorage,
+        WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeWebSQLDatabases,
+        WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, nil];
+    [store->data removeDataOfTypes:types modifiedSince:[NSDate distantPast] completionHandler:^{}];
   });
 }
 

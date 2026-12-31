@@ -74,7 +74,7 @@ abstract class Shading {
     };
   }
 
-  private static final class Gradient extends Shading {
+  static final class Gradient extends Shading {
     final int kind; // 0 linear, 1 radial, 2 sweep, 3 between two circles
     final double[] g;
     final String mode;
@@ -140,7 +140,8 @@ abstract class Shading {
 
   /** A bitmap as a shader, also used to draw bitmaps that need blending or a color filter. */
   static final class Image extends Shading {
-    final int[] pixels;
+    private int[] pixels; // null for a layer on the GPU until the CPU asks
+    final BufferedImage image;
     final int width, height, stride, offset;
     final String tileX, tileY;
     boolean filter = true;
@@ -149,6 +150,7 @@ abstract class Shading {
 
     /** The same pixels and tiling, unfiltered. */
     Image(Image s) {
+      image = s.image;
       pixels = s.pixels;
       width = s.width;
       height = s.height;
@@ -160,13 +162,20 @@ abstract class Shading {
     }
 
     Image(BufferedImage image, int x, int y, int w, int h, String tileX, String tileY) {
-      pixels = Bitmaps.pixels(image);
+      this.image = image;
+      pixels = image instanceof GpuFrame.Layer ? null : Bitmaps.pixels(image);
       stride = image.getWidth();
       offset = y * stride + x;
       width = w;
       height = h;
       this.tileX = tileX;
       this.tileY = tileY;
+    }
+
+    int[] pixels() {
+      int[] p = pixels;
+      if (p == null) pixels = p = Bitmaps.pixels(image);
+      return p;
     }
 
     private static int wrap(int i, int n, String mode) {
@@ -179,6 +188,7 @@ abstract class Shading {
     }
 
     private int pixel(int x, int y) {
+      int[] pixels = pixels();
       if (x >= 0 && y >= 0 && x < width && y < height) return pixels[offset + y * stride + x];
       x = wrap(x, width, tileX);
       y = wrap(y, height, tileY);
@@ -195,7 +205,7 @@ abstract class Shading {
       if (iy >= 0 && iy < height) {
         from = Math.min(count, Math.max(0, -ix));
         to = Math.max(from, Math.min(count, width - ix));
-        if (to > from) System.arraycopy(pixels, offset + iy * stride + ix + from, out, from, to - from);
+        if (to > from) System.arraycopy(pixels(), offset + iy * stride + ix + from, out, from, to - from);
       }
       for (int i = 0; i < from; i++) out[i] = pixel(ix + i, iy);
       for (int i = to; i < count; i++) out[i] = pixel(ix + i, iy);
@@ -211,6 +221,7 @@ abstract class Shading {
       int a, b, c, d;
       if (ix >= 0 && iy >= 0 && ix < width - 1 && iy < height - 1) {
         int from = offset + iy * stride + ix;
+        int[] pixels = pixels();
         a = pixels[from];
         b = pixels[from + 1];
         c = pixels[from + stride];
@@ -230,6 +241,21 @@ abstract class Shading {
       }
       return out;
     }
+  }
+
+  static final class Compose extends Shading {
+    final Shading below, above;
+    final Blend mode;
+    Compose(Shading below, Shading above, Blend mode) { this.below = below; this.above = above; this.mode = mode; }
+
+    @Override int at(double x, double y) { return mode.mix(above.sample(x, y), below.sample(x, y)); }
+    @Override void span(double x, double y, double dx, double dy, int count, int[] out) {
+      int[] top = new int[count];
+      below.samples(x, y, dx, dy, count, out);
+      above.samples(x, y, dx, dy, count, top);
+      for (int i = 0; i < count; i++) out[i] = mode.mix(top[i], out[i]);
+    }
+    @Override boolean heavy() { return above.heavy() || below.heavy(); }
   }
 
   private static int[] colors(Object value) {
@@ -275,16 +301,7 @@ abstract class Shading {
         case "Landroid/graphics/ComposeShader;" -> {
           Shading below = of(a[0]), above = of(a[1]);
           Blend mode = a[2] instanceof Obj o && o.data instanceof Blend b ? b : Blend.of(a[2]);
-          self.data = new Shading() {
-            @Override int at(double x, double y) { return mode.mix(above.sample(x, y), below.sample(x, y)); }
-            @Override void span(double x, double y, double dx, double dy, int count, int[] out) {
-              int[] top = new int[count];
-              below.samples(x, y, dx, dy, count, out);
-              above.samples(x, y, dx, dy, count, top);
-              for (int i = 0; i < count; i++) out[i] = mode.mix(top[i], out[i]);
-            }
-            @Override boolean heavy() { return above.heavy() || below.heavy(); }
-          };
+          self.data = new Compose(below, above, mode);
           return null;
         }
       }

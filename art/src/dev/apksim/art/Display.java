@@ -95,6 +95,18 @@ final class Display extends JPanel implements AutoCloseable {
     });
   }
 
+  /** What a window needs of the toolkit, for a standby that will show one. Nothing appears: a frame is not on the screen
+   * before it is packed. */
+  static void warmUp() throws Exception {
+    if (GraphicsEnvironment.isHeadless()) return;
+    SwingUtilities.invokeAndWait(() -> {
+      JFrame unseen = new JFrame();
+      unseen.setContentPane(new JPanel());
+      unseen.getToolkit().getScreenSize();
+      unseen.dispose();
+    });
+  }
+
   private boolean ready() { return frame != null && getWidth() > 0 && getHeight() > 0; }
 
   private int[] toScreen(int panelX, int panelY) {

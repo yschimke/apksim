@@ -15,7 +15,7 @@ import java.util.zip.ZipEntry;
  * ELF64/AArch64 dynamic linker for the interpreter. All addresses, including those in
  * relocated data, belong to ArmMemory. The APK is read directly on either host.
  */
-final class ArmElf {
+class ArmElf {
   private static final String PREFIX = "lib/arm64-v8a/";
   private static final Set<String> SYSTEM = Set.of("libc.so", "libdl.so", "libm.so", "liblog.so",
       "libandroid.so", "libz.so", "libjnigraphics.so", "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so",

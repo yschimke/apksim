@@ -317,12 +317,12 @@ final class ArtTracer {
             yield "error: usage: trace [status | start [FILE] [--samples [MS]] | stop [FILE]]";
           }
         }
-        Path p = file != null ? Path.of(file).toAbsolutePath()
+        Path p = file != null ? Standby.path(file)
             : Path.of(System.getProperty("java.io.tmpdir"), "trace.perfetto-trace");
         yield start(vm, p, samples, sampleMs);
       }
       case "stop" -> {
-        Path p = a.length > 1 ? Path.of(a[1]).toAbsolutePath() : null;
+        Path p = a.length > 1 ? Standby.path(a[1]) : null;
         yield stop(p);
       }
       default -> "error: usage: trace [status | start [FILE] [--samples [MS]] | stop [FILE]]";

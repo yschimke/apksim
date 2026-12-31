@@ -1320,6 +1320,65 @@ static void publish_map(Module *m) {
 }
 #endif
 
+#ifdef APKSIM_ART_BRIDGE
+// Why the ART engine should not run a library natively, before any of the app's code has run: it can interpret it instead.
+int elf_refuses(const char *path, char *why, size_t size) {
+  struct stat st;
+  int fd = open(path, O_RDONLY);
+  uint8_t *file = MAP_FAILED;
+  if (fd >= 0 && !fstat(fd, &st) && st.st_size >= 64) file = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+  if (fd >= 0) close(fd);
+  if (file == MAP_FAILED) return snprintf(why, size, "cannot be read"), 1;
+  int no = 1, phnum = *(uint16_t *)(file + 56);
+  uint64_t at = *(uint64_t *)(file + 32), end = 0, lo = 0, hi = 0, by = 0;
+  if (memcmp(file, "\177ELF", 4) || file[4] != 2 || *(uint16_t *)(file + 18) != ELF_MACHINE || at > (uint64_t)st.st_size ||
+      phnum * sizeof(Phdr) > (uint64_t)st.st_size - at) {
+    snprintf(why, size, "is not an " ELF_ARCH " ELF");
+    goto done;
+  }
+  const Phdr *ph = (const Phdr *)(file + at);
+  for (int i = 0; i < phnum; i++) {
+    if (ph[i].type == PT_LOAD && ph[i].vaddr + ph[i].memsz > end) end = ph[i].vaddr + ph[i].memsz;
+    // Go's build ID. Its goroutines make system calls on stacks of their own, from which nothing can call Java.
+    if (ph[i].type != 4 /* PT_NOTE */ || ph[i].offset > (uint64_t)st.st_size || ph[i].filesz > (uint64_t)st.st_size - ph[i].offset) continue;
+    if (memmem(file + ph[i].offset, ph[i].filesz, "\4\0\0\0Go\0\0", 8)) {
+      snprintf(why, size, "is Go code, which calls the system from stacks of its own");
+      goto done;
+    }
+  }
+  int plan = plan_data_move(ph, phnum, 16384, (end + 16383) & ~16383UL, &lo, &hi, &by);
+  if (plan < 0 || (plan && !move_shared_data)) {
+    snprintf(why, size, "is 4 KB aligned and its writable data at 0x%llx shares a 16 KB page with its code, which macOS cannot map%s",
+             (unsigned long long)lo, plan < 0 ? "" : " (--move-shared-data moves it)");
+    goto done;
+  }
+  if (plan) {
+    // Whether the move works is known once it is done: on a copy, which no code runs from.
+    size_t total = (hi + by + 16383) & ~16383UL;
+    char *copy = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (copy == MAP_FAILED) return munmap(file, st.st_size), snprintf(why, size, "leaves no memory to move its data"), 1;
+    for (int i = 0; i < phnum; i++) {
+      if (ph[i].type != PT_LOAD) continue;
+      if (ph[i].offset > (uint64_t)st.st_size || ph[i].filesz > (uint64_t)st.st_size - ph[i].offset || ph[i].filesz > ph[i].memsz) continue;
+      memcpy(copy + ph[i].vaddr, file + ph[i].offset, ph[i].filesz);
+    }
+    Module m = {.base = (uintptr_t)copy, .size = total, .moved_lo = (uintptr_t)copy + lo, .moved_hi = (uintptr_t)copy + hi, .moved_by = by};
+    if (lo < hi && hi + by <= total) memcpy(copy + lo + by, copy + lo, hi - lo);
+    uint64_t bad = 0;
+    int fails = patch_moved_refs(&m, file, st.st_size, ph, phnum, &bad) < 0 || move_eh_frame(&m, file, st.st_size, ph, phnum, &bad) < 0;
+    munmap(copy, total);
+    if (fails) {
+      snprintf(why, size, "is 4 KB aligned, and moving its data off a 16 KB page with code leaves what is at 0x%llx out of reach of it", (unsigned long long)bad);
+      goto done;
+    }
+  }
+  no = 0;
+done:
+  munmap(file, st.st_size);
+  return no;
+}
+#endif
+
 static Module *load_in(uint64_t space, const char *path, char *err, size_t errlen) {
   pthread_mutex_lock(&load_lock);
   Module *result = NULL;
@@ -1642,10 +1701,12 @@ static Module *load_in(uint64_t space, const char *path, char *err, size_t errle
   // code (a function it expected, a NULL it dereferences) is explained by this line (issue 523).
   if (m->missing_count) {
     char refused[400] = "";
+#ifndef APKSIM_ART_BRIDGE  // (The ART engine has no such switch.)
     if (m->refused_count) {
       snprintf(refused, sizeof refused, "; the host has %d of them but not as Android's (%s): --jvm -Dapksim.nativeFallthrough=true binds those, for one release",
                m->refused_count, m->refused_names);
     }
+#endif
     int gl = 0, egl = 0;
     for (int i = 0; i < m->missing_count; i++) {
       gl |= is_gl(m->missing_seen[i]) && !nativegl_available();
@@ -1789,7 +1850,10 @@ static char *tls_block(Module *m) {
   if (!__atomic_load_n(&m->tls_key_ready, __ATOMIC_ACQUIRE)) {
     pthread_mutex_lock(&key_lock);
     if (!m->tls_key_ready) {
-      pthread_key_create(&m->tls_key, NULL);
+      if (pthread_key_create(&m->tls_key, NULL)) {
+        dprintf(bionic_log_fd(), "[apksim] no thread key is left for the thread-local variables of %s\n", m->name);
+        abort();
+      }
       __atomic_store_n(&m->tls_key_ready, 1, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&key_lock);

@@ -105,10 +105,10 @@ final class PixelCopies implements Hosts.Peer {
     BufferedImage shot = GuestCanvas.buffer(size[0], size[1]);
     Win win = window(vm, from);
     if (win != null) {
-      try (GuestCanvas c = GuestCanvas.window(GuestCanvas.graphics(shot), size[0], size[1])) {
+      GuestCanvas.window(shot, c -> {
         c.concat(java.awt.geom.AffineTransform.getTranslateInstance(-win.x, -win.y));
         win.draw(c);
-      }
+      });
     } else {
       GuestSurface s = surface(from);
       if (!s.painted()) return NO_DATA;

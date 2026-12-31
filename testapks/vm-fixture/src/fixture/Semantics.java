@@ -306,8 +306,128 @@ public class Semantics {
 
   public static String run() {
     log = new StringBuilder();
-    calls(); exceptions(); deep(); numbers(); fields(); arrays(); flow(); library(); collections(); locks(); tiny();
+    calls(); exceptions(); deep(); numbers(); fields(); arrays(); flow(); library(); collections(); locks(); tiny(); small(); sites();
     return log.toString();
+  }
+
+  // Methods small enough that the engine writes them where they are called. Neither a stack trace nor a register shows it.
+  static class Cell {
+    int n; long wide; Object ref; Cell next;
+    int get() { return n; }
+    Cell put(int v) { n = v; return this; }
+    long add(long by, double scale) { wide += by; return (long) (wide * scale); }
+    int choose(int k) { if (k > 2) return k * 2; if (k < 0) return -k; return n; }
+    int depth() { return next == null ? 0 : 1 + next.depth(); }
+    int twice(int k) { return choose(k) + choose(-k); }
+    Object swap(Object v) { Object old = ref; ref = v; return old; }
+    synchronized int locked(int k) { n += k; return n; }
+    int guarded(int k) { synchronized (this) { return n - k; } }
+    int through() { return next.get() + inner(); }
+    int inner() { return next.next.choose(1); }
+    void fail(int k) { failing(k); }
+    void failing(int k) { if (k == 1) throw new Mine(k); if (k == 2) next.put(1); if (k == 3) ref = ((int[]) ref)[k]; }
+  }
+  static String names(Throwable t) {
+    StringBuilder s = new StringBuilder(t.getClass().getSimpleName());
+    for (StackTraceElement e : t.getStackTrace()) {
+      s.append('<').append(e.getMethodName());
+      if (e.getMethodName().equals("small")) break;
+    }
+    return s.toString();
+  }
+  static int loop(Cell c) {
+    int total = 0;
+    for (int i = 0; i < 300; i++) {
+      total += c.put(i).get() + c.twice(i & 7) + (int) c.add(i, 0.5);
+      if (c.swap(i) instanceof Integer) total ^= i;
+    }
+    return total;
+  }
+  static int divided(int k) { return 100 / k; }
+  // Asked of the exception's own type, often enough for the call to get code of its own.
+  static String thrower() {
+    String last = "";
+    for (int i = 0; i < 300; i++) {
+      try { divided(0); }
+      catch (ArithmeticException e) { last = e.getStackTrace()[0].getMethodName() + " " + e.getStackTrace()[1].getMethodName(); }
+    }
+    return last;
+  }
+  static int caught(Cell c, int k) {
+    int state = k * 10;
+    try { state++; c.fail(k); state++; return state; }
+    catch (Mine e) { return state + 100; }
+    catch (NullPointerException e) { return state + 200; }
+  }
+  static void small() {
+    Cell c = new Cell(), d = new Cell();
+    say("" + loop(c) + "/" + c.wide + "/" + c.depth());
+    c.next = d;
+    say("" + c.depth() + c.locked(3) + c.guarded(1));
+    for (int k = 0; k < 4; k++) {
+      c.next = null; c.ref = new int[2];
+      say("" + caught(c, k == 3 ? 0 : k));
+      try { c.fail(k); say("fine"); } catch (RuntimeException e) { say(names(e)); }
+    }
+    c.next = d;
+    try { c.through(); say("no"); } catch (NullPointerException e) { say(names(e)); }
+    Cell none = null;
+    try { none.put(1); say("no"); } catch (NullPointerException e) { say(names(e)); }
+    try { say("" + none.get()); } catch (NullPointerException e) { say(names(e)); }
+    say(names(where()));
+    say(thrower());
+  }
+  static Throwable where() { return here(); }
+  static Throwable here() { return new Mine(0); }
+
+  // One call site, receivers of every kind: the engine remembers there what each kind reaches.
+  static class Negative extends ArrayList<Object> { @Override public int size() { return -super.size(); } }
+  static class Same extends ArrayList<Object> {}
+  static class Text implements CharSequence {
+    public int length() { return 7; } public char charAt(int i) { return 'q'; }
+    public CharSequence subSequence(int a, int b) { return "sub"; }
+    @Override public String toString() { return "Text"; } @Override public int hashCode() { return 5; } @Override public boolean equals(Object o) { return o instanceof CharSequence; }
+  }
+  static int size(java.util.Collection<Object> c) { c.add("x"); return c.size(); }
+  static String length(CharSequence s) { return s.length() + "" + s.charAt(1) + s.subSequence(0, 2); }
+  static String object(Object o, Object p) { return o.equals(p) + "" + (o.hashCode() == p.hashCode()) + (o.toString() == null) + o.getClass().getSimpleName(); }
+  static void sites() {
+    for (int round = 0; round < 3; round++) {
+      List<java.util.Collection<Object>> all = new ArrayList<>();
+      all.add(new ArrayList<>()); all.add(new Negative()); all.add(new Same()); all.add(new java.util.LinkedList<>()); all.add(new java.util.HashSet<>());
+      all.add(new java.util.ArrayDeque<>()); all.add(new java.util.TreeSet<>()); all.add(new java.util.concurrent.CopyOnWriteArrayList<>());
+      all.add(new java.util.Vector<>()); all.add(new java.util.LinkedHashSet<>()); all.add(java.util.Collections.synchronizedList(new Negative())); all.add(null);
+      int sum = 0;
+      for (java.util.Collection<Object> c : all) {
+        try { sum = sum * 3 + size(c); } catch (NullPointerException e) { sum += 1000; }
+      }
+      say("" + sum);
+      CharSequence[] texts = {"abc", new StringBuilder("defg"), new Text(), new String("hijkl"), new StringBuffer("mno"), java.nio.CharBuffer.wrap("pqr")};
+      for (CharSequence s : texts) say(length(s));
+      Object[] things = {"abc", new Text(), 5, 5L, new int[1], new String[0], new Negative(), new Same(), Text.class, java.util.concurrent.TimeUnit.DAYS, new StringBuilder(), 'c'};
+      for (Object o : things) say(object(o, "abc") + object(o, o));
+    }
+  }
+
+  // Shape.sides() has one body when loop's code is made, and a second one in the middle of it.
+  static class Shape { int sides() { return 3; } int more() { return sides() + 1; } }
+  static class Square extends Shape { @Override int sides() { return 4; } }
+  static class Star extends Square { @Override int sides() { return 10; } @Override int more() { return 1; } }
+  // In methods of their own: compiling one that makes a Square loads the class.
+  static Shape square() { return new Square(); }
+  static Shape star() { return new Star(); }
+  static Shape later(int i) { return i < 6000 ? new Shape() : i < 9000 ? square() : star(); }
+  static int ask(Shape s) { return s.sides() * 100 + s.more(); }
+  public static String late() {
+    long total = 0;
+    int last = 0, changes = 0;
+    for (int i = 0; i < 12000; i++) {
+      Shape s = later(i);
+      int now = ask(s) + s.sides();
+      if (now != last) { changes++; last = now; total = total * 31 + i; }
+      total += now;
+    }
+    return total + " " + changes;
   }
 
   // Four threads on one synchronized counter and one volatile handover.
@@ -328,6 +448,6 @@ public class Semantics {
   }
 
   public static void main(String[] args) throws Exception {
-    System.out.println(once()); System.out.println(run()); System.out.println(threads());
+    System.out.println(once()); System.out.println(run()); System.out.println(threads()); System.out.println(late());
   }
 }

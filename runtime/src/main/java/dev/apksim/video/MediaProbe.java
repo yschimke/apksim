@@ -1,6 +1,8 @@
 package dev.apksim.video;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /**
  * The duration of a sound file read from its container, for {@link ShadowSimMediaPlayer}: WAV, MP3 (Xing/Info or CBR
@@ -112,8 +114,15 @@ final class MediaProbe {
     long last = t.pts[t.count - 1];
     if (!t.mime.equals("audio/opus")) return last;
     long samples = 0;
+    if (t.endUs > 0) return Math.max(0, t.endUs - opusLead(t) * 1000L / 48);
     for (int i = t.count - 1; i >= 0 && t.pts[i] == last; i--) samples += OggOpus.samples(file.sample(t, i));
-    return Math.max(0, last + (samples - le(t.csd.get(0), 10, 2)) * 1000 / 48);
+    return Math.max(0, last + (samples - opusLead(t)) * 1000 / 48);
+  }
+
+  /** The samples in front that are not heard: what the container says (a WebM's CodecDelay), as MediaCodec has it, else the codec's header. */
+  static int opusLead(Mp4.Track t) {
+    long ns = t.csd.size() < 2 ? 0 : ByteBuffer.wrap(t.csd.get(1)).order(ByteOrder.nativeOrder()).getLong();
+    return (int) (ns > 0 ? Math.min(Integer.MAX_VALUE, Math.round(ns * 48 / 1e6)) : le(t.csd.get(0), 10, 2));
   }
 
   private static long mp4(Source s) throws IOException {
@@ -163,7 +172,7 @@ final class MediaProbe {
     return -1;
   }
 
-  private static final int[] ADTS_RATES = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+  static final int[] ADTS_RATES = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
 
   /** ADTS AAC: its frames walked to the end, 1024 samples each at the first header's rate. */
   private static long adts(Source s) throws IOException {
@@ -192,7 +201,7 @@ final class MediaProbe {
   private static final int[] RATES = {44100, 48000, 32000};
 
   /** {kbps, sample rate, samples per frame, frame length in bytes, layer} of a header at b[i], or null. */
-  private static int[] frame(byte[] b, int i) {
+  static int[] frame(byte[] b, int i) {
     if (i + 4 > b.length || (b[i] & 0xff) != 0xff || (b[i + 1] & 0xe0) != 0xe0) return null;
     int version = (b[i + 1] >> 3) & 3, layer = (b[i + 1] >> 1) & 3, br = (b[i + 2] >> 4) & 15, sr = (b[i + 2] >> 2) & 3;
     if (version == 1 || layer == 0 || br == 0 || br == 15 || sr == 3) return null;

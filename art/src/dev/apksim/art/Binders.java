@@ -50,12 +50,18 @@ final class Binders {
     }
   }
 
+  /** A host-side binder implementation that handles guest {@code transact} calls directly. */
+  interface HostHandler {
+    boolean onTransact(int code, Obj data, Obj reply, int flags);
+  }
+
   /** handler: the binder of a Messenger made from it. */
   private static final class Local {
     Object face;
     String descriptor;
     Obj handler;
     ServicePlugins.Endpoint external;
+    HostHandler host;
   }
   private record Receiver(Obj handler, Obj target) {}
   private static final class Callbacks {
@@ -83,6 +89,15 @@ final class Binders {
     Local local = new Local();
     local.external = endpoint;
     local.descriptor = endpoint.descriptor();
+    Obj binder = vm.allocate(BINDER);
+    binder.data = local;
+    return binder;
+  }
+
+  static Obj host(Vm vm, String descriptor, HostHandler handler) {
+    Local local = new Local();
+    local.descriptor = descriptor;
+    local.host = handler;
     Obj binder = vm.allocate(BINDER);
     binder.data = local;
     return binder;
@@ -126,6 +141,9 @@ final class Binders {
       }
       case "onTransact(I" + PARCEL + PARCEL + "I)Z" -> {
         Local l = local(self);
+        if (l.host != null) {
+          return l.host.onTransact((int) a[0], (Obj) a[1], (Obj) a[2], (int) a[3]) ? 1 : 0;
+        }
         ServicePlugins.Endpoint endpoint = l.external;
         if (endpoint != null) {
           ServicePlugins plugins = vm.framework.plugins;

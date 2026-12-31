@@ -145,13 +145,13 @@ abstract class SoundReader implements Closeable {
     private final Mp4 file;
     private final Mp4.Track track;
     private final int codec;
-    private final int lead;  // samples a channel in front that are not heard: the encoder's, or what an edit list leaves out
+    private final long lead;  // samples a channel in front that are not heard: the encoder's, or what an edit list leaves out
     private long leadUs;
     private long decoder;
     private ByteBuffer input = ByteBuffer.allocateDirect(1 << 14);
     private final ByteBuffer output = ByteBuffer.allocateDirect(1 << 16).order(ByteOrder.nativeOrder());
     private int at;
-    private int skip;
+    private long skip;
     private boolean sniff;
     private boolean counted = true;
     private float gain = 1;
@@ -160,9 +160,12 @@ abstract class SoundReader implements Closeable {
     private static final long HOLE_US = 50_000;
     private short[] first;
     private long gapUs;  // silence before [first]: a track that begins later than its file, or a hole in it
-    private long expected = -1;  // the time after the packet before
+    private boolean begun;  // a packet has been decoded since [place]
+    private long base;  // its time, and the samples decoded since: what the next one's time should be, with nothing rounded off
+    private long passed;
+    private long after;  // where the packet before ended
 
-    private Coded(Mp4 file, Mp4.Track track, int codec, int lead) {
+    private Coded(Mp4 file, Mp4.Track track, int codec, long lead) {
       this.file = file;
       this.track = track;
       this.codec = codec;
@@ -174,16 +177,16 @@ abstract class SoundReader implements Closeable {
       byte[] csd = t.csd.isEmpty() ? null : t.csd.get(0);
       if (t.mime.equals("audio/opus")) {
         if (!SimAudio.opusAvailable() || t.channels > 2) return null;
-        int lead = csd != null && csd.length >= 12 && csd[0] == 'O' ? (int) le(csd, 10, 2) : (int) (t.leadUs * 48 / 1000);
+        long lead = csd != null && csd.length >= 12 && csd[0] == 'O' ? MediaProbe.opusLead(t) : t.leadUs * 48 / 1000;
         Coded c = new Coded(file, t, SimAudio.OPUS, lead);
         c.counted = counted;
         c.gain = (float) Math.pow(10, (csd != null && csd.length >= 18 ? (short) le(csd, 16, 2) : t.gain) / 5120.0);
         return c.start(48000, null);
       }
       if (!SimAudio.decodersAvailable()) return null;
-      if (t.mime.equals("audio/mpeg")) return new Coded(file, t, SimAudio.MP3, (int) (t.leadUs * t.rate / 1_000_000)).start(t.rate, null);
+      if (t.mime.equals("audio/mpeg")) return new Coded(file, t, SimAudio.MP3, t.leadUs * t.rate / 1_000_000).start(t.rate, null);
       if (!t.mime.equals("audio/mp4a-latm") || csd == null || t.count == 0) return null;
-      return new Coded(file, t, SimAudio.AAC, (int) (t.leadUs * t.rate / 1_000_000)).start(t.rate, csd);
+      return new Coded(file, t, SimAudio.AAC, t.leadUs * t.rate / 1_000_000).start(t.rate, csd);
     }
 
     /** An MP3 or an ADTS file: its frames one after another. */
@@ -285,25 +288,34 @@ abstract class SoundReader implements Closeable {
         }
         int real = SimAudio.nativeDecoderRate(decoder);
         if (real != rate && rate > 0) {  // HE-AAC's: what was counted at the rate the file says
-          skip = (int) ((long) skip * real / rate);
+          skip = skip * real / rate;
+          base += passed * 1_000_000 / rate;
+          passed = 0;
         }
         rate = real;
         channels = Math.max(1, SimAudio.nativeDecoderChannels(decoder));
         int frames = bytes / 2 / channels, missing = missing(i, frames);
         frames += missing;
-        long time = track.pts[i], after = time + frames * 1_000_000L / rate;
-        if (expected >= 0 && time - expected > HOLE_US) {
-          int hole = (int) ((time - expected) * rate / 1_000_000), passed = Math.min(skip, hole);  // a seek into it
-          skip -= passed;
-          gapUs = (hole - passed) * 1_000_000L / rate;
-          expected = time;
+        long time = track.pts[i], expected = base + passed * 1_000_000 / rate;
+        if (begun && time == track.pts[i - 1]) time = after;  // laced in a WebM: all have their block's time
+        else if (!counted && time == 0) time = -leadUs;  // Ogg's reader has no times before 0
+        if (!begun) {
+          begun = true;
+          base = time;
+        } else if (time - expected > HOLE_US) {
+          long hole = (time - expected) * rate / 1_000_000, inside = Math.min(skip, hole);  // a seek into it
+          skip -= inside;
+          gapUs += (hole - inside) * 1_000_000 / rate;
+          base = time;
+          passed = 0;
         }
+        after = time + frames * 1_000_000L / rate;
         // Counted on rather than taken from each packet: small holes add up to one worth filling, and a WebM's laced frames
         // all have their block's time.
-        expected = (expected < 0 ? time : expected) + frames * 1_000_000L / rate;
-        int drop = Math.min(skip, frames);
+        passed += frames;
+        int drop = (int) Math.min(skip, frames);
         skip -= drop;
-        if (track.endUs > 0 && after > track.endUs) frames -= (int) ((after - track.endUs) * rate / 1_000_000);
+        if (track.endUs > 0 && after > track.endUs) frames -= (int) Math.round((after - track.endUs) * (double) rate / 1_000_000);
         if (drop >= frames) continue;
         short[] out = new short[(frames - drop) * channels];
         int silent = Math.min(frames - drop, Math.max(0, missing - drop));
@@ -318,7 +330,6 @@ abstract class SoundReader implements Closeable {
     void seek(long ms) throws IOException {
       if (decoder == 0) return;
       first = null;
-      expected = -1;
       fresh = true;
       SimAudio.nativeDecoderReset(decoder);
       place(Math.max(0, ms));
@@ -334,7 +345,9 @@ abstract class SoundReader implements Closeable {
       // An MP3 frame's data begins up to 511 bytes before it, in frames that hold less the lower the bit rate is.
       if (codec == SimAudio.MP3) for (int bytes = 0; i > 0 && bytes < 511; ) bytes += Math.max(1, track.size[--i] - 38);
       at = from = i;
-      skip = (int) Math.max(0, Math.round((us - track.pts[i]) * (double) rate / 1_000_000));
+      begun = false;
+      passed = 0;
+      skip = Math.max(0, Math.round((us - track.pts[i]) * (double) rate / 1_000_000));
       if (i == 0 && !counted) skip += lead;
     }
 
@@ -352,11 +365,13 @@ abstract class SoundReader implements Closeable {
     private final List<byte[]> packets;
     private final long[] start;  // where each packet's samples begin
     private final long total;
+    private final long lead;  // samples at the beginning that are not heard: a file that was cropped
     private int at;
     private long place;
     private int skip;
 
-    private OggVorbis(List<byte[]> packets, long granule) throws IOException {
+    /** [first]: what the first page of sound that is not the last says, after [counted] packets of sound; 0 when there is none. */
+    private OggVorbis(List<byte[]> packets, long granule, long first, int counted) throws IOException {
       codec = new Vorbis(packets.get(0), packets.get(2));
       rate = codec.rate;
       channels = codec.channels;
@@ -369,6 +384,10 @@ abstract class SoundReader implements Closeable {
         if (n != 0) before = n;
       }
       long all = start[start.length - 1];
+      long offset = first > 0 ? first - start[Math.min(counted, start.length - 1)] : 0;  // above 0: cut from a longer file
+      lead = Math.min(all, Math.max(0, -offset));
+      granule -= offset;
+      skip = (int) lead;
       total = granule > 0 && granule < all ? granule : all;  // the last page says where the sound ends in its last block
     }
 
@@ -378,7 +397,8 @@ abstract class SoundReader implements Closeable {
       if (!Mp4.fill(in, 0, b, b.length)) return null;
       List<byte[]> packets = new ArrayList<>();
       ByteArrayOutputStream part = new ByteArrayOutputStream();
-      long serial = -1, granule = 0, base = -1, samples = 0;
+      long serial = -1, granule = 0, first = 0;
+      int counted = 0;
       for (int p = 0; p + 27 <= b.length && b[p] == 'O' && b[p + 1] == 'g' && b[p + 2] == 'g' && b[p + 3] == 'S'; ) {
         int segments = b[p + 26] & 0xff, at = p + 27 + segments;
         if (at > b.length) break;
@@ -404,10 +424,14 @@ abstract class SoundReader implements Closeable {
         if (at > b.length) break;
         long g = le(b, p + 6, 8);
         if (mine && g > 0) granule = g;
+        if (mine && g > 0 && counted == 0 && packets.size() > 3) {
+          counted = packets.size() - 3;
+          if ((b[p + 5] & 4) == 0) first = g;  // of the last page it says where the sound ends
+        }
         p = at;
       }
       if (packets.size() < 4 || packets.get(0).length < 30 || packets.get(0)[0] != 1) return null;
-      return new OggVorbis(packets, granule);
+      return new OggVorbis(packets, granule, first, counted);
     }
 
     @Override
@@ -437,7 +461,7 @@ abstract class SoundReader implements Closeable {
 
     @Override
     void seek(long ms) {
-      long sample = Math.min(total, ms * rate / 1000);
+      long sample = Math.min(total, ms * rate / 1000 + lead);
       int i = Arrays.binarySearch(start, sample);
       if (i < 0) i = -i - 2;
       while (i > 0 && start[i] == start[i - 1]) i--;  // the sound of packet i begins at start[i], and needs the one before it

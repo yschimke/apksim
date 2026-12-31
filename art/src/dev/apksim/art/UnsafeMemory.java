@@ -99,11 +99,22 @@ final class UnsafeMemory {
     if (type == null || a[0] == null || Vm.ref(a[0]) == null) throw unsupported(key);
     if (a[0].getClass().isArray()) return array(a[0], at, type, put, put ? a[2] : null, key);
     FieldUpdater f = vm.atomics.updater(at, null);
-    // A boolean field may be read as a byte and the other way round. Any other difference is a mistake in the caller.
-    if (!f.type().equals(type) && !(scale(f.type()) == 1 && scale(type) == 1))
+    // A boolean field may be read as a byte, and protobuf-lite reads/writes float/double/boolean/byte fields via getInt/putInt and getLong/putLong.
+    boolean compatible = f.type().equals(type)
+        || (scale(f.type()) == 1 && scale(type) == 1)
+        || ((f.type().equals("F") || f.type().equals("I") || f.type().equals("Z") || f.type().equals("B"))
+            && (type.equals("F") || type.equals("I")))
+        || ((f.type().equals("D") || f.type().equals("J")) && (type.equals("D") || type.equals("J")));
+    if (!compatible)
       throw new Vm.Thrown(new IllegalArgumentException("wrong field type for offset"));
     Slot slot = vm.slot(f.owner(), f.name(), f.type(), a[0]);
-    if (put) { slot.set(a[2]); return null; }
+    if (put) {
+      Object val = a[2];
+      if (f.type().equals("Z") && type.equals("I")) val = (((int) val) & 0xff) != 0 ? 1 : 0;
+      else if (f.type().equals("B") && type.equals("I")) val = (int) (byte) (int) val;
+      slot.set(val);
+      return null;
+    }
     return slot.get();
   }
 

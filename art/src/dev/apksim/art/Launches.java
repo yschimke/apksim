@@ -30,6 +30,14 @@ final class Launches {
       return;
     }
     var found = Packages.resolve(vm, intent, Kind.ACTIVITY, i.component == null ? 0x10000 : 0);
+    if (found.isEmpty() && from != null && request >= 0 && vm.framework.plugins != null
+        && !vm.framework.context.pkg.equals(i.component == null ? i.packageName : i.component.pkg())) {
+      Framework.Result result = vm.framework.plugins.activity(intent, request);
+      if (result != null) {
+        vm.framework.loopers.postMain(() -> vm.framework.answer(from, result));
+        return;
+      }
+    }
     if (found.isEmpty() && page(i)) { // every phone has a browser: the app goes on, and the prompt says that there is none here
       vm.framework.pending.add(new Framework.Start(intent, null, request, from));
       vm.wakeMain();
@@ -43,7 +51,7 @@ final class Launches {
           + "FLAG_ACTIVITY_NEW_TASK flag. Is this really what you want?");
     if (i.component == null) i.component = new Component(vm.framework.context.pkg, found.get(0).info().name());
     if (vm.processes != null && vm.processes.isOther()) {
-      vm.processes.startActivityInHub(intent);
+      vm.processes.startActivityInHub(intent, from, request);
       return;
     }
     vm.framework.pending.add(new Framework.Start(intent, found.get(0).info(), request, from));
@@ -175,6 +183,12 @@ final class Launches {
     if (!gone.isEmpty()) fw.pause(fw.stack.element());
     else fw.pause(screen);
     for (Screen s : gone) fw.stack.remove(s);
+    if (screen.remote != null) {
+      fw.vm.processes.screen(screen, "intent", start.intent(), 0, 0);
+      fw.resume(screen);
+      for (Screen s : gone) fw.destroy(s);
+      return;
+    }
     if (!screen.started) {
       fw.vm.call(screen.activity, "onRestart", "()V");
       screen.lifecycle.run("Start", null);

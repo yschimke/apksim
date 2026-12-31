@@ -11,7 +11,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * Explicitly enabled JNI for trusted APKs. ArmRuntime handles interpreted ARM64. On the host path
+ * Explicitly enabled JNI for trusted APKs. ArmRuntime handles ARM64 libraries, interpreted or, on a Mac, run natively
+ * (HostArm). On the host path
  * the JVM owns JNI conversion, JNI_OnLoad, RegisterNatives
  * and symbol mangling. JNI peers and reverse calls belong to a loader private to this VM.
  * Native code has unrestricted host access. The guest cannot give the JVM an arbitrary load path.
@@ -21,7 +22,9 @@ final class GuestNatives {
   private volatile Libraries libraries;
   private volatile Path translated; // the APK whose ARM64 code is interpreted
   private volatile ArmRuntime arm;
-  private boolean childArm;
+  private boolean childArm, forced;
+  /** --move-shared-data. */
+  boolean moveSharedData;
   private volatile List<String> skipped = List.of();
   private final Map<Vm.Obj, GuestDexNative> children = new IdentityHashMap<>();
 
@@ -92,7 +95,11 @@ final class GuestNatives {
     ArmRuntime made = arm;
     if (made != null || translated == null) return made;
     synchronized (this) {
-      if (arm == null) arm = new ArmRuntime(vm, translated);
+      if (arm == null) {
+        // Natively where the Mac can. Only now, as many apps never load what they contain.
+        HostArm host = forced || !HostArm.possible() ? null : HostArm.prepare(this, translated, moveSharedData);
+        arm = new ArmRuntime(vm, translated, host);
+      }
       return arm;
     }
   }
@@ -130,8 +137,9 @@ final class GuestNatives {
     }
     if (translate) {
       childArm = forceArm && !vm.networkAllowed;
+      forced = forceArm;
       translated = apk;
-      System.err.println("[apksim] art: interpreting ARM64 Android libraries");
+      if (forced || !HostArm.possible()) System.err.println("[apksim] art: interpreting ARM64 Android libraries");
     } else libraries = new Libraries(vm, apk);
   }
 

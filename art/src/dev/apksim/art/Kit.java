@@ -1,10 +1,6 @@
 package dev.apksim.art;
 
 import dev.apksim.dex.DexFile;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -13,12 +9,9 @@ import java.util.Set;
  * run like the app's own, so apps can subclass and reflect on them and the compiler can compile them.
  */
 final class Kit {
-  private static final byte[] BYTES;
   private static final Set<String> TYPES = new HashSet<>();
 
   static {
-    try (InputStream in = Kit.class.getResourceAsStream("kit.dex")) { BYTES = in.readAllBytes(); }
-    catch (IOException e) { throw new UncheckedIOException(e); }
     DexFile dex = file();
     int[] definitions = dex.classDefsByType();
     for (int i = 0; i < definitions.length; i++) if (definitions[i] >= 0) TYPES.add(dex.type(i));
@@ -30,5 +23,5 @@ final class Kit {
   static boolean has(String type) { return TYPES.contains(type); }
   /** Whether a type runs as DEX code, the app's or this kit's, so that its methods may override a host class's. */
   static boolean code(String type) { return !type.startsWith("Landroid/") || TYPES.contains(type); }
-  static DexFile file() { return new DexFile(ByteBuffer.wrap(BYTES)); }
+  static DexFile file() { return new DexFile(JarFiles.kit()); }
 }

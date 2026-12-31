@@ -6,49 +6,134 @@ import android.os.Handler;
 import android.os.Looper;
 import java.io.FileDescriptor;
 
-/** Short sounds. This device has no decoder for them: a load gets its number and then reports that it failed, as a phone does with a file it cannot read. */
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+
+/** Decoded short samples shared by independently controlled playback streams. */
 public class SoundPool {
   private static final int UNKNOWN_ERROR = Integer.MIN_VALUE;
   private final int streams;
   private int samples;
-  private OnLoadCompleteListener listener;
+  private volatile OnLoadCompleteListener listener;
   private Handler handler;
-  private boolean released;
+  private volatile boolean released;
 
   public SoundPool(int maxStreams, int streamType, int srcQuality) { this(maxStreams); }
   private SoundPool(int streams) { if (streams <= 0) throw new IllegalArgumentException("Strictly positive value required for the maximum number of streams"); this.streams = streams; }
 
-  private int sample() {
+  private final HashMap<Integer, AudioOutput> sounds = new HashMap<>();
+  private final LinkedHashMap<Integer, Stream> active = new LinkedHashMap<>();
+  private int nextStream;
+
+  private static final class Stream {
+    final AudioOutput voice;
+    int priority;
+    boolean paused, auto;
+    Stream(AudioOutput output, int priority) { voice = output; this.priority = priority; }
+  }
+
+  public int load(String path, int priority) {
+    try (java.io.FileInputStream file = new java.io.FileInputStream(path)) {
+      return load(file.getFD(), 0, Long.MAX_VALUE, priority);
+    } catch (IOException error) { return 0; }
+  }
+  public int load(Context context, int resId, int priority) {
+    try (AssetFileDescriptor afd = context.getResources().openRawResourceFd(resId)) {
+      return load(afd, priority);
+    } catch (IOException error) { return 0; }
+  }
+  public int load(AssetFileDescriptor afd, int priority) {
+    if (afd == null) return 0;
+    long length = afd.getDeclaredLength();
+    return load(afd.getFileDescriptor(), afd.getStartOffset(), length < 0 ? Long.MAX_VALUE : length, priority);
+  }
+  public synchronized int load(FileDescriptor fd, long offset, long length, int priority) {
+    if (released || fd == null || offset < 0 || length <= 0) return 0;
     int id = ++samples;
-    if (listener != null) handler.post(() -> { if (!released && listener != null) listener.onLoadComplete(this, id, UNKNOWN_ERROR); });
+    MediaExtractor ex = new MediaExtractor();
+    AudioOutput sample = new AudioOutput();
+    try {
+      ex.setDataSource(fd, offset, length);
+      if (sample.load(ex)) sounds.put(id, sample);
+    } catch (IOException ignored) {
+      // Report an unsupported container through the same callback as a decoder failure.
+    } finally { ex.release(); }
+    int status = sounds.containsKey(id) ? 0 : UNKNOWN_ERROR;
+    if (listener != null) handler.post(() -> {
+      OnLoadCompleteListener current = listener;
+      if (!released && current != null) current.onLoadComplete(this, id, status);
+    });
     return id;
   }
-  public int load(String path, int priority) { return new java.io.File(path).exists() ? sample() : 0; }
-  public int load(Context context, int resId, int priority) {
-    AssetFileDescriptor afd = context.getResources().openRawResourceFd(resId);
-    if (afd == null) return 0;
-    try { afd.close(); } catch (java.io.IOException e) { return 0; }
-    return sample();
+  public final synchronized boolean unload(int id) { return sounds.remove(id) != null; }
+  public final synchronized int play(int id, float left, float right, int priority, int loop, float rate) {
+    AudioOutput sample = sounds.get(id);
+    if (sample == null) return 0;
+    int victim = 0;
+    int lowest = priority;
+    java.util.Iterator<java.util.Map.Entry<Integer, Stream>> it = active.entrySet().iterator();
+    while (it.hasNext()) {
+      java.util.Map.Entry<Integer, Stream> entry = it.next();
+      Stream stream = entry.getValue();
+      if (stream.voice.finished()) it.remove();
+      else if (stream.priority < lowest || (stream.priority == lowest && victim == 0)) {
+        victim = entry.getKey();
+        lowest = stream.priority;
+      }
+    }
+    if (active.size() >= streams) {
+      if (victim == 0) return 0;
+      stop(victim);
+    }
+    active.put(++nextStream, new Stream(sample.stream(loop, rate, left, right), priority));
+    return nextStream;
   }
-  public int load(AssetFileDescriptor afd, int priority) { return afd == null ? 0 : sample(); }
-  public int load(FileDescriptor fd, long offset, long length, int priority) { return fd == null ? 0 : sample(); }
-  public final boolean unload(int soundID) { return false; }
-  public final int play(int soundID, float leftVolume, float rightVolume, int priority, int loop, float rate) { return 0; } // a sample that is not loaded does not play
-  // Every stream number is unknown, which a phone ignores in these.
-  public final void pause(int streamID) {}
-  public final void resume(int streamID) {}
-  public final void stop(int streamID) {}
-  public final void autoPause() {}
-  public final void autoResume() {}
-  public final void setVolume(int streamID, float leftVolume, float rightVolume) {}
-  public final void setPriority(int streamID, int priority) {}
-  public final void setLoop(int streamID, int loop) {}
-  public final void setRate(int streamID, float rate) {}
-  public void setOnLoadCompleteListener(OnLoadCompleteListener listener) {
+  public final synchronized void pause(int id) {
+    Stream s = active.get(id);
+    if (s != null) { s.voice.pause(); s.paused = true; s.auto = false; }
+  }
+  public final synchronized void resume(int id) {
+    Stream s = active.get(id);
+    if (s != null) { s.voice.resume(); s.paused = s.auto = false; }
+  }
+  public final synchronized void stop(int id) {
+    Stream s = active.remove(id);
+    if (s != null) s.voice.clear();
+  }
+  public final synchronized void autoPause() {
+    for (Stream s : active.values()) if (!s.paused) { s.voice.pause(); s.paused = s.auto = true; }
+  }
+  public final synchronized void autoResume() {
+    for (Stream s : active.values()) if (s.auto) { s.voice.resume(); s.paused = s.auto = false; }
+  }
+  public final synchronized void setVolume(int id, float left, float right) {
+    Stream s = active.get(id);
+    if (s != null) s.voice.volume(left, right);
+  }
+  public final synchronized void setPriority(int id, int priority) {
+    Stream s = active.get(id);
+    if (s != null) s.priority = priority;
+  }
+  public final synchronized void setLoop(int id, int loop) {
+    Stream s = active.get(id);
+    if (s != null) s.voice.loops(loop);
+  }
+  public final synchronized void setRate(int id, float rate) {
+    Stream s = active.get(id);
+    if (s != null) s.voice.speed(rate);
+  }
+  public synchronized void setOnLoadCompleteListener(OnLoadCompleteListener listener) {
     this.listener = listener;
     handler = listener == null ? null : new Handler(Looper.myLooper() != null ? Looper.myLooper() : Looper.getMainLooper());
   }
-  public final void release() { released = true; }
+  public final synchronized void release() {
+    released = true;
+    for (Stream s : active.values()) s.voice.clear();
+    active.clear();
+    sounds.clear();
+    listener = null;
+  }
 
   public interface OnLoadCompleteListener { void onLoadComplete(SoundPool soundPool, int sampleId, int status); }
 

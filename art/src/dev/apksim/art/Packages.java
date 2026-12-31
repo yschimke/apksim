@@ -302,6 +302,12 @@ final class Packages {
     ArrayList<Object> out = new ArrayList<>();
     if (kind == Kind.SERVICE && vm.framework.plugins != null) vm.framework.plugins.query((Obj) intent, out);
     for (Found found : resolve(vm, (Obj) intent, kind, flags)) out.add(resolved(vm, found, flags));
+    if (kind == Kind.SERVICE && out.isEmpty() && ArtWearTiles.isSystemUpdaterIntent((Obj) intent)) {
+      Obj svc = Beans.make(vm, P + "ServiceInfo;", "packageName", "com.google.android.wearable.app",
+          "name", "dev.apksim.TileUpdates", "exported", 1, "enabled", 1,
+          "applicationInfo", Beans.make(vm, P + "ApplicationInfo;", "packageName", "com.google.android.wearable.app", "enabled", 1));
+      out.add(Beans.make(vm, P + "ResolveInfo;", "serviceInfo", svc, "priority", 0, "isDefault", 1));
+    }
     if (kind == Kind.ACTIVITY && Camera.capture(vm, Intents.of(intent)))
       out.add(Beans.make(vm, P + "ResolveInfo;", "activityInfo", Camera.activityInfo(vm), "priority", -1, "isDefault", 1));
     return out;

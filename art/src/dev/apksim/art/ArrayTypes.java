@@ -8,9 +8,10 @@ import java.lang.ref.WeakReference;
  * array asks, so readers take no lock: a bucket gains entries at its head and only loses entries of collected arrays.
  */
 final class ArrayTypes {
-  private static final class Entry extends WeakReference<Object> {
+  static final class Entry extends WeakReference<Object> {
     final int hash;
     final String type;
+    TypeLink component; // Vm.component's. Final fields make it safe to see from any thread
     Entry next;
     Entry(Object array, int hash, String type, ReferenceQueue<Object> queue, Entry next) {
       super(array, queue);
@@ -25,9 +26,14 @@ final class ArrayTypes {
   private int size;
 
   String get(Object array) {
+    Entry known = entry(array);
+    return known == null ? null : known.type;
+  }
+
+  Entry entry(Object array) {
     Entry[] t = table;
     int hash = System.identityHashCode(array);
-    for (Entry e = t[hash & t.length - 1]; e != null; e = e.next) if (e.hash == hash && e.refersTo(array)) return e.type;
+    for (Entry e = t[hash & t.length - 1]; e != null; e = e.next) if (e.hash == hash && e.refersTo(array)) return e;
     return null;
   }
 

@@ -490,7 +490,7 @@ final class AdbShell {
             return command("rec" + (trimmed.isEmpty() ? "" : " " + trimmed)) + "\n";
           }
           case "ping", "quit", "device", "fold", "bars", "sysfs", "skin", "touchmode", "window", "ambient",
-              "sensor", "thermal", "bluetooth", "biometrics", "ble", "health", "location", "locale", "rotate", "appearance", "fontscale", "config", "display", "frames", "fps", "settle", "type64", "package", "stats", "activity", "stack", "nodes", "viewtree", "insets", "redraw",
+              "sensor", "thermal", "bluetooth", "biometrics", "ble", "health", "location", "locale", "rotate", "appearance", "fontscale", "config", "display", "frames", "fps", "renderer", "settle", "type64", "package", "stats", "activity", "stack", "nodes", "viewtree", "insets", "redraw",
               "tap", "tap-text", "swipe", "drag", "touch", "pinch", "wheel", "hover", "key", "type",
               "keyboard", "permission", "back", "backgesture", "home", "resume", "lock", "unlock", "recreate", "process-death",
               "open", "logcat" -> { return command(String.join(" ", a.subList(1, n))) + "\n"; }

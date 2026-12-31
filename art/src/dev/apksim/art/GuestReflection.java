@@ -7,6 +7,7 @@ import java.lang.reflect.Modifier;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Guest metadata is decoded directly from DEX, without exposing host Class or ClassLoader objects. */
 final class GuestReflection {
@@ -317,6 +318,8 @@ final class GuestReflection {
     return all;
   }
 
+  private final Map<String, Map<String, Optional<String>>> displayNames = new ConcurrentHashMap<>();
+
   private String displayName(String d, String key, String binaryName) {
     if (d.startsWith("[")) {
       Object element = vm.call(vm.classObject(d.substring(1)), key.substring(0, key.indexOf('(')), "()Ljava/lang/String;");
@@ -345,7 +348,7 @@ final class GuestReflection {
     DexFile f = vm.declaringDex(d);
     int index = f == null ? -1 : f.classDefIndex(d.substring(1, d.length() - 1));
     int flags = modifiers(d);
-    String name = (String) vm.call(type, "getName", "()Ljava/lang/String;");
+    String name = d.length() == 1 ? type.getTypeName() : vm.binaryName(d);
     switch (key) {
       case "getPackage()Ljava/lang/Package;":
         if (!d.startsWith("L")) return null;
@@ -418,7 +421,11 @@ final class GuestReflection {
         Annotation inner = system(d, "InnerClass");
         return inner != null && inner.values.get("name") == null ? 1 : 0;
       case "getSimpleName()Ljava/lang/String;", "getCanonicalName()Ljava/lang/String;", "getTypeName()Ljava/lang/String;":
-        return displayName(d, key, name);
+        // Apps put the simple names of their classes into every other message.
+        Map<String, Optional<String>> names = displayNames.computeIfAbsent(d, k -> new ConcurrentHashMap<>(4));
+        Optional<String> known = names.get(key);
+        if (known == null) names.put(key, known = Optional.ofNullable(displayName(d, key, name)));
+        return known.orElse(null);
       default:
         if (key.matches("get(Declared)?(Field|Method|Constructor)s?\\(.*")) return GuestMember.lookup(vm, d, key, args);
         throw new UnsupportedOperationException("Ljava/lang/Class;." + key);

@@ -8,7 +8,8 @@ seconds apart. Both are measured unless --cold or --warm is given.
 
 --mem also reports memory: each launch then runs headless with a control port and, 5 s after its first frame, reads
 `stats` footprintMb (the physical footprint, as `footprint PID` shows it) before quitting; with warm launches, the
-standby's footprint too. With --engine art there is only a cold launch. On Windows the benchmark
+standby's footprint too. With --engine art on a Mac, warm launches need --headless, or APKSIM_ART_WINDOW_STANDBY=1
+for a window; otherwise a window measures cold ones. On Windows, where every launch is cold, the benchmark
 starts the jar directly so a waiting PowerShell process is not needed per launch.
 --allow-native opts into native code for a trusted ART APK. Host JNI has unrestricted access and drops --no-network.
 Add --translate-arm64 to force ARM64 interpretation and keep --no-network. Any failed launch makes the benchmark exit nonzero.
@@ -60,12 +61,14 @@ if translate and not native:
 if native and not translate and "--no-network" in argv:
     sys.exit("--allow-native cannot enforce --no-network")
 if engine == "art":
-    if "--warm" in argv:
-        sys.exit("the art engine has no standby, use --cold")
-    if "--cold" not in argv:
+    if "--headless" not in argv and "--mem" not in argv and (sys.platform != "linux" and os.environ.get("APKSIM_ART_WINDOW_STANDBY") != "1"):
+        if "--warm" in argv:
+            sys.exit("the art engine's standbys take headless launches here: add --headless")
         argv.append("--cold")
 args = [a for a in argv if not a.startswith("--")]
 headless = "--headless" in argv
+if engine == "art" and os.name == "nt":
+    argv.append("--cold")
 modes = [m for m in ("cold", "warm") if "--" + m in argv] or ["cold", "warm"]
 if len(args) < 2 or not args[0].isdigit() or int(args[0]) < 1:
     sys.exit("expected a positive run count and at least one APK")
@@ -162,15 +165,32 @@ class Load:
             p.wait()
 
 
+# The standby's name (the launcher's FLAGS, or art_warm's for --engine art). Its key has the state folder in it.
+flags = "n" if engine == "apksim" else "a" + ("n" if "--no-network" in launch_cmd else "") + ("c" if mem else "") + ("j" if native else "") + ("" if mem or "--headless" in argv else "d")
+key = root + (":" + os.environ["APKSIM_HOME"] if os.environ.get("APKSIM_HOME") else "")
+
+
+def standby_socket():
+    return subprocess.run([client, "sock", key, flags], capture_output=True, text=True).stdout.strip()
+
+
 def standby_ready(timeout=20):
-    sock = subprocess.run([client, "sock", root, "n"], capture_output=True, text=True).stdout.strip()
+    sock = standby_socket()
+
+    def ready():
+        # The ART engine's has its name before its JVM has started. Its log says when it waits.
+        try:
+            return os.path.exists(sock) and (engine != "art" or "standby: ready" in open(sock + ".log", errors="replace").read())
+        except OSError:
+            return False
+
     if not os.path.exists(sock):
-        subprocess.run([launcher, "--spawn-standby", "n"])
+        subprocess.run([launcher, "--spawn-standby", flags])
     end = time.time() + timeout
-    while time.time() < end and not os.path.exists(sock):
+    while time.time() < end and not ready():
         time.sleep(0.05)
     time.sleep(0.3)
-    return os.path.exists(sock)
+    return ready()
 
 
 def launch(apk, mode, load):
@@ -179,11 +199,13 @@ def launch(apk, mode, load):
     standby = None
     if mode == "cold":
         env["APKSIM_STANDBY"] = "0"
-    elif not standby_ready():
+    elif engine == "art":
+        env["APKSIM_STANDBY"] = "1"  # on Linux only launches that ask for one use it
+    if mode == "warm" and not standby_ready():
         print("standby did not come up", file=sys.stderr)
         return None
     if mem and mode == "warm":
-        sock = subprocess.run([client, "sock", root, "n"], capture_output=True, text=True).stdout.strip()
+        sock = standby_socket()
         try:
             standby = footprint_mb(int(open(sock + ".pid").read().strip()))
         except (OSError, ValueError):

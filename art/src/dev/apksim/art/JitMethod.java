@@ -6,9 +6,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Compiles one DEX method to a JVM class. A DEX register becomes up to three JVM locals, for its int-like, wide and
@@ -23,11 +25,19 @@ final class JitMethod {
   static final class Unsupported extends RuntimeException {
     Unsupported(String why) { super(why, null, false, false); }
   }
+  /** A method that cannot be written into another one after all. */
+  private static final class Refused extends RuntimeException {
+    final DexMethod method;
+    Refused(DexMethod method) { super(null, null, false, false); this.method = method; }
+  }
+
+  /** Sizes in 16-bit units of methods written in place of a call, and of all those in one method. */
+  private static final int SMALL = Integer.getInteger("apksim.art.inline", 24), GUARDED = SMALL * 3 / 5, BUDGET = 600, DEEP = 5, ROOM = 12_000;
 
   // Register contents. ZERO is both 0 and null.
   private static final byte UNSET = 0, INT = 1, REF = 2, ZERO = 3, WIDE = 4, MIXED = 5;
   private static final String P = CallShapes.PACKAGE, RT = P + "Rt", O = CallShapes.OBJECT, CODE = CallShapes.CODE,
-      LINK = "L" + P + "MethodLink;", FIELD = "L" + P + "FieldLink;", TYPE = "L" + P + "TypeLink;", INST = P + "Inst";
+      LINK = "L" + P + "MethodLink;", FIELD = "L" + P + "FieldLink;", TYPE = "L" + P + "TypeLink;", INST_TYPE = P + "Inst";
   private static final int ILOAD = 0x15, LLOAD = 0x16, ALOAD = 0x19, ISTORE = 0x36, LSTORE = 0x37, ASTORE = 0x3a,
       INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 0xb7, INVOKESTATIC = 0xb8;
   private static final int POLL = 10_000;
@@ -48,14 +58,72 @@ final class JitMethod {
 
   private ClassBytes file;
   private ClassBytes.Code body;
-  private final List<Object> constants = new ArrayList<>();
-  private final List<String> constantTypes = new ArrayList<>();
-  private final Map<Object, Integer> constantIndex = new IdentityHashMap<>();
-  private final Map<Integer, Integer> locals = new HashMap<>(); // register * 3 + kind
-  private final List<Integer> localOrder = new ArrayList<>();
+  private List<Object> constants = new ArrayList<>();
+  private List<String> constantTypes = new ArrayList<>();
+  private Map<Object, Integer> constantIndex = new IdentityHashMap<>();
+  private final Map<Integer, Integer> locals = new HashMap<>(); // register * 4 + kind
+  /** Every local after the arguments and the first three: its number, kind and register (or -1). */
+  private List<int[]> slots = new ArrayList<>();
+  /** Locals that no method uses now, by kind. */
+  private List<ArrayDeque<Integer>> spare = List.of(new ArrayDeque<>(), new ArrayDeque<>(), new ArrayDeque<>(), new ArrayDeque<>());
   private int nextLocal, countLocal, caughtLocal, lockLocal;
+
+  /** The method whose class file this one is written into: itself, unless it stands in place of a call. */
+  private JitMethod out = this;
+  private JitMethod from;
+  private int depth, budget = BUDGET;
+  /** One more than the index in {@link #inlined}, or 0. */
+  private int number;
+  private List<GuestStack.Inlined> inlined = new ArrayList<>();
+  private Set<DexMethod> refused = new HashSet<>();
+  private byte[] bytes;
+  /** Where a method in place of a call goes on, and its result's local. Null when its one return is at its end. */
+  private ClassBytes.Label done;
+  private int resultLocal = -1;
+  private boolean wanted;
+
+  /** Registers with an argument that the method never changes. */
+  private final boolean[] stable;
+  /** Registers whose object is also in a local of kind INST. For the ones that are not early, only in the code since the last label. */
+  private boolean[] typed;
+  /** Stable registers with an instance of an app class, or null, whose INST local can have its value before the first instruction. */
+  private final boolean[] early;
+  private static final int INST = 3;
   private ClassBytes.Label[] labels;
-  private ClassBytes.Label epilogueStart;
+
+  /** The compiler of a method, with its class file. */
+  static JitMethod of(Vm vm, DexMethod m, int osr) {
+    Set<DexMethod> refused = new HashSet<>();
+    while (true) {
+      JitMethod made = new JitMethod(vm, m, osr);
+      made.refused = refused;
+      try {
+        made.bytes = made.emit();
+        return made;
+      } catch (Refused e) {
+        refused.add(e.method);
+      }
+    }
+  }
+
+  byte[] file() { return bytes; }
+  List<GuestStack.Inlined> inlined() { return inlined; }
+
+  /** A method in place of a call in another one. */
+  private JitMethod(JitMethod from, DexMethod m) {
+    this(from.vm, m, -1);
+    this.from = from;
+    out = from.out;
+    depth = from.depth + 1;
+    file = from.file;
+    body = from.body;
+    constants = from.constants;
+    constantTypes = from.constantTypes;
+    constantIndex = from.constantIndex;
+    countLocal = from.countLocal;
+    caughtLocal = from.caughtLocal;
+    lockLocal = from.lockLocal;
+  }
 
   JitMethod(Vm vm, DexMethod m, int osr) {
     this.vm = vm;
@@ -68,6 +136,9 @@ final class JitMethod {
     shape = osr >= 0 ? null : CallShapes.of(m.key, !m.isStatic());
     if (osr < 0 && shape == null) throw new Unsupported("too many arguments");
     if (size > 12_000) throw new Unsupported("too long");
+    stable = new boolean[registers];
+    typed = new boolean[registers];
+    early = new boolean[registers];
     states = new byte[size][];
     reached = new boolean[size];
     loops = new boolean[size];
@@ -203,6 +274,44 @@ final class JitMethod {
       }
     }
     if (osr >= 0 && states[osr] == null) throw new Unsupported("no loop at the entry");
+    if (osr < 0) Arrays.fill(stable, registers - m.ins, registers, true);
+    else if (!m.isStatic()) stable[registers - m.ins] = true;
+    for (int pc = 0; pc < size; pc++) if (reached[pc]) {
+      int to = written(pc);
+      if (to >= 0) stable[to] = false;
+    }
+    if (out != this) return;
+    int arg = registers - m.ins;
+    if (!m.isStatic()) {
+      early[arg] = stable[arg] && !m.owner.isInterface;
+      arg++;
+    }
+    if (osr < 0) for (int i = 0, p = 0; i < m.key.words.length; i++, arg++) {
+      if (m.key.words[i] == MethodKey.UPPER) continue;
+      String type = m.key.params[p++];
+      DexClass d = m.key.words[i] == MethodKey.REF && stable[arg] ? vm.definition(type) : null;
+      early[arg] = d != null && !d.isInterface;
+    }
+  }
+
+  /** Whether the code reads or writes fields of the object in a register. */
+  private boolean fields(int r) {
+    for (int pc = 0; pc < size; pc++) if (reached[pc] && op(pc) >= 0x52 && op(pc) <= 0x5f && c[pc] >>> 12 == r) return true;
+    return false;
+  }
+
+  /** The register an instruction writes, or -1. */
+  private int written(int pc) {
+    int insn = c[pc], op = insn & 255, aa = insn >>> 8;
+    switch (op) {
+      case 0x01, 0x04, 0x07 -> { return aa & 15; }
+      case 0x02, 0x05, 0x08 -> { return aa; }
+      case 0x03, 0x06, 0x09 -> { return c[pc + 1]; }
+    }
+    byte[] s = new byte[registers];
+    step(pc, s); // every kind it can write is not UNSET
+    for (int i = 0; i < s.length; i++) if (s[i] != UNSET) return i;
+    return -1;
   }
 
   private void step(int pc, byte[] s) {
@@ -249,15 +358,45 @@ final class JitMethod {
     return at;
   }
 
-  private int local(int register, int kind) {
-    if (register >= registers) throw new Unsupported("register out of range");
-    Integer known = locals.get(register * 3 + kind);
-    if (known != null) return known;
-    int at = allocate(kind == 1 ? 2 : 1);
-    locals.put(register * 3 + kind, at);
-    localOrder.add(register * 3 + kind);
+  /** A local of the class file's method that nobody else uses until {@link #give}. */
+  private int take(int kind, int register) {
+    Integer free = out.spare.get(kind).poll();
+    if (free != null) return free;
+    int at = out.allocate(kind == 1 ? 2 : 1);
+    out.slots.add(new int[]{at, kind, register});
     return at;
   }
+  private void give(int kind, int local) { out.spare.get(kind).add(local); }
+
+  private int local(int register, int kind) {
+    if (register >= registers) throw new Unsupported("register out of range");
+    Integer known = locals.get(register * 4 + kind);
+    if (known != null) return known;
+    // The prologue fills the locals of the outer method's own registers, so those are always new ones.
+    int at;
+    if (out == this) slots.add(new int[]{at = allocate(kind == 1 ? 2 : 1), kind, register});
+    else at = take(kind, -1);
+    locals.put(register * 4 + kind, at);
+    return at;
+  }
+
+  /** Puts a register's object on the stack as an instance of an app class. Null stays null, and nothing else can be there. */
+  private void loadInst(int r) {
+    if (typed[r]) { body.local(ALOAD, local(r, INST)); return; }
+    if (early[r]) {
+      typed[r] = true; // the prologue does it
+      body.local(ALOAD, local(r, INST));
+      return;
+    }
+    loadRef(r);
+    body.type(0xc0, INST_TYPE);
+    body.op(0x59);
+    body.local(ASTORE, local(r, INST));
+    typed[r] = true;
+  }
+
+  /** At a label, only what holds wherever the code came from is left. */
+  private void forget() { for (int r = 0; r < registers; r++) if (!early[r]) typed[r] = false; }
 
   private void loadInt(int r) { body.local(ILOAD, local(r, 0)); }
   private void loadWide(int r) { body.local(LLOAD, local(r, 1)); }
@@ -299,6 +438,14 @@ final class JitMethod {
     ClassBytes.Label bodyStart = new ClassBytes.Label();
     body.place(bodyStart);
     if (osr > 0) body.jump(0xa7, label(osr));
+    List<Object[]> ranges = code();
+    ClassBytes.Label bodyEnd = mark();
+    handlers(ranges, bodyStart, bodyEnd, locked);
+    return finish(locked);
+  }
+
+  /** Writes the instructions. Returns the ranges of the try items. */
+  private List<Object[]> code() {
     int run = -1; // the try item of the open range
     ClassBytes.Label runStart = null;
     List<Object[]> ranges = new ArrayList<>();
@@ -310,6 +457,7 @@ final class JitMethod {
         current = state.clone();
         // OSR jumps to 0 only when 0 is the header itself.
         body.bind(label(pc));
+        forget();
         startBlock(pc);
       }
       int covering = canThrow(op(pc)) ? covering(pc) : run;
@@ -321,6 +469,8 @@ final class JitMethod {
       int before = pc;
       instruction(pc);
       step(before, current);
+      int to = written(before);
+      if (to >= 0) typed[to] = false;
       int next = next(pc);
       if (conditional(pc) && states[next] == null) count(next);
       falls = next >= 0;
@@ -330,9 +480,7 @@ final class JitMethod {
       }
     }
     if (run >= 0) ranges.add(new Object[]{runStart, mark(), run});
-    ClassBytes.Label bodyEnd = mark();
-    handlers(ranges, bodyStart, bodyEnd, locked);
-    return finish(locked);
+    return ranges;
   }
 
   private byte[] current;
@@ -391,7 +539,7 @@ final class JitMethod {
     }
   }
 
-  /** Dispatches each try item's exceptions, then unlocks or notes the method on the way out. */
+  /** Dispatches each try item's exceptions, then unlocks on the way out. */
   private void handlers(List<Object[]> ranges, ClassBytes.Label bodyStart, ClassBytes.Label bodyEnd, boolean locked) {
     Map<Integer, ClassBytes.Label> stubs = new HashMap<>();
     ClassBytes.Label rethrow = new ClassBytes.Label();
@@ -427,17 +575,14 @@ final class JitMethod {
     body.local(ALOAD, thrown);
     body.type(0xc0, "java/lang/Throwable");
     body.op(0xbf);
+    // Without a handler, C1 keeps no locals for the places that can throw: a sixth of what compiled code takes.
+    if (!locked) return;
     ClassBytes.Label end = mark(), last = new ClassBytes.Label();
     // Handlers' own code is covered too: caught() throws on what is not a guest exception.
-    epilogueStart = last;
     body.handler(last);
-    if (locked) {
-      body.local(ALOAD, lockLocal);
-      self();
-      rt("exit", "(" + O + "L" + CODE + ";)V");
-    }
-    constant(m, "L" + P + "DexMethod;");
-    rt("note", "(Ljava/lang/Throwable;L" + P + "DexMethod;)Ljava/lang/Throwable;");
+    body.local(ALOAD, lockLocal);
+    self();
+    rt("exit", "(" + O + "L" + CODE + ";)V");
     body.op(0xbf);
     body.range(bodyStart, end, last);
   }
@@ -483,8 +628,7 @@ final class JitMethod {
     }
     int thrownLocal = -1;
     // In the order of their numbers, which the frame lists them in.
-    List<int[]> all = new ArrayList<>();
-    for (int id : localOrder) all.add(new int[]{locals.get(id), id});
+    List<int[]> all = slots;
     all.sort((x, y) -> x[0] - y[0]);
     int expected = lockLocal + 1;
     for (int i = 0; i <= all.size(); i++) {
@@ -500,12 +644,21 @@ final class JitMethod {
         continue;
       }
       if (l == null) break;
-      int register = l[1] / 3, kind = l[1] % 3;
-      if (osr >= 0) {
-        out.local(ALOAD, kind == 2 ? 2 : 1);
+      int register = l[2], kind = l[1];
+      if (kind == INST && (register < 0 || !early[register])) out.op(1);
+      else if (register < 0) {
+        if (kind == 1) out.constant(0L);
+        else if (kind == 0) out.constant(0);
+        else out.op(1);
+      } else if (osr >= 0) {
+        out.local(ALOAD, kind >= 2 ? 2 : 1);
         out.constant(register);
-        out.op(kind == 2 ? 0x32 : 0x2f);
+        out.op(kind >= 2 ? 0x32 : 0x2f);
         if (kind == 0) out.op(0x88);
+        if (kind == INST) out.type(0xc0, INST_TYPE);
+      } else if (kind == INST) {
+        out.local(ALOAD, arguments.get(register));
+        out.type(0xc0, INST_TYPE);
       } else {
         Integer from = arguments.get(register);
         byte declared = from == null ? -1 : register == first && !m.isStatic() ? MethodKey.REF
@@ -517,7 +670,8 @@ final class JitMethod {
         else out.op(1);
       }
       out.local(kind == 0 ? ISTORE : kind == 1 ? LSTORE : ASTORE, l[0]);
-      frameKind(types, kind == 0 ? 'I' : kind == 1 ? 'J' : 'L');
+      if (kind == INST) frame(types, 7, INST_TYPE);
+      else frameKind(types, kind == 0 ? 'I' : kind == 1 ? 'J' : 'L');
       count++;
       expected += kind == 1 ? 2 : 1;
     }
@@ -674,7 +828,18 @@ final class JitMethod {
     if (value == 0) { body.op(1); storeRef(r); }
   }
 
+  /** The return of a method in place of its call: the result goes to the stack at the end. */
+  private void goOn(int op, int r) {
+    if (m.freezes) rt("freeze", "()V");
+    if (m.key.returns != (op == 0x0e ? 'V' : op == 0x0f ? 'I' : op == 0x10 ? 'J' : 'L')) throw new Unsupported("return type");
+    if (wanted) load(m.key.returns, r);
+    if (done == null) return;
+    if (wanted) body.local(m.key.returns == 'L' ? ASTORE : m.key.returns == 'J' ? LSTORE : ISTORE, resultLocal);
+    body.jump(0xa7, done);
+  }
+
   private void giveBack(int op, int r) {
+    if (out != this) { goOn(op, r); return; }
     leave();
     if (osr >= 0) {
       if (op == 0x0f || op == 0x10) {
@@ -706,7 +871,7 @@ final class JitMethod {
       self();
       rt("create", "(" + TYPE + "L" + CODE + ";)" + O);
     } else {
-      String made = d.overridesEquality ? INST + "$Keyed" : INST;
+      String made = d.overridesEquality ? INST_TYPE + "$Keyed" : INST_TYPE;
       body.type(0xbb, made);
       body.op(0x59);
       constant(d, "L" + P + "DexClass;");
@@ -831,8 +996,6 @@ final class JitMethod {
 
   private void load(char letter, int r) { if (letter == 'L') loadRef(r); else if (letter == 'J') loadWide(r); else loadInt(r); }
   private void store(char letter, int r) { if (letter == 'L') storeRef(r); else if (letter == 'J') storeWide(r); else storeInt(r); }
-  private static String suffix(char letter) { return letter == 'L' ? "Ref" : letter == 'J' ? "Long" : "Int"; }
-  private static String jvm(char letter) { return letter == 'L' ? O : String.valueOf(letter); }
 
   private void fieldGet(FieldLink f, int to, int object) {
     getField(f, object);
@@ -842,10 +1005,11 @@ final class JitMethod {
   private void getField(FieldLink f, int object) {
     if (f.mode == FieldLink.UNRESOLVED) f.resolve(false);
     if (f.mode == FieldLink.INSTANCE && !f.isVolatile) {
-      loadRef(object);
+      loadInst(object);
+      body.field(0xb4, INST_TYPE, f.letter == 'L' ? "refs" : "prims", f.letter == 'L' ? CallShapes.REFS : "[J");
       body.constant(f.slot);
-      constant(f, FIELD);
-      rt("get" + suffix(f.letter), "(" + O + "I" + FIELD + ")" + jvm(f.letter));
+      body.op(f.letter == 'L' ? 0x32 : 0x2f);
+      if (f.letter == 'I') body.op(0x88);
     } else {
       constant(f, FIELD);
       loadRef(object);
@@ -860,11 +1024,12 @@ final class JitMethod {
   private void putField(FieldLink f, int from, int object) {
     if (f.mode == FieldLink.UNRESOLVED) f.resolve(false);
     if (f.mode == FieldLink.INSTANCE && !f.isVolatile) {
-      loadRef(object);
-      load(f.letter, from);
+      loadInst(object);
+      body.field(0xb4, INST_TYPE, f.letter == 'L' ? "refs" : "prims", f.letter == 'L' ? CallShapes.REFS : "[J");
       body.constant(f.slot);
-      constant(f, FIELD);
-      rt("put" + suffix(f.letter), "(" + O + jvm(f.letter) + "I" + FIELD + ")V");
+      load(f.letter, from);
+      if (f.letter == 'I') body.op(0x85);
+      body.op(f.letter == 'L' ? 0x53 : 0x50);
     } else {
       constant(f, FIELD);
       loadRef(object);
@@ -920,10 +1085,31 @@ final class JitMethod {
     }
   }
 
-  /** The one method a call can reach, when that is known now. */
-  private DexMethod known(MethodLink link) {
+  /**
+   * The one method a call can reach, as far as is known now. Sole: while no class overrides it. Cls: on receivers of
+   * that class, the only one the call has seen.
+   */
+  private record Known(DexMethod method, DexClass.Sole sole, DexClass cls) {}
+
+  private Known known(MethodLink link) {
+    DexMethod d = fixed(link);
+    if (d != null) return new Known(d, null, null);
+    if (link.kind != MethodLink.VIRTUAL || link.key.intrinsic || link.cache.method() == null) return null;
+    DexClass named = vm.definition(link.owner);
+    if (named != null && !named.isInterface) {
+      d = named.declared(link.key);
+      if (d != null && !d.isStatic() && !d.owner.isInterface && (d.code != 0 || (d.access & 0x100) != 0)) {
+        DexClass.Sole sole = named.sole(link.key);
+        if (sole != null) return new Known(d, sole, null);
+      }
+    }
+    MethodLink.Cached last = link.cache;
+    return link.turns < 2 && last.cls() != null && last.method() != null ? new Known(last.method(), null, last.cls()) : null;
+  }
+
+  private DexMethod fixed(MethodLink link) {
     if (link.kind == MethodLink.STATIC) return link.target;
-    String owner = link.ref.owner();
+    String owner = link.owner;
     if (link.key.intrinsic) return null;
     DexClass named = vm.definition(owner);
     DexMethod d = named == null ? null : named.declared(link.key);
@@ -937,7 +1123,7 @@ final class JitMethod {
    * the JVM's compiler cannot see through a call by {@code entry}. False leaves the call as it is.
    */
   private boolean inline(int pc, DexMethod d) {
-    if (!d.plain || d.limit < 0 || d.isStatic() && !d.owner.ready) return false;
+    if (!open(d)) return false;
     char[] i = d.insns();
     if (d.freezes) return false;
     int op = i[0] & 255, a = i[0] >>> 8 & 15, b = i[0] >>> 12, length = i.length - 1, first = d.registers - d.ins;
@@ -977,7 +1163,7 @@ final class JitMethod {
       if (!from.method(MethodLink.DIRECT, i[1], d.owner).nothing) return false;
     } else if (op != 0x0e && (returns != 'I' || result != (op == 0x12 ? a : i[0] >>> 8))) return false;
 
-    if (receiver) { loadRef(register(pc, 0)); body.invoke(INVOKEVIRTUAL, "java/lang/Object", "getClass", "()Ljava/lang/Class;"); body.op(0x57); }
+    if (receiver && !(op >= 0x52 && op <= 0x5f)) check(register(pc, 0)); // a field access checks by itself
     body.increment(countLocal, op == 0x0e ? 1 : 2);
     if (op >= 0x59 && op <= 0x5f) putField(f, register(pc, value), register(pc, 0));
     else if (op >= 0x52 && op <= 0x58) getField(f, register(pc, 0));
@@ -990,17 +1176,147 @@ final class JitMethod {
     return true;
   }
 
+  /** Whether a method's code can stand in place of a call. Nothing may watch it, and its class is initialized. */
+  private static boolean open(DexMethod d) { return d.plain && d.limit >= 0 && (!d.isStatic() || d.owner.ready); }
+
+  /** Fails as a call on null does. */
+  private void check(int r) {
+    if (!m.isStatic() && r == registers - m.ins && stable[r]) return; // this
+    loadRef(r);
+    body.invoke(INVOKEVIRTUAL, "java/lang/Object", "getClass", "()Ljava/lang/Class;");
+    body.op(0x57);
+  }
+
+  private boolean fits(DexMethod d, int most) {
+    if (!open(d) || SMALL == 0 || depth >= DEEP || body.length > ROOM || out.refused.contains(d) || d.count == 0 && d.compiled == null) return false;
+    int units = d.insns().length - 1;
+    if (units > most || units > out.budget || d.registers > 40 || d.owner.links.dex.u16(d.code + 6) != 0) return false; // no try items
+    for (JitMethod at = this; at != null; at = at.from) if (at.m == d) return false;
+    return true;
+  }
+
+  /** Writes a small method in place of its call. Its registers become locals of this method. */
+  private void write(int pc, DexMethod d) {
+    JitMethod in;
+    try {
+      in = new JitMethod(this, d);
+      in.analyze();
+      int returns = 0, end = -1;
+      for (int at = 0; at < in.size; at++) if (in.reached[at]) {
+        int op = in.op(at);
+        if (op >= 0x0e && op <= 0x11) returns++;
+        if (op == 0x1d || op == 0x1e) throw new Unsupported("a lock"); // the outer method's handler would not release it
+        end = at;
+      }
+      if (returns == 0) throw new Unsupported("no return");
+      in.labels = new ClassBytes.Label[in.size + 1];
+      if (returns > 1 || in.op(end) < 0x0e || in.op(end) > 0x11) in.done = new ClassBytes.Label();
+    } catch (Unsupported e) {
+      throw new Refused(d);
+    }
+    out.budget -= in.size;
+    char returns = d.key.returns;
+    int next = op(pc + 3), first = in.registers - in.m.ins, at = 0;
+    in.wanted = returns != 'V' && next >= 0x0a && next <= 0x0c;
+    if (!d.isStatic()) {
+      int r = register(pc, at++);
+      check(r);
+      loadRef(r);
+      in.storeRef(first);
+      if (in.stable[first] && !d.owner.isInterface && (typed[r] || in.fields(first))) {
+        loadInst(r);
+        body.local(ASTORE, in.local(first, INST));
+        in.early[first] = in.typed[first] = true;
+      }
+    }
+    for (byte k : d.key.words) {
+      int r = register(pc, at), to = first + at++;
+      switch (k) {
+        case MethodKey.REF -> { loadRef(r); in.storeRef(to); }
+        case MethodKey.WIDE -> { loadWide(r); in.storeWide(to); }
+        case MethodKey.INT -> { loadInt(r); in.storeInt(to); }
+        default -> {}
+      }
+    }
+    int kind = returns == 'L' ? 2 : returns == 'J' ? 1 : 0;
+    if (in.done != null && in.wanted) in.resultLocal = take(kind, -1);
+    out.inlined.add(new GuestStack.Inlined(d, number));
+    in.number = out.inlined.size();
+    body.line(in.number);
+    try { in.code(); }
+    catch (Unsupported e) { throw new Refused(d); }
+    body.line(number);
+    if (in.done != null) {
+      body.bind(in.done);
+      if (in.wanted) {
+        body.local(returns == 'L' ? ALOAD : returns == 'J' ? LLOAD : ILOAD, in.resultLocal);
+        give(kind, in.resultLocal);
+      }
+    }
+    in.locals.forEach((id, local) -> give(id % 4, local));
+  }
+
   private void call(int pc, MethodLink link) {
     int aa = c[pc] >>> 8, n = op(pc) >= 0x74 ? aa : aa >>> 4;
     if (n != link.words) throw new Unsupported("argument count");
     if (link.nothing) return;
     CallShapes.Shape callee = CallShapes.of(link.key, link.kind != MethodLink.STATIC);
     if (callee == null) throw new Unsupported("too many arguments");
-    boolean stat = link.kind == MethodLink.STATIC;
-    DexMethod known = known(link);
-    if (known != null && inline(pc, known)) return;
+    Known reached = known(link);
+    DexMethod known = reached == null ? null : reached.method;
+    if (reached != null && (reached.sole != null || reached.cls != null)) {
+      guarded(pc, link, callee, reached);
+      return;
+    }
     if (known != null) {
-      if (!stat) { loadRef(register(pc, 0)); body.invoke(INVOKEVIRTUAL, "java/lang/Object", "getClass", "()Ljava/lang/Class;"); body.op(0x57); }
+      if (inline(pc, known)) return;
+      if (fits(known, SMALL)) { write(pc, known); return; }
+    }
+    general(pc, link, callee, known);
+  }
+
+  /** Puts a method in place of its call for the receivers that reach it. */
+  private void guarded(int pc, MethodLink link, CallShapes.Shape callee, Known reached) {
+    DexMethod d = reached.method;
+    boolean small = open(d) && d.insns().length <= 5 && !out.refused.contains(d);
+    if (!small && !fits(d, reached.sole != null ? SMALL : GUARDED)) { general(pc, link, callee, null); return; }
+    ClassBytes.Label other = new ClassBytes.Label(), after = new ClassBytes.Label();
+    if (reached.sole != null) {
+      constant(reached.sole, "L" + P + "DexClass$Sole;");
+      body.field(0xb4, P + "DexClass$Sole", "holds", "Z");
+    } else {
+      loadRef(register(pc, 0));
+      constant(reached.cls, "L" + P + "DexClass;");
+      rt("is", "(" + O + "L" + P + "DexClass;)Z");
+    }
+    body.jump(0x99, other);
+    boolean[] before = typed.clone();
+    if (!inline(pc, d)) {
+      if (!fits(d, reached.sole != null ? SMALL : GUARDED)) throw new Refused(d);
+      write(pc, d);
+    }
+    char returns = link.key.returns;
+    int next = op(pc + 3), kind = returns == 'L' ? 2 : returns == 'J' ? 1 : 0, result = -1;
+    boolean wanted = returns != 'V' && next >= 0x0a && next <= 0x0c;
+    int store = returns == 'L' ? ASTORE : returns == 'J' ? LSTORE : ISTORE;
+    if (wanted) body.local(store, result = take(kind, -1));
+    body.jump(0xa7, after);
+    body.bind(other);
+    typed = before.clone();
+    general(pc, link, callee, null);
+    if (wanted) body.local(store, result);
+    body.bind(after);
+    typed = before;
+    if (wanted) {
+      body.local(returns == 'L' ? ALOAD : returns == 'J' ? LLOAD : ILOAD, result);
+      give(kind, result);
+    }
+  }
+
+  private void general(int pc, MethodLink link, CallShapes.Shape callee, DexMethod known) {
+    boolean stat = link.kind == MethodLink.STATIC;
+    if (known != null) {
+      if (!stat) check(register(pc, 0));
       known.code(vm);
       constant(known, "L" + P + "DexMethod;");
       body.field(0xb4, CallShapes.TARGET, "entry", "L" + CODE + ";");

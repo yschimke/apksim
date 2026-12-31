@@ -223,8 +223,10 @@ static SignalFd *signal_fds;
 // Nothing is pending in a child, and what its parent queued must not go into the descriptor they share a second time.
 static void in_child(void) {
   for (Thread *t = threads; t; t = t->next) t->pending = NULL, t->waiting = 0;  // the waiting ones are the parent's
-  for (SignalFd *f = signal_fds; f; f = f->next) f->watched = 0;  // its thread is the parent's
+  for (SignalFd *f = signal_fds; f; f = f->next) f->watched = 0, f->count = 0;  // its thread is the parent's, and so are the records not read yet
   to_process = NULL, queued = 0;
+  Thread *t = pthread_getspecific(key);
+  if (t) t->tid = own_tid();  // another number than in the parent, by which tgkill finds it
   release();
 }
 
@@ -545,7 +547,12 @@ static int s_signalfd(int fd, const uint64_t *set, int flags) {
 }
 
 static ASiginfo sent_by_us(int s, int code, uint64_t value) {
-  return (ASiginfo){.signo = s, .code = code, .pid = getpid(), .uid = getuid(), .value = value};
+#ifdef APKSIM_ART_BRIDGE
+  unsigned uid = 10000;  // the app's, as the engine has it (ArmLibc)
+#else
+  unsigned uid = getuid();
+#endif
+  return (ASiginfo){.signo = s, .code = code, .pid = getpid(), .uid = uid, .value = value};
 }
 static int offer_process(const ASiginfo *i) {
   enter();

@@ -305,13 +305,14 @@ public final class FrameworkCompatibilityTest {
 
   private static void platformTable() {
     for (String newline : List.of("\n", "\r\n")) {
-      Map<String, Object> types = new HashMap<>();
-      Hierarchy.index("android/graphics/Rect|f|java/lang/Object|android/os/Parcelable|" + newline
+      Hierarchy.Lines types = new Hierarchy.Lines(java.nio.ByteBuffer.wrap(("android/graphics/Rect|f|java/lang/Object|android/os/Parcelable|" + newline
           + "android/graphics/PorterDuff$Mode|fe|java/lang/Enum||CLEAR,OVERLAY" + newline
-          + "android/graphics/Point|f|java/lang/Object||", types);
-      expect("f|java/lang/Object|android/os/Parcelable|", types.get("Landroid/graphics/Rect;"));
-      expect("fe|java/lang/Enum||CLEAR,OVERLAY", types.get("Landroid/graphics/PorterDuff$Mode;"));
-      expect("f|java/lang/Object||", types.get("Landroid/graphics/Point;"));
+          + "android/graphics/Point|f|java/lang/Object||").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)));
+      expect("f|java/lang/Object|android/os/Parcelable|", types.line("Landroid/graphics/Rect;"));
+      expect("fe|java/lang/Enum||CLEAR,OVERLAY", types.line("Landroid/graphics/PorterDuff$Mode;"));
+      expect("f|java/lang/Object||", types.line("Landroid/graphics/Point;"));
+      for (String none : List.of("Landroid/graphics/Poin;", "Landroid/graphics/PointF;", "Landroid/graphics/PorterDuff;", "[I", "L;"))
+        expect(null, types.line(none));
     }
     expect(0, Hierarchy.type("Landroid/graphics/Rect;").constants().length);
     String[] modes = Hierarchy.type("Landroid/graphics/PorterDuff$Mode;").constants();

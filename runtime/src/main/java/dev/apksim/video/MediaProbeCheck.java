@@ -35,6 +35,7 @@ public final class MediaProbeCheck {
     interruptedProbe();
     vorbisTransform();
     vorbisSound();
+    loops();
     decoded();
     if (failures > 0) {
       System.out.println(failures + " media probe check(s) failed");
@@ -74,6 +75,32 @@ public final class MediaProbeCheck {
     boolean same = pcm != null;
     for (int i = 0; same && i < pcm.length; i++) same = pcm[i] == all.get(1234 * 44100 / 1000 * 2 + i);
     check("ogg vorbis: a seek goes to the sample", same, "");
+    // Cropped: its first page of sound says that it has fewer samples than its packets make. Or cut from a longer one.
+    for (int by : new int[] {-448, 100_000}) {
+      byte[] cut = file.clone();
+      for (int p = 0; p < cut.length; ) {
+        int size = 27 + (cut[p + 26] & 0xff);
+        for (int i = 27, segments = size; i < segments; i++) size += cut[p + i] & 0xff;
+        ByteBuffer granule = ByteBuffer.wrap(cut, p + 6, 8).slice().order(ByteOrder.LITTLE_ENDIAN);
+        if (granule.getLong(0) > 0) granule.putLong(0, granule.getLong(0) + by);
+        p += size;
+      }
+      int lead = Math.max(0, -by) * 2;
+      SoundReader c = SoundReader.open(source(cut));
+      short[] heard = all(c), want = java.util.Arrays.copyOfRange(all.array(), lead, all.position());
+      check("ogg vorbis: its samples numbered from " + by, java.util.Arrays.equals(heard, want), heard.length / 2 + " samples of " + want.length / 2);
+      c.seek(1234);
+      short[] there = c.next();
+      check("ogg vorbis: a seek in it", there != null && there[0] == heard[1234 * 44100 / 1000 * 2] && there[1] == heard[1234 * 44100 / 1000 * 2 + 1], "");
+    }
+  }
+
+  /** A loop's sound is as far ahead of the player as its output holds, which at a high speed is several turns. */
+  private static void loops() {
+    int apart = 0;
+    for (int queued = 60; queued <= 70; queued++) if (!MediaSound.near((queued * 20) % 500 - queued * 20, 0, 500)) apart++;
+    check("a loop of 500 ms at 20 times the speed keeps its place", apart == 0, apart + " of 11 judged apart");
+    check("a seek in a loop does not", !MediaSound.near(250, 0, 500) && !MediaSound.near(400, 0, 0) && MediaSound.near(490, 10, 500), "");
   }
 
   /** What {@link SoundReader} makes of a codec's packets, where this computer has the decoders. */
@@ -86,6 +113,8 @@ public final class MediaProbeCheck {
     seeks("mp3 at 8 kbit/s", java.nio.file.Files.readAllBytes(dir.resolve("files/low.mp3")), 1500, 3 * 22050, 300);
     seeks("opus in an mp4", java.nio.file.Files.readAllBytes(dir.resolve("files/opus.mp4")), 510, 48000, 2000);
     seeks("aac that begins 0.6 s in", java.nio.file.Files.readAllBytes(dir.resolve("res/raw/late.m4a")), 300, 71481, 300);
+    int late = all(SoundReader.open(source(thirteenHours(java.nio.file.Files.readAllBytes(dir.resolve("files/opus.mp4")))))).length;
+    check("an mp4 cut to begin 13 hours in", Math.abs(late - 49 * 960) <= 10, late + " samples of " + 49 * 960);
     byte[] ogg = java.nio.file.Files.readAllBytes(dir.resolve("res/raw/opus.opus"));
     short[] loud = all(SoundReader.open(source(ogg)));
     byte[] quiet = ogg.clone();
@@ -102,34 +131,116 @@ public final class MediaProbeCheck {
     seeks("opus laced in a webm", laced, 150, 100 * 960 - 312, 300);
     int samples = all(SoundReader.open(source(opusWebm(packets, 1, 50)))).length;
     check("holes of 30 ms add up", Math.abs(samples - (99 * 2400 + 960 - 312)) < 2400, samples + " samples of " + (99 * 2400 + 960 - 312));
+    int frames = all(SoundReader.open(source(java.nio.file.Files.readAllBytes(dir.resolve("res/raw/webm.webm"))))).length;
+    check("a webm's last packet ends where the file says", Math.abs(frames - 144_000) <= 1, frames);
+    byte[][] two = {packets.sample(packets.tracks.get(0), 20), packets.sample(packets.tracks.get(0), 21)};
+    // 27.5 ms left out of the last block's 40.
+    frames = all(SoundReader.open(source(webmOf(packets, new int[] {0, 40}, xiph(two), xiph(two), 27_500_000)))).length;
+    check("one laced too", Math.abs(frames - (40 * 48 + 600 - 312)) <= 1, frames);
+    int stated = MediaProbe.durationMs(source(webmOf(packets, new int[] {0, 40}, xiph(two), xiph(two), 27_500_000)));
+    check("and its length", stated == 46, stated);
+    // A track that begins 1 s in, whose first packet (5 ms) is all lead, then a hole.
+    frames = all(SoundReader.open(source(webmOf(packets, new int[] {1000, 1100}, new byte[] {(byte) 0x88}, two[0], 0)))).length;
+    check("a hole after a late start adds to its silence", Math.abs(frames - (1120 * 48 - 312)) <= 2, frames + " samples of " + (1120 * 48 - 312));
+    // A CodecDelay of 6.5 ms, where the codec's header has none.
+    byte[] none = packets.tracks.get(0).csd.get(0).clone();
+    none[10] = none[11] = 0;
+    frames = all(SoundReader.open(source(webmOf(webmHead(none, 6_500_000), new int[] {0, 20}, two[0], two[1], 0)))).length;
+    check("a webm's own lead-in", frames == 2 * 960 - 312, frames);
+    for (int n : new int[] {240, 480, 640}) {
+      int heard = all(SoundReader.open(source(shortOpus(packets, n)))).length;
+      check("an ogg opus effect of " + n + " samples", Math.abs(heard - n) <= 1, heard);
+    }
+    if (SimAudio.decodersAvailable()) longAac(java.nio.file.Files.readAllBytes(dir.resolve("res/raw/aac.m4a")));
+  }
+
+  /** The file of 51 packets with 13 hours between its first and its second, played from the third on. */
+  private static byte[] thirteenHours(byte[] mp4) {
+    ByteBuffer b = ByteBuffer.wrap(mp4.clone());
+    String all = new String(mp4, StandardCharsets.ISO_8859_1);
+    int jump = 13 * 3600 * 4800, packet = 96, mdhd = all.indexOf("mdhd") + 4, stts = all.indexOf("stts") + 4;
+    b.putInt(mdhd + 12, 4800).putInt(mdhd + 16, jump + 50 * packet);
+    b.putInt(stts + 8, 1).putInt(stts + 12, jump).putInt(stts + 16, 50).putInt(stts + 20, packet);
+    b.putInt(all.indexOf("elst") + 4 + 12, jump + packet);
+    return b.array();
+  }
+
+  /** A block's contents after its flags: how its frames are laced, then the frames. */
+  private static byte[] xiph(byte[][] of) {
+    ByteArrayOutputStream b = new ByteArrayOutputStream();
+    b.write(of.length - 1);
+    for (int k = 0; k < of.length - 1; k++) {
+      for (int n = of[k].length; ; n -= 255) {
+        b.write(Math.min(n, 255));
+        if (n < 255) break;
+      }
+    }
+    for (byte[] one : of) b.writeBytes(one);
+    return b.toByteArray();
+  }
+
+  /** A WebM of two blocks at [ms], laced when they are the same, the second with [padNs] left out at its end. */
+  private static byte[] webmOf(Mp4 from, int[] ms, byte[] first, byte[] second, int padNs) {
+    return webmOf(webmHead(from.tracks.get(0).csd.get(0), 0), ms, first, second, padNs);
+  }
+
+  private static byte[] webmOf(ByteArrayOutputStream f, int[] ms, byte[] first, byte[] second, int padNs) {
+    int flags = java.util.Arrays.equals(first, second) ? 2 : 0;
+    f.writeBytes(element(0xa3, block(1, ms[0], 0x80 | flags, first)));
+    byte[] last = element(0xa1, block(1, ms[1], flags, second));
+    f.writeBytes(padNs == 0 ? element(0xa0, last) : element(0xa0, last, element(0x75a2, ByteBuffer.allocate(4).putInt(padNs).array())));
+    return f.toByteArray();
+  }
+
+  private static ByteArrayOutputStream webmHead(byte[] opusHead, int delayNs) {
+    ByteArrayOutputStream f = new ByteArrayOutputStream();
+    f.writeBytes(element(0x1a45dfa3, element(0x4282, ascii("webm"))));
+    f.writeBytes(HexFormat.of().parseHex("1853806701ffffffffffffff"));
+    f.writeBytes(element(0x1654ae6b, element(0xae, element(0xd7, new byte[] {1}), element(0x86, ascii("A_OPUS")), element(0x63a2, opusHead),
+        delayNs == 0 ? new byte[0] : element(0x56aa, ByteBuffer.allocate(4).putInt(delayNs).array()),
+        element(0xe1, element(0xb5, ByteBuffer.allocate(8).putDouble(48000).array()), element(0x9f, new byte[] {1})))));
+    f.writeBytes(HexFormat.of().parseHex("1f43b67501ffffffffffffff"));
+    f.writeBytes(element(0xe7, new byte[] {0}));
+    return f;
+  }
+
+  /** An Ogg of one packet of 20 ms, whose last page says that [samples] of it are heard. */
+  private static byte[] shortOpus(Mp4 from, int samples) throws Exception {
+    ByteArrayOutputStream f = new ByteArrayOutputStream();
+    page(f, 9, 2, 0, from.tracks.get(0).csd.get(0), true);
+    page(f, 9, 0, 0, ascii("OpusTags\0\0\0\0\0\0\0\0"), true);
+    page(f, 9, 4, 312 + samples, from.sample(from.tracks.get(0), 20), true);
+    return f.toByteArray();
+  }
+
+  /** 25 minutes without a hole: a packet of 1024 samples at 44.1 kHz is no whole number of microseconds. */
+  private static void longAac(byte[] m4a) throws Exception {
+    Mp4 from = Mp4.read(source(m4a));
+    Mp4.Track t = from.tracks.get(0);
+    byte[] least = from.sample(t, 0);
+    for (int i = 1; i < t.count; i++) if (t.size[i] < least.length) least = from.sample(t, i);
+    int length = least.length + 7, count = 65_000;
+    byte[] file = new byte[count * length];
+    for (int i = 0; i < count; i++) {
+      int at = i * length;
+      byte[] h = {(byte) 0xff, (byte) 0xf1, 0x50, (byte) (0x80 | length >> 11), (byte) (length >> 3), (byte) ((length & 7) << 5 | 0x1f), (byte) 0xfc};
+      System.arraycopy(h, 0, file, at, 7);
+      System.arraycopy(least, 0, file, at + 7, least.length);
+    }
+    long samples = 0;
+    SoundReader r = SoundReader.open(source(file));
+    for (short[] pcm; (pcm = r.next()) != null; ) samples += pcm.length / r.channels;
+    r.close();
+    check("no hole in 25 minutes of aac", samples <= count * 1024L && samples >= (count - 3) * 1024L, samples + " samples of " + count * 1024L);
   }
 
   /** A WebM of 100 packets of 20 ms, [lace] in a block, a block every [every] ms. */
   private static byte[] opusWebm(Mp4 from, int lace, int every) throws Exception {
-    Mp4.Track t = from.tracks.get(0);
-    ByteArrayOutputStream f = new ByteArrayOutputStream();
-    f.writeBytes(element(0x1a45dfa3, element(0x4282, ascii("webm"))));
-    f.writeBytes(HexFormat.of().parseHex("1853806701ffffffffffffff"));
-    f.writeBytes(element(0x1654ae6b, element(0xae, element(0xd7, new byte[] {1}), element(0x86, ascii("A_OPUS")), element(0x63a2, t.csd.get(0)),
-        element(0xe1, element(0xb5, ByteBuffer.allocate(8).putDouble(48000).array()), element(0x9f, new byte[] {1})))));
-    f.writeBytes(HexFormat.of().parseHex("1f43b67501ffffffffffffff"));
-    f.writeBytes(element(0xe7, new byte[] {0}));
+    ByteArrayOutputStream f = webmHead(from.tracks.get(0).csd.get(0), 0);
     for (int i = 0; i + lace <= 100; i += lace) {
       byte[][] of = new byte[lace][];
-      ByteArrayOutputStream sizes = new ByteArrayOutputStream();
-      sizes.write(lace - 1);
-      for (int k = 0; k < lace; k++) {
-        of[k] = from.sample(t, i + k);
-        if (k == lace - 1) break;
-        for (int n = of[k].length; ; n -= 255) {
-          sizes.write(Math.min(n, 255));
-          if (n < 255) break;
-        }
-      }
-      ByteArrayOutputStream frames = new ByteArrayOutputStream();
-      if (lace > 1) frames.writeBytes(sizes.toByteArray());
-      for (byte[] one : of) frames.writeBytes(one);
-      f.writeBytes(element(0xa3, block(1, i / lace * every, lace > 1 ? 0x82 : 0x80, frames.toByteArray())));
+      for (int k = 0; k < lace; k++) of[k] = from.sample(from.tracks.get(0), i + k);
+      f.writeBytes(element(0xa3, block(1, i / lace * every, lace > 1 ? 0x82 : 0x80, lace > 1 ? xiph(of) : of[0])));
     }
     return f.toByteArray();
   }
@@ -149,6 +260,7 @@ public final class MediaProbeCheck {
   }
 
   private static short[] all(SoundReader r) throws Exception {
+    if (r == null) return new short[0];  // it has no sound
     java.nio.ShortBuffer b = java.nio.ShortBuffer.allocate(1 << 20);
     for (short[] pcm; (pcm = r.next()) != null; ) b.put(pcm);
     return java.util.Arrays.copyOf(b.array(), b.position());

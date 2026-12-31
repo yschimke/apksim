@@ -83,6 +83,7 @@ emulator (API 37) answers. The words for 3 are the emulator's; after `OPERATION 
 - The app's tiles are all beside the face already, so `add-tile` answers the tile's place among them, and is needed only after a `remove-tile`. Both take the short names that `tile show` takes (`.CounterTile`). A watch puts a new one first.
 - `remove-tile` is `tile remove COMPONENT`: a tile that is not on the screen is bound once more, only to hear of it (`ServiceView.removeUnseen`).
 - `set-watchface` and `set-complication` answer once the face is loaded, or with what went wrong. A face that is taken away or replaced while they wait is a failure, and a complication is never set on the one that replaced it. Both bring the face to the front, and so does `unset-complication` for a face that is not loaded since a `restart`.
+- `unset-complication` takes the short names that `complication show` takes, and refuses a source the app has not. It empties the slots that the style has off too: one that has the source by default or by choice would have it again once it is on.
 - Where that emulator answers otherwise: `version` is 4 there; `show-tile` with an index that no tile has is a success there and an error here, as nothing is shown;
   `set-watchface` adds the ids of the face and its runtime. It refuses the fixture's `PlainFace` ("Watch face package is not installed."), and so does
   Wear OS 6's, so its answers about complications were not seen.
@@ -142,3 +143,14 @@ the recorded `home`.
 - `serve`, `beam` and `mcp` do not take the option.
 - `DEBUG_SURFACE set-debug-app` and `clear-debug-app`, which Studio sends to debug, and `am set-debug-app` before them.
 - `set-complication` with a face of another app, as Studio sends it with a test face of its own.
+- Not tried with `--engine art`.
+
+## ART launcher
+
+With `--launcher`, `ArtWearTiles` asks the plugin adapter for a renderer before binding a guest
+tile service. The adapter enters the tile when it binds. Switching services closes the old one,
+and the text exposed by `nodes` comes from the rendered view. Without the launcher the same
+adapter handles direct commands in `ServicePlugins`. `scripts/art-renderer-check.py` exercises
+both paths, including switching from a tile to a widget. `ArtWearWatchFaces` loads the selected
+face and `ArtWearComplications` asks the guest for its data. A separate face APK needs an
+explicit read grant through `--watchface-apk`.

@@ -73,6 +73,7 @@ final class GuestCanvas implements AutoCloseable {
     float outerAlpha;
     Ink layerInk;
     Effects.Effect effect;
+    int mark; // the GPU's layers before this one
 
     State(Mat matrix, Rectangle clip, Soft soft) {
       this.matrix = matrix;
@@ -92,6 +93,9 @@ final class GuestCanvas implements AutoCloseable {
   private Mat base;
   private Graphics2D g;
   private BufferedImage target;
+  /** Set when the GPU draws: target is then one of its layers, and there is no Graphics2D. */
+  private GpuFrame frame;
+  private BufferedImage result; // where the finished frame goes, null for a canvas on a layer of another's frame
   /** Headless traversal runs callbacks only on dirty views, even when keeping their commands for a movie. */
   boolean dry;
   private MovieFrames movie;
@@ -141,9 +145,47 @@ final class GuestCanvas implements AutoCloseable {
     this(new Obj(TYPE), g, width, height, focus);
   }
 
-  /** The canvas a window's views draw on. Apps see a phone's, where drawing is recorded and accelerated. */
-  static GuestCanvas window(Graphics2D g, int width, int height) {
-    return new GuestCanvas(new Obj(RenderNodes.CANVAS), g, width, height, null);
+  /**
+   * The canvas a window's views draw on, over a transparent image. Apps see a phone's, where drawing is recorded and
+   * accelerated. With --renderer metal it is: close then throws Gpu.Failed if the GPU could not draw the frame.
+   */
+  static GuestCanvas window(BufferedImage image) {
+    Gpu gpu = Gpu.canvas();
+    if (gpu == null) return new GuestCanvas(new Obj(RenderNodes.CANVAS), graphics(image), image.getWidth(), image.getHeight(), null);
+    GpuFrame frame = new GpuFrame(gpu, image.getWidth(), image.getHeight());
+    GuestCanvas c = new GuestCanvas(frame.root, new Mat());
+    c.result = image;
+    return c;
+  }
+
+  /** Draws a whole image with {@link #window}, a second time in software if the GPU fails. */
+  static void window(BufferedImage image, Consumer<GuestCanvas> draw) {
+    try (GuestCanvas c = window(image)) { draw.accept(c); return; }
+    catch (Gpu.Failed e) { Gpu.failed(e); }
+    try (GuestCanvas c = window(image)) { draw.accept(c); }
+  }
+
+  /** On a layer of the GPU, with the transform from canvas to layer. */
+  static GuestCanvas on(GpuFrame.Layer layer, Mat base) { return new GuestCanvas(layer, base); }
+
+  private GuestCanvas(GpuFrame.Layer layer, Mat base) {
+    peer = new Obj(RenderNodes.CANVAS);
+    peer.data = this;
+    width = layer.getWidth();
+    height = layer.getHeight();
+    focus = null;
+    ownGraphics = false;
+    this.base = base;
+    frame = layer.frame;
+    target = layer;
+    state = new State(new Mat(), new Rectangle(0, 0, width, height), null);
+  }
+
+  /** The frame so far, in the image it is going to be in. */
+  BufferedImage current() {
+    if (frame == null) return target;
+    frame.copy(result);
+    return result;
   }
 
   private GuestCanvas(Obj peer, Graphics2D g, int width, int height, View focus) {
@@ -242,6 +284,7 @@ final class GuestCanvas implements AutoCloseable {
     g = null;
     movie = null;
     state = null;
+    if (frame != null && result != null) frame.finish(result);
   }
 
   // ---- state ----
@@ -265,7 +308,7 @@ final class GuestCanvas implements AutoCloseable {
     State done = state;
     state = saved.pop();
     if (done.layer == null) return;
-    g.dispose();
+    if (g != null) g.dispose();
     g = done.outer;
     target = done.outerTarget;
     base = done.outerBase;
@@ -286,7 +329,8 @@ final class GuestCanvas implements AutoCloseable {
     Shading.Image source = new Shading.Image(image, "DECAL", "DECAL");
     source.filter = false;
     composite(cover, source, new Mat(AffineTransform.getTranslateInstance(x, y)), ink.color >>> 24, Blend.tone(ink.colorFilter), mode, false);
-    Scratch.done(done.layer);
+    if (frame != null) frame.done(done.mark);
+    else Scratch.done(done.layer);
   }
 
   /** Redirect drawing to a transparent buffer until the matching restore. Bounds are canvas coordinates. */
@@ -320,14 +364,15 @@ final class GuestCanvas implements AutoCloseable {
     if (area.isEmpty()) area = new Rectangle(area.x, area.y, 1, 1);
     next.layerX = area.x;
     next.layerY = area.y;
-    next.layer = Scratch.image(area.width, area.height);
+    if (frame != null) next.mark = frame.mark();
+    next.layer = frame != null ? frame.layer(area.width, area.height) : Scratch.image(area.width, area.height);
     next.soft = null;
     next.clip = new Rectangle(0, 0, area.width, area.height);
     if (state.clip.isEmpty() && effect == null) next.clip.setSize(0, 0);
     state = next;
     target = next.layer;
     base = new Mat(AffineTransform.getTranslateInstance(-area.x, -area.y)).pre(base);
-    g = graphics(next.layer);
+    if (frame == null) g = graphics(next.layer);
     return saved.size();
   }
 
@@ -363,6 +408,21 @@ final class GuestCanvas implements AutoCloseable {
   /** Host drawing, now or when a recording is played. */
   void host(Consumer<Graphics2D> paint) {
     if (log != null) { log.add(c -> c.host(paint)); return; }
+    if (frame != null) {
+      // Java2D draws it apart, then it is an image like any other.
+      Rectangle area = new Rectangle(state.clip);
+      if (area.isEmpty()) return;
+      BufferedImage part = Scratch.image(area.width, area.height);
+      Graphics2D to = graphics(part);
+      to.translate(-area.x, -area.y);
+      to.transform(total());
+      try { paint.accept(to); } finally { to.dispose(); }
+      Shading.Image source = new Shading.Image(part, "DECAL", "DECAL");
+      source.filter = false;
+      composite(area, source, new Mat(AffineTransform.getTranslateInstance(area.x, area.y)), 255, null, Blend.SRC_OVER, false);
+      Scratch.done(part);
+      return;
+    }
     Graphics2D out = view();
     try { paint.accept(out); } finally { out.dispose(); }
   }
@@ -585,7 +645,7 @@ final class GuestCanvas implements AutoCloseable {
     int color = tone == null ? ink.color : tone.color(ink.color);
     Blend mode = ink.blend();
     if (mode == Blend.SRC && color >>> 24 == 255 && alpha == 1) mode = Blend.SRC_OVER;
-    if (mode == Blend.SRC_OVER) {
+    if (mode == Blend.SRC_OVER && frame == null) {
       color = faded(color);
       if (color >>> 24 == 0) return;
       Rectangle bounds = device.getBounds();
@@ -644,10 +704,42 @@ final class GuestCanvas implements AutoCloseable {
   private void composite(Shape device, Shading shading, Mat t, int paint, Blend.Tone tone, Blend mode, boolean aa) {
     Rectangle area = outset(device.getBounds2D()).intersection(state.clip);
     if (area.isEmpty()) return;
-    Rectangle whole = device instanceof Rectangle r ? r : null;
+    Rectangle whole = device instanceof Rectangle r ? r : frame != null && device instanceof Rectangle2D r && whole(r) ? r.getBounds() : null;
+    if (frame != null && (whole == null || !whole.contains(area)) && plain(area)) {
+      Rectangle all = outset(device.getBounds2D());
+      if (kept(area, all.x, all.y, all.width, all.height, () -> MaskKey.of(device, all, aa ? 0 : -1, ""), () -> borrowed(device, all, aa), shading, t, paint, tone, mode)) return;
+    }
     int[] mask = whole != null && whole.contains(area) ? null : borrowed(device, area, aa);
     blend(area, mask, shading, t, paint, tone, mode);
     Scratch.give(mask);
+  }
+
+  /** Whether no clip but the rectangle cuts into an area. */
+  private boolean plain(Rectangle area) {
+    for (Soft s = state.soft; s != null; s = s.next) if (s.outside ? s.shape.intersects(area) : !s.shape.contains(area)) return false;
+    return true;
+  }
+
+  /** On the GPU: draws with coverage from an earlier time, if there is any. The key and the mask have nothing to do with where it is. */
+  private boolean kept(Rectangle area, int x, int y, int w, int h, java.util.function.Supplier<Object> key, java.util.function.Supplier<int[]> mask,
+                       Shading shading, Mat t, int paint, Blend.Tone tone, Blend mode) {
+    if ((long) w * h > Gpu.COVER) return false;
+    Gpu.Cover cover = frame.cover(key.get(), w, h, mask);
+    if (cover != null) frame.draw((GpuFrame.Layer) target, area, null, cover, x, y, shading, t, paint, alpha, tone, mode);
+    return cover != null;
+  }
+
+  /** Text, by the part of its place that its pixels depend on. */
+  private record TextKey(java.awt.font.GlyphVector glyphs, double a, double b, double c, double d, long x, long y, Rectangle at) {
+    @Override public boolean equals(Object o) { // a vector's own equals compares every glyph
+      return o instanceof TextKey k && k.glyphs == glyphs && k.a == a && k.b == b && k.c == c && k.d == d && k.x == x && k.y == y && k.at.equals(at);
+    }
+    @Override public int hashCode() { return System.identityHashCode(glyphs) * 31 + Double.hashCode(a + 3 * b) + Long.hashCode(x * 1031 + y); }
+  }
+  private record ShadeKey(double l, double t, double r, double b, double radius, double fade, double most) {}
+
+  private static boolean whole(Rectangle2D r) {
+    return r.getX() == Math.rint(r.getX()) && r.getY() == Math.rint(r.getY()) && r.getWidth() == Math.rint(r.getWidth()) && r.getHeight() == Math.rint(r.getHeight());
   }
 
   private void blend(Rectangle area, int[] mask, Shading shading, Mat t, int paint, Blend.Tone tone, Blend mode) {
@@ -694,6 +786,10 @@ final class GuestCanvas implements AutoCloseable {
 
   /** The pixels of the target under a mask. */
   private void lay(Rectangle area, int[] mask, Shading shading, Mat t, int paint, Blend.Tone tone, Blend mode) {
+    if (frame != null) {
+      frame.draw((GpuFrame.Layer) target, area, mask, shading, t, paint, alpha, tone, mode);
+      return;
+    }
     int[] pixels = Bitmaps.pixels(target);
     boolean opaque = target.getType() == BufferedImage.TYPE_INT_RGB;
     int stride = target.getWidth(), n = area.width;
@@ -709,6 +805,9 @@ final class GuestCanvas implements AutoCloseable {
       dx = inverse.getScaleX();
       dy = inverse.getShearY();
     }
+    // An AGSL program over more than a few pixels is worth the way to the GPU and back.
+    Gpu gpu = shading != null && area.width * area.height >= 4096 && shading.heavy() ? Gpu.get() : null;
+    int[] colors = gpu == null ? null : GpuFrame.colors(gpu, shading, inverse, area);
     double stepX = dx, stepY = dy;
     int plain = solid, faded = fade;
     int[] cover = mask;
@@ -728,7 +827,8 @@ final class GuestCanvas implements AutoCloseable {
       if (shading == null) java.util.Arrays.fill(row, plain);
       else {
         double px = area.x + .5, py = area.y + y + .5;
-        if (!back.perspective()) shading.span(back.mapX(px, py), back.mapY(px, py), stepX, stepY, n, row);
+        if (colors != null) System.arraycopy(colors, y * n, row, 0, n);
+        else if (!back.perspective()) shading.span(back.mapX(px, py), back.mapY(px, py), stepX, stepY, n, row);
         else for (int x = 0; x < n; x++) row[x] = shading.at(back.mapX(px + x, py), back.mapY(px + x, py));
         if (tone != null || faded != 255) for (int x = 0; x < n; x++) {
           int c = row[x];
@@ -866,7 +966,7 @@ final class GuestCanvas implements AutoCloseable {
     Rectangle area = outset(t.bounds(dst));
     area.grow(1, 1);
     boolean whole = src.getX() == 0 && src.getY() == 0 && src.getWidth() == image.getWidth() && src.getHeight() == image.getHeight();
-    if (!mask && whole && k.blend() == Blend.SRC_OVER && k.colorFilter == null && k.mask == null && k.shadowRadius == 0 && !all.perspective()
+    if (frame == null && !mask && whole && k.blend() == Blend.SRC_OVER && k.colorFilter == null && k.mask == null && k.shadowRadius == 0 && !all.perspective()
         && (state.soft == null || state.soft.surrounds(area.intersection(state.clip)))) {
       float a = (k.color >>> 24) / 255f * alpha;
       if (a <= 0) return;
@@ -1044,6 +1144,19 @@ final class GuestCanvas implements AutoCloseable {
         if (color >>> 24 == 0) return;
         AffineTransform all = new AffineTransform(t);
         all.concatenate(place);
+        if (frame != null) {
+          double x = Math.floor(all.getTranslateX()), y = Math.floor(all.getTranslateY());
+          int argb = tone == null ? ink.color : tone.color(ink.color);
+          if (plain(visible) && kept(visible, bounds.x, bounds.y, bounds.width, bounds.height,
+              () -> new TextKey(glyphs, all.getScaleX(), all.getShearX(), all.getShearY(), all.getScaleY(),
+                  Math.round((all.getTranslateX() - x) * 256), Math.round((all.getTranslateY() - y) * 256),
+                  new Rectangle(bounds.x - (int) x, bounds.y - (int) y, bounds.width, bounds.height)),
+              () -> letters(glyphs, all, bounds), null, null, argb, null, Blend.SRC_OVER)) return;
+          int[] cover = letters(glyphs, all, visible);
+          blend(visible, cover, null, null, argb, null, Blend.SRC_OVER);
+          Scratch.give(cover);
+          return;
+        }
         g.setTransform(IDENTITY);
         g.setClip(state.clip);
         g.setComposite(AlphaComposite.SrcOver);
@@ -1062,6 +1175,20 @@ final class GuestCanvas implements AutoCloseable {
     Ink smooth = new Ink(ink);
     smooth.aa = true; // text is always antialiased
     draw(outline, smooth);
+  }
+
+  /** Coverage of text, by the same rasterizer that draws it in software. */
+  private static int[] letters(java.awt.font.GlyphVector glyphs, AffineTransform all, Rectangle area) {
+    int n = area.width * area.height;
+    int[] mask = Scratch.take(n);
+    Graphics2D g = graphics(Scratch.over(mask, area.width, area.height));
+    g.translate(-area.x, -area.y);
+    g.transform(all);
+    g.setColor(Color.WHITE);
+    g.drawGlyphVector(glyphs, 0, 0);
+    g.dispose();
+    for (int i = 0; i < n; i++) mask[i] >>>= 24;
+    return mask;
   }
 
   /** Emoji keep their own colors. The paint supplies alpha, filter and blend mode. */
@@ -1168,6 +1295,13 @@ final class GuestCanvas implements AutoCloseable {
     area.add((int) Math.ceil(box[2]), (int) Math.ceil(box[3]));
     area = area.intersection(state.clip);
     if (area.isEmpty() || color >>> 24 == 0) return;
+    if (frame != null && plain(area)) {
+      double x = Math.floor(box[0]), y = Math.floor(box[1]);
+      Rectangle all = new Rectangle((int) x, (int) y, 0, 0);
+      all.add((int) Math.ceil(box[2]), (int) Math.ceil(box[3]));
+      if (kept(area, all.x, all.y, all.width, all.height, () -> new ShadeKey(box[0] - x, box[1] - y, box[2] - x, box[3] - y, box[4], fade, most),
+          () -> Shadows.mask(box, fade, most, all), null, null, color, null, Blend.SRC_OVER)) return;
+    }
     int[] mask = Shadows.mask(box, fade, most, area);
     blend(area, mask, null, null, color, null, Blend.SRC_OVER);
     Scratch.give(mask);

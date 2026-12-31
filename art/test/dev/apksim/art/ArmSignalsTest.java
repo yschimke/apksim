@@ -16,7 +16,7 @@ final class ArmSignalsTest {
   static void run(Path apk) throws Exception {
     Vm vm = new Vm(List.of(), "test.signals");
     try (var threads = vm.threads) {
-      vm.natives.enable(apk, true);
+      NativeWay.enable(vm, apk);
       new ArmSignalsTest(vm.natives.armRuntime()).run();
       threads.checkFailure();
     }

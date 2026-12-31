@@ -70,6 +70,11 @@ public class MediaRecorder {
   private boolean muxerStarted;
   private int videoTrack = -1, audioTrack = -1;
   private MediaFormat audioFormat;
+  private long audioPackets;
+  private native boolean beginMic(int rate, int channels, int bitrate);
+  private native void captureMic(long elapsedUs, boolean paused);
+  private native byte[] nextAac(boolean end);
+  private native void closeMic();
   private MediaCodec videoCodec;
   private Surface surface;
   private HandlerThread drainThread;
@@ -410,6 +415,11 @@ public class MediaRecorder {
     paused = false;
     startElapsedNs = SystemClock.elapsedRealtimeNanos();
     startNanoTime = System.nanoTime();
+    audioPackets = 0;
+    if (hasAudio && (audioSource == AudioSource.DEFAULT || audioSource == AudioSource.MIC || audioSource == AudioSource.CAMCORDER)
+        && beginMic(audioSampleRate, audioChannels, audioBitRate)) {
+      callbackHandler.postDelayed(audioDrain, 100);
+    }
     if (videoCodec != null) videoCodec.setInputFilter(false, startNanoTime, startElapsedNs, 0L, 0L);
     state = RECORDING;
   }
@@ -420,6 +430,7 @@ public class MediaRecorder {
       elapsedGuestNs += Math.max(0L, SystemClock.elapsedRealtimeNanos() - startElapsedNs);
       elapsedHostNs += Math.max(0L, System.nanoTime() - startNanoTime);
       paused = true;
+      captureMic(elapsedUs(), true);
       if (videoCodec != null) videoCodec.setInputFilter(true, startNanoTime, startElapsedNs, elapsedHostNs, elapsedGuestNs);
     }
   }
@@ -430,6 +441,7 @@ public class MediaRecorder {
       startElapsedNs = SystemClock.elapsedRealtimeNanos();
       startNanoTime = System.nanoTime();
       paused = false;
+      captureMic(elapsedUs(), false);
       if (videoCodec != null) videoCodec.setInputFilter(false, startNanoTime, startElapsedNs, elapsedHostNs, elapsedGuestNs);
     }
   }
@@ -440,6 +452,46 @@ public class MediaRecorder {
     long us = Math.max(totalGuest, totalHost) / 1000L;
     if (lastVideoPtsUs > 0) us = Math.max(us, lastVideoPtsUs + 1);
     return Math.max(1L, us);
+  }
+
+  private final Runnable audioDrain = new Runnable() {
+    @Override public void run() {
+      synchronized (MediaRecorder.this) {
+        if (state != RECORDING) return;
+        try {
+          if (!paused) drainAudio(elapsedUs(), false);
+          callbackHandler.postDelayed(this, 100);
+        } catch (RuntimeException e) {
+          drainFailure = e;
+          notifyError(MEDIA_RECORDER_ERROR_UNKNOWN, 0);
+        }
+      }
+    }
+  };
+
+  private void drainAudio(long us, boolean end) {
+    captureMic(us, end);
+    if (!muxerStarted) {
+      if (hasVideo) return; // Wait for the video format callback before starting both tracks.
+      audioTrack = muxer.addTrack(audioFormat);
+      muxer.start();
+      muxerStarted = true;
+    }
+    MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+    while (audioPackets * 1024_000_000L / audioSampleRate < us) {
+      byte[] packet = nextAac(end);
+      if (packet == null) {
+        if (!end) return;
+        packet = audioChannels == 1 ? new byte[]{1, 24, 32, 7} : new byte[]{33, 16, 4, 96, -116, 28};
+      }
+      info.set(0, packet.length, audioPackets * 1024_000_000L / audioSampleRate, MediaCodec.BUFFER_FLAG_KEY_FRAME);
+      muxer.writeSampleData(audioTrack, ByteBuffer.wrap(packet), info);
+      audioPackets++;
+    }
+    if (end) {
+      info.set(0, 0, us, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+      muxer.writeSampleData(audioTrack, ByteBuffer.allocate(0), info);
+    }
   }
 
   public void stop() throws IllegalStateException {
@@ -471,21 +523,7 @@ public class MediaRecorder {
           endInfo.set(0, 0, Math.max(us, lastVideoPtsUs + 1), MediaCodec.BUFFER_FLAG_END_OF_STREAM);
           muxer.writeSampleData(videoTrack, ByteBuffer.allocate(0), endInfo);
         }
-        if (hasAudio) {
-          if (!muxerStarted) {
-            audioTrack = muxer.addTrack(audioFormat);
-            muxer.start();
-            muxerStarted = true;
-          }
-          byte[] silence = audioChannels == 1 ? new byte[]{1, 24, 32, 7} : new byte[]{33, 16, 4, 96, -116, 28};
-          MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-          for (long i = 0; i * 1024_000_000L / audioSampleRate < us; i++) {
-            info.set(0, silence.length, i * 1024_000_000L / audioSampleRate, MediaCodec.BUFFER_FLAG_KEY_FRAME);
-            muxer.writeSampleData(audioTrack, ByteBuffer.wrap(silence), info);
-          }
-          info.set(0, 0, us, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-          muxer.writeSampleData(audioTrack, ByteBuffer.allocate(0), info);
-        }
+        if (hasAudio) drainAudio(us, true);
         muxer.stop();
       } finally {
         resetInternal();
@@ -507,6 +545,8 @@ public class MediaRecorder {
   }
 
   private void cleanupResources() {
+    if (callbackHandler != null) callbackHandler.removeCallbacks(audioDrain);
+    closeMic();
     if (videoCodec != null) {
       try { videoCodec.release(); } catch (RuntimeException ignored) {}
       videoCodec = null;

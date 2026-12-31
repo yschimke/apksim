@@ -74,6 +74,7 @@ final class NativeBrowser implements BrowserProvider {
 
     @Override public long id() { return id; }
     @Override public void resize(int w, int h, int openW, boolean openH, float d) { if (!closed) nativeResize(id, w, h, openW, openH, d); }
+    @Override public void room(boolean enough) { if (!closed && name.equals("webkit-linux")) nativeRoom(id, enough); }
     @Override public void shown(boolean v) { if (!closed) nativeShown(id, v); }
     @Override public void transparent(boolean t) { if (!closed) nativeTransparent(id, t); }
     @Override public void focus(boolean f) { if (!closed) nativeFocus(id, f); }
@@ -144,7 +145,7 @@ final class NativeBrowser implements BrowserProvider {
           }
           default -> {
             if (page != null) page.listener.onEvent(id, type, n, s);
-            else if (type == EV_BRIDGE || type == EV_DIALOG) nativeAnswer(key, null);
+            else if (type == EV_BRIDGE || type == EV_DIALOG && key != 0) nativeAnswer(key, null);
             else if (type == EV_POLICY) nativeDecide(id, key, false);
             else if (type == EV_TASK || type == EV_WEB_TASK) nativeTaskEnd(key, -1102);
             else if (type == EV_TASK_GONE) Mac.taskGone(key);

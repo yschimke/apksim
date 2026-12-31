@@ -11,7 +11,7 @@ images. The manual throughput workflow uses the image's own copy.
 The Mac package includes the standalone interpreter behind `--engine art`. The default launch still uses
 Robolectric. After jlink, `scripts/build-art.sh --package` builds `art.jar` (including SQLite), `art-plugin.jar`
 and `art-plugin-api.jar` directly into the staged `work/`. The three JVM option files live in `art/`. Offline
-WebView uses `work/runtime/libwebview.dylib`. Maestro can run the shipped `scripts/ArtMaestro.java` with
+WebView uses `work/runtime/libwebview.dylib` and native ARM64 libraries `work/runtime/libartelf.dylib`. Maestro can run the shipped `scripts/ArtMaestro.java` with
 the linked JDK's compiler and a user's local Maestro jars. Explicit `APKSIM_JAVA` or `APKSIM_JDK` overrides
 still work for the engine. The installed JDK takes precedence over `JAVA_HOME`.
 

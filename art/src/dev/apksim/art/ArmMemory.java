@@ -21,10 +21,28 @@ final class ArmMemory {
   private static final int BITS = 35;
   static final long ANONYMOUS = 1L << 32, BLOCKS = SPACE - (2L << 30); // mmap's range, then malloc's large blocks
   static final int PAGE = 65536, SHIFT = 16;
-  final byte[][] rd = new byte[(int) (SPACE >>> SHIFT)][], wr = new byte[(int) (SPACE >>> SHIFT)][];
+  final byte[][] rd, wr;
   /** The entry where the slow path has to look. No access fits, so translated code need not ask for null as well. */
   static final byte[] NONE = new byte[0];
-  { Arrays.fill(rd, NONE); Arrays.fill(wr, NONE); }
+  /** With native code: addresses are the process's, every access takes the slow path, and that goes to memory itself. */
+  final ArmHost host;
+  /** The tables then, where no page ever is. */
+  private static final class Hollow { static final byte[][] TABLE = table(); }
+
+  private static byte[][] table() {
+    byte[][] made = new byte[(int) (SPACE >>> SHIFT)][];
+    Arrays.fill(made, NONE);
+    return made;
+  }
+
+  ArmMemory() { this(null); }
+
+  ArmMemory(ArmHost host) {
+    this.host = host;
+    rd = host != null ? Hollow.TABLE : table();
+    wr = host != null ? Hollow.TABLE : table();
+  }
+
   private final Page[][] pages = new Page[(int) (SPACE >>> SHIFT + 9)][];
   private final TreeMap<Long, Long> shared = new TreeMap<>();
   private long mapped;
@@ -53,6 +71,13 @@ final class ArmMemory {
 
   /** Fill a new private mapping from its file: whole pages when they are first used, what is before and after them now. */
   synchronized void load(long start, long length, Backing file, long offset) {
+    if (host != null) {
+      for (long at = 0; at < length; at += PAGE) {
+        int n = (int) Math.min(PAGE, length - at);
+        put(start + at, contents(file, offset + at), 0, n);
+      }
+      return;
+    }
     long end = start + length, first = start + PAGE - 1 & -PAGE, last = end & -PAGE;
     boolean later = last > first;
     for (long a = first; a < last; a += PAGE) {
@@ -123,6 +148,7 @@ final class ArmMemory {
    * array, so replace the entry and let readers finish with the previous one intact.
    * For a large heap, also ask the idle worker to look for compressible private pages. */
   synchronized void trim() {
+    if (host != null) return;
     blocks.forget(0, IMAGE_END);
     if (committed >= 96 << 20) idle.start();
     for (Page[] group : pages) if (group != null) {
@@ -164,7 +190,10 @@ final class ArmMemory {
     return true;
   }
 
-  synchronized int used() { return (int) Math.min(Integer.MAX_VALUE, mapped - heap.spanBytes() + heap.used()); }
+  synchronized int used() {
+    if (host != null) return (int) Math.max(0, Math.min(Integer.MAX_VALUE, hostBytes.get()));
+    return (int) Math.min(Integer.MAX_VALUE, mapped - heap.spanBytes() + heap.used());
+  }
 
   /** Change the access of whole 4 KiB parts. Newly mapped parts read as zero. */
   synchronized void protect(long start, long end, int access) {
@@ -263,6 +292,7 @@ final class ArmMemory {
   }
 
   boolean mapped(long address) {
+    if (host != null) return address >>> 16 != 0;
     Page p = page(address);
     return p != null && (p.prot >>> (int) (address >>> 12 & 15) * 4 & MAPPED) != 0;
   }
@@ -309,9 +339,95 @@ final class ArmMemory {
     throw fault("unmapped access", address);
   }
 
+  // -- Native code's memory
+
+  private final java.util.concurrent.atomic.AtomicLong hostBytes = new java.util.concurrent.atomic.AtomicLong();
+
+  long hostAllocate(long size, long alignment) {
+    long address = size < 0 ? 0 : host.malloc(size, alignment);
+    if (address == 0) throw new IllegalArgumentException("ARM64 guest memory limit exceeded");
+    hostBytes.addAndGet(host.size(address));
+    return address;
+  }
+
+  void hostFree(long address) {
+    hostBytes.addAndGet(-host.size(address));
+    host.free(address);
+  }
+
+  /** No mapping is in the first 64 KiB of a phone's process, nor in the first 4 GiB of a Mac's. */
+  private static long real(long address, String operation) {
+    if (address >>> 16 == 0 || address >>> 47 != 0) throw fault(operation, address);
+    return address;
+  }
+
+  /**
+   * An array that native code has mapped: a file's contents or shared memory, which the engine keeps in Java. Native code
+   * has a copy. Where it calls Java or returns, what either side changed since goes to the other ({@code seen} is what
+   * both had).
+   */
+  private static final class Alias {
+    final byte[] bytes, seen;
+    final long address;
+    int uses = 1;
+    Alias(byte[] bytes, long address) { this.bytes = bytes; this.address = address; seen = bytes.clone(); }
+  }
+  private final java.util.List<Alias> aliases = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  void sync() {
+    if (host == null || aliases.isEmpty()) return;
+    synchronized (aliases) { for (Alias a : aliases) sync(a); }
+  }
+
+  private static void sync(Alias a) {
+    byte[] now = new byte[(int) Math.min(PAGE, a.bytes.length)];
+    for (int at = 0; at < a.bytes.length; at += PAGE) {
+      int n = Math.min(PAGE, a.bytes.length - at);
+      ArmRaw.get(a.address + at, now, 0, n);
+      boolean theirs = Arrays.mismatch(now, 0, n, a.seen, at, at + n) >= 0;
+      if (!theirs && Arrays.mismatch(a.bytes, at, at + n, a.seen, at, at + n) < 0) continue;
+      for (int i = 0; i < n; i++) {
+        if (now[i] != a.seen[at + i]) a.bytes[at + i] = a.seen[at + i] = now[i];
+        else if (a.bytes[at + i] != now[i]) ArmRaw.write(a.address + at + i, 1, a.seen[at + i] = a.bytes[at + i]);
+      }
+    }
+  }
+
+  private long hostShare(byte[] bytes) {
+    synchronized (aliases) {
+      for (Alias a : aliases) if (a.bytes == bytes) { a.uses++; return a.address; }
+      long address = host.map(0, Math.max(1, bytes.length), false);
+      if (address == -1) throw new IllegalArgumentException("ARM64 shared mapping space exhausted");
+      if (!host.shared(address, Math.max(1, bytes.length))) {
+        host.unmap(address, Math.max(1, bytes.length));
+        throw new IllegalArgumentException("ARM64 shared mapping space exhausted");
+      }
+      ArmRaw.put(address, bytes, 0, bytes.length);
+      aliases.add(new Alias(bytes, address));
+      return address;
+    }
+  }
+
+  private boolean hostUnshare(long address) {
+    if (aliases.isEmpty()) return false;
+    synchronized (aliases) {
+      for (Alias a : aliases) if (a.address == address) {
+        sync(a);
+        if (--a.uses == 0) {
+          aliases.remove(a);
+          host.shared(address, 0);
+          host.unmap(address, Math.max(1, a.bytes.length));
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static boolean crosses(long address, int size) { return (address & 65535) + size > PAGE; }
 
   private long slowRead(long address, int size) {
+    if (host != null) return ArmRaw.read(real(address, "read"), size);
     if (crosses(address, size)) {
       long value = 0;
       for (int i = size - 1; i >= 0; i--) value = value << 8 | r1(this, rd, address + i);
@@ -328,6 +444,7 @@ final class ArmMemory {
   }
 
   private void slowWrite(long address, int size, long value) {
+    if (host != null) { ArmRaw.write(real(address, "write"), size, value); return; }
     if (crosses(address, size)) {
       slowCheck(address, size);
       for (int i = 0; i < size; i++) w1(this, wr, address + i, value >>> 8 * i);
@@ -449,6 +566,7 @@ final class ArmMemory {
   // LDAR and LDAPR. Android runs with unaligned plain accesses allowed, atomic ones must be aligned.
   long acquire(long address, int size) {
     aligned(address, size);
+    if (host != null) return ArmRaw.acquire(real(address, "read"), size);
     byte[] b = span(rd, address, size - 1);
     if (b != null) return ArmRaw.acquire(b, (int) address & 65535, size);
     Page p = slow(address, size, READ);
@@ -457,6 +575,7 @@ final class ArmMemory {
 
   void release(long address, int size, long value) {
     aligned(address, size);
+    if (host != null) { ArmRaw.release(real(address, "write"), size, value); return; }
     byte[] b = span(wr, address, size - 1);
     if (b != null) { ArmRaw.release(b, (int) address & 65535, size, value); return; }
     Page p = slow(address, size, WRITE);
@@ -466,6 +585,7 @@ final class ArmMemory {
   /** Compare and exchange in the backing array. Returns what was there, zero extended. */
   long cas(long address, int size, long expected, long value) {
     aligned(address, size);
+    if (host != null) return ArmRaw.cas(real(address, "write"), size, expected, value);
     byte[] b = span(wr, address, size - 1);
     if (b != null) return ArmRaw.cas(b, (int) address & 65535, size, expected, value);
     Page p = slow(address, size, WRITE);
@@ -504,6 +624,7 @@ final class ArmMemory {
   void put(long address, byte[] bytes) { put(address, bytes, 0, bytes.length); }
 
   void put(long address, byte[] from, int start, int size) {
+    if (host != null) { if (size > 0) ArmRaw.put(real(address, "write"), from, start, size); return; }
     if (size > 1) chunk(address + size - 1, WRITE);
     while (size > 0) {
       byte[] b = chunk(address, WRITE);
@@ -517,13 +638,14 @@ final class ArmMemory {
 
   byte[] get(long address, int size) {
     if (size < 0) throw fault("invalid size", address);
-    if (size > 1) chunk(address + size - 1, READ);
+    if (host == null && size > 1) chunk(address + size - 1, READ);
     byte[] out = new byte[size];
     get(address, out, 0, size);
     return out;
   }
 
   void get(long address, byte[] to, int start, int size) {
+    if (host != null) { if (size > 0) ArmRaw.get(real(address, "read"), to, start, size); return; }
     while (size > 0) {
       byte[] b = chunk(address, READ);
       int n = run(address, size, READ);
@@ -536,6 +658,7 @@ final class ArmMemory {
 
   void fill(long address, long size, int value) {
     if (size < 0) throw fault("invalid size", address);
+    if (host != null) { if (size > 0) ArmRaw.fill(real(address, "write"), size, (byte) value); return; }
     if (size > 1) chunk(address + size - 1, WRITE);
     while (size > 0) {
       byte[] b = chunk(address, WRITE);
@@ -550,6 +673,7 @@ final class ArmMemory {
   void copy(long to, long from, long size) {
     if (size < 0 || size > LIMIT) throw fault("invalid size", to);
     if (size == 0 || to == from) return;
+    if (host != null) { ArmRaw.copy(real(from, "read"), real(to, "write"), size); return; }
     chunk(to + size - 1, WRITE);
     chunk(from + size - 1, READ);
     if (Long.compareUnsigned(to - from, size) < 0) { // the end of the source would be overwritten first
@@ -575,6 +699,11 @@ final class ArmMemory {
 
   /** Bytes before the first {@code value}, or {@code limit} if none of them has it. */
   long find(long address, int value, long limit) {
+    if (host != null) {
+      if (limit > 0) real(address, "read");
+      for (long i = 0; i < limit; i++) if ((byte) ArmRaw.read(address + i, 1) == (byte) value) return i;
+      return limit;
+    }
     long left = limit;
     for (long a = address; left > 0;) {
       byte[] b = chunk(a, READ);
@@ -587,6 +716,13 @@ final class ArmMemory {
   }
 
   int compare(long a, long b, long size) {
+    if (host != null) {
+      for (long i = 0; i < size; i++) {
+        int d = (int) (r1(this, rd, a + i) - r1(this, rd, b + i));
+        if (d != 0) return d;
+      }
+      return 0;
+    }
     while (size > 0) {
       byte[] x = chunk(a, READ), y = chunk(b, READ);
       int n = run(b, run(a, (int) Math.min(size, PAGE), READ), READ), i = offset(a), j = offset(b);
@@ -610,11 +746,16 @@ final class ArmMemory {
   long allocate(long size) { return heap.allocate(size, 16); }
   long allocateAligned(long size, long alignment) { return heap.allocate(size, alignment); }
   void free(long address) {
+    if (host != null) {
+      if (address != 0 && !hostUnshare(address)) hostFree(address);
+      return;
+    }
     if (address < IMAGE_END || !releaseShared(address)) heap.free(address);
   }
 
   /** Give an existing array a guest address, e.g. a file that two descriptors map. Java and guest see each other's writes. */
   synchronized long allocateShared(byte[] bytes) {
+    if (host != null) return hostShare(bytes);
     int length = Math.max(PAGE, bytes.length + PAGE - 1 & -PAGE);
     long base = IMAGE_END + (256L << 20);
     for (Map.Entry<Long, Long> r : shared.entrySet()) {
@@ -636,6 +777,7 @@ final class ArmMemory {
   }
 
   synchronized boolean releaseShared(long base) {
+    if (host != null) return hostUnshare(base);
     Long end = shared.remove(base);
     if (end == null) return false;
     mapped -= page(base).data.length;

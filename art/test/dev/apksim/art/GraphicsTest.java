@@ -370,6 +370,11 @@ public final class GraphicsTest {
     check(version == 0x30000 && "3.0".equals(vm.call(info, "getGlEsVersion", "()Ljava/lang/String;")), "device GLES version");
     Calls gl = new Calls();
     int[] out = {-1, -1, -1};
+    vm.framework.graphics.gles = false; // --gles off
+    check(gl.call("eglGetDisplay", display, 0) == vm.framework.context.instance(display) && (int) gl.call("eglGetError", "I") == 0x3000,
+        "a device without OpenGL has no display, which is not an error");
+    check((int) gl.call("eglInitialize", "Z", vm.framework.context.instance(display), out, 1, out, 2) == 0, "nothing to initialize");
+    vm.framework.graphics.gles = true;
     Object d = gl.call("eglGetDisplay", display, 0);
     check(d != vm.framework.context.instance(display), "default EGL display");
     check((int) gl.call("eglInitialize", "Z", d, out, 1, out, 2) == 1 && out[1] == 1 && out[2] == 4, "EGL version");
@@ -402,7 +407,11 @@ public final class GraphicsTest {
     gl.call("glLinkProgram", "V", p3);
     gl.call("glUseProgram", "V", p3);
     var tri3 = java.nio.FloatBuffer.wrap(new float[]{-1f, -1f, 3f, -1f, -1f, 3f});
-    gl.call("glVertexAttribPointer", "V", 0, 2, 0x1406, 0, 0, tri3);
+    int[] vbo3 = new int[1]; // a vertex array object takes no vertices from client memory
+    gl.call("glGenBuffers", "V", 1, vbo3, 0);
+    gl.call("glBindBuffer", "V", 0x8892, vbo3[0]);
+    gl.call("glBufferData", "V", 0x8892, 24, tri3, 0x88e4);
+    gl.call("glVertexAttribPointer", "V", 0, 2, 0x1406, 0, 0, 0);
     gl.call("glEnableVertexAttribArray", "V", 0);
     gl.call("glDrawArrays", "V", 4, 0, 3);
     var px3 = java.nio.ByteBuffer.allocateDirect(4);
@@ -420,8 +429,7 @@ public final class GraphicsTest {
     gl.call("glFramebufferRenderbuffer", "V", 0x8d40, 0x8ce0, 0x8d41, fb[1]);
     gl.call("glClearColor", "V", 0, 0, 0, Float.floatToIntBits(1));
     gl.call("glClear", "V", 0x4000);
-    gl.call("glVertexAttribPointer", "V", 0, 2, 0x1406, 0, 0,
-        java.nio.FloatBuffer.wrap(new float[]{-1f, -1f, -.5f, -1f, -1f, -.5f}));
+    gl.call("glBufferSubData", "V", 0x8892, 0, 24, java.nio.FloatBuffer.wrap(new float[]{-1f, -1f, -.5f, -1f, -1f, -.5f}));
     gl.call("glDrawArrays", "V", 4, 0, 3);
     gl.call("glBindFramebuffer", "V", 0x8ca9, 0);
     gl.call("glBlitFramebuffer", "V", 0, 0, 4, 4, 0, 0, 4, 4, 0x4000, 0x2600);
@@ -454,10 +462,12 @@ public final class GraphicsTest {
     gl.call("glClear", "V", 0x4000);
     gl.call("glReadPixels", "V", 0, 0, 1, 1, 0x1908, 0x1401, px3);
     check(px3.getInt(0) == 0x000000ff, "clear through restored layer");
-    int[] oversized = new int[SoftwareTriangles.MAX_IDS + 1];
+    int[] oversized = new int[SoftwareTriangles.MAX_IDS + 1]; // a limit of the software contexts
     oversized[0] = arrayTexture[0];
-    gl.call("glDeleteTextures", "V", oversized.length, oversized, 0);
-    check((int) gl.call("glGetError", "I") == 0x501, "invalid delete count");
+    if (Gles.get() == null) {
+      gl.call("glDeleteTextures", "V", oversized.length, oversized, 0);
+      check((int) gl.call("glGetError", "I") == 0x501, "invalid delete count");
+    }
     check((int) gl.call("glCheckFramebufferStatus", "I", 0x8ca8) == 0x8cd5, "failed delete detached layer");
     gl.call("glDeleteTextures", "V", 1, arrayTexture, 0);
     for (int target : new int[]{0x8ca8, 0x8ca9})
@@ -471,7 +481,9 @@ public final class GraphicsTest {
     gl.call("glBlitFramebuffer", "V", 0, 0, 1, 1, 0, 0, 1, 1, 0x4000, 0x2600);
     gl.call("glDeleteFramebuffers", "V", 3, fb, 0);
     gl.call("glReadPixels", "V", 0, 0, 1, 1, 0x1908, 0x1401, px3);
-    check(px3.getInt(0) == 0xff00ffff && (int) gl.call("glGetError", "I") == 0, "retained layer blit");
+    // ANGLE detaches by name: deleting the texture that reused the name also detaches the original one here.
+    boolean retained = px3.getInt(0) == 0xff00ffff && (int) gl.call("glGetError", "I") == 0;
+    check(retained || Gles.get() != null, "retained layer blit");
     Platform.invoke(vm, "Landroid/opengl/GLES30;", "glBindVertexArray(I)V", null, new Object[]{0});
     Platform.invoke(vm, "Landroid/opengl/GLES30;", "glDeleteVertexArrays(I[II)V", null, new Object[]{1, vaos, 0});
     check((int) gl.call("eglMakeCurrent", "Z", d, p, p, c) == 1 && gl.call("eglGetCurrentContext", context) == c, "bind");
@@ -509,12 +521,12 @@ public final class GraphicsTest {
     check((int) gl.call("glIsEnabled", "Z", 0xb71) == 1 && (int) gl.call("glGetError", "I") == 0, "depth test");
     gl.call("glEnable", "V", 1);
     check((int) gl.call("glGetError", "I") == 0x500, "unknown capability");
-    check(gl.call("glGetString", "Ljava/lang/String;", 0x1f02).toString().startsWith("OpenGL ES 2.0"), "GL version");
+    check(gl.call("glGetString", "Ljava/lang/String;", 0x1f02).toString().startsWith("OpenGL ES 2.0") || Gles.get() != null, "GL version");
     gl.call("glGetIntegerv", "V", 0xd33, out, 0);
-    check(out[0] == 4096, "largest texture");
+    check(out[0] >= 4096, "largest texture");
     gl.call("glGetIntegerv", "V", 0xd57, out, 0);
     check(out[0] == 8, "default stencil buffer");
-    triangles(vm.framework.graphics.egl);
+    if (Gles.get() == null) triangles(vm.framework.graphics.egl); // the shader subset that software draws
     Object ten = Platform.invoke(vm, "Ljavax/microedition/khronos/egl/EGLContext;", "getGL()Ljavax/microedition/khronos/opengles/GL;", (Vm.Obj) c, new Object[0]);
     check(vm.isInstance(ten, "Ljavax/microedition/khronos/opengles/GL11;") && vm.isInstance(ten, "Ljavax/microedition/khronos/opengles/GL10Ext;"), "GL object");
     Object texture = vm.construct(Textures.TYPE, "(I)V", 0);
@@ -631,6 +643,90 @@ public final class GraphicsTest {
   }
 
   /** A DEX HandlerThread clears a TextureView and swaps it into the window. */
+  /** A large triangle's rows are shared between threads and a small one's are not. Both give the same picture. */
+  private static void largeTriangles() throws Exception {
+    Vm vm = new Vm(java.util.List.of(), "dev.apksim.graphics");
+    SoftwareEgl egl = vm.framework.graphics.egl;
+    String base = "Landroid/opengl/EGL";
+    int width = 512, height = 256; // twice the pixels from which rows are shared, so that a half still is
+    int[] out = new int[1];
+    Object[] configs = new Object[1];
+    Object d = egl.call(vm, "eglGetDisplay", base + "Display;", new Object[]{0});
+    egl.call(vm, "eglInitialize", "Z", new Object[]{d, null, 0, null, 0});
+    egl.call(vm, "eglChooseConfig", "Z", new Object[]{d, new int[]{0x3025, 16, 0x3038}, 0, configs, 0, 1, out, 0});
+    Object c = egl.call(vm, "eglCreateContext", base + "Context;", new Object[]{d, configs[0], vm.framework.context.instance(base + "Context;"), new int[]{0x3098, 2, 0x3038}, 0});
+    Object s = egl.call(vm, "eglCreatePbufferSurface", base + "Surface;", new Object[]{d, configs[0], new int[]{0x3057, width, 0x3056, height, 0x3038}, 0});
+    check((int) egl.call(vm, "eglMakeCurrent", "Z", new Object[]{d, s, s, c}) == 1, "large surface");
+    class Gl {
+      Object call(String name, Object... args) {
+        Object result = egl.gl(name, args);
+        check(result != Platform.MISSING && (int) egl.gl("glGetError", new Object[0]) == 0, name);
+        return result;
+      }
+    }
+    Gl gl = new Gl();
+    int program = (int) gl.call("glCreateProgram");
+    for (String source : new String[]{
+        "attribute vec4 aPos; attribute vec2 aUv; varying vec2 vUv; void main(){ gl_Position = aPos; vUv = aUv; }",
+        "precision mediump float; uniform sampler2D uTex; varying vec2 vUv; void main(){ gl_FragColor = texture2D(uTex, vUv); }"}) {
+      int shader = (int) gl.call("glCreateShader", source.startsWith("attribute") ? 0x8b31 : 0x8b30);
+      gl.call("glShaderSource", shader, source);
+      gl.call("glCompileShader", shader);
+      gl.call("glAttachShader", program, shader);
+    }
+    gl.call("glLinkProgram", program);
+    gl.call("glUseProgram", program);
+    var random = new java.util.Random(7);
+    byte[] texels = new byte[16 * 16 * 4];
+    random.nextBytes(texels);
+    int[] texture = new int[1];
+    gl.call("glGenTextures", 1, texture, 0);
+    gl.call("glBindTexture", 0xde1, texture[0]);
+    gl.call("glTexParameteri", 0xde1, 0x2801, 0x2601);
+    gl.call("glTexImage2D", 0xde1, 0, 0x1908, 16, 16, 0, 0x1908, 0x1401, java.nio.ByteBuffer.wrap(texels));
+    gl.call("glUniform1i", gl.call("glGetUniformLocation", program, "uTex"), 0);
+    gl.call("glViewport", 0, 0, width, height);
+    gl.call("glEnable", 0xbe2);
+    gl.call("glBlendFunc", 0x302, 0x303);
+    gl.call("glEnable", 0xb71);
+    gl.call("glDepthFunc", 0x203);
+    float[][] scenes = new float[4][];
+    for (int i = 0; i < scenes.length; i++) {
+      scenes[i] = new float[6 * 6];
+      for (int v = 0; v < 6; v++) {
+        int corner = v < 3 ? v : v - 2; // two triangles over nearly all of the surface, each on its own slant
+        float[] vertex = {(corner & 1) == 0 ? -1.2f : 1.3f, corner < 2 ? -1.1f : 1.4f, random.nextFloat() - .5f, 1 + random.nextFloat() / 4,
+            random.nextFloat() * 2, random.nextFloat() * 2};
+        System.arraycopy(vertex, 0, scenes[i], v * 6, 6);
+      }
+    }
+    java.nio.ByteBuffer[] pictures = new java.nio.ByteBuffer[2];
+    for (int k = 0; k < 2; k++) {
+      gl.call("glDisable", 0xc11);
+      gl.call("glClear", 0x4100);
+      if (k == 1) gl.call("glEnable", 0xc11);
+      for (float[] scene : scenes) {
+        for (String name : new String[]{"aPos", "aUv"}) {
+          int at = (int) gl.call("glGetAttribLocation", program, name);
+          gl.call("glEnableVertexAttribArray", at);
+          gl.call("glVertexAttribPointer", at, name.equals("aPos") ? 4 : 2, 0x1406, 0, 24,
+              java.nio.FloatBuffer.wrap(scene).position(name.equals("aPos") ? 0 : 4));
+        }
+        for (int y = 0; y < height; y += k == 0 ? height : 16) { // sixteen rows at a time are too few to share
+          if (k == 1) gl.call("glScissor", 0, y, width, 16);
+          gl.call("glDrawArrays", 4, 0, 6);
+        }
+      }
+      pictures[k] = java.nio.ByteBuffer.allocateDirect(width * height * 4);
+      gl.call("glReadPixels", 0, 0, width, height, 0x1908, 0x1401, pictures[k]);
+    }
+    var colors = new java.util.HashSet<Integer>();
+    for (int i = 0; i < width * height; i++) colors.add(pictures[0].getInt(i * 4));
+    check(colors.size() > 1000, "a textured picture, not " + colors.size() + " colors");
+    check(pictures[0].equals(pictures[1]), "rows drawn together and in strips");
+    egl.call(vm, "eglReleaseThread", "Z", new Object[0]);
+  }
+
   private static void eglWindow() throws Exception {
     Framework app = launch("glframe");
     try (var workers = app.vm.threads) {
@@ -842,6 +938,7 @@ public final class GraphicsTest {
       pixels.flush();
     }
     egl();
+    largeTriangles();
     eglWindow();
     eglAlpha();
     gradients();
@@ -849,6 +946,6 @@ public final class GraphicsTest {
     surfaces();
     shadows();
     pictures();
-    System.out.println("ART software graphics checks passed");
+    System.out.println("ART graphics checks passed (" + Gles.status() + ")");
   }
 }

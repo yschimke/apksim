@@ -88,10 +88,11 @@ final class Vm {
   private final DexLinks[] links;
   private volatile DexLinks[] path;
   private final Map<String, DexClass> classes = new ConcurrentHashMap<>();
+  /** Guards what classes know of their subclasses (DexClass.sole). */
+  final Object hierarchy = new Object();
   private final Set<String> absentClasses = ConcurrentHashMap.newKeySet();
   private final Map<String, TypeLink> types = new ConcurrentHashMap<>();
-  // Methods by descriptor, then name: a lookup from the framework builds no string.
-  private final Map<String, Map<String, MethodKey>> keys = new ConcurrentHashMap<>();
+  final MethodKey.Table keys = new MethodKey.Table();
   final MethodKey clinitKey = key("<clinit>", "()V"), equalsKey = key("equals", "(Ljava/lang/Object;)Z"),
       hashKey = key("hashCode", "()I"), constructorKey = key("<init>", "()V");
   private final ArrayTypes arrayTypes = new ArrayTypes();
@@ -195,20 +196,27 @@ final class Vm {
     return raced == null ? made : raced;
   }
 
-  MethodKey key(String name, String descriptor) {
-    Map<String, MethodKey> names = keys.get(descriptor);
-    if (names == null) names = keys.computeIfAbsent(descriptor, d -> new ConcurrentHashMap<>(4));
-    MethodKey known = names.get(name);
-    return known != null ? known : names.computeIfAbsent(name, n -> new MethodKey(n, descriptor));
-  }
+  MethodKey key(String name, String descriptor) { return keys.key(name, descriptor); }
 
-  static String hostType(Class<?> c) { return HOST_TYPES.get(c); }
+  /** Asked about the library object behind most arguments. A class value takes dozens of instructions in C1's code. */
+  static String hostType(Class<?> c) {
+    int at = c.hashCode() & RECENT_TYPES.length - 1;
+    HostType known = RECENT_TYPES[at];
+    if (known == null || known.type != c) RECENT_TYPES[at] = known = new HostType(c, HOST_TYPES.get(c));
+    return known.name;
+  }
+  private record HostType(Class<?> type, String name) {}
+  private static final HostType[] RECENT_TYPES = new HostType[256];
 
   void trim() {
     files.forEach(DexFile::clearCaches);
+    for (DexClass c : classes.values()) c.methods.trim();
     ArmRuntime arm = natives.started();
     if (arm != null) arm.mem.trim();
     Scratch.clear();
+    Hosts.trim();
+    Members.trim();
+    Gpu.idle();
   }
   int loaded() { return classes.size(); }
   static Object ref(Object value) { return value instanceof Integer i && i == 0 ? null : value; }
@@ -267,6 +275,15 @@ final class Vm {
     if (from.getClass() != to.getClass()) return false;
     String type = arrayTypes.get(to);
     return type == null || type.equals(arrayTypes.get(from));
+  }
+  /** What an array of references may hold, or null for any object. */
+  TypeLink component(Object[] array) {
+    ArrayTypes.Entry known = arrayTypes.entry(array);
+    if (known != null) {
+      TypeLink component = known.component;
+      return component != null ? component : (known.component = link(known.type.substring(1)));
+    }
+    return array.getClass() == Object[].class ? null : link(hostType(array.getClass()).substring(1));
   }
   String arrayType(Object array) {
     // A primitive array's host class says it all. Any array of references may stand for a guest type.
@@ -365,6 +382,11 @@ final class Vm {
         || type.equals(SystemManagers.INFLATER);
   }
 
+  /** Whether the framework answers for a type, where no class of the APK or the kit does. */
+  static boolean framework(String owner) {
+    return owner.startsWith("Landroid/") || owner.startsWith(XML) || owner.startsWith(NoGpu.KHRONOS);
+  }
+
   private static final Map<String, Boolean> LIBRARY = new ConcurrentHashMap<>();
 
   /** Never a class of an APK. Asked several times for every call that leaves the guest, so it is worked out once for a type. */
@@ -375,9 +397,8 @@ final class Vm {
   }
 
   boolean inApk(String type) {
-    String name = type.substring(1, type.length() - 1);
     DexLinks[] current = path;
-    for (int i = 0; i < current.length - 1; ++i) if (current[i].dex.classDefIndex(name) >= 0) return true;
+    for (int i = 0; i < current.length - 1; ++i) if (current[i].dex.classDefIndexOf(type) >= 0) return true;
     return false;
   }
 
@@ -386,11 +407,10 @@ final class Vm {
     DexClass known = classes.get(type);
     if (known != null) return known;
     if (!type.startsWith("L") || library(type)) return null;
-    String internal = type.substring(1, type.length() - 1);
     if (type.startsWith(GuestDex.PREFIX)) {
       DexLinks source = loaders.source(type);
       if (source == null) return null;
-      DexClass made = new DexClass(this, source.dex, source, source.dex.classDefIndex(internal));
+      DexClass made = new DexClass(this, source.dex, source, source.dex.classDefIndexOf(type));
       DexClass raced = classes.putIfAbsent(type, made);
       return raced == null ? made : raced;
     }
@@ -399,7 +419,7 @@ final class Vm {
     DexLinks[] current = path;
     for (DexLinks l : current) {
       if (kit != (l == links[links.length - 1])) continue;
-      int index = l.dex.classDefIndex(internal);
+      int index = l.dex.classDefIndexOf(type);
       if (index < 0) continue;
       DexClass d = new DexClass(this, l.dex, l, index);
       DexClass raced = classes.putIfAbsent(d.type, d);
@@ -589,24 +609,24 @@ final class Vm {
 
   Object invoke(int opcode, MethodRef m, Object[] words, String caller) {
     Object receiver = opcode == 0x71 ? null : Objects.requireNonNull(ref(words[0]));
-    return dispatch(opcode == 0x6e || opcode == 0x72 ? receiverType(receiver, m) : m.owner(),
+    return dispatch(opcode == 0x6e || opcode == 0x72 ? receiverType(receiver, m.owner()) : m.owner(),
         key(m.name(), m.descriptor()), receiver, words, caller);
   }
 
   /** The class whose method a virtual call on a receiver names. */
-  String receiverType(Object receiver, MethodRef m) {
+  String receiverType(Object receiver, String named) {
     String owner = type(receiver);
     // A host interface can be the public contract of a nonpublic JDK implementation.
-    if (owner.equals(m.owner()) || !HostApi.boot(m.owner())) return owner;
-    if (!(receiver instanceof Obj || receiver instanceof Type)) return m.owner();
-    if (m.owner().equals("Ljava/lang/Object;")) return owner; // which may have its own toString
+    if (owner.equals(named) || !HostApi.boot(named)) return owner;
+    if (!(receiver instanceof Obj || receiver instanceof Type)) return named;
+    if (named.equals("Ljava/lang/Object;")) return owner; // which may have its own toString
     // The engine's own classes answer for the interfaces they implement (ServiceLoader as an Iterable).
-    return HostApi.boot(owner) && !HostApi.virtual(owner) ? m.owner() : owner;
+    return HostApi.boot(owner) && !HostApi.virtual(owner) ? named : owner;
   }
 
   /** A call by name with boxed words: from the framework, reflection and natives, and every call the platform answers. */
   Object dispatch(String owner, MethodKey k, Object receiver, Object[] words, String caller) {
-    String name = k.name, descriptor = k.descriptor, key = k.key;
+    String name = k.name, descriptor = k.descriptor, key = k.text();
     if (receiver instanceof Obj obj && obj.data instanceof GuestMember member && !(receiver instanceof Inst))
       { if (member.matches(key)) return member.call(this, key, words, caller); }
     else if (receiver instanceof Obj o && o.data instanceof Dynamic.Target t && t.matches(key)) return t.call(this, key, words);
@@ -642,7 +662,7 @@ final class Vm {
       if (key.equals("equals(Ljava/lang/Object;)Z")) return Peer.same(this, obj, args[0]);
       if (key.equals("hashCode()I")) return Peer.hash(this, obj);
       if (key.equals("toString()Ljava/lang/String;")) {
-        if (owner.startsWith("Landroid/") || owner.startsWith(XML) || owner.startsWith(NoGpu.KHRONOS)) {
+        if (framework(owner)) {
           Object text = Platform.invoke(this, owner, key, obj, args);
           if (text != Platform.MISSING) return text;
         }
@@ -650,7 +670,7 @@ final class Vm {
         if (HostApi.boot(owner)) return binaryName(obj.type) + "@" + Integer.toHexString(System.identityHashCode(obj));
       }
     }
-    if (owner.startsWith("Landroid/") || owner.startsWith(XML) || owner.startsWith(NoGpu.KHRONOS)) {
+    if (framework(owner)) {
       try { return framework.invoke(owner, k, receiver, args); }
       catch (UnsupportedOperationException e) {
         // Every object prints as something. Platform classes with text of their own answer before this.
@@ -702,7 +722,7 @@ final class Vm {
     try {
       if ((m.access & 0x100) != 0) {
         Object[] values = Interpreter.box(m.key, !m.isStatic(), p, r);
-        Object result = Kit.has(m.owner.type) ? KitNatives.call(this, m.owner.type, m.key.key, values) : natives.invoke(m.owner.type, m.key.key, m.access, values);
+        Object result = Kit.has(m.owner.type) ? KitNatives.call(this, m.owner.type, m.key.text(), values) : natives.invoke(m.owner.type, m.key.text(), m.access, values);
         return store(result, m.key.returns, p, m);
       }
       if (m.code == 0) throw new Thrown(new AbstractMethodError(m.toString()));

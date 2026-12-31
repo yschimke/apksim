@@ -155,7 +155,7 @@ final class GuestNetwork {
   void trust(String spec) throws IOException, GeneralSecurityException {
     byte[] pem = spec.startsWith("inline:")
         ? Base64.getDecoder().decode(spec.substring(7))
-        : Files.readAllBytes(Path.of(spec));
+        : Files.readAllBytes(Standby.path(spec));
     List<X509Certificate> certs = new ArrayList<>();
     try (InputStream in = new ByteArrayInputStream(pem)) {
       for (var cert : CertificateFactory.getInstance("X.509").generateCertificates(in)) {

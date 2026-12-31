@@ -34,6 +34,12 @@ final class Settle {
     frames = app.frames();
     boolean loading = app.vm.nativeWebView && dev.apksim.webview.Mac.loading();
     boolean busy = loading || (!app.stack.isEmpty() && (app.dirty || app.held)) || app.nextSettleDelay() <= horizon;
+    if (app.vm.processes != null && !app.vm.processes.isOther()) {
+      for (Screen screen : app.stack) {
+        if (screen.remote != null && !screen.remoteEnded && app.vm.processes.busy(screen, horizon)) busy = true;
+        if (!screen.translucent()) break;
+      }
+    }
     if (busy) since = -1;
     else if (since < 0 || drew) since = elapsed;
     String result;

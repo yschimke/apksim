@@ -10,7 +10,6 @@ import java.util.*;
 
 /** Input and inspection commands of the control channel. Touches and keys go through the windows as a device's do. */
 final class Commands {
-  private static final int FRAME = 16;
   private final Framework fw;
   private long fpsStart = System.nanoTime();
   private int fpsFrames;
@@ -78,6 +77,11 @@ final class Commands {
   }
   private void press(int code, int held) {
     if (ArtRecorder.inputOn && vm.recorder != null) vm.recorder.recordKey(code, held, fw.input.isPasswordInput());
+    if (held == 0 && fw.launcher.handleSystemKey(code)) return;
+    if (fw.launcher.isShown()) {
+      fw.launcher.key(code);
+      return;
+    }
     if (code == 4) {
       back();
       return;
@@ -107,8 +111,7 @@ final class Commands {
   }
   private void turn(long until) {
     fw.tick();
-    long left = until - System.nanoTime();
-    if (left > 0) try { Thread.sleep(left / 1_000_000, (int) (left % 1_000_000)); }
+    try { Pacing.sleepUntil(until); }
     catch (InterruptedException e) { Thread.currentThread().interrupt(); }
   }
 
@@ -123,11 +126,11 @@ final class Commands {
     if (!fw.finished()) fw.tick(); // a click is posted, and its effect belongs to the answer
   }
 
-  /** Fingers move in steps of a frame, at the pace of the clock, so that velocities are those of the gesture. */
+  /** Fingers move in steps of a frame of the display, at the pace of the clock, so that velocities are those of the gesture. */
   private void move(float[][] from, float[][] to, int ms) {
     down = at = fw.now();
     fingers.clear();
-    int n = from.length, steps = Math.max(1, ms / FRAME);
+    int n = from.length, steps = (int) Math.max(1, ms * 1_000_000L / fw.frameNanos());
     long start = System.nanoTime();
     for (int i = 0; i < n; i++) {
       fingers.put(i, from[i].clone());
@@ -200,7 +203,7 @@ final class Commands {
     } catch (NumberFormatException e) { return "error: invalid touch arguments"; }
   }
 
-  private static int[] numbers(String arg, int min, int max) {
+  static int[] numbers(String arg, int min, int max) {
     String[] parts = arg.trim().split("\\s+");
     if (parts.length < min || parts.length > max) return null;
     int[] out = new int[parts.length];
@@ -241,6 +244,17 @@ final class Commands {
     finally { Scratch.done(image); }
   }
 
+  // Only the host process owns the launcher. A stopped child must not consume
+  // home-screen input or answer inspection requests for the visible launcher.
+  private boolean launcherHandles(String verb, String arg) {
+    if (!fw.launcher.enabled()) return false;
+    if (fw.launcher.isShown()) return !verb.equals("permission");
+    if (!verb.equals("key")) return false;
+    String key = arg.split(" ", 2)[0].toUpperCase(Locale.ROOT);
+    if (key.startsWith("KEYCODE_")) key = key.substring(8);
+    return key.equals("HOME") || fw.launcher.watch() && key.equals("STEM_PRIMARY");
+  }
+
   String command(String line) throws IOException {
     fw.tick();
     if (fw.finished()) return "error: no activity";
@@ -248,12 +262,22 @@ final class Commands {
     int space = line.indexOf(' ');
     String verb = space < 0 ? line : line.substring(0, space);
     String arg = space < 0 ? "" : line.substring(space + 1);
-    if (s == null) switch (verb) {
-      case "back", "backgesture", "key", "tap", "tap-text", "touch", "hover", "wheel", "swipe", "drag", "pinch",
+    if (!fw.launcher.enabled() && fw.plugins != null) {
+      String response = fw.plugins.wearCommand(verb, arg);
+      if (response != null) return response;
+    }
+    if (s == null && !fw.launcher.isShown()
+        && !(verb.equals("shot") && fw.plugins != null && fw.plugins.showingWear())) switch (verb) {
+      case "back", "backgesture", "key", "tap", "tap-text", "touch", "hover", "wheel", "rotary", "swipe", "drag", "pinch",
            "type", "type64", "keyboard", "ui", "nodes", "insets", "viewtree", "shot", "redraw", "recreate",
-           "home", "resume", "lock", "unlock", "process-death" -> { return "error: no activity"; }
+           "process-death" -> { return "error: no activity"; }
+      case "home", "resume", "lock", "unlock" -> { if (!fw.launcher.enabled()) return "error: no activity"; }
     }
     if (fw.behind.refuses(verb)) return "error: the app is behind the home screen (resume brings it back)";
+    if (s != null && s.remote != null && !s.remoteEnded && !launcherHandles(verb, arg)) {
+      String remote = vm.processes.control(s, verb, line);
+      if (remote != null) return remote;
+    }
     if (vm.recorder != null) {
       if (verb.equals("tap") || verb.equals("tap-text") || verb.equals("swipe") || verb.equals("drag")
           || verb.equals("touch") || verb.equals("key") || verb.equals("type") || verb.equals("type64")
@@ -268,9 +292,35 @@ final class Commands {
     }
     switch (verb) {
       case "home" -> fw.behind.leave(true);
-      case "resume" -> fw.behind.back();
+      case "resume" -> {
+        if (fw.stack.isEmpty() && fw.launcher.enabled()) return "error: no activity";
+        fw.behind.back();
+      }
       case "lock" -> fw.behind.lock();
       case "unlock" -> fw.behind.back();
+      case "launcher" -> { return fw.launcher.launcherCommand(arg); }
+      case "notifications" -> { return fw.launcher.notificationsCommand(arg); }
+      case "tile" -> { return ArtWearTiles.of(vm).command(arg); }
+      case "watchface" -> { return ArtWearWatchFaces.of(vm).command(arg); }
+      case "complication" -> { return ArtWearComplications.of(vm).command(arg); }
+      case "rotary" -> {
+        float delta;
+        try { delta = Float.parseFloat(arg.trim()); }
+        catch (NumberFormatException e) { return "error: usage: rotary DELTA"; }
+        if (fw.launcher.isShown()) {
+          fw.launcher.rotary(delta);
+        } else {
+          Win win = fw.windows.top();
+          if (win != null) {
+            Motion m = Motion.make(vm, 8, fw.now(), fw.now(), fw.width / 2f - win.x, fw.height / 2f - win.y);
+            m.source = 0x400000; // SOURCE_ROTARY_ENCODER
+            m.scrollY = -delta;
+            m.rawX = win.x;
+            m.rawY = win.y;
+            win.root.vGeneric(m);
+          }
+        }
+      }
       case "process-death" -> { // every activity is made again from its saved state, and nothing it retained is kept
         boolean away = fw.behind.away;
         fw.behind.leave(true);
@@ -287,6 +337,7 @@ final class Commands {
         if (arg.isEmpty()) return TimeZone.getDefault().getID();
         if (!java.util.Set.of(TimeZone.getAvailableIDs()).contains(arg.trim())) return "error: no time zone " + arg.trim();
         TimeZone.setDefault(TimeZone.getTimeZone(arg.trim()));
+        if (fw.launcher.isShown()) fw.dirty = true;
         if (vm.processes != null) vm.processes.deviceChanged("timezone", arg, "ok");
         return "ok";
       }
@@ -305,6 +356,7 @@ final class Commands {
         try {
           long targetMs = java.time.Instant.parse(arg.trim()).toEpochMilli();
           vm.clockOffset = targetMs - System.currentTimeMillis();
+          if (fw.launcher.isShown()) fw.dirty = true;
         } catch (Exception e) {
           return "error: usage: clock ISO-8601";
         }
@@ -319,9 +371,15 @@ final class Commands {
           String local = Jobs.of(vm).runNow(id);
           if (local != null) return local;
           if (vm.processes != null) {
+            String failure = null;
             for (var e : vm.processes.queryWork(new String[]{"jobs", "run", String.valueOf(id)}).entrySet()) {
-              if (e.getValue() != null && !e.getValue().isEmpty()) return "[" + e.getKey() + "] " + e.getValue();
+              if (e.getValue() == null || e.getValue().isEmpty()) continue;
+              String answer = "[" + e.getKey() + "] " + e.getValue();
+              // A busy activity process must not hide the scheduler's successful reply.
+              if (e.getValue().startsWith("ran job ")) return answer;
+              failure = answer;
             }
+            if (failure != null) return failure;
           }
           return "error: no job " + id;
         }
@@ -374,7 +432,11 @@ final class Commands {
         }
         return "ok " + exit + " " + Base64.getEncoder().encodeToString(out);
       }
-      case "fold" -> { return ArtFold.of(vm).command(vm, arg); }
+      case "fold" -> {
+        String reply = ArtFold.of(vm).command(vm, arg);
+        if (vm.processes != null && reply.equals("ok")) vm.processes.deviceChanged(verb, arg, reply);
+        return reply;
+      }
       case "bars" -> { return ArtSystemBars.of(vm).command(vm, arg); }
       case "sysfs" -> { return ArtSysfs.of(vm).command(arg); }
       case "skin" -> { return ArtSkin.of(vm).command(fw, arg); }
@@ -408,7 +470,8 @@ final class Commands {
         }
         return "maxfps " + fw.maxFps;
       }
-      case "frames" -> { return "frames=" + fw.frames() + " (guest UI frames)"; }
+      case "renderer" -> { return Gpu.status(); }
+      case "frames" -> { return "frames=" + fw.frames() + " (guest UI frames), " + fw.pace.read(fw.frameNanos()); }
       case "fps" -> {
         long end = System.nanoTime();
         int count = fw.frames() - fpsFrames;
@@ -449,7 +512,7 @@ final class Commands {
         if (trimmed.startsWith("--skin ")) { withSkin = true; trimmed = trimmed.substring(7).trim(); }
         else if (trimmed.startsWith("--raw ")) { trimmed = trimmed.substring(6).trim(); }
         if (trimmed.isBlank() || trimmed.startsWith("--")) return "error: usage: shot [--skin|--raw] FILE.png";
-        write(Path.of(trimmed), withSkin);
+        write(Standby.path(trimmed), withSkin);
       }
       case "restart" -> { return fw.restartFresh(arg); }
       case "diff" -> { return diffImages(arg); }
@@ -462,6 +525,10 @@ final class Commands {
           } catch (IllegalArgumentException | java.nio.charset.CharacterCodingException e) {
             return "error: expected base64 UTF-8 text";
           }
+        }
+        if (fw.launcher.isShown()) {
+          if (fw.launcher.type(arg)) break;
+          return "error: no focused text field";
         }
         if (fw.input.type(arg)) {
           if (ArtRecorder.inputOn && vm.recorder != null) {
@@ -482,32 +549,40 @@ final class Commands {
         int[] n = numbers(arg, 4, 5);
         if (n == null) return "error: usage: " + verb + " X Y X2 Y2 [MS]";
         if (n.length == 5 && n[4] < 0) return "error: negative duration";
-        move(new float[][]{{n[0], n[1]}}, new float[][]{{n[2], n[3]}}, n.length == 5 ? n[4] : 300);
+        if (fw.launcher.isShown()) fw.launcher.swipe(n[0], n[1], n[2], n[3], n.length == 5 ? n[4] : 300);
+        else move(new float[][]{{n[0], n[1]}}, new float[][]{{n[2], n[3]}}, n.length == 5 ? n[4] : 300);
       }
       case "wheel" -> {
         int[] n = numbers(arg, 3, 4);
         if (n == null) return "error: usage: wheel X Y DY [DX]";
-        fw.windows.wheel(n[0], n[1], n.length == 4 ? n[3] : 0, n[2]);
+        if (fw.launcher.isShown()) fw.launcher.rotary(-n[2]);
+        else fw.windows.wheel(n[0], n[1], n.length == 4 ? n[3] : 0, n[2]);
       }
       case "hover" -> { // the mouse, with no button down
         int[] n = numbers(arg, 2, 2);
         if (n == null) return "error: usage: hover X Y";
         fw.windows.hover(n[0], n[1]);
       }
-      case "touch" -> { return touch(arg.trim().split("\\s+")); }
+      case "touch" -> { return fw.launcher.isShown() ? fw.launcher.touch(arg.trim().split("\\s+")) : touch(arg.trim().split("\\s+")); }
       case "tap" -> {
         int[] n = numbers(arg, 2, 2);
         if (n == null) return "error: usage: tap X Y";
-        tap(n[0], n[1]);
+        if (fw.launcher.isShown()) fw.launcher.tap(n[0], n[1]);
+        else tap(n[0], n[1]);
       }
       case "tap-text" -> {
         if (arg.isBlank()) return "error: usage: tap-text TEXT";
-        int[] at = fw.windows.match(arg);
+        int[] at = fw.launcher.isShown() ? fw.launcher.match(arg) : fw.windows.match(arg);
         if (at == null) return "error: not found: " + arg;
-        tap(at[0], at[1]);
+        if (fw.launcher.isShown()) fw.launcher.tap(at[0], at[1]);
+        else tap(at[0], at[1]);
         return "tapped " + at[0] + "," + at[1];
       }
-      case "back" -> { back(); if (!fw.finished()) fw.tick(); }
+      case "back" -> {
+        if (fw.launcher.isShown()) fw.launcher.back();
+        else back();
+        if (!fw.finished()) fw.tick();
+      }
       case "backgesture" -> { return gesture.command(arg); }
       case "recreate" -> fw.recreateStack();
       case "key" -> { return key(arg); }
@@ -526,7 +601,10 @@ final class Commands {
         }
         return "software keyboard " + (fw.soft ? "on" : "off") + ", " + (fw.ime ? "showing (" + fw.height / 3 + " px)" : "hidden");
       }
-      default -> { return "error: not supported by the art engine: " + verb; }
+      default -> {
+        String result = fw.plugins == null ? null : fw.plugins.command(verb, arg);
+        return result == null ? "error: not supported by the art engine: " + verb : result;
+      }
     }
     return "ok";
   }
@@ -561,9 +639,9 @@ final class Commands {
   private static String diffImages(String arg) throws IOException {
     String[] parts = arg.trim().split("\\s+");
     if (parts.length < 2 || parts.length > 4) return "error: usage: diff GOLDEN ACTUAL [MAP] [DELTA]";
-    Path goldenPath = Path.of(parts[0]).toAbsolutePath();
-    Path actualPath = Path.of(parts[1]).toAbsolutePath();
-    Path mapPath = parts.length >= 3 && !parts[2].matches("[0-9]+") ? Path.of(parts[2]).toAbsolutePath() : null;
+    Path goldenPath = Standby.path(parts[0]);
+    Path actualPath = Standby.path(parts[1]);
+    Path mapPath = parts.length >= 3 && !parts[2].matches("[0-9]+") ? Standby.path(parts[2]) : null;
     int delta = 0;
     try {
       if (parts.length == 4) delta = Integer.parseInt(parts[3]);
@@ -626,8 +704,7 @@ final class Commands {
       case "biometrics" -> Biometrics.of(vm).command(arg.trim());
       default -> DisplayControls.command(vm.framework, verb, arg);
     };
-    // A process has a device and a rotation of its own only with activities, which run in the default one.
-    if (vm.processes != null && !reply.startsWith("error:") && !verb.matches("device|rotate")) vm.processes.deviceChanged(verb, arg, reply);
+    if (vm.processes != null && !reply.startsWith("error:")) vm.processes.deviceChanged(verb, arg, reply);
     return reply;
   }
 }

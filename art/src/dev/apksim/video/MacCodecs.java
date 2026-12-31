@@ -48,7 +48,7 @@ public abstract class MacCodecs implements AutoCloseable {
   private static final class Support {
     static final boolean[] VIDEO_TYPES = {probeVideo(0), probeVideo(1), probeVideo(2)};
     static final boolean ENCODE = probeEncoder();
-    static final boolean AAC = probeAudio(0, false), OPUS = probeAudio(2, false), AAC_ENCODE = probeAudio(0, true);
+    static final boolean MP3 = probeAudio(1, false), AAC = probeAudio(0, false), OPUS = probeAudio(2, false), AAC_ENCODE = probeAudio(0, true);
     static boolean probeVideo(int type) {
       if (!VIDEO) return false;
       try {
@@ -74,10 +74,29 @@ public abstract class MacCodecs implements AutoCloseable {
 
   public static boolean supported(String mime, boolean encoder) {
     if (mime.equals("audio/mp4a-latm")) return encoder ? Support.AAC_ENCODE : Support.AAC;
+    if (mime.equals("audio/mpeg")) return !encoder && Support.MP3;
     if (mime.equals("audio/opus")) return !encoder && Support.OPUS;
     if (encoder) return mime.equals("video/avc") && Support.ENCODE;
     int type = videoType(mime);
     return type >= 0 && Support.VIDEO_TYPES[type];
+  }
+
+  /** Only the mixer thread touches this output, including disposal after the last write. */
+  public static final class Speaker implements AutoCloseable {
+    private long handle;
+    public Speaker(boolean audible) {
+      if (audible && AUDIO) {
+        handle = SimAudio.nativeOutCreate(48000, 2, 2, 0);
+        if (handle != 0) SimAudio.nativeOutPlay(handle, true);
+      }
+    }
+    public void write(ByteBuffer pcm) {
+      if (handle != 0 && pcm.isDirect()) SimAudio.nativeOutWrite(handle, pcm, 0, pcm.position(), false);
+    }
+    @Override public void close() {
+      if (handle != 0) SimAudio.nativeOutRelease(handle);
+      handle = 0;
+    }
   }
 
   public record Packet(long time, int flags, byte[] bytes, int[] pixels) {}
@@ -139,7 +158,7 @@ public abstract class MacCodecs implements AutoCloseable {
     if (!supported(mime, encoder)) throw new IllegalArgumentException("Codec unavailable");
     if (videoType(mime) < 0) {
       if (rate < 8000 || rate > 96000 || channels < 1 || channels > 2) throw new IllegalArgumentException("Audio format");
-      return new Audio(mime.equals("audio/opus") ? 2 : 0, encoder, rate, channels, bitrate, floats, config, skip);
+      return new Audio(mime.equals("audio/opus") ? 2 : mime.equals("audio/mpeg") ? 1 : 0, encoder, rate, channels, bitrate, floats, config, skip);
     }
     if (width < 1 || height < 1 || width > 4096 || height > 4096 || (long) width * height > 4096 * 2160)
       throw new IllegalArgumentException("Video size");
@@ -456,6 +475,10 @@ final class H264Encoder {
 }
 
 final class SimAudio {
+  static native long nativeOutCreate(int rate, int channels, int encoding, int bytes);
+  static native void nativeOutPlay(long handle, boolean play);
+  static native int nativeOutWrite(long handle, ByteBuffer pcm, int offset, int length, boolean blocking);
+  static native void nativeOutRelease(long handle);
   static native long nativeEncoderCreate(int rate, int channels, int bitrate);
   static native int nativeEncode(long handle, ByteBuffer pcm, int offset, int frames, boolean end, ByteBuffer out, int capacity);
   static native void nativeEncoderRelease(long handle);

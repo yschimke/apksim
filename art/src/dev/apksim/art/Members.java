@@ -44,6 +44,9 @@ final class Members {
     return known;
   }
 
+  /** A quiet app: what was read can be read again. */
+  static synchronized void trim() { LOADED.clear(); }
+
   private static String text(String descriptor) {
     if (!descriptor.startsWith("L")) return null;
     String name = descriptor.substring(1, descriptor.length() - 1);

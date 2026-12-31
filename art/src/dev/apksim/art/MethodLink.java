@@ -12,10 +12,13 @@ final class MethodLink extends CallTarget {
    */
   record Cached(MethodLink link, DexClass cls, DexMethod method, CallTarget target) {}
   private static final Cached NONE = new Cached(null, null, null, null);
+  /** The lookups of a class that none has asked, never written to. */
+  static final Cached[] EMPTY = new Cached[1];
   private static int ids;
 
   final Vm vm;
-  final MethodRef ref;
+  /** The class that the reference names. */
+  final String owner;
   final MethodKey key;
   final int kind;
   /** The calling class where the answer depends on it, else null. */
@@ -28,21 +31,27 @@ final class MethodLink extends CallTarget {
 
   /** What this site reached last. Sites that see several classes find the others in their class's table. */
   Cached cache = NONE;
+  /** How often a receiver's class was not the one in the cache. */
+  int turns;
   /** Direct code for a library method that this site calls often. */
   CallCode hosted;
-  private int calls;
+  /** How the platform answers the receivers seen here. */
+  PlatformCall known;
+  /** The framework's Java method that hosted calls. */
+  java.lang.reflect.Method reached;
+  private int calls, refused;
   private boolean absent;
   /** A static call's method once its class has been initialized. */
   DexMethod target;
 
   MethodLink(Vm vm, MethodRef ref, int kind, DexClass caller) {
     this.vm = vm;
-    this.ref = ref;
+    owner = ref.owner().intern();
     this.kind = kind;
     this.caller = caller;
     key = vm.key(ref.name(), ref.descriptor());
     words = key.words.length + (kind == STATIC ? 0 : 1);
-    nothing = kind == DIRECT && key == vm.constructorKey && ref.owner().equals("Ljava/lang/Object;");
+    nothing = kind == DIRECT && key == vm.constructorKey && owner.equals("Ljava/lang/Object;");
   }
 
   /** Reflection checks the access rights of the class that calls it. */
@@ -57,6 +66,7 @@ final class MethodLink extends CallTarget {
     if (k.cls == c) return k;
     Cached[] all = c.lookups;
     k = all[id & all.length - 1];
+    turns++;
     return k != null && k.link == this ? k : lookup(receiver);
   }
 
@@ -66,6 +76,7 @@ final class MethodLink extends CallTarget {
     Cached k = new Cached(this, c, m, m == null ? this : m);
     synchronized (c.cacheLock()) {
       Cached[] all = c.lookups;
+      if (all == EMPTY) c.lookups = all = new Cached[4];
       if (all[id & all.length - 1] != null && all.length < 256) {
         Cached[] more = new Cached[all.length * 2];
         for (Cached old : all) if (old != null) more[old.link.id & more.length - 1] = old;
@@ -78,8 +89,8 @@ final class MethodLink extends CallTarget {
 
   private DexMethod resolve(Inst receiver) {
     if (key.intrinsic) return null;
-    String owner = kind == VIRTUAL ? receiver.type : ref.owner();
-    DexClass named = vm.definition(ref.owner());
+    String owner = kind == VIRTUAL ? receiver.type : this.owner;
+    DexClass named = vm.definition(this.owner);
     DexMethod declared = named == null ? null : named.declared(key), m;
     if (kind == VIRTUAL) m = receiver.cls.select(declared, key);
     else if (named == null) return null;
@@ -101,7 +112,6 @@ final class MethodLink extends CallTarget {
   }
 
   private DexMethod linkStatic() {
-    String owner = ref.owner();
     DexClass d = vm.definition(owner);
     DexMethod m = d == null ? null : d.declared(key);
     if (m == null) {
@@ -131,23 +141,40 @@ final class MethodLink extends CallTarget {
   @Override boolean receiver() { return kind != STATIC; }
   @Override Object run(Vm vm, long[] p, Object[] r) { return platform(p, r); }
 
-  private synchronized void host() {
+  /** Null when each call has to go through dispatch. A site gives up on receivers that are always different. */
+  PlatformCall learn(Object receiver) {
+    if (refused > 16) return null;
+    PlatformCall more = PlatformCall.add(known, this, receiver);
+    if (more == known) { refused++; return null; }
+    return known = more;
+  }
+
+  /** On a compiler thread. */
+  synchronized void host(Object receiver) {
     if (caller != null && caller.type.startsWith(GuestDex.PREFIX) && (key.name.equals("load") || key.name.equals("loadLibrary"))) return;
     CallShapes.Shape shape = CallShapes.of(key, kind != STATIC);
     if (shape == null) return;
     prepare();
     CallCode direct = HostCalls.of(this, CallShapes.adapter(shape, this, vm));
+    if (direct == null) direct = HostCalls.framework(this, receiver, CallShapes.adapter(shape, this, vm));
+    java.lang.invoke.VarHandle.releaseFence(); // callers read these without a lock
     if (direct != null) entry = hosted = direct;
   }
 
   /** A call the platform answers. A primitive result goes to p[0]. */
   Object platform(long[] p, Object[] r) {
-    if (++calls == HostCalls.THRESHOLD && Jit.THRESHOLD != Long.MAX_VALUE) host();
+    if (++calls == HostCalls.THRESHOLD && Jit.THRESHOLD != Long.MAX_VALUE) vm.jit.host(this, kind == STATIC ? null : r[0]);
+    if (calls > 1) {
+      Object receiver = kind == STATIC ? null : r[0];
+      PlatformCall call = PlatformCall.find(known, receiver);
+      if (call == null) call = learn(receiver);
+      if (call != null) return Vm.store(call.run(this, receiver, p, r), key.returns, p, this);
+    }
     Object[] w = Interpreter.box(key, kind != STATIC, p, r);
-    Object result = vm.dispatch(kind == VIRTUAL ? vm.receiverType(w[0], ref) : ref.owner(), key,
+    Object result = vm.dispatch(kind == VIRTUAL ? vm.receiverType(w[0], owner) : owner, key,
         kind == STATIC ? null : w[0], w, caller == null ? null : caller.type);
     return Vm.store(result, key.returns, p, this);
   }
 
-  @Override public String toString() { return ref.toString(); }
+  @Override public String toString() { return owner + "." + key; }
 }

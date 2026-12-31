@@ -57,7 +57,7 @@ public final class GuestFilesTest {
       }
       Vm vm = new Vm(List.of(), "guest");
       vm.resources.configure(apk, "en-US");
-      vm.natives.enable(from, true);
+      NativeWay.enable(vm, from);
       String source = vm.framework.context.sourceDir(), path = source.substring(0, source.lastIndexOf('/')) + "/lib/arm64/libbig.so";
       Object file = create(vm, FILE, "(Ljava/lang/String;)V", path);
       expect((long) big.length, vm.call(file, "length", "()J"));

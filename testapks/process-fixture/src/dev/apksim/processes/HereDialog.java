@@ -19,12 +19,15 @@ public class HereDialog extends Activity {
     }
     if (getIntent().hasExtra("keys")) getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);  // they are for the one below
     if (!getIntent().hasExtra("two")) return;
-    if (getIntent().getStringExtra("two").equals("dialogs")) {  // this one stays below them
-      startActivity(new Intent(this, WebActivity.class).putExtra("do", "only dialog"));
-      startActivity(new Intent(this, WebDialog.class).putExtra("do", "beside"));
+    if (getIntent().getStringExtra("two").startsWith("dialogs")) {  // this one stays below them
+      Intent only = new Intent(this, WebActivity.class).putExtra("do", "only dialog");
+      Intent beside = new Intent(this, WebDialog.class).putExtra("do", "beside");
+      boolean turned = getIntent().getStringExtra("two").equals("dialogs turned");
+      startActivity(turned ? beside : only);
+      startActivity(turned ? only : beside);
       return;
     }
-    // Both are there before the first is drawn. The see-through one is on top.
+    // Both are there before the first is drawn, with the see-through one on top.
     startActivity(new Intent(this, WebActivity.class));
     startActivity(new Intent(this, WebActivity.class).putExtra("do", "see through"));
     finish();
@@ -33,7 +36,7 @@ public class HereDialog extends Activity {
   @Override
   protected void onResume() {
     super.onResume();
-    Log.i("Processes", "WEB HereDialog resumed");
+    Log.i("Processes", "WEB HereDialog resumed" + WebActivity.now());
   }
 
   @Override
@@ -44,7 +47,7 @@ public class HereDialog extends Activity {
 
   @Override
   protected void onNewIntent(Intent i) {
-    Log.i("Processes", "WEB HereDialog new intent");
+    Log.i("Processes", "WEB HereDialog new intent" + WebActivity.now());
     if (getIntent().hasExtra("keys")) finish();
   }
 

@@ -9,6 +9,8 @@ final class GuestGraphics {
   private final Vm vm;
   final SoftwareEgl egl = new SoftwareEgl("Landroid/opengl/");
   final SoftwareEgl legacyEgl = new SoftwareEgl(NoGpu.KHRONOS + "egl/", egl);
+  /** False with --gles off: a device with no EGL display, for an app's own path without OpenGL. */
+  volatile boolean gles = true;
   private final Map<String, Obj> constants = new ConcurrentHashMap<>();
 
   GuestGraphics(Vm vm) { this.vm = vm; }

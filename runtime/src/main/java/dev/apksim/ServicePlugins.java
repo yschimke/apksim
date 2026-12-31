@@ -39,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -77,6 +78,9 @@ final class ServicePlugins {
 
   /** Starts with FLAG_ACTIVITY_FORWARD_RESULT that wait for Host to hand over the request they answer ({@link #forward}). */
   private static final Queue<Consumer<ActivityResults>> forwarding = new ConcurrentLinkedQueue<>();
+
+  /** Whether an app of the shared desktop has the activity a package starts, also before Host has the desktop. Null without one. */
+  private static volatile BiPredicate<String, Intent> beside;
 
   private ServicePlugins() {}
 
@@ -182,6 +186,11 @@ final class ServicePlugins {
     }
   }
 
+  // Called by the shared desktop's plugin as it is installed.
+  static void beside(BiPredicate<String, Intent> apps) {
+    beside = apps;
+  }
+
   /**
    * Whether a plugin stands in for the activity that INTENT starts, which is then another app's. The plugin gets it after the call, and Host
    * never does. A test run records the start all the same, for the test to read. Without FROM there is nobody to answer, though Robolectric sends a PendingIntent with request code 0.
@@ -198,7 +207,8 @@ final class ServicePlugins {
       ResolveInfo r = app.getPackageManager().resolveActivity(intent, 0);
       if (r != null && r.activityInfo != null) owner = r.activityInfo.packageName;
     }
-    if (app.getPackageName().equals(owner) || Host.appStarts(who == null ? "" : who.getPackageName(), intent)) return false;
+    String caller = who == null ? "" : who.getPackageName();
+    if (app.getPackageName().equals(owner) || beside != null && beside.test(caller, intent) || Host.appStarts(caller, intent)) return false;
     for (Outside o : activities) {
       Intent started = received(intent, o.handler.getClass().getClassLoader());
       try {
@@ -227,7 +237,7 @@ final class ServicePlugins {
     return false;
   }
 
-  /** Host has made the activities started this turn, and not yet ended those that finished: whose request a forwarded start answers is known. */
+  /** Host has made the activities started this turn, and is about to answer for those that finished: whose request a forwarded start answers is known. */
   static void forward(ActivityResults results) {
     for (Consumer<ActivityResults> f; (f = forwarding.poll()) != null; ) f.accept(results);
   }
@@ -243,7 +253,12 @@ final class ServicePlugins {
   }
 
   private static void offer(Outside o, ActivityController<?> asking, Activity from, Intent started, ActivityHandler.Result result) {
-    new Handler(Looper.getMainLooper()).post(() -> ActivityController.whenSettled(() -> start(o, current(asking, from), started, result)));
+    // Android answers for an activity in a new task as cancelled when it starts, and never with what it says.
+    boolean newTask = (started.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0;
+    new Handler(Looper.getMainLooper()).post(() -> ActivityController.whenSettled(() -> {
+      if (newTask && activities.contains(o)) result.set(Activity.RESULT_CANCELED, null);
+      start(o, current(asking, from), started, newTask ? (code, data) -> {} : result);
+    }));
   }
 
   /** The activity of ASKING as it is now, FROM itself when that has no controller. */

@@ -34,7 +34,7 @@ parse() {
           *) die "expected --ez KEY true|false" ;;
         esac ;;
     esac
-    [[ "$1" == --engine && ( -z "$NAME" || "$NAME" == defaults ) ]] && die "--engine goes under a name, not in the defaults (apksim config set NAME --engine droidsim)"
+    [[ ( "$1" == --engine || "$1" == --renderer ) && ( -z "$NAME" || "$NAME" == defaults ) ]] && die "$1 goes under a name, not in the defaults"
     # The launcher trims the lines it reads.
     if [[ $# -gt 1 && ( "$2" == [[:space:]]* || "$2" == *[[:space:]] ) ]]; then die "a saved value cannot begin or end with a space: $1 '$2'"; fi
     if [[ $# -gt 1 && "$2" != --* ]]; then LINES+=("$1 $2"); shift 2; else LINES+=("$1"); shift; fi

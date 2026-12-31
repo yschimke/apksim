@@ -25,6 +25,8 @@ final class HostCode {
   /** direct runs the same code, and has passed the access checks. */
   HostCode(Executable code, MethodHandle direct) { this.code = code; this.direct = direct; }
 
+  Executable executable() { return code; }
+
   Object call(Object[] all) throws Throwable {
     MethodHandle h = spread;
     if (h == null) {
