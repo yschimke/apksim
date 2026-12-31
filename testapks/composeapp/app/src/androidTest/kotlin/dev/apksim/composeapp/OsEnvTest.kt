@@ -4,6 +4,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import org.junit.After
@@ -63,6 +64,39 @@ class OsEnvTest {
       Os.setenv("ANDROID_STORAGE", "/storage", true)
     }
     assertEquals("/storage", Os.getenv("ANDROID_STORAGE"))
+  }
+
+  /** A device's PATH however the app asks, and no su of the host's: not in its folders, nor for a `which` it runs. */
+  @Test
+  fun pathIsTheDevices() {
+    val path = System.getenv("PATH")!!
+    assertTrue(path, path.split(":").contains("/system/bin"))
+    assertFalse(path, path.split(":").any { it.startsWith("/usr") || it == "/bin" })
+    assertEquals(path, System.getenv()["PATH"])
+    assertEquals(path, Os.getenv("PATH"))
+    assertEquals(path, EnvFixture.getenv("PATH"))
+    val read: (String) -> String? = System::getenv
+    assertEquals(path, read("PATH"))
+    assertFalse(path.split(":").any { File(it, "su").exists() })
+
+    fun output(p: Process) = p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
+    val runtime = Runtime.getRuntime()
+    assertEquals("", output(runtime.exec("which su")))
+    assertEquals("", output(runtime.exec(arrayOf("which", "su"))))
+    assertEquals("", output(ProcessBuilder("which", "su").start()))
+    // One the app gives stays, and a shell still finds its commands.
+    assertEquals("PATH=/mine", output(runtime.exec(arrayOf("/usr/bin/env"), arrayOf("PATH=/mine"))))
+    assertEquals("x", output(runtime.exec(arrayOf("sh", "-c", "echo x | cat"))))
+  }
+
+  /** As on a device, System.getenv sees what Os.setenv set. */
+  @Test
+  fun systemGetenvReadsTheSameEnvironment() {
+    val key = track("APKSIM_OS_ENV_TEST_SYSTEM")
+    assertNull(System.getenv(key))
+    Os.setenv(key, "one", true)
+    assertEquals("one", System.getenv(key))
+    assertEquals("one", System.getenv()[key])
   }
 
   @Test
