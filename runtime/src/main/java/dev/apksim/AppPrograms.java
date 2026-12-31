@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.StringTokenizer;
 
 /**
@@ -20,8 +21,8 @@ import java.util.StringTokenizer;
 public final class AppPrograms {
   private AppPrograms() {}
 
-  /** What a shell finds its own commands with: with a device's PATH, {@code sh -c ls} would find no ls on the host. */
-  private static final List<String> SHELLS = List.of("sh", "bash", "zsh", "dash");
+  /** Programs that find others in PATH: with a device's alone, {@code sh -c ls} would find no ls on the host. */
+  private static final List<String> FINDERS = List.of("sh", "bash", "zsh", "dash", "env", "xargs", "nohup", "timeout", "find");
 
   public static String getenv(String name) {
     return OsEnv.getenv(name);
@@ -46,7 +47,7 @@ public final class AppPrograms {
 
   public static Process exec(Runtime runtime, String command, String[] env, File dir) throws IOException {
     StringTokenizer words = new StringTokenizer(command);
-    return runtime.exec(command, env != null || !words.hasMoreTokens() ? env : environment(words.nextToken()), dir);
+    return runtime.exec(command, words.hasMoreTokens() ? environment(words.nextToken(), env) : env, dir);
   }
 
   public static Process exec(Runtime runtime, String[] command) throws IOException {
@@ -58,29 +59,44 @@ public final class AppPrograms {
   }
 
   public static Process exec(Runtime runtime, String[] command, String[] env, File dir) throws IOException {
-    return runtime.exec(command, env != null || command.length == 0 ? env : environment(command[0]), dir);
+    return runtime.exec(command, command.length == 0 ? env : environment(command[0], env), dir);
   }
 
   public static Process start(ProcessBuilder builder) throws IOException {
     List<String> command = builder.command();
-    if (!command.isEmpty() && !shell(command.get(0))) {
-      // A PATH the app put there itself stays.
-      Map<String, String> env = builder.environment();
-      String host = System.getenv("PATH");
-      if (host != null && host.equals(env.get("PATH"))) env.put("PATH", OsEnv.PATH);
+    if (command.isEmpty()) return builder.start();
+    // The builder's environment began as the host's: what the app left alone there becomes its own, for this start only.
+    Map<String, String> env = builder.environment();
+    String path = env.get("PATH"), zone = env.get("TZ");
+    try {
+      if (Objects.equals(path, System.getenv("PATH"))) put(env, "PATH", OsEnv.getenv("PATH"));
+      if (Objects.equals(zone, System.getenv("TZ"))) put(env, "TZ", OsEnv.getenv("TZ"));
+      put(env, "PATH", path(command.get(0), env.get("PATH")));
+      return builder.start();
+    } finally {
+      put(env, "PATH", path);
+      put(env, "TZ", zone);
     }
-    return builder.start();
   }
 
-  /** The environment a program gets when the app names none: the host's, as before, with a device's PATH. Null: unchanged. */
-  private static String[] environment(String program) {
-    if (shell(program)) return null;
-    Map<String, String> env = new LinkedHashMap<>(System.getenv());
-    env.put("PATH", OsEnv.PATH);
-    return env.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toArray(String[]::new);
+  private static void put(Map<String, String> env, String name, String value) {
+    if (value == null) env.remove(name);
+    else env.put(name, value);
   }
 
-  private static boolean shell(String program) {
-    return program != null && SHELLS.contains(program.substring(program.lastIndexOf('/') + 1));
+  /** What a program is started with: the environment the app gives it, or else the app's own, as on a device. */
+  private static String[] environment(String program, String[] given) {
+    String[] env = given != null ? given.clone() : OsEnv.environ();
+    for (int i = 0; i < env.length; i++) {
+      if (env[i] != null && env[i].startsWith("PATH=")) env[i] = "PATH=" + path(program, env[i].substring(5));
+    }
+    return env;
+  }
+
+  /** The PATH for a program: one that finds others gets the host's folders where the device's were. */
+  private static String path(String program, String path) {
+    String host = System.getenv("PATH");
+    if (program == null || path == null || host == null) return path;
+    return FINDERS.contains(program.substring(program.lastIndexOf('/') + 1)) ? path.replace(OsEnv.PATH, host) : path;
   }
 }

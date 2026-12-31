@@ -89,6 +89,36 @@ class OsEnvTest {
     assertEquals("x", output(runtime.exec(arrayOf("sh", "-c", "echo x | cat"))))
   }
 
+  /** A program gets the app's PATH as it is now; one that finds others (a shell) still does with a PATH built on it. */
+  @Test
+  fun programsGetTheAppsPath() {
+    fun output(p: Process) = p.inputStream.bufferedReader().readText().trim().also { p.waitFor() }
+    val runtime = Runtime.getRuntime()
+    val path = System.getenv("PATH")!!
+    val longer = "/mine:$path"
+    val shell = listOf("sh", "-c", "echo x | cat")
+    try {
+      Os.setenv("PATH", longer, true)
+      assertEquals(longer, output(runtime.exec("printenv PATH")))
+      assertEquals(longer, output(ProcessBuilder("printenv", "PATH").start()))
+      assertEquals("x", output(runtime.exec(shell.toTypedArray())))
+    } finally {
+      Os.setenv("PATH", path, true)
+    }
+    assertEquals("x", output(runtime.exec(shell.toTypedArray(), arrayOf("PATH=$longer"))))
+    assertEquals("x", output(runtime.exec(arrayOf("env") + shell)))
+
+    // The builder is the app's: a start leaves its environment alone, and the next command gets what suits it.
+    val builder = ProcessBuilder("printenv", "PATH")
+    val before = HashMap(builder.environment())
+    assertEquals(path, output(builder.start()))
+    assertEquals(before, HashMap(builder.environment()))
+    assertEquals("x", output(builder.command(shell).start()))
+    builder.environment()["PATH"] = longer
+    assertEquals("x", output(builder.start()))
+    assertEquals(longer, builder.environment()["PATH"])
+  }
+
   /** As on a device, System.getenv sees what Os.setenv set. */
   @Test
   fun systemGetenvReadsTheSameEnvironment() {
