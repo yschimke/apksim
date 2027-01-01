@@ -634,7 +634,7 @@ def suite(args, check):
             "headphonesConnectAndDisconnectWithADevicesBroadcasts mediaPlaysOnTheHeadphonesWhileTheyAreConnected "
             "aSerialSocketCarriesBytesBothWays aManifestReceiverHearsOfAConnection "
             "theServicesOfTheProfilesFollowTheAdapter aDeviceSaysNothingWithoutBluetoothConnect "
-            "nothingIsPairedAtATestsStart"),
+            "aPairedDeviceIsNotPairedAgain nothingIsPairedAtATestsStart"),
     })
     check("Bluetooth GATT and pairing", {
         "BleTest": (
