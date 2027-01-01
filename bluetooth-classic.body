@@ -1,0 +1,58 @@
+**Problem**
+
+`bluetooth` switches the adapter and nothing more. An app that pauses when its headphones go, shows their battery or route, or talks to a serial (RFCOMM) device such as a scale or a printer has nothing to connect to: no paired devices, empty A2DP and headset profiles, and sockets with nobody at the other end.
+
+**Change**
+
+```
+bluetooth connect 00:11:22:33:44:55 battery=70 name=Swim Buds
+bluetooth connect 00:11:22:33:44:66 profiles=none uuids=1101 name=Kitchen Scale
+bluetooth rfcomm send 00:11:22:33:44:66 616263
+bluetooth disconnect 00:11:22:33:44:55
+```
+
+- `connect`, `pair`, `disconnect`, `forget`, `battery` and `devices` handle classic devices. The app gets the broadcasts of a connection in order, the A2DP and headset proxies, the paired device with its name, class, services and battery, and the headphones among `AudioManager`'s outputs. When they go, `AUDIO_BECOMING_NOISY` comes first. The sound still comes from the computer.
+- The app's serial sockets connect to a device that is connected and has the service. `bluetooth rfcomm send|close` plays the device by hand.
+- `rfcommwatch` makes a control connection hear what the app does on those sockets, a line for each open, write and close, so a program can play the device. It only reads: answers go through `bluetooth rfcomm send`.
+- `bluetooth off` disconnects them all first, and they stay paired.
+
+This is the classic counterpart of #1859 (`blewatch`, Bluetooth LE). The two are independent, but touch some of the same lines, so the second to land may need a small rebase.
+
+**Before and after**
+
+- `bluetooth connect 00:11:22:33:44:55`: before, `usage: bluetooth [on|off|toggle]`. After, `ok (connected)`, and `adapter.bondedDevices` has the headphones.
+- `createRfcommSocketToServiceRecord(SPP).connect()` to an address with no device: before, on the default engine, it succeeded, as Robolectric's socket does for any address. Now it throws the `IOException` of a device that does not answer, until `bluetooth connect ADDR uuids=1101`. A test that used Robolectric's socket through its shadow is affected by that.
+- The same call on ART: before, a gap that answered null, so `connect()` was a `NullPointerException`. Now as above.
+
+**Cost and defaults**
+
+Nothing is paired until a command says so. A start clears one empty map and loads a few small classes for it; no thread starts. On a Mac the first frame, cold and warm, was within the noise of a branch without it (2 rounds of 5 launches, and the Mac was not idle). Each test starts with nothing paired, on both engines.
+
+**Siblings**
+
+- `git grep -n 'extends ShadowBluetooth' runtime` lists the shadows of Robolectric's Bluetooth classes that apksim replaces. New here: `BluetoothSocket`, `BluetoothA2dp` and `BluetoothHeadset`. The other profiles, `BluetoothServerSocket` and L2CAP channels stay as they were (Not done).
+- `git grep -n '"micwatch"'` lists the places that know the feeds: `DeviceBridge` and `ClientCheck` have the new one.
+
+**Both engines**
+
+`ClassicDevices` and `RfcommSockets` hold the devices, the order of events, the sockets and the command. They need only the JDK and serve both. `ClassicBluetooth` and `Rfcomm` put them behind the framework on the default engine; `ClassicPeers` and `Sound` do it for ART. One difference is left: ART's `MediaRouter` has no route for the headphones, as that needs a change to the kit.
+
+**Checked locally**
+
+On Linux x86-64:
+
+- `ClassicBluetoothTest` is new, with 9 tests. One is for apps that target Android 11 or older, and one for those that target 12 and up, so 8 run in each build. They pass on both engines, in the normal build and in the target-28 one. `BluetoothTest` and `BleTest` pass beside them on the default engine.
+- `scripts/bluetooth-check.py` on both engines: a program hears the test app's socket, answers on it and ends it. ci-smoke runs it on the default engine.
+- `scripts/pr-evidence-check.py`, which `linux (crawl)` runs.
+- ART's own `BluetoothTest` and `SoundTest`, the stub census, and `app-processes-check.sh`, which now also checks that a later process knows the devices.
+
+On an Apple Silicon Mac (macOS 26.5), at the first commit: `ClassicBluetoothTest`, `BluetoothTest`, `AudioDevicesTest` and `bluetooth-check.py` pass on both engines.
+
+**Not done**
+
+- The order of the broadcasts was written from AOSP's Bluetooth stack and not compared with a phone.
+- Discovery, pairing from the app, `BluetoothServerSocket`, L2CAP channels, SCO audio, codecs, LE Audio, media keys and other profiles such as `HID_DEVICE`.
+- The computer's own Bluetooth: nothing here bridges a real classic device.
+- `rfcomm` and `rfcommwatch` reach the sockets of the app's main process only.
+- `restart` and a new launch start with nothing paired.
+- The JVM client has no call for it.
