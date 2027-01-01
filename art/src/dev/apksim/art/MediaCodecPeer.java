@@ -54,6 +54,11 @@ final class MediaCodecPeer {
       } else if (flushing) skip = 3840;
       else if (header != null && header.length >= 12) skip = (header[10] & 255) | (header[11] & 255) << 8;
     }
+    // Opus and the portable AVC encoder reserve their slots at open, even before the first packet.
+    if (session != null && (mime.equals("audio/opus") || session.helper())) {
+      session.close();
+      session = null;
+    }
     int fps = Math.max(1, (int) Math.round(numberDouble("frame-rate", 30.0)));
     double interval = numberDouble("i-frame-interval", 1.0);
     int keyEvery = interval < 0 ? -1 : Math.max(1, (int) Math.round(interval * fps));
@@ -113,32 +118,42 @@ final class MediaCodecPeer {
         String mime = (String) Interpreter.identity(a[0]);
         boolean encoder = (int) a[1] != 0;
         if (mime != null && mime.startsWith("audio/") && "off".equals(vm.framework.context.identity.audio())) return 0;
-        if (MacCodecs.supported(mime, encoder)) return 2;
+        // Both 2 and 3 use a host session. The portable AVC encoder (3) runs in software.
+        if (MacCodecs.supported(mime, encoder))
+          return encoder && "video/avc".equals(mime) && !MacCodecs.nativeAvcEncoder() ? 3 : 2;
         return !encoder && ("video/avc".equals(mime) || "video/hevc".equals(mime)) && FrameReader.available() ? 1 : 0;
       }
       if (key.startsWith("decode("))
         return FrameReader.group((int) a[0] != 0, (byte[]) a[1], (int) a[2], (int) a[3], (int) a[4], (int) a[5]);
+      if (key.equals("renderFrame(Landroid/view/Surface;[IIIIJ)Z"))
+        return a[0] instanceof Vm.Obj o && o.data instanceof GuestSurface target
+            && target.video((int[]) a[1], (int) a[2], (int) a[3], (int) a[4], (long) a[5]) ? 1 : 0;
       if (key.equals("persistentInputSurface()Landroid/view/Surface;"))
         return GuestSurface.persistent(vm).surface;
       if (key.equals("isPersistentSurface(Landroid/view/Surface;)Z"))
         return (a[0] instanceof Vm.Obj o && o.data instanceof GuestSurface gs && gs.isPersistent() && gs.valid()) ? 1 : 0;
       Vm.Obj self = (Vm.Obj) a[0];
       MediaCodecPeer peer = (MediaCodecPeer) self.data;
-      switch (key.substring(0, key.indexOf('('))) {
+      String method = key.substring(0, key.indexOf('('));
+      MacCodecs current = peer == null ? null : peer.session;
+      if (current == null && !method.equals("open") && !method.equals("dispose") && !method.equals("hasSession"))
+        throw new IllegalStateException("Codec session unavailable");
+      switch (method) {
         case "open" -> {
           if (peer == null) peer = new MediaCodecPeer(vm, a[1]);
           peer.open((String) Interpreter.identity(a[2]), (int) a[3] != 0, (int) a[4], self.data != null);
           self.data = peer;
         }
         case "dispose" -> { if (peer != null) peer.close(); self.data = null; }
-        case "room" -> { return peer.session.room() ? 1 : 0; }
-        case "submit" -> peer.session.queue((byte[]) a[1], (long) a[2], (int) a[4]);
-        case "parameters" -> peer.session.parameters((int) a[1] != 0, (int) a[2]);
-        case "config" -> { return peer.session.config((int) a[1]); }
-        case "sampleRate" -> { return peer.session.rate; }
-        case "channelCount" -> { return peer.session.channels; }
+        case "hasSession" -> { return current != null ? 1 : 0; }
+        case "room" -> { return current.room() ? 1 : 0; }
+        case "submit" -> current.queue((byte[]) a[1], (long) a[2], (int) a[4]);
+        case "parameters" -> current.parameters((int) a[1] != 0, (int) a[2]);
+        case "config" -> { return current.config((int) a[1]); }
+        case "sampleRate" -> { return current.rate; }
+        case "channelCount" -> { return current.channels; }
         case "receive" -> {
-          var packet = peer.session.poll((long) a[2]);
+          var packet = current.poll((long) a[2]);
           if (packet == null) return null;
           long[] info = (long[]) a[1];
           info[0] = packet.time();

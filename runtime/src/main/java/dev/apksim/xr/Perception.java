@@ -133,7 +133,7 @@ final class Perception {
   private static final long FAILED = -2, NOT_SUPPORTED = -8;
 
   /** Of what Session.configure asks for, by its place in nativeConfigureSession: what no app gets here. */
-  private static final int[] UNSUPPORTED = {3, 5, 6, 7, 9, 11};  // depth, face, eyes, objects, geospatial, QR codes
+  private static final int[] UNSUPPORTED = {1, 3, 5, 6, 7, 9, 11};  // hands, depth, face, eyes, objects, geospatial, QR codes
 
   /** A native method of androidx.xr.runtime.openxr or androidx.xr.arcore.openxr; null is 0, false or null. */
   static synchronized Object call(String name, Class<?> owner, Object[] a) {
@@ -144,10 +144,12 @@ final class Perception {
         return 1L;
       case "nativeGetPreferredBlendMode":
         return k.constant("androidx.xr.runtime.interfaces.DisplayBlendMode", "ALPHA_BLEND");
-      case "nativeInit", "nativeDeInit", "nativePause", "nativeIsRenderingModeSupported", "nativeIsHandTrackingSupported",
+      case "nativeInit", "nativeDeInit", "nativePause", "nativeIsRenderingModeSupported",
            "nativeDestroyAnchor":
         if (name.equals("nativeDestroyAnchor")) forget((long) a[0]);
         return true;
+      case "nativeIsHandTrackingSupported":
+        return false;
       case "nativeConfigureSession":
         for (int i : UNSUPPORTED) {
           if ((int) a[i] != 0) return NOT_SUPPORTED;

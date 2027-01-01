@@ -4,6 +4,10 @@ Agent reference notes, moved out of AGENTS.md so they are read only when needed.
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
 ## The test app
+- `apksim://edittext?resume=rebind|change|move` selects the middle of abcd in an editor with
+  a stable ID. On subsequent resumes it rebinds the same string, replaces it with wxyz or
+  explicitly moves the caret to zero. `mcp-check.py` types a character after checkpoint and
+  restore to check which range is replaced.
 - `apksim://edittext?strip=N` reports an N-pixel scroll viewport above a focused field that still reports
   its full bounds. `mcp-check.py` checks reads, waits and clear at zero, four and five pixels. With
   `?move=clear|letter|line` a text watcher advances to a second editor on clear, the first character or
@@ -137,7 +141,7 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/result-fixture` runs the host activity stack through an opaque return, cancellation, a dialog, a
   finish in onCreate, a nested return where the caller finishes in its callback, and a child that finishes while
   an `AlertDialog` still holds window focus, two activities started for a result in one go, and two that leave no history. `Client$Again` is started again with a result waiting for it, has a start refused
-  right after another one, and calls `startActivities`. It changes the result and its extras after finish. Run `scripts/check-activity-results.py`
+  right after another one, and calls `startActivities`. `Client$Same` uses an intent again right after each kind of start, and `Client$Peered` has an answer waiting as another app's comes. The fixture also changes the result and its extras after finish. Run `scripts/check-activity-results.py`
   with Android SDK 36 to check the data and the order of delivery, resume and child destruction.
   The child waits 1 s (except for the finish in onCreate) and launches are spaced 750 ms after resume.
   The original four cases logged the same 14 events here and on an Android 13 phone. The additional
@@ -171,6 +175,7 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/sound-fixture`: a button for each way to play a sound (AudioTrack, MediaPlayer by format, a loop, seek, speed and next
   player, SoundPool) and for recording one (AudioRecord, MediaRecorder), each tone of its own pitch; the `do` extra of an intent does the same.
   `make-sounds.sh` makes the tones with FFmpeg, `build.sh` the APK; both are committed. `scripts/sound-check.py`.
+- `testapks/mic-fixture`: records three seconds, or a memo with MediaRecorder, and shows the pitch and peak of each. `scripts/mic-check.py`.
 - `testapks/library-fixture`: an app that brings its own `com.google.common.base.Joiner`, with a `(String, int)`
   constructor the runtime's Guava lacks (the shape R8 left in a Media3 player), and its own small
   `org.bouncycastle.jce.provider.BouncyCastleProvider`, which it puts in the place of the platform's; built by its `build.sh` (D8, aapt2,
@@ -179,6 +184,10 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/reader-fixture`: a scrolled column of what a screen reader stops on and what it reads with something else: a
   clickable card with focusable rows in it, a focusable row of texts, a text whose two links are nodes of its own, a
   control with no name. Built by its `build.sh`, the APK committed. `scripts/screenreader-check.py` (control-commands.md, `screenreader`).
+- `testapks/legacy-camera-fixture`: both engines' `android.hardware.Camera` check. Its `build.sh` rebuilds the
+  committed APK with the Android SDK. Run headless with `--camera fake --camera-sizes 160x120,64x48
+  --permissions grant`. It checks the preview callbacks and a SurfaceTexture, focus and capture,
+  then restarts preview and opens the front camera. See media.md "Camera".
 - `testapks/split-fixture`: an app delivered as splits, `split-fixture.apks` in bundletool's layout (base-master plus
   config.de, config.xhdpi, config.arm64_v8a, config.x86_64 and a code-only `feature` split): its German greeting, its
   xhdpi value, its native library and its `Feature` class are each only in a split, so the base alone throws before
@@ -300,6 +309,10 @@ API 30, API 36 and apksim, with the full-suite comparison). On API 33+ a target-
 which takes the focus from later tests of an emulator run: close it (Back) while the run goes. `scripts/target-gate-check.sh
 DEFAULT.apk T28.apk` checks the notification gate of a running instance (`Notifications.allowed()`); CI's `options` leg runs
 Target28Test, BleTest, BluetoothTest and InstallPermissionsTest on the target-28 pair.
+
+Dexmaker's inline mock maker cannot share a test APK with MockK and mockito-android (files of the same names). `./gradlew
+-Papksim.mocks=dexmaker :app:assembleDebugAndroidTest` builds one with `src/androidTestDexmaker` alone (`DexmakerInlineTest`) into
+`app/build-dexmaker/`; run it with the usual `app-debug.apk`. No script or CI leg builds it.
 
 ## Visual and motion checks
 

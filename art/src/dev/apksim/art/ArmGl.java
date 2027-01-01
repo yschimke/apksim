@@ -117,7 +117,7 @@ final class ArmGl {
       "glDetachShader", "glDisable", "glDisableVertexAttribArray", "glDrawArrays", "glDrawElements",
       "glEnable", "glEnableVertexAttribArray", "glFinish", "glFlush", "glFrontFace",
       "glGenBuffers", "glGenTextures", "glGenVertexArrays", "glGenerateMipmap", "glGetAttribLocation",
-      "glEGLImageTargetTexture2DOES", "glGetActiveUniform", "glGetBooleanv", "glGetError", "glGetFloatv", "glGetIntegerv", "glGetProgramInfoLog", "glGetProgramiv", "glGetShaderInfoLog",
+      "glEGLImageTargetTexture2DOES", "glGetActiveAttrib", "glGetActiveUniform", "glGetBooleanv", "glGetError", "glGetFloatv", "glGetIntegerv", "glGetProgramInfoLog", "glGetProgramiv", "glGetShaderInfoLog",
       "glGetShaderiv", "glGetString", "glGetStringi", "glGetUniformLocation", "glHint", "glIsBuffer",
       "glIsEnabled", "glIsProgram", "glIsShader", "glIsTexture", "glIsVertexArray",
       "glLineWidth", "glLinkProgram", "glPixelStorei", "glPolygonOffset", "glReadPixels",
@@ -174,36 +174,19 @@ final class ArmGl {
         Object str = egl().call(rt.vm, "eglQueryString", "Ljava/lang/String;", new Object[]{fromNative(cpu.x[0], DISP), (int) cpu.x[1]});
         return str == null ? 0 : libc.literal((String) str);
       };
-      case "eglChooseConfig" -> (cpu, s) -> {
+      case "eglChooseConfig", "eglGetConfigs" -> (cpu, s) -> {
         Obj dpy = fromNative(cpu.x[0], DISP);
-        int[] attrs = readAttribs(cpu.x[1]);
-        long configsPtr = cpu.x[2];
-        int configSize = (int) cpu.x[3];
-        long numPtr = cpu.x[4];
+        int n = name.equals("eglChooseConfig") ? 2 : 1;
+        int[] attrs = n == 2 ? readAttribs(cpu.x[1]) : null;
+        long configsPtr = cpu.x[n], numPtr = cpu.x[n + 2];
+        int configSize = (int) cpu.x[n + 1];
         if (configSize < 0 || numPtr == 0) { egl().setError(BAD_PARAMETER); return 0; }
-        Object[] dest = configsPtr == 0 ? null : new Object[1]; // one software config
-        int[] num = new int[1];
-        int ok = (int) egl().call(rt.vm, "eglChooseConfig", "Z", new Object[]{dpy, attrs, 0, dest, 0, configSize, num, 0});
-        if (ok == 1) {
-          if (numPtr != 0) mem.write(numPtr, 4, num[0]);
-          if (dest != null) for (int i = 0; i < num[0]; i++) mem.write(configsPtr + 8L * i, 8, toNative(dest[i]));
-        }
-        return ok;
-      };
-      case "eglGetConfigs" -> (cpu, s) -> {
-        Obj dpy = fromNative(cpu.x[0], DISP);
-        long configsPtr = cpu.x[1];
-        int configSize = (int) cpu.x[2];
-        long numPtr = cpu.x[3];
-        if (configSize < 0 || numPtr == 0) { egl().setError(BAD_PARAMETER); return 0; }
-        Object[] dest = configsPtr == 0 ? null : new Object[1]; // one software config
-        int[] num = new int[1];
-        int ok = (int) egl().call(rt.vm, "eglGetConfigs", "Z", new Object[]{dpy, dest, 0, configSize, num, 0});
-        if (ok == 1) {
-          if (numPtr != 0) mem.write(numPtr, 4, num[0]);
-          if (dest != null) for (int i = 0; i < num[0]; i++) mem.write(configsPtr + 8L * i, 8, toNative(dest[i]));
-        }
-        return ok;
+        Obj[] dest = configsPtr == 0 ? null : new Obj[Math.min(1, configSize)];
+        int count = egl().nativeConfigs(dpy, attrs, dest);
+        if (count < 0) return 0;
+        mem.write(numPtr, 4, count);
+        if (dest != null && count != 0) mem.write(configsPtr, 8, toNative(dest[0]));
+        return 1;
       };
       case "eglGetConfigAttrib" -> (cpu, s) -> {
         int[] val = new int[1];
@@ -377,18 +360,18 @@ final class ArmGl {
         display.gl(name, new Object[]{shader, sb.toString()});
         return 0;
       }
-      case "glGetActiveUniform" -> {
+      case "glGetActiveAttrib", "glGetActiveUniform" -> {
         int capacity = (int) cpu.x[2];
         if (capacity < 0) { display.currentContext().error(0x501); return 0; }
         int[] out = new int[2];
-        String uniform = (String) display.gl(name, new Object[]{(int) cpu.x[0], (int) cpu.x[1], out, 0, out, 1});
-        if (uniform == null) return 0;
-        int written = Math.min(uniform.length(), Math.max(0, capacity - 1));
+        String variable = (String) display.gl(name, new Object[]{(int) cpu.x[0], (int) cpu.x[1], out, 0, out, 1});
+        if (variable == null) return 0;
+        int written = Math.min(variable.length(), Math.max(0, capacity - 1));
         if (cpu.x[3] != 0) mem.write(cpu.x[3], 4, written);
         if (cpu.x[4] != 0) mem.write(cpu.x[4], 4, out[0]);
         if (cpu.x[5] != 0) mem.write(cpu.x[5], 4, out[1]);
         if (capacity > 0 && cpu.x[6] != 0) {
-          mem.put(cpu.x[6], uniform.substring(0, written).getBytes(StandardCharsets.US_ASCII));
+          mem.put(cpu.x[6], variable.substring(0, written).getBytes(StandardCharsets.US_ASCII));
           mem.write(cpu.x[6] + written, 1, 0);
         }
         return 0;

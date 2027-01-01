@@ -926,7 +926,8 @@ static void *s_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t o
 // sigprocmask (../bionic_signals.c) never changes it. glibc has no `sigsetjmp` symbol (a macro there), so that one was missing too.
 // These must be glibc's own entry points, not wrappers: setjmp returns twice into its caller's frame.
 // So is this one, by name: built with FORTIFY, as Ubuntu's gcc does by default, <setjmp.h> makes longjmp __longjmp_chk, which
-// aborts for a jump to another stack at a lower address, and a coroutine library makes those. Bionic has no such check.
+// aborts for a jump to another stack at a lower address: a coroutine library makes those, and so does a thread that ends on
+// a stack of its own (leave_thread). Bionic has no such check.
 extern void unchecked_longjmp(struct __jmp_buf_tag *there, int value) __asm__("_longjmp") __attribute__((noreturn));
 
 // ---------------------------------------------------------------- pthread
@@ -1044,8 +1045,6 @@ typedef struct { void *(*fn)(void *); void *arg, *signals; } ThreadStart;
 // destructors and handlers on the way once libgcc knows the app's frames (know_modules); Android's runs none.
 static __thread jmp_buf *beginning;
 static __thread void *exit_value;
-// Not FORTIFY's __longjmp_chk, which <setjmp.h> would take: it aborts for a thread that ends on a stack of its own, above.
-extern void unchecked_longjmp(struct __jmp_buf_tag *there, int value) __asm__("_longjmp") __attribute__((noreturn));
 static void *thread_start(void *p) {
   ThreadStart s = *(ThreadStart *)p;
   free(p);

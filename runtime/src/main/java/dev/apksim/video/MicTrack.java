@@ -6,11 +6,12 @@ import dev.apksim.Microphone;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayDeque;
 
 /**
  * What a MediaRecorder hears of the simulated microphone (`--mic`), as AAC-LC in its movie's sound track: a thread reads it
- * as it is heard and encodes it. While the recorder is paused, what is heard is thrown away, so the input goes on as sound in
- * a room does.
+ * as it is heard and encodes it. What is heard while the recorder is paused is left out, so the input goes on as sound in a
+ * room does.
  */
 final class MicTrack {
   private static final int FRAME = 1024, MAX_PACKET = 8192;
@@ -18,10 +19,11 @@ final class MicTrack {
   private final Mp4Writer writer;
   private final Mp4Writer.Track track;
   private final Microphone.Capture capture;
-  private final ByteBuffer pcm, packet;
+  private final ByteBuffer piece, pcm, packet;  // 10 ms as heard, a frame of what is kept, and what the encoder made of it
   private long encoder;
   private final Thread thread = new Thread(this::run, "apksim-mic-recorder");
-  private volatile boolean paused;
+  private boolean pausing;  // the thread's: between two turns
+  private final ArrayDeque<Long> turns = new ArrayDeque<>();  // the frames at which a pause began or ended; guarded by this
   private volatile IOException failure;
   private boolean measured;  // guarded by this, as [peak] is
   private int peak;
@@ -43,6 +45,7 @@ final class MicTrack {
     this.track = track;
     this.encoder = encoder;
     capture = new Microphone.Capture(track.rate, track.channels, AudioFormat.ENCODING_PCM_16BIT);
+    piece = ByteBuffer.allocate(track.rate / 100 * 2 * track.channels).order(ByteOrder.LITTLE_ENDIAN);
     pcm = ByteBuffer.allocateDirect(FRAME * 2 * track.channels).order(ByteOrder.LITTLE_ENDIAN);
     packet = ByteBuffer.allocateDirect(MAX_PACKET);
     thread.setDaemon(true);
@@ -53,8 +56,9 @@ final class MicTrack {
     thread.start();
   }
 
-  void pause(boolean on) {
-    paused = on;
+  /** A pause begins now, or ends. By the sound's own place, as the thread hears it later. */
+  synchronized void turn() {
+    turns.add(capture.now());
   }
 
   /** The loudest sample since the last call; the first call only begins to measure, as Android's does. */
@@ -83,20 +87,25 @@ final class MicTrack {
 
   private void run() {
     int frameBytes = 2 * track.channels, filled = 0;
+    long heard = 0, encoded = 0;
     try {
-      while (true) {
-        // At its own place in the buffer: the rest of a frame that a pause cut waits there.
-        int n = capture.read(pcm.slice(filled, pcm.capacity() - filled).order(ByteOrder.LITTLE_ENDIAN), pcm.capacity() - filled, true);
-        if (n > 0 && !paused) {
-          measure(filled, n);
-          filled += n;
+      for (int n; (n = capture.read(piece, piece.capacity(), true)) > 0; ) {  // 0: stopped, and all of it read
+        for (int from = 0, to; from < n; from = to) {
+          to = Math.min(n, (int) Math.min(n, (untilTurn(heard + from / frameBytes) - heard) * frameBytes));
+          if (pausing) continue;
+          to = Math.min(to, from + pcm.capacity() - filled);
+          measure(from, to);
+          pcm.put(filled, piece, from, to - from);
+          filled += to - from;
           if (filled == pcm.capacity()) {
             encode(FRAME, false);
+            encoded++;
             filled = 0;
           }
         }
-        if (n == 0) break;  // stopped, and all of it read
+        heard += n / frameBytes;
       }
+      if (filled + encoded == 0) return;  // paused all through: the encoder has nothing to end
       encode(filled / frameBytes, true);
       while (encode(0, true)) { }
     } catch (IOException e) {
@@ -104,6 +113,15 @@ final class MicTrack {
     } finally {
       release();
     }
+  }
+
+  /** Takes the turns up to [frame], and gives the frame of the next one. */
+  private synchronized long untilTurn(long frame) {
+    while (!turns.isEmpty() && turns.peek() <= frame) {
+      turns.remove();
+      pausing = !pausing;
+    }
+    return turns.isEmpty() ? Integer.MAX_VALUE * 1L * FRAME : turns.peek();
   }
 
   /** By the thread, or without one by {@link #stop}: a recorder that nobody stops still ends with its test. */
@@ -115,9 +133,9 @@ final class MicTrack {
     DirectBuffers.free(packet);
   }
 
-  private void measure(int from, int bytes) {
+  private void measure(int from, int to) {
     int loudest = 0;
-    for (int i = from; i < from + bytes; i += 2) loudest = Math.max(loudest, Math.abs(pcm.getShort(i)));
+    for (int i = from; i < to; i += 2) loudest = Math.max(loudest, Math.abs(piece.getShort(i)));
     synchronized (this) {
       if (measured) peak = Math.max(peak, Math.min(loudest, Short.MAX_VALUE));
     }

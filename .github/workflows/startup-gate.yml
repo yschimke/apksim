@@ -126,12 +126,14 @@ jobs:
           mkdir -p "$D" "$RUNNER_TEMP/inst"
           rm -f "$RUNNER_TEMP/anchor-trained"
           export ANCHOR V D ANCHOR_DIR BENCH_APK
+          # Only the two files that are fetched are checked: SHA256SUMS also lists the .tar.xz and apksim-launcher.jar in
+          # later releases.
           nohup bash -c '
             trap "echo \$? > \"$RUNNER_TEMP/anchor-trained\"" EXIT
             set -euo pipefail
             gh release download "$ANCHOR" -R aglose/apksim -D "$D" \
               -p "apksim-$V-macos-arm64.tar.gz" -p "apksim-testapp-$V.apk" -p SHA256SUMS
-            (cd "$D" && grep -E "apksim-($V-macos-arm64|testapp-$V)\." SHA256SUMS | shasum -a 256 -c -)
+            (cd "$D" && grep -E "apksim-($V-macos-arm64\.tar\.gz|testapp-$V\.apk)\$" SHA256SUMS | shasum -a 256 -c -)
             tar -xzf "$D/apksim-$V-macos-arm64.tar.gz" -C "$RUNNER_TEMP/inst"
             APKSIM_STANDBY=0 APKSIM_HOME="$RUNNER_TEMP/state-anchor" nice -n 10 "$ANCHOR_DIR/apksim" --train --headless "$BENCH_APK"
           ' > "$RUNNER_TEMP/anchor-train.log" 2>&1 &
@@ -209,7 +211,7 @@ jobs:
           mkdir -p "$D"
           gh release download "$MEM_ANCHOR" -R aglose/apksim -D "$D" \
             -p "apksim-$V-macos-arm64.tar.gz" -p "apksim-testapp-$V.apk" -p SHA256SUMS
-          (cd "$D" && grep -E "apksim-($V-macos-arm64|testapp-$V)\." SHA256SUMS | shasum -a 256 -c -)
+          (cd "$D" && grep -E "apksim-($V-macos-arm64\.tar\.gz|testapp-$V\.apk)\$" SHA256SUMS | shasum -a 256 -c -)
           tar -xzf "$D/apksim-$V-macos-arm64.tar.gz" -C "$D"
           APKSIM_STANDBY=0 APKSIM_HOME="$RUNNER_TEMP/state-mem-anchor" "$D/apksim-$V-macos-arm64/apksim" --train \
             --headless "$D/apksim-testapp-$V.apk" & p1=$!

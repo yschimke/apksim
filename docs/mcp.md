@@ -52,7 +52,62 @@ first request. Only tools are offered.
 | `events` | Recent events, optionally after `since` (a sequence number). |
 | `cursor` | Show scripted touches in a Mac window. Set `value` to `on` or `off`, or omit for status. |
 | `claim` | Reserve writes for this MCP instance. Choose `action` from `acquire` (default), `status`, `release` or `force`. |
+| `checkpoint` | Save the instance's activity stack and app data. Returns an ID such as `c1`. |
+| `checkpoints` | List saved IDs, source instances and APK names in this server session. |
+| `restore` | Pass `checkpoint` to launch an independent headless branch. Returns the new instance and its nodes. |
+| `drop_checkpoint` | Forget a saved ID. Running instances keep their own state. |
 | `record` | `start`/`stop`/`status` of the flight recorder; `save` writes a `.apkrec` into `--out` (`docs/flight-recorder.md`; the replay lane plays it). |
+
+### Branch from the same screen
+
+On the default engine, use `checkpoint` once you reach a screen worth revisiting. The server can
+restore the same checkpoint several times, even after you quit the original instance.
+For example, with a running `a1` and the default two-instance limit, send these tool calls in order.
+Use the IDs in the replies.
+
+```json
+{"tool":"checkpoint","arguments":{"instance":"a1"}}
+{"tool":"restore","arguments":{"checkpoint":"c1"}}
+{"tool":"state","arguments":{"instance":"a2"}}
+{"tool":"quit","arguments":{"instance":"a2"}}
+{"tool":"restore","arguments":{"checkpoint":"c1"}}
+{"tool":"drop_checkpoint","arguments":{"checkpoint":"c1"}}
+```
+
+The two restores each start at `c1` in their own data slot. You can drive `a1` and the new branch
+independently. Use the branch's own node refs. Each restore needs a free place under `--max` and
+the same APK at its original path under `--apps`. The server checks its SHA-256 against the launch-time hash. A failed restore
+leaves the source running and the checkpoint available to retry.
+
+`checkpoint` uses the [flight recorder](flight-recorder.md#checkpoints) without changing which
+channels are on. **The app sees a stop and resume.** SQLite, files, settings, the recorded device
+configuration and activity saved state carry over to the extent that Android and
+[replay](replay.md) can restore them. An app may discard unsaved edits or refresh content on resume.
+
+If an app sets the same text again during the synchronous resume callbacks, the default
+engine keeps the selection in the focused activity `EditText` when the new buffer
+starts at offset zero. This applies to the source and to a branch where Android restored
+the field and selection. Later updates posted by the app can still move the caret.
+Continue typing at the saved position. A key that moves to the end would discard a
+selection. See the [branch comparison](agent-priorities.md#p2-decision).
+
+Restore reuses the original launch policy for permissions, camera, system bars, keyboard,
+build properties and other launch settings absent from the recording. It leaves saved device
+configuration and app files in place instead of reseeding them. Individual grants and revocations
+made at runtime may be lost. Check the returned screen before continuing.
+
+Heap objects, running threads and external effects
+are outside the checkpoint. The new process skips the input journal, stored passwords, recorded
+network traffic and pixel comparison. Autofill is off. Intercepted HTTP requests use an empty
+[network replay](network.md) and receive a 599 response. On macOS, `--no-network` also blocks
+outbound connections in the sandbox. On Linux, isolate the container with `--network none` to
+block traffic outside the HTTP replay layer.
+
+Use test data. Saved app files can include signed-in sessions. The server keeps up to eight
+checkpoints in memory, with a 64 MiB limit per recording and per saved checkpoint.
+`drop_checkpoint` or stopping the server releases those copies. The recorder's normal retention
+and [replay slot cleanup](replay.md#what-it-does) still apply. For a recording to keep after
+the session, use `record` and `save`. `restore` only accepts IDs issued by this server.
 
 ### Read the screen in one call
 
@@ -134,7 +189,7 @@ A write lease is optional. While one client holds it, other control clients can 
 are refused. A lease expires after ten idle minutes or when the process ends. Use `claim` with
 `action: release` to finish early. A forced takeover leaves already admitted work, including a swipe
 in progress, to finish. Leases coordinate control clients only. Window input and adb still work.
-Anyone with control access can take over, so keep using control authentication where needed.
+Any control client can take over an automation lease. Keep using control authentication where needed.
 Use leases on standalone instances. Claiming an instance managed by `apksim os`, `serve` or `beam`
 also blocks input from the shell or browser tab and can interrupt cross-app commands.
 
@@ -152,6 +207,25 @@ python3 scripts/ctl.py @7400 events off                # discards history
 
 A persistent control connection can send `claim` once and keep writing. Use `claim use ID` to
 resume on another connection, `claim status` to check ownership or `claim --force` to take over.
+
+### Take control from an agent
+
+In the default engine’s Mac window with `--control`, open **Device** to see who holds control.
+Choose **Take Control** to pause control clients while you use the app. Wait for **Control: This Mac**
+before typing. Choose **Return to Shared Control** when finished. A displaced agent with a write
+lease must claim again. The remote user in a browser session can take control from automation
+too. Neither an agent’s forced claim nor a browser takeover can displace a Mac hold.
+
+Taking or returning human control cancels queued script input, including the rest of a string
+being typed, and interrupts an active drag. Keys already delivered to the app stay delivered.
+External adb clients can keep sending commands. The handoff clears the shared queue, including
+pending adb input and commands waiting for input to finish. A running shell script can submit
+more input later. Work sent to another process cannot be recalled.
+
+A browser uses `claim human` on a persistent control socket. It receives `ok` after the handoff
+and can send `claim release` or disconnect to give control back. `claim source` reports `free`,
+`owned`, `busy` or `mac` without renewing the lease. These are control protocol commands.
+The MCP `claim` tool remains an automation client.
 
 ### Disambiguating repeated actions after screen changes
 
@@ -291,13 +365,14 @@ whose selector matches several nodes taps none: the error lists each match, so a
   per-option list is `scripts/launch-options.tsv`); `--jvm`,
   `--adb`, `--control-bind`, file options and the rest are refused. No raw control commands pass through (`shot FILE`,
   `record`, `rec save FILE` write paths); every tool builds its own command from validated values.
-- Files: the APK is read from `--apps`, the server writes under `--out` only, with names checked against
-  `[A-Za-z0-9._-]`.
+- Files: the APK is read from `--apps`. Saved screenshots and recordings go under `--out` with
+  names checked against `[A-Za-z0-9._-]`. A checkpoint uses temporary recording storage. Restore
+  passes a private temporary copy to replay and removes it and its report after launch.
 - No credentials: instances start with `--no-autofill`, so `Autofill` never runs or reads its file, and the server
   has no tool for passwords. Sign-ins are the owner's. The instructions sent to the agent say so.
 - Typed text is not logged: the server prints no tool arguments, and `type` answers with a character count. (The app
   may show the text in a field, which the next answer then reports.)
-- Instances use their own data slot (`--data-slots mcp`) and `--fresh`, never the owner's `default`.
+- Launches use `--data-slots mcp` with `--fresh` by default. Restores use isolated replay slots.
 
 ## Bounds and what is refused
 
@@ -307,7 +382,7 @@ whose selector matches several nodes taps none: the error lists each match, so a
   name is checked against `[A-Za-z0-9._-]`) and written through descriptors opened at start. `--camera` takes `off` or
   `fake` only (no image path), `--sdcard-file` and `--data-file` only inline contents, and `open_url` refuses `file:`, `content:` and
   `intent:` links.
-- Time: a tool call answers within `--call-timeout` seconds (60; `launch` has `--launch-timeout`, 150), as an `isError`
+- Time: a tool call answers within `--call-timeout` seconds (60, or `--launch-timeout` for `launch` and `restore`, 150), as an `isError`
   result that says what to try. Each wait on an instance is cut to what is left of that bound; a control connection that
   times out is dropped, so a late answer cannot be read as the next command's, and the next call opens a new one. A
   launch that fails or times out stops its process. `scripts/mcp-check.py` runs the server against a stand-in launcher
@@ -320,7 +395,9 @@ during capture, a busy writer, bounded output, screenshot cleanup and the next t
 
 `scripts/mcp-check.py` (Mac; `APKSIM_STANDBY=0` while others share the machine) speaks both protocol eras to the server
 and runs the journey: tap the FAB and read the count from the change, rename a trip, dark appearance, screenshot, save a
-recording and check it is a zip, plus the refusals. The Linux image ships the server from 0.103.0 on. The check passed inside the arm64 image, run by hand; `ci-smoke.sh` does not run it.
+recording and check it is a zip, plus the refusals. The branch check restores the same checkpoint
+twice, checks saved and transient state and keeps the two branches independent after the source exits.
+The Linux image ships the server from 0.103.0 on.
 
 Measured on the test app (2026-11-10, Mac, headless):
 
@@ -372,5 +449,6 @@ APKs. The owner selects the engine when starting the server. The guest runs offl
 clients cannot load host plugins or native code. Discover supported calls with `tools/list`.
 These include launching an app, interacting with nodes, typing, taking screenshots,
 changing display settings and inspecting a tree, point or node. Cursor, claims, events,
-recording, Compose names and recomposition counts are unavailable. See [ART](art.md) for
+recording tools, checkpoint branching, Compose names and recomposition counts are unavailable.
+ART recordings have a different saved-state format and lack the default engine's replay path. See [ART](art.md) for
 the isolation limits before using this mode.

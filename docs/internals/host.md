@@ -269,6 +269,17 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   which left the first one on top, and a second one's result went to the first. A result that comes while another activity is over the
   one that asked waits (`ActivityResults.finishedAway`) until that one resumes (`Host.moveTo`), after its onStart and before its onResume, or gets a new intent,
   which comes after its results. So does the cancel of a start that nothing takes. Another process's go over in order too (`AppProcesses.forwardActivities`).
+  Another app's answer (`system result`) waits behind those too (`ActivityResults.fromElsewhere`), as does its activity until the app is in front again;
+  one from the default process's stand-in does not (`fromStandIn`), as it has waited there.
+  Each start is of the intent as it was in the call (issue 1717): `ShadowSimInstrumentation.execStartActivity`, which every way of
+  starting one ends in, hands on a copy (`sent`). Robolectric keeps the app's own object, and the host reads it later: one object used for two
+  starts opened the second activity twice, and one changed after `startActivityForResult` opened what it was changed to, or lost the fragment that asked.
+  The copy is `new Intent` (categories, ClipData, selector) with `Bundle.deepCopy` of the extras, so a list or a nested bundle
+  that the app clears afterwards arrives whole. Not a parcel, as a device's is: that would need `Parcel` here to write every
+  extra an app has, in a start that works today, and would set class loaders. So a custom Parcelable, a Serializable or an intent inside the extras
+  (a chooser's) is still the app's own object, and a change to it after the call shows. An `ArrayList` subclass that is a Parcelable too arrives as a plain
+  `ArrayList`, where a device keeps its class. In a test run Robolectric's record stays the app's object,
+  for a test that reads it, and only the copy that a running activity gets is made this way.
   A start that a running activity takes itself is delivered to its onNewIntent, not stacked (`Host.deliverToRunning`,
   issue 336: singleTask/singleInstance, singleTop on top, CLEAR_TOP with SINGLE_TOP or a non-standard mode; those
   above it finish; not a start for a result, which stacks as before. A PendingIntent's start is none
@@ -277,7 +288,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   stopped with their windows up (`adb-check.py` checks each): NEW_TASK | CLEAR_TASK starts a new instance and
   finishes every activity that was in the stack (issue 892: one more per app restart); CLEAR_TOP alone on a standard
   activity finishes it and those above it, then makes it again; a no-history activity (FLAG_ACTIVITY_NO_HISTORY or
-  android:noHistory) finishes once an opaque start covers it, also one asked for in the same go (a see-through one leaves it paused). Not done: one
+  android:noHistory) finishes once an opaque start covers it, also one asked for in the same go, and with it the one that asked (a see-through one leaves it paused). Not done: one
   stopped later (`home`, or an opaque start over the see-through one), which a device also finishes; `ci-smoke.sh` checks it on `apksim://signin`; an activity that finishes in onCreate, a redirect trampoline, is not arranged in `Host.start`, so the one below stays paused until the pending start's onNewIntent, issue 435: `apksim://signin?strict=1` cancels on a resume with no callback).
   An activity that finishes in onCreate gets onDestroy next, with no onStart, onPostCreate, onResume or window, as
   ActivityThread leaves them out (`ActivityController`'s change 5): AnkiDroid's main screen returns early for its
@@ -488,9 +499,15 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   overload, which the shadow skips. Without a compositor the popup's buffer queue returns a null surface, so
   dismissing it after a failed pixel copy used to crash text selection. Checked by `apksim://exit?kind=magnifier`.
 - `ShadowSimWindowlessWindowManager`: a view in a `SurfaceControlViewHost` is added as a window with no input channel, as
-  Robolectric's session has none to give; adding it used to end the app ("Adding window failed"). The view is laid out
-  and drawn, but nothing composites its surface package into another surface, save a headset's panels (xr.md).
-  Checked by `SurfaceControlViewHostTest`.
+  Robolectric's session has none to give; adding it used to end the app ("Adding window failed"). The view is attached
+  and laid out, but gets no touches, and nothing composites its surface package into another surface. A headset's panels
+  are the exception: they get their touches and are drawn (xr.md).
+  On ART, `SurfaceHosts` attaches a `Win` on the creating looper. It stays out of the window stack, so it cannot
+  take focus or appear in screenshots. Since no display traversal reaches this root, an invalidation reaching it
+  or a canceled pre-draw queues a traversal one frame later on that looper. `WindowsTest` checks coalescing,
+  invalidation during drawing and release before the retry. Relayout updates its root and release detaches it. A local surface package
+  holds its own reference to the host. Releasing the package leaves the host alive.
+  Checked by `SurfaceControlViewHostTest` and ART's `WindowsTest`.
 - `ShadowFastRipple`: forces the SOLID ripple with software animation. The patterned ripple's per-pixel shader
   cost ~15 ms a frame, and its render-thread animation never finished, because there is no native looper.
 - `ShadowUiThreadVectorAnimations` (running instances only): an AnimatedVectorDrawable (a framework indeterminate
@@ -533,6 +550,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   before dispatching more work. A late exit callback from a discarded guest has no effect. On failed
   shutdown or a blocked WAL checkpoint, release the named slot and leave its last image untouched.
   `DataSlotTest` checks both transfers, those failure paths and the loop guard.
+  `ArtMaestro` keeps the soft keyboard enabled by launcher flag across guest changes. When the
+  dispatched command gets `failed error: app restarted`, it accepts delivered input once and
+  retries reads on the same socket. `python3 scripts/maestro-restart-check.py --engine art APK`
+  checks both a delayed exit and a button that sets a launcher alarm and exits inside the tap.
   `scripts/art-corpus.py --sample-activities` drives the real `apksim://exit?kind=phoenix` link so the helper
   receives the caller PID and intents. It checks for a restart, launcher frame and activity on the original
   connection. `--direct-activities` reproduces the missing-extras failure from launching that helper alone.
@@ -634,7 +655,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 - WindowMetrics' insets (`currentWindowMetrics.windowInsets`, `maximumWindowMetrics`) have the same bars and the skin's cutout
   as the window's root insets, hidden bars too (`ShadowSimWindowMetricsController`, `SystemBars.into`): Robolectric's window
   manager leaves them empty from API 33 on. Made only when an app asks for the insets; other displays have none. A test
-  run has no bars, so none there either (`DisplayDetailsTest`).
+  run starts with no bars. On ART, `Configs` takes visibility from the activity's own window while
+  preserving the sizes for `getInsetsIgnoringVisibility`. An application manager has no window from which
+  to take visibility. `DisplayDetailsTest` sets the bars on both engines and `WindowsTest` checks both managers.
 - The default display's DisplayInfo (`org.robolectric.shadows.ShadowSimDisplayManagerGlobal`, in Robolectric's package
   because `addDisplay` and `changeDisplay` are package-private): mode id 1 (0 means "no preference" in
   `preferredDisplayModeId`), HDR capabilities with no HDR type, type INTERNAL, FLAG_SECURE, FLAG_SUPPORTS_PROTECTED_BUFFERS and
@@ -646,3 +669,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   The one mode says 120 Hz, the rate frames are drawn at (`Features.displayHz`), and the presentation deadline follows from it; until 2026-12-21 it said Robolectric's 60, and an
   engine or a list sized its work for frames twice as long as they were. A cap (`--max-fps`, `maxfps`) skips frames and does not change it, and neither does a
   window on a slower monitor. A test run still says 60, as the emulators do.
+
+## Animated drawables in headless ART
+
+Drawing skips pixel work on a dry traversal. Drawables.nextFrame visits displayed children
+and schedules the ticks for animated vectors, movies, rotation, fades, transitions and ripples.
+FramePacingTest checks an indeterminate ProgressBar, a movie inside a layer and inset, and
+an animated rotation. Each keeps settle busy, goes quiet when hidden and resumes when shown.
+
+ART resolves a `restart URL` link before closing the old activity stack and starts the replacement
+root synchronously. A queued start would leave the stack empty when the main loop checks for exit.
+AdbTest checks the restart and a rejected link.

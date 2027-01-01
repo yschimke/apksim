@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.imageio.ImageIO;
 
 /**
- * Simulated Camera2 devices (`--camera fake|fake=IMAGE`). Declares back ("0", sensor 90°) and front ("1", sensor 270°)
+ * Simulated Camera2 and legacy Camera devices (`--camera fake|fake=IMAGE`). Declares back ("0", sensor 90°) and front ("1", sensor 270°)
  * cameras with 30 fps delivery into ImageReaders, SurfaceTextures, preview views, and encoder/recorder Surfaces.
  */
 final class Camera {
@@ -344,15 +344,22 @@ final class Camera {
   private void announce(Device device, boolean available) {
     String id = device.id;
     List<Map.Entry<Object, Dispatcher>> listeners;
+    Device previous = null;
     synchronized (availability) {
       if (available) {
         if (!open.remove(id, device)) return;
       } else {
-        // Closed in onOpened already, and opened again there: that newer device owns the camera.
-        if (open.containsKey(id) && device.closed) return;
-        if (open.put(id, device) != null) return;
+        // The direct onOpened callback closed this one and may already have opened its successor.
+        if (device.closed && open.containsKey(id)) return;
+        if (device.legacy != null && open.containsKey(id)) throw new Vm.Thrown(new RuntimeException("Camera already in use"));
+        previous = open.put(id, device);
       }
       listeners = new ArrayList<>(availability.entrySet());
+    }
+    if (previous != null) {
+      // Transfer ownership before disconnecting the old client. Its close cannot free the new owner.
+      closeDevice(previous, true);
+      return;
     }
     for (Map.Entry<Object, Dispatcher> e : listeners) {
       Object cb = e.getKey();
@@ -363,12 +370,25 @@ final class Camera {
     }
   }
 
-  private void openCamera(String id, Object callback, Dispatcher dispatcher) {
+  private void checkPermission() {
     if (vm.framework.context.permission("android.permission.CAMERA") != 0)
       throw new Vm.Thrown(new SecurityException("validateClientPermissionsLocked: Permission Denial: can't use the camera"));
-    Device previous;
-    synchronized (availability) { previous = open.get(id); }
-    if (previous != null && !previous.closed) closeDevice(previous, true);
+  }
+
+  Obj openLegacy(int id) {
+    String key = Integer.toString(id);
+    if (!validId(key)) throw new Vm.Thrown(new RuntimeException("Unknown camera ID " + id));
+    checkPermission();
+    Obj peer = vm.allocate(LegacyCamera.TYPE);
+    Device device = new Device(key, peer, null, fromHandler(null, false));
+    peer.data = device.legacy;
+    announce(device, false);
+    opens.incrementAndGet();
+    return peer;
+  }
+
+  private void openCamera(String id, Object callback, Dispatcher dispatcher) {
+    checkPermission();
     Obj peer = vm.allocate(DEVICE);
     Device device = new Device(id, peer, callback, dispatcher);
     peer.data = device;
@@ -383,8 +403,9 @@ final class Camera {
 
   // ---------------------------------------------------------------- CameraDevice
 
-  private final class Device {
+  final class Device {
     final String id;
+    final LegacyCamera legacy;
     final Obj peer;
     final Object callback;
     final Dispatcher dispatcher;
@@ -402,6 +423,17 @@ final class Camera {
       this.peer = peer;
       this.callback = callback;
       this.dispatcher = dispatcher;
+      legacy = callback == null ? new LegacyCamera(Camera.this, this) : null;
+    }
+
+    void post(Runnable action) { safeDispatch(dispatcher, action); }
+    void release() { closeDevice(this, false); }
+
+    void streaming(boolean on) {
+      if (on) {
+        activeDevices.add(this);
+        startThread();
+      } else activeDevices.remove(this);
     }
 
     void checkOpen() {
@@ -520,8 +552,10 @@ final class Camera {
     }
     activeDevices.remove(d);
     for (Session s : old) closeSession(s);
+    if (d.legacy != null) d.legacy.close(disconnected);
     announce(d, true);
-    safeDispatch(d.dispatcher, () -> vm.call(d.callback, disconnected ? "onDisconnected" : "onClosed", "(" + DEVICE + ")V", d.peer));
+    if (d.legacy == null) d.post(() ->
+        vm.call(d.callback, disconnected ? "onDisconnected" : "onClosed", "(" + DEVICE + ")V", d.peer));
   }
 
   // ---------------------------------------------------------------- CameraCaptureSession
@@ -530,6 +564,8 @@ final class Camera {
     final Device device;
     final Obj peer;
     final Set<Obj> outputs;
+    /** What each output draws into: the app may release its Surface, or return it through a Parcel, while the session runs. */
+    private final Map<Obj, GuestSurface> producers = Collections.synchronizedMap(new java.util.IdentityHashMap<>());
     final Object callback;
     final Dispatcher dispatcher;
     volatile boolean closed;
@@ -540,6 +576,14 @@ final class Camera {
       this.outputs = outputs == null ? null : Collections.synchronizedSet(new LinkedHashSet<>(outputs));
       this.callback = callback;
       this.dispatcher = dispatcher;
+      if (outputs != null) for (Obj o : outputs) producer(o);
+    }
+
+    void add(Obj output) { outputs.add(output); producer(output); }
+
+    /** Null for a Surface released before the session had it. */
+    GuestSurface producer(Obj output) {
+      return producers.computeIfAbsent(output, o -> o.data instanceof GuestSurface s ? s : null);
     }
   }
 
@@ -577,7 +621,7 @@ final class Camera {
         if (s.outputs != null && a[0] != null) {
           for (Object oc : vm.bridge.elements(a[0], Object.class)) {
             for (Object sf : vm.bridge.elements(vm.call(oc, "getSurfaces", "()Ljava/util/List;"), Object.class)) {
-              if (sf instanceof Obj o) s.outputs.add(o);
+              if (sf instanceof Obj o) s.add(o);
             }
           }
         }
@@ -586,7 +630,7 @@ final class Camera {
       case "updateOutputConfiguration" -> {
         if (s.outputs != null && a[0] != null) {
           for (Object sf : vm.bridge.elements(vm.call(a[0], "getSurfaces", "()Ljava/util/List;"), Object.class)) {
-            if (sf instanceof Obj o) s.outputs.add(o);
+            if (sf instanceof Obj o) s.add(o);
           }
         }
         return null;
@@ -631,6 +675,7 @@ final class Camera {
         if (!(r.data instanceof CameraMetadata meta))
           throw new Vm.Thrown(new IllegalArgumentException("Invalid CaptureRequest"));
         meta.validate(s.device.id, s.outputs);
+        for (Obj target : meta.targets) s.producer(target); // the outputs of a deferred configuration
       }
       Sequence seq = new Sequence(s, requests, callback, dispatcher, sequences.incrementAndGet(), repeating);
       Device d = s.device;
@@ -802,6 +847,17 @@ final class Camera {
           activeDevices.remove(d);
           continue;
         }
+        if (d.legacy != null) {
+          long time = Math.max(now, d.lastTimestamp + 1);
+          d.lastTimestamp = time;
+          switch (d.legacy.frame(source, rotation, sceneFrame.incrementAndGet(), time)) {
+            case IDLE -> { continue; }
+            case PREVIEW -> previewCount.incrementAndGet();
+            case JPEG -> imageCount.incrementAndGet();
+          }
+          frameCount.incrementAndGet();
+          continue;
+        }
         updateStates(d);
         Sequence seq;
         Obj request;
@@ -848,7 +904,8 @@ final class Camera {
     boolean front = d.id.equals("1");
     for (Obj target : meta.targets) {
       if (gen != generation || vm.threads.closed) return;
-      if (!(target.data instanceof GuestSurface surface)) continue;
+      GuestSurface surface = session.producer(target);
+      if (surface == null) continue;
       try {
         boolean delivered = source.deliver(surface, meta, front, rotation, n, timestamp);
         if (surface.reader != null) {
@@ -915,6 +972,7 @@ final class Camera {
         d.repeating = null;
         d.singles.clear();
       }
+      if (d.legacy != null) d.legacy.close(false);
       try {
         announce(d, true);
       } catch (RuntimeException ignored) {
@@ -956,6 +1014,14 @@ final class Camera {
     } catch (IOException e) {
       return "error: cannot read an image from " + path;
     }
+  }
+
+  /** One picture as a bitmap, as wide or high as the device is held. */
+  Obj still() {
+    if (frames.image() != null) return Bitmaps.peer(vm, frames.render(frames.image().getWidth(), frames.image().getHeight(), 0, false, 0));
+    int[] size = sizes;
+    boolean tall = vm.framework.height >= vm.framework.width;
+    return Bitmaps.peer(vm, frames.render(tall ? size[1] : size[0], tall ? size[0] : size[1], 0, false, frameCount.incrementAndGet()));
   }
 
   String command(String arg) {
@@ -1001,7 +1067,8 @@ final class Camera {
       synchronized (availability) { d = open.get(id); }
       if (d == null) return "error: camera " + id + " is not open";
       int errorCode = code;
-      safeDispatch(d.dispatcher, () -> vm.call(d.callback, "onError", "(" + DEVICE + "I)V", d.peer, errorCode));
+      if (d.legacy != null) d.legacy.error(errorCode);
+      else safeDispatch(d.dispatcher, () -> vm.call(d.callback, "onError", "(" + DEVICE + "I)V", d.peer, errorCode));
       return "camera: error " + id + " " + errorCode;
     }
     return "error: usage: camera [pattern|image PATH|off]";
@@ -1017,7 +1084,7 @@ final class Camera {
       for (Device d : open.values()) {
         if (d.closed) continue;
         openCount++;
-        synchronized (d) { if (d.repeating != null) streaming++; }
+        synchronized (d) { if (d.repeating != null || d.legacy != null && d.legacy.previewing) streaming++; }
       }
     }
     StringBuilder sz = new StringBuilder();

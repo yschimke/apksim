@@ -2304,10 +2304,29 @@ public final class TestActivities {
       return ExternalBinders.BOUND;
     }
 
+    /**
+     * INTENT as the app sends it: a device writes it to a parcel inside the call, so what the app does to its object
+     * afterwards (starts another activity with it, clears a list among its extras) changes nothing. The host reads the
+     * start later, and Robolectric keeps the app's own object. The containers are copied; a Parcelable or Serializable
+     * inside them is still the app's own, as it was: only a parcel would make a new one, and it would have to be able to
+     * write every extra an app has. In a test run the start is only recorded, and stays the object the test may look for.
+     */
+    private static Intent sent(Intent intent) {
+      if (intent == null || testRun()) return intent;
+      return copyOf(intent);
+    }
+
+    private static Intent copyOf(Intent intent) {
+      Intent copy = new Intent(intent);  // its categories, ClipData and selector too
+      Bundle extras = copy.getExtras();
+      return extras == null ? copy : copy.replaceExtras(extras.deepCopy());
+    }
+
     @Implementation
     @Override
     protected Instrumentation.ActivityResult execStartActivity(Context who, IBinder contextThread, IBinder token,
-        Activity target, Intent intent, int requestCode, Bundle options) {
+        Activity target, Intent asked, int requestCode, Bundle options) {
+      Intent intent = sent(asked);
       Activity from = target != null ? target : ShadowSimActivity.sending.get();
       if (Main.HAS_PLUGINS && !testRun()) {
         Cameras.checkCapturePermission(who, intent);
@@ -2321,26 +2340,26 @@ public final class TestActivities {
           && RuntimeEnvironment.getApplication().getPackageManager().resolveActivity(intent, 0) == null) {
         throw new android.content.ActivityNotFoundException("No Activity found to handle " + intent);
       }
+      if (Device.glassesConnected) Glasses.asked(intent, who);  // before Host can take the start
       Cameras.checkCapturePermission(who, intent);
-      if (Glasses.on()) Glasses.asked(intent, who);  // before Host can take the start
       // Robolectric sends a PendingIntent.getActivity's start with request code 0 and no activity to answer: that is no start
       // for a result, but for startIntentSenderForResult's. Tests see the start as Robolectric records it.
-      int asked = target == null && ShadowSimActivity.sending.get() == null && !testRun() ? -1 : requestCode;
+      int code = target == null && ShadowSimActivity.sending.get() == null && !testRun() ? -1 : requestCode;
       Instrumentation.ActivityResult r = Main.HAS_PLUGINS && testRun()
-          ? ServicePlugins.afterMonitors(self, () -> super.execStartActivity(who, contextThread, token, target, intent, asked, options),
+          ? ServicePlugins.afterMonitors(self, () -> super.execStartActivity(who, contextThread, token, target, intent, code, options),
               () -> ServicePlugins.startActivity(who, from, null, intent, requestCode))
-          : super.execStartActivity(who, contextThread, token, target, intent, asked, options);
+          : super.execStartActivity(who, contextThread, token, target, intent, code, options);
       Restarts.started(intent);  // running instances: a start just before an exit is the app restarting (issue 658)
       AppTasks.requested(intent, who);
       if (testRun() && r == null && ExternalBinders.hasActivities()) {
-        post(() -> ExternalBinders.startActivity(from, intent, (code, data) -> {
+        post(() -> ExternalBinders.startActivity(from, intent, (result, data) -> {
           if (from != null && requestCode >= 0) {
-            org.robolectric.Shadows.shadowOf(from).internalCallDispatchActivityResult(null, requestCode, code, data);
+            org.robolectric.Shadows.shadowOf(from).internalCallDispatchActivityResult(null, requestCode, result, data);
           }
         }));
       }
       if (testRun() && requestCode < 0) {
-        Intent copy = new Intent(intent);
+        Intent copy = copyOf(intent);
         AppTasks.requested(copy, who);
         post(() -> ActivityController.whenSettled(() -> deliverToRunning(copy)));  // not inside a pause or stop
       }
@@ -2351,11 +2370,12 @@ public final class TestActivities {
     @Implementation
     @Override
     protected Instrumentation.ActivityResult execStartActivity(Context who, IBinder contextThread, IBinder token,
-        String target, Intent intent, int requestCode, Bundle options) {
+        String target, Intent asked, int requestCode, Bundle options) {
+      Intent intent = sent(asked);
+      if (Device.glassesConnected) Glasses.asked(intent, who);  // before Host can take the start
       Cameras.checkCapturePermission(who, intent);
       Activity from = who instanceof Activity a ? a : null;
       if (Main.HAS_PLUGINS && !testRun() && ServicePlugins.startActivity(who, from, target, intent, requestCode)) return null;
-      if (Glasses.on()) Glasses.asked(intent, who);  // before Host can take the start
       Instrumentation.ActivityResult r = Main.HAS_PLUGINS && testRun()
           ? ServicePlugins.afterMonitors(self, () -> super.execStartActivity(who, contextThread, token, target, intent, requestCode, options),
               () -> ServicePlugins.startActivity(who, from, target, intent, requestCode))

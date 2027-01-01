@@ -86,7 +86,7 @@ final class ImageDecoders {
           var value = vm.resources.resolve((int) a[1], 0);
           int density = vm.resources.density((int) a[1]);
           source = new Source(() -> {
-            InputStream in = value == null || value.type() != 3 ? null : vm.resources.classResource(vm.resources.string(value.data()));
+            InputStream in = value == null || value.type() != 3 ? null : vm.resources.content(value.data());
             if (in == null) throw new java.io.FileNotFoundException("resource 0x" + Integer.toHexString((int) a[1]));
             return in.readAllBytes();
           }, density);
@@ -178,10 +178,17 @@ final class ImageDecoders {
     p.density = Bitmaps.DENSITY;
     p.premultiplied = !r.straight;
     if (r.mask) p = Bitmaps.convert(p, "ALPHA_8", r.mutable);
+    else p.decodedSpace(r.space);
     if (r.processor != null) {
+      if (r.straight) throw new Vm.Thrown(new IllegalStateException("Cannot draw to unpremultiplied pixels!"));
       try (GuestCanvas c = new GuestCanvas(GuestCanvas.graphics(p), p.getWidth(), p.getHeight(), null)) {
         int opacity = (int) vm.call(r.processor, "onPostProcess", "(Landroid/graphics/Canvas;)I", c.peer);
-        if (opacity == -3) p.alpha = true; // PixelFormat.TRANSLUCENT
+        switch (opacity) {
+          case -1 -> p.alpha = false; // PixelFormat.OPAQUE
+          case -3 -> p.alpha = true;  // TRANSLUCENT
+          case 0 -> {}               // UNKNOWN leaves the decoder's alpha type alone
+          default -> throw illegal("Invalid return from PostProcessor: " + opacity);
+        }
       }
     }
     p.mutable = r.mutable;

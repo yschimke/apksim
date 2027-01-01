@@ -8,6 +8,16 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 `apksim os` uses `native/shell.m`. With `--window background` it orders the window behind the active one
 as an accessory app. `APKSIM_STANDBY=0` skips the shell's pool as well as the launcher's standby handoff.
 
+With `os --engine art` the shell skips the default standby pool and supplies the other APKs
+on the command line. No dynamic `system peer`, `appicon` output file or notification watch.
+ART's Control accepts `surfacewatch` after authentication. SharedSurface takes the engine's
+redraw callback for first attach and back pressure. ScreenStream copies the guest image into
+a reusable direct BGRA buffer only while watched and visible. Home and an empty stack leave
+the shell's last frame intact. `sysbars` supplies contrast and hidden state. The shell's
+`--size` is in pixels, hence `px@320dpi` on the child's command line. Checked without a
+window through surfaceclient.m on both engines, including a peer started without an activity.
+Task switching, input and presentation in the actual Mac window have not been checked on ART.
+
 With `os --shared-jvm TRUSTED_DIR` the shell has one ShellApp named Workspace and one surface feed.
 The three-pane icon, slot, card and open/close operations belong to the whole group. The launcher
 starts Workspace.apk headless with desktop.jar and one to five peer manifests. The single ASCII digit
@@ -153,6 +163,14 @@ each snapping the window back to its stale size. Each resize keeps the last fram
 size's first frame is presented and the layer is that size (`pinnedForResize`): cleared at the resize, the window flashed black ten times a second. Activities get the configuration change as on a device in a freeform
 window: recreated, or resized in place when they declare `screenSize` in configChanges. Zoom only
 scales the window. A display bigger than the Mac's screen (desktop, TV) opens zoomed out to fit.
+In a default-engine window with `--control`, the Device menu shows whether control is shared,
+claimed by automation, held by a remote user or reserved for this Mac. Take Control and
+Return to Shared Control signal `Host` through `SimWindow.nativeInputControl` and wake the
+input thread. Ordinary menu events wait behind scripted input, so a takeover has its own
+pending request. Host processes it before selecting the next key or touch. The menu changes
+once Host has processed the handoff. The control channel's write gate and limits are described
+in [Shared control and agent feedback](control-commands.md#shared-control-and-agent-feedback).
+
 Menus as in the iOS Simulator: File (Save Screen Cmd+S, Save Screen with Skin Cmd+Opt+S, Record Screen Cmd+R, Save Replay Cmd+Shift+S: the flight recorder), Device (Device Type > Phone/Foldable/
 Tablet/Desktop/TV Cmd+Shift+1-5, Pixel 10 Pro Fold Cmd+Shift+6, the Galaxy S25/S25+/S25 Ultra/A56, Z Fold7/Flip7/TriFold
 Cmd+Shift+7-9, Skin > None and the stored skins (menu tags from `SimWindow.TAG_SKIN_FIRST`), Back, Home Cmd+Shift+H, Lock
@@ -245,7 +263,7 @@ before, providers being made only when first queried); a provider that fails is 
 (`-Dapksim.providerFailures=fail` crashes the launch as a device would: FATAL EXCEPTION, exit 10, see `Crashes`; log
 stays the default here, as a provider apksim cannot start may be apksim's gap, and such apps ran before). The standby's warm-up loads Conscrypt's
 native library, which OkHttp's startup initializer asks for (~125 ms of a warm launch otherwise). `apksim://install`
-(`InstallStateActivity`) shows what onCreate saw (and "installed: set": `PackageInfo.firstInstallTime` persists with the data slot in `<slot>.device/install-time`, while `lastUpdateTime` advances when the APK changes or `adb install` replaces it and stays at that updated time across relaunches; `--clock` overrides both to the app's clock; issue 505) and binds to a service nothing provides (`ci-smoke.sh` checks it). `ShadowSimPackageManager` also populates the app's own `PackageInfo.signatures` (`GET_SIGNATURES`), `signingInfo` (`GET_SIGNING_CERTIFICATES`), and `hasSigningCertificate` lazily from the APK's signing block or v1 META-INF certificates (`ApkSigners.certificatesOf`, without content hashing; v3 key-rotation lineage and `getInstalledPackages`/`getPackageArchiveInfo` are not covered; issue 800; `PackageSignaturesTest`). Window modes (`applyWindowMode` in `simwindow.m`): only `front` takes focus; `nofocus` shows the
+(`InstallStateActivity`) shows what onCreate saw (and "installed: set": `PackageInfo.firstInstallTime` persists with the data slot in `<slot>.device/install-time`, while `lastUpdateTime` advances when the APK changes or `adb install` replaces it and stays at that updated time across relaunches; `--clock` overrides both to the app's clock; issue 505) and binds to a service nothing provides (`ci-smoke.sh` checks it). `ShadowSimPackageManager` also populates the app's own `PackageInfo.signatures` (`GET_SIGNATURES`), `signingInfo` (`GET_SIGNING_CERTIFICATES`), and `hasSigningCertificate` lazily from the APK's signing block or v1 META-INF certificates (`ApkSigners.certificatesOf`, without content hashing; v3 key-rotation lineage and `getInstalledPackages` are not covered, and `getPackageArchiveInfo` has the framework's own check of the file (storage-and-device.md); issue 800; `PackageSignaturesTest`). Window modes (`applyWindowMode` in `simwindow.m`): only `front` takes focus; `nofocus` shows the
 window on top, `background` behind every other window (orderBack), `minimized` in the Dock, `hidden` not at all; a
 Dock icon click shows it focused. The window server activates a newly launched regular app just after it finishes
 launching, asked or not, so the other standalone modes start as an accessory app and turn regular (Dock icon) in

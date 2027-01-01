@@ -1,0 +1,21 @@
+# Tests of testapks/composeapp that pass on the default engine and fail with --engine art (scripts/art-suite-check.py).
+# Fix one and take its line out. "~": may pass or fail. Written by scripts/art-suite-check.py --update.
+CipherTest#passwordBasedEncryptionTakesASaltOfAnyLength
+DateFormatTest#aSubclassPassesItOn
+DexLoadingTest#aLibraryInsideTheApkIsLoaded
+DexLoadingTest#aLibraryIsLoadedByItsPath
+DexLoadingTest#aLibraryNotOnTheLoadersPathIsNotFound
+DexLoadingTest#aLoadersLibraryPathIsLookedIn
+DexLoadingTest#aNativeMethodCalledByJniOnLoadFindsItsOwnLoadersClasses
+DexLoadingTest#aPluginsPathDlopenDistinguishesDirectories
+DexLoadingTest#oneLoaderHasALibraryAtATime
+IntentSenderParcelTest#inABundle
+IntentSenderParcelTest#none
+NativeLoaderTest#aForkedChildHasNoSignalsOfItsParents
+NativeLoaderTest#aForkedChildReachesItsParentsMainThread
+NativeLoaderTest#aPiFutexIsHeldAcrossProcesses
+NativeLoaderTest#aPiFutexOutlivesItsOwners
+NativeLoaderTest#aRequeuedWaiterHasThePiFutex
+ServiceAnswersTest#anAppListensForSyncsAndAsksForOne
+~UiAutomatorTest#swipeScrollsTheListWithoutWaitingForFrames
+~upgrade.ComposeRenderingUpgradeTest#animationFramesFollowTheTestClock

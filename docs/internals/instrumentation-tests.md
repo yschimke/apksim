@@ -14,6 +14,18 @@ identity and settings checks via am instrument.
 The ART branches of `instrument.py` and `maestro.py` set `APKSIM_NO_DEFAULTS=1` for their children.
 This keeps options such as `--anim-scale` in the user's defaults from breaking a headless ART run.
 
+On Windows, `instrument.py --engine art` starts Java with `art_jdk.windows_launcher`. A timeout ends that
+JVM directly without a SIGQUIT dump. Even a cold process takes its `-e` pairs on ART's UTF-8 pooled input
+when there are any. Windows Java replaced a selector's non-ANSI characters with question marks, and
+CreateProcess limits the whole command line to 32K. An idle pool member still gets empty input to retire.
+`suitetimes.py` locks byte zero of the timing lock file with msvcrt. The shared job queue still requires Unix.
+On Windows an exclusive delete-on-close file locks each output root. Directory handles prevent renames
+during the walk. `art-output-check.py` checks reuse, interruption, retries and links to recordings. Run `python scripts/art-automation-check.py` for the manifest fixture, including
+shards, isolated tests, workers and dependency selection. Windows skips the default engine and MCP.
+`throughput.py` starts the Windows runner suspended to add it to a new job before its first child runs.
+The job reports CPU and peak private committed memory. If job assignment is unavailable, elapsed time
+and XML comparisons still work. `throughput-check.py` exercises a short-lived descendant.
+
 For grouped and worker retries, instrument.py renames the previous ART failure bundle
 within its class directory. A complete replacement or a passing retry retires the old
 capture. TestBundles adds a fixed completion line after redaction. A placeholder or
@@ -37,6 +49,35 @@ the APK, the instrumentation thread and the application's main looper run on sep
 is no activity yet. The registry supplies the target, arguments and a separate test context with the test APK's
 resources. A runner subclass's newApplication and onCreate run in the guest. AndroidX lifecycle monitors hear
 the application and activity events, and ActivityScenario can launch helpers declared in the test manifest.
+
+`InstrumentationApi` counts matching launches for class and intent-filter monitors. A blocking monitor can
+supply a result without creating an activity. A blocked synchronous launch throws IllegalStateException.
+Matching by class before resolution needs an explicit component. Waiting monitors also see implicit launches
+at creation and resume. An instrumentation wait consumes the activity and removes the monitor, even on timeout.
+`ActivityMonitorWaitTest` and `InstrumentationTest` cover both waits, hits, blocking and removal.
+
+ART counts 99 network requests, 500 alarms, 151 jobs and 1,000 distinct broadcast receivers per guest.
+A receiver follows the context it registered through, including activity and service wrappers. AndroidX
+ActivityScenario's transient helper receivers stay outside the app quota so the runner can still close
+a scenario at capacity. ART does not aggregate counts across fresh VMs or sibling processes.
+`SystemLimitsTest` covers exhaustion and release. `AlarmTimeZoneTest` checks the API 37 executor listener
+and cancellation through `dumpsys alarm`.
+
+An instrumentation helper can temporarily cover an activity to finish it. For targets 28 and up
+the ART engine defers state capture for such a cover until recreation. Other covers retain the normal
+stop and save order. Activity contexts carry a display, and their local window manager can supply an
+attached decor token to a panel. Application contexts cannot. StrictMode can report incorrect use of
+a UI context. `penaltyDeath` raises a guest exception. Font conversion uses a piecewise curve at large
+scales and the same curve in reverse for pixel conversions. Checked by `UiContextTest`, `ResourcesTest`,
+`WindowsTest` and `LifecycleUpgradeTest`.
+
+On wall-clock runs `waitForIdleSync` follows layouts that request another layout for at most 64 turns
+or five seconds. A sleeping test thread leaves the main looper free, including `Thread.sleep(Duration)`
+on JDK 17. Checked by `FramePacingTest`, `MainThreadSleepTest`, `RealTimeClockTest` and `IdleZooTest`.
+
+The test context gets its own asset scope on first resource use. Its theme and nested drawable XML
+resolve against the test APK even when the app has the same resource IDs. `InstrumentationTest` reloads
+a vector after density changes. `RenderingUpgradeTest` checks the theme and vector paths.
 
 Each ordinary test gets a fresh VM, including its statics. Ordinary class fixtures share a guest within the
 class. Filtered custom runner leaves can repeat class setup. Arbitrary custom
@@ -114,6 +155,8 @@ finishes with code -1.
 `TestStorageProvider` answers the storage authorities with host files (`Descriptors.openHostFile`), under
 `cache/test-outputs` in the state folder by default. `TestFiles` checks each guest path component before
 descending into it, including bundle class and method directories. File opens refuse symbolic links.
+For parameterized JUnit names, Windows stores a colon as `%3A` and quotes the percent in a literal
+`%3A`, `%3a` or `%25` first. The guest still reads and writes the original name.
 Descriptors and streams use guest numbers. Duplicates share the open channel and its position, and guest
 shutdown closes any left open. FileInputStream and FileOutputStream channels over regular descriptors
 follow that same position. For Test Storage, `TestFileChannel` restricts access to both the stream
@@ -317,7 +360,8 @@ returns whether `recalled()` would then plan the same run, so that the block at 
 `size_run` does not use them: it runs before the listing, and a record of ten tests would size the whole suite. "alone"
 figures are the test's own seconds (`PHASES`, or the report's for a plain process that ran one test), and `ALONE_SECONDS`
 is added where a process of its own is planned. Runs with probes or movies do not update the record.
-`flake-hunt.py` passes `--timings off` and `throughput.py` sets `APKSIM_TIMINGS=off` for each run. The package names come from
+`flake-hunt.py` passes `--timings off` and `throughput.py` sets `APKSIM_TIMINGS=off` for each run.
+`workers-check.py` passes `--timings off` too: it compares results, and a cut by time can part a class's dependent tests. The package names come from
 `subsystem-audit.py`'s manifest reader (5-13 ms for both APKs). `instrument-check.py remembered` checks all of it.
 
 Several suites (`scripts/suites.py`; docs/parallel.md "Several suites in one run"): `instrument.py --suites FILE` hands
@@ -524,7 +568,7 @@ names with a nested class in the signature (`overloaded`), bionic's structs (gua
 resource numbers, multibyte and variadic functions and dlopen's failures (`libcfixture.c`, `LoaderFixture.checkLibc`), the processors' files and the kernel's others,
 `process_vm_readv` and `nftw` (`processorfixture.c`), `<fts.h>` (`ftsfixture.c`), which library's `JNI_OnLoad` runs when the loaded one has none (`onloaddepsfixture.c`), what a `JNI_OnLoad` that fails does to the load (`onloadresultfixture.c`),
 imports nothing implements and GL in Java's context (`missingfixture.c`, `glesfixture.c`, a library of their own), inotify (`inotifyfixture.c`, its own library, run by `InotifyTest`), native EGL and windows (`eglfixture.c`, its own library, run by `NativeEglTest`: skipped
-on a Mac without a GLES library, never in the Linux images), JNI `IsAssignableFrom`'s argument order (`assignable`), JNI's UTF calls (`utffixture.c`), and `onloadfixture.c`'s pair (a library loaded
+on a Mac without a GLES library, never in the Linux images), JNI `IsAssignableFrom`'s argument order (`assignable`), JNI's UTF calls and `ThrowNew` (`utffixture.c`), and `onloadfixture.c`'s pair (a library loaded
 first as another's DT_NEEDED, then by the app: its JNI_OnLoad must run; `nativeLibraryDir` and `mapLibraryName` as
 Android's). It is
 built for API 29, so it also has Android's own RELR tags (`DT_ANDROID_RELR`, which the NDK writes for API 28-29
@@ -997,6 +1041,28 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   the old error, after `[apksim] Java agent not loaded: ...`; an agent another library loads after apksim's runs after
   the frames pass, so its classes keep no frames; a live `am instrument` through `--adb` in a running instance (not a
   test run) loads it too but prints the JDK's dynamic-agent warning.
+- **ART: mocks** (`GuestMocks`). The ART libraries take their device path there, and nothing of an APK is swapped, so
+  `--mock-maker` does not apply. Mockito's maker and Dexmaker write DEX files that the engine loads: a class that a
+  `DexFile` defines in the app's own loader joins the app's path (`GuestLoaders.define`), one named into a platform
+  package belongs to its loader (`GuestDex.descriptor`). They needed what `MockingLibraryNeedsTest` lists: the test
+  APK's Java resources in the app's loader, `InstrumentationRegistry` as the APK's own class, which `publish` fills in
+  (Mockito asks it by reflection), POSIX permissions (a DEX file must not be writable), `StackWalker`
+  (`GuestStackWalker`), and a boot class loader that is not null. Dexmaker finds its folder by a device's random
+  install path, which this engine has not: test runs set `dexmaker.dexcache`.
+  MockK's inline mocks attach a JVMTI agent that puts a question ahead of each method of a class. `GuestMocks` answers the
+  agent's natives and asks MockK's dispatcher itself. An app's method carries it as `DexMethod.advised`: `run()` asks, then
+  goes on with `original()`. Compiled code reads a method's `entry` at each call, so swapping that is enough, but for
+  callers that have the method inlined: `Jit.takers` knows them in test runs, and `replaced` has them compiled again.
+  Dexmaker's two inline agents (instance and static methods) go the same way with a dispatcher of their own
+  (`GuestMocks.Library`): `DexmakerInlineTest`, in a test APK of its own (test-app.md).
+  Classes the engine implements itself have no code to change: `Vm.dispatch` asks when the call's name and descriptor
+  belong to a changed class (`GuestMocks.asks`), and calls with direct code lose it then (`Jit.unhost`). A run that
+  mocks no platform class pays a null check. Checked with `MockkTest`, `MockitoTest`, `PlatformMocksTest` (a Context,
+  an Intent, a final Bitmap, a View, `Uri.parse`) and methods that are hot before they are mocked, on both engines.
+  Not done: a call that runs already as its method is mocked finishes on the code it has (a loop of the test method itself, once
+  compiled, goes on with what was inlined into it); `java.lang.Object`'s own methods are not asked about (equality of a mock is identity anyway; its
+  `toString` is the plain one), calls of the library that the compiler has as instructions, and calls that the engine
+  makes in its own Java code.
 - Kotlin's metadata: a test process keeps every APK's `@kotlin.Metadata`, which launches of an app that does not read it
   leave out (translator-and-caches.md, "Kotlin's metadata"): MockK, which brings kotlin-reflect in the test APK only,
   tells an app's suspend function by it, and failed every `coEvery` on one with a concrete argument ("no answer found",
@@ -1092,6 +1158,46 @@ loses events after the 1,024-event prefix reports overflow if nothing matched in
 `Text.editKey` uses the text locale's word iterator for Ctrl with Left or Right. Shift keeps the
 selection anchor. The JDK and Android ICU can choose different boundaries.
 
+**ART: tests share an app, and one that fails there gets its own.** `InstrumentationRun` keeps the guest from test to test and
+class to class: starting an app for each took over half of a large app's run. After each test `leave` closes its activities; a guest is
+replaced when that fails, when a heap pool is over half full after a collection, and for a class with class fixtures
+(their static state starts and ends with the class). `LeftBehindTest` covers both kinds and a test that always fails. What an earlier test left behind must fail no test, so a failure in a
+used guest is not told: the test runs once more in a new one ("failed after other tests or skipped time: again in an app of its
+own, in real time"). The same goes for a failure after skipped time (below), which a worker thread may have needed. A test
+that passes only because of an earlier one is not found, as on a phone. Runtime
+permissions go back to what they were before the first test (`Permissions.keep`), as on the default engine: a test that asks for
+one that an earlier test was given would skip itself, and a skipped test is not run again. A guest for each test stays with `-e apksimFreshApp true`,
+with dependency records, service plugins, a network replay and declared processes. The sample's 2,090 tests have the same results
+either way, with 5 run again, for 236 CPU seconds instead of 362.
+
+**ART: the test clock skips idle time** (`Framework.skipsIdle`, off with `--realtime-clock` and with declared processes, which share
+an uptime). Uptime is `System.nanoTime` plus what was skipped, so it runs on by itself and jumps only where a test waits:
+`TestLooperManager.next` (Espresso and Compose) goes to the next message if that is due within a second (their own timeouts lie
+further ahead), a frame that a test on the main thread waits for is due at once, and `SystemClock.sleep` on the test's thread goes from one
+due thing to the next, on any looper, until its time is over. A sleep on the main thread skips all of it; any other thread waits for
+the time to come. UiAutomator's own polls (`WaitMixin`, `UiObject`) sleep for real, since they wait for the app's workers
+(`UiaEngineTest#aWaitGivesAWorkerTheTimeItNeeds`). While the test's thread computes or sits in a latch, time is real: an
+animation does not run ahead of it. No time is skipped where a failed test has no second run (a class with class fixtures, a replay,
+dependency records, service plugins). A crash of the app during a skipped sleep fails the test even if the test catches everything. `SkippedTimeTest`, both engines; `BleTest`'s 40 s wait takes 5 s.
+With both, a large app's three suites went from 73, 243 and 437 s to 36, 44 and 187 s (the default engine: 9, 20 and 76 s; what
+is left is the engine's own work in a new process, not waiting).
+
+**ART: nothing left of a finished guest.** A run makes many `Vm`s in one process, so whatever
+keeps a finished one fills the heap: the sample's suite ran out about every 110 tests, and its process started again. Four
+things kept them. Compiled methods were `ClassOption.STRONG` hidden classes, which live as long as the engine and whose constants
+name the guest (`CallShapes.lasting` is false in a test run, as it was in a standby). The main thread's `GuestStack` frames
+were in a thread local (weak now). The JDK's cleaner has a single-thread executor until its `shutdown()` is called, which
+`shutdownNow()` is not. And the main thread's state in the ARM64 libraries' runtime (`ArmRuntime.State`) was in a thread local,
+which showed only with an app whose tests run native code: a large app's processes ran out of 544 MB after 25 tests (weak now;
+12 tests leave 109 MB of heap where they left 1.1 GB; `HostArmTest`). After 100 tests 32 to 43 MB are in use, where 60 tests had left 329 MB, and no process ends
+early any more (15 did, in 20 minutes with four shards; eight shards now take under 3). To find the next one: a heap dump shows no path to a guest that only a
+class holds (its loader, class data and compiled code are not in it), so compare `GC.class_histogram`'s `dev.apksim.art.Vm`
+with what the dump reaches. `scripts/art-suite-check.py` fails when a process dies.
+
+**An APK that tests itself** (a library's test APK, whose `<instrumentation>` targets its own package) is given as both the app and the
+test APK, by one path or as two copies. ART adds its DEX files once: twice, each class was a duplicate and no test was found
+(`manifest-fixture-self-test.apk` in `InstrumentationTest`).
+
 With the debug Compose APKs built, `python3 scripts/art-guest-check.py` checks the identity and
 outcome of each selected AndroidX test and verifies a child process starts for the remote provider.
 On Apple Silicon use `--graphics --descriptors --webview` for translated GLES, file ownership and offline WebKit
@@ -1118,6 +1224,20 @@ as control gestures. UiAutomation shares this dispatcher, the permission manager
 ADB command parser. Shell output uses a guest descriptor. Only the simulated settings tables are
 writable. No host process is spawned to interpret a test command.
 
+On ART, `Keys` names Android 17's key codes and shares the virtual US keyboard map with
+`KeyMap` and `Text`. Num Lock affects typing a digit or decimal point, but a number field can
+still match its label. Backspace in an EditText and the keyboard's `key DEL` count a joined emoji
+or flag as one character. Explicit InputConnection deletes still count the units the caller asked for.
+An editor hands the IME a plain-text snapshot around the initial selection (up to 2,048 UTF-16 units,
+omitted for password input types). A single-line editor passes its configured action to the Enter
+listener on key down and, if consumed, key up. An IME action has no key event.
+
+`Motion.split` keeps the chosen pointers' historical samples in window coordinates so that each
+child gets the same transform for past and current positions. ScrollView and HorizontalScrollView
+delay the pressed state until the tap timeout. A handled long click requests the long-press haptic
+unless its listener opts out. This calls the virtual vibrator only. Checked with `InputUpgradeTest`
+on both engines and ART's `InputEventTest` and `TextTest`.
+
 GuestLoaders reads service provider declarations from the target and test APKs in DEX order,
 deduplicating provider names. This matters for coroutine tests. A TestLooperManager holds
 the main message queue for Espresso. It can take, execute and recycle real messages while
@@ -1128,11 +1248,17 @@ dialog keeps its decor attached and gives window focus back to the activity.
 InstrumentationTest exercises these paths when both Compose APKs are available. The simple
 event listener does not reproduce the system accessibility service's entire event stream.
 
+`Instrumentation.runOnMainSync` is a message at the back of the main queue on ART too, unless the test holds the queue
+(`TestLooperManager`). It ran at once, ahead of what was queued: Compose steps its test clock in it, and a state the test had just
+written was told to Compose after the step (`ComposeBlockingReadTest`).
+
 ## Standalone ART permission tests
 
 UiAutomation verifies the target package and applies normal or dangerous permission changes
 inside its test VM. A declared runtime permission follows the ordinary grant set. Other
-test overrides are private to Permissions.check and never go to a data slot. The external
+test overrides are private to Permissions.check and never go to a data slot. The UiAutomation shell
+can also revoke and restore a declared normal permission there, including BLUETOOTH and BLUETOOTH_ADMIN
+in the target-28 build (`BleTest`). The external
 `permission` command still requires declared runtime permissions. Telephony checks each call
 against current grants, including accesses on concurrent threads. The kit supplies separate
 no-SIM snapshots for ServiceState and SignalStrength and the matching sticky SIM broadcast.

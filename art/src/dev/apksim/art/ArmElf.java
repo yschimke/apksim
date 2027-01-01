@@ -22,6 +22,27 @@ class ArmElf {
       "libGLESv3.so", "libmediandk.so", "libOpenSLES.so", "libaaudio.so", "libvulkan.so", "libstdc++.so",
       "libnativewindow.so", "libcamera2ndk.so", "libOpenMAXAL.so");
   static boolean systemLibrary(String name) { return SYSTEM.contains(name); }
+  static Set<String> systemLibraries() { return SYSTEM; }
+
+  /** What a dependency scanner sees for the guest's built-in libraries. No code, sections or DT_NEEDED.
+   * The linker resolves their names to system handles without mapping these bytes. */
+  static byte[] systemStub(String name) {
+    byte[] soname = name.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    int dynamic = 64 + 2 * 56, strings = dynamic + 4 * 16, size = strings + soname.length + 2;
+    ByteBuffer b = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
+    b.putInt(0x464c457f).put((byte) 2).put((byte) 1).put((byte) 1); // ELF64, little endian
+    b.position(16).putShort((short) 3).putShort((short) 183).putInt(1); // ET_DYN, AArch64
+    b.putLong(32, 64);
+    b.position(52).putShort((short) 64).putShort((short) 56).putShort((short) 2);
+    b.position(64).putInt(1).putInt(4).putLong(0).putLong(0).putLong(0); // read-only PT_LOAD
+    b.putLong(size).putLong(size).putLong(4096);
+    b.putInt(2).putInt(4).putLong(dynamic).putLong(dynamic).putLong(dynamic); // PT_DYNAMIC
+    b.putLong(strings - dynamic).putLong(strings - dynamic).putLong(8);
+    b.putLong(5).putLong(strings).putLong(10).putLong(size - strings); // DT_STRTAB, DT_STRSZ
+    b.putLong(14).putLong(1).putLong(0).putLong(0); // DT_SONAME, DT_NULL
+    b.put((byte) 0).put(soname).put((byte) 0);
+    return b.array();
+  }
 
   private final ArmMemory mem;
   private final Path apk;
@@ -54,8 +75,11 @@ class ArmElf {
     return (n + alignment - 1) & -alignment;
   }
 
-  private static Image find(List<Image> images, String file) {
-    for (Image im : images) if (im.scope == null && (file.equals(im.file) || file.equals(im.soname))) return im;
+  // An APK entry is a file identity. Only a bare dependency or dlopen name may
+  // also refer to a loaded library's SONAME, oldest first on duplicates.
+  private static Image find(List<Image> images, String file, boolean bare) {
+    for (Image im : images) if (im.scope == null && file.equals(im.file)) return im;
+    if (bare) for (Image im : images) if (im.scope == null && file.equals(im.soname)) return im;
     return null;
   }
 
@@ -90,12 +114,13 @@ class ArmElf {
   }
 
   /** dladdr: the library and the nearest exported symbol before an address. */
-  long describe(long address, long info, ArmLibc libc) {
+  long describe(long address, long info, ArmRuntime rt) {
+    ArmLibc libc = rt.libc;
     Image im = image(address);
     if (im == null) return 0;
     long symbol = im.nearest(address), at = symbol == 0 ? 0 : im.defined(symbol);
     String best = symbol == 0 ? null : im.text(mem.read(symbol, 4));
-    mem.write(info, 8, libc.literal(im.path()));
+    mem.write(info, 8, libc.literal(im.path(im.library(rt.vm.storage))));
     mem.write(info + 8, 8, im.base);
     mem.write(info + 16, 8, best == null ? 0 : libc.literal(best));
     mem.write(info + 24, 8, at);
@@ -109,7 +134,7 @@ class ArmElf {
     try {
       for (Image im : images) {
         mem.write(info, 8, im.base);
-        mem.write(info + 8, 8, libc.literal(im.path()));
+        mem.write(info + 8, 8, libc.literal(im.path(im.library(rt.vm.storage))));
         mem.write(info + 16, 8, im.headers);
         mem.write(info + 24, 8, im.headerCount);
         mem.write(info + 32, 8, serial);
@@ -124,12 +149,20 @@ class ArmElf {
   }
 
   /** /proc/self/maps */
-  String maps() {
+  String maps(GuestFiles storage) {
     StringBuilder out = new StringBuilder();
-    for (Image im : loaded) for (var m : im.mapped.entrySet()) {
-      int access = mem.access(m.getKey());
-      out.append("%012x-%012x %s%s%sp 00000000 fd:00 1 %s\n".formatted(m.getKey() & -4096, m.getKey() + m.getValue() + 4095 & -4096,
-          (access & ArmMemory.READ) != 0 ? "r" : "-", (access & ArmMemory.WRITE) != 0 ? "w" : "-", (access & 1) != 0 ? "x" : "-", im.path()));
+    for (Image im : loaded) {
+      GuestFiles.Entry file = im.library(storage);
+      for (var m : im.mapped.entrySet()) {
+        long at = m.getKey(), start = at & -4096L;
+        Segment segment = m.getValue();
+        long end = align(at + segment.size, 4096);
+        long backed = segment.length == 0 ? start : align(at + segment.length, 4096);
+        int access = mem.access(at);
+        String perms = ((access & ArmMemory.READ) != 0 ? "r" : "-") + ((access & ArmMemory.WRITE) != 0 ? "w" : "-")
+            + ((access & ArmMemory.EXEC) != 0 ? "x" : "-");
+        ArmApkLibraries.segment(out, start, end, perms, segment.offset & -4096L, backed, file, im.path(file));
+      }
     }
     return out.toString();
   }
@@ -167,7 +200,7 @@ class ArmElf {
     return 0;
   }
 
-  /** RTLD_NEXT: search loaded libraries after the caller's image. */
+  /** RTLD_NEXT: later global libraries, then the caller's dependencies in breadth-first order. */
   long symbolNext(long callerPc, String name, GuestDexNative scope) {
     Image caller = image(callerPc);
     List<Image> images = loaded;
@@ -176,19 +209,11 @@ class ArmElf {
     for (Image im : images) {
       if (im.scope != scope) continue;
       if (im == caller) { past = true; continue; }
-      if (past) after.add(im);
+      if (past && im.global) after.add(im);
     }
     long found = lookup(after, name);
     if (found != 0) return found;
-    if (caller != null) {
-      List<Image> deps = new ArrayList<>();
-      boolean seen = false;
-      for (Image im : caller.group) {
-        if (im == caller) { seen = true; continue; }
-        if (seen) deps.add(im);
-      }
-      return lookup(deps, name);
-    }
+    if (caller != null && caller.scope == scope) return lookup(caller.group.subList(1, caller.group.size()), name);
     return 0;
   }
 
@@ -211,9 +236,18 @@ class ArmElf {
   synchronized long load(String name) {
     String file = name.startsWith("lib") && name.contains(".so") ? name : "lib" + name + ".so";
     if (SYSTEM.contains(file)) return systemHandle(file);
-    Image old = find(loaded, file);
-    if (old != null) return old.base;
-    return mapGroup(file, null, null);
+    return loadFile(file, false, 0);
+  }
+
+  synchronized long loadFile(String file, boolean bare, int flags) {
+    Image old = find(loaded, file, bare);
+    boolean global = (flags & 0x100) != 0; // RTLD_GLOBAL
+    if (old != null) {
+      if (global) old.global = true;
+      return old.base;
+    }
+    if ((flags & 4) != 0) throw new UnsatisfiedLinkError(file + " is not loaded"); // RTLD_NOLOAD
+    return mapGroup(file, null, null, global);
   }
 
   synchronized long loadChild(GuestDexNative scope, GuestDexNative.Entry entry, boolean noLoad) {
@@ -223,10 +257,10 @@ class ArmElf {
       if (noLoad) return 0;
       throw new UnsatisfiedLinkError(entry.file() + " already opened by ClassLoader");
     }
-    return noLoad ? 0 : mapGroup(entry.file(), scope, entry);
+    return noLoad ? 0 : mapGroup(entry.file(), scope, entry, false);
   }
 
-  private long mapGroup(String file, GuestDexNative scope, GuestDexNative.Entry entry) {
+  private long mapGroup(String file, GuestDexNative scope, GuestDexNative.Entry entry, boolean global) {
     long mark = next;
     int tlsMark = tlsEnd;
     List<Image> before = loaded;
@@ -239,7 +273,13 @@ class ArmElf {
         root = discover(zip, file, fresh, order);
       }
       for (Image im : fresh) im.group = im.scope();
-      for (Image im : order) im.link(root.group);
+      if (global) root.global = true;
+      // A handle still searches just the library and its dependencies. Relocations
+      // see the namespace's earlier global definitions before the whole local group.
+      List<Image> search = new ArrayList<>();
+      for (Image im : before) if (im.scope == scope && im.global) search.add(im);
+      search.addAll(root.group);
+      for (Image im : order) im.link(search);
       List<Image> images = new ArrayList<>(before);
       images.addAll(fresh);
       loaded = List.copyOf(images);
@@ -293,24 +333,20 @@ class ArmElf {
   }
 
   private Image discover(ZipFile zip, String file, List<Image> fresh, List<Image> order) throws IOException {
-    Image known = find(loaded, file);
-    if (known == null) known = find(fresh, file);
-    if (known != null) return known;
+    if (!fresh.isEmpty()) { // DT_NEEDED. loadFile has already checked the root.
+      Image known = find(loaded, file, true);
+      if (known == null) known = find(fresh, file, true);
+      if (known != null) return known;
+    }
     check(loaded.size() + fresh.size() < 128, "too many ARM64 libraries");
     check(file.matches("[a-zA-Z0-9_+.-]{1,240}\\.so(?:\\.[0-9.]+)?"), "invalid library name");
     var entry = zip.getEntry(PREFIX + file);
-    // Android packaging can strip a version suffix from a dependency's SONAME.
-    if (entry == null && file.contains(".so.")) {
-      entry = zip.getEntry(PREFIX + file.substring(0, file.indexOf(".so.") + 3));
-    }
     if (entry == null) throw new IllegalArgumentException("missing " + PREFIX + file);
-    String actual = entry.getName().substring(PREFIX.length());
-    Image im = new Image(actual, next);
+    Image im = new Image(file, next);
     fresh.add(im);
     try (Source source = new Source(zip, entry, files)) {
       im.map(source);
     }
-    check(actual.equals(file) || file.equals(im.soname), "wrong SONAME for " + file);
     for (String dependency : im.needed) {
       if (!SYSTEM.contains(dependency)) im.deps.add(discover(zip, dependency, fresh, order));
     }
@@ -382,11 +418,13 @@ class ArmElf {
     @Override public void close() throws IOException { in.close(); }
   }
 
+  private record Segment(int size, int offset, int length) {}
+
   private final class Image {
     final long base;
     final long generation = ++serial;
     final String file;
-    final Map<Long, Integer> mapped = new LinkedHashMap<>();
+    final Map<Long, Segment> mapped = new LinkedHashMap<>();
     final List<String> needed = new ArrayList<>();
     final List<Image> deps = new ArrayList<>();
     final Map<Integer, Long> tags = new HashMap<>();
@@ -394,6 +432,7 @@ class ArmElf {
     GuestDexNative scope;
     GuestDexNative.Entry child;
     String soname;
+    volatile boolean global;
     long span, roStart, roEnd, strings, stringSize, symbols;
     int symbolCount, tlsOffset, headerCount;
     long headers;
@@ -401,9 +440,14 @@ class ArmElf {
 
     Image(String file, long base) { this.file = file; this.base = base; }
 
-    void unmap() { mapped.forEach(mem::unmap); }
+    void unmap() { mapped.forEach((at, segment) -> mem.unmap(at, segment.size)); }
 
-    String path() { return child != null ? child.path() : install == null ? file : install + "!/" + PREFIX + file; }
+    GuestFiles.Entry library(GuestFiles storage) { return child == null ? storage.library(file) : null; }
+
+    String path(GuestFiles.Entry entry) {
+      if (entry != null) return entry.path();
+      return child != null ? child.path() : install == null ? file : install + "!/" + PREFIX + file;
+    }
 
     List<Image> scope() {
       Set<Image> seen = new LinkedHashSet<>();
@@ -456,7 +500,7 @@ class ArmElf {
             if ((flags & 2) == 0 && length >= 4 * ArmMemory.PAGE)
               mem.map(base + va, source.backing(), offset, length, size, flags & 5);
             else mem.map(base + va, source.read(offset, length, length), size, flags & 7);
-            mapped.put(base + va, size);
+            mapped.put(base + va, new Segment(size, offset, length));
             if (filled >= 0) fill(filled, base + va & -4096L, before, flags);
             filled = base + va + size + 4095 & -4096L;
             before = flags;
@@ -494,6 +538,7 @@ class ArmElf {
       strings = addr(tag(5), stringSize);
       for (long index : names) needed.add(text(index));
       if (tag(14) != 0) soname = text(tag(14));
+      global = (tag(0x6ffffffb) & 2) != 0; // DT_FLAGS_1, DF_1_GLOBAL
       symbolCount = countSymbols();
       symbols = addr(tag(6), symbolCount * 24L);
     }
@@ -510,7 +555,7 @@ class ArmElf {
         long start = side == 0 ? from : middle, end = side == 0 ? middle : to;
         if (start == end) continue;
         mem.protect(start, end, (side == 0 ? before : after) & (ArmMemory.READ | ArmMemory.WRITE));
-        mapped.put(start, (int) (end - start));
+        mapped.put(start, new Segment((int) (end - start), 0, 0));
       }
     }
 

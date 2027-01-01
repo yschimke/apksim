@@ -158,11 +158,14 @@ final class AppTasks {
       if (BY_RECORD.containsKey(record)) return;  // recreated: the same record, the same task
       alive |= starting != null && starting == current;
       if (started && !alive) current++;
-      if (!started || !alive) {
+      if (!started || !alive || baseClass == null) {
         // The field, as an app's getIntent may be an override that needs its onCreate, which has not run.
         Intent own = ReflectionHelpers.getField(a, "mIntent");
-        base = own == null ? null : new Intent(own);
-        baseClass = AwayActivity.className(a);
+        // The widgets' home screen and the settings it opens are of the launcher's task: the next one is the first of the app's.
+        boolean launchers = a.getClass().getName().equals(WidgetScreen.HOME)
+            || own != null && android.appwidget.AppWidgetManager.ACTION_APPWIDGET_CONFIGURE.equals(own.getAction());
+        base = own == null || launchers ? null : new Intent(own);
+        baseClass = launchers ? null : AwayActivity.className(a);
       }
       started = true;
       BY_RECORD.put(record, current);
@@ -210,6 +213,34 @@ final class AppTasks {
     Intent same = new Intent(intent).setComponent(base.getComponent());
     if (same.getSelector() == null) same.setPackage(base.getPackage());
     return same.filterEquals(base);
+  }
+
+  /**
+   * Whether a device has {@code a} in another task than the launcher's, in which a widget's settings are: started as NEW_TASK, or its
+   * manifest says so. (One of the app's affinity: no other is the launcher's.)
+   */
+  static boolean ownTask(Activity a) {
+    Intent started = a.getIntent();
+    return ownTask(a, new Intent().setComponent(a.getComponentName()).setFlags(started == null ? 0 : started.getFlags()));
+  }
+
+  /** The same of what {@code start} is for. */
+  static boolean ownTask(Context c, Intent start) {
+    if ((start.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0) return true;
+    ActivityInfo info = start.resolveActivityInfo(c.getPackageManager(), 0);
+    return info != null && (info.launchMode > ActivityInfo.LAUNCH_SINGLE_TOP || apart(start, info));
+  }
+
+  /**
+   * Whether INTENT, for an activity of INFO, always starts a task or a document of its own, or looks for that document. The
+   * manifest goes first: documentLaunchMode "never" takes no notice of either flag, nor does a singleTask or singleInstance one.
+   */
+  static boolean apart(Intent intent, ActivityInfo info) {
+    if (info.documentLaunchMode == ActivityInfo.DOCUMENT_LAUNCH_NEVER || info.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK
+        || info.launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE) return false;
+    int own = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK;
+    return (intent.getFlags() & own) == own || (intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0
+        || info.documentLaunchMode == ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING || info.documentLaunchMode == ActivityInfo.DOCUMENT_LAUNCH_ALWAYS;
   }
 
   /** Makes, with {@code make}, the activity that {@code intent} starts: it goes to the task settled when the app asked. Main thread. */

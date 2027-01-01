@@ -1,5 +1,6 @@
 package dev.apksim.xrfixture
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -25,7 +26,7 @@ import androidx.xr.compose.subspace.layout.width
 import androidx.xr.scenecore.scene
 
 /** The same ideas with Compose for XR: two spatial panels in a row in Full Space, the second with an orbiter; plain UI in Home Space. */
-class ComposeActivity : ComponentActivity() {
+open class ComposeActivity : ComponentActivity() {
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     setContent {
@@ -45,12 +46,16 @@ class ComposeActivity : ComponentActivity() {
           Column {
             Text("Compose in Home Space")
             Button({ session?.scene?.requestFullSpaceMode() }) { Text("Expand") }
+            Button({ startActivity(Intent(this@ComposeActivity, DeclaredActivity::class.java)) }) { Text("Declared") }
           }
         }
       }
     }
   }
 }
+
+/** The same, in Full Space from its start by its manifest entry. */
+class DeclaredActivity : ComposeActivity()
 
 @androidx.compose.runtime.Composable
 private fun Counter(name: String) {

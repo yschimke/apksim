@@ -291,6 +291,31 @@ final class Descriptors {
     return to;
   }
 
+  /** A reference without a number, for a Unix domain message in flight. Null if it is closed. */
+  synchronized ArmUnix.Held hold(Vm vm, Fd from) {
+    if (from.closed) return null;
+    Fd kept = copy(from, -1, false);
+    return new ArmUnix.Held() {
+      @Override public int install(boolean cloexec) {
+        synchronized (Descriptors.this) {
+          if (nativeFull()) return -24;
+          Fd fd = copy(kept, numbers.take(), false);
+          fd.cloexec = cloexec;
+          fd.nativeFile = true;
+          nativeFiles++;
+          open.put(fd.number, fd);
+          numbers.cloexec(fd.number, cloexec);
+          return fd.number;
+        }
+      }
+      @Override public void drop() {
+        boolean last;
+        synchronized (Descriptors.this) { last = --kept.uses[0] == 0; }
+        if (last) closeFile(vm, kept);
+      }
+    };
+  }
+
   /** Wrappers share their Java owner. Detach invalidates all of them, leaving the number open. */
   private synchronized void detach(Fd from) {
     if (from.closed) throw new Vm.Thrown(new IllegalStateException("Already closed"));
@@ -319,11 +344,11 @@ final class Descriptors {
   /** Reopen an existing file without repeating creation or truncation. Append is a property of every
    * write, independent of the sender's current offset. */
   static Obj reopen(Vm vm, Object file, int mode, long offset) throws IOException {
-    if (offset < 0 || offset > Integer.MAX_VALUE) throw new IOException("Invalid seek");
-    return open(vm, file, mode & (READ | WRITE | APPEND), (int) offset);
+    if (offset < 0) throw new IOException("Invalid seek");
+    return open(vm, file, mode & (READ | WRITE | APPEND), offset);
   }
 
-  private static Obj open(Vm vm, Object file, int mode, int offset) {
+  private static Obj open(Vm vm, Object file, int mode, long offset) {
     String path = vm.storage.pathOf(file);
     boolean write = (mode & WRITE) != 0;
     if (!write && (mode & READ) == 0) throw new Vm.Thrown(new IllegalArgumentException("Must specify MODE_READ_ONLY, MODE_WRITE_ONLY, or MODE_READ_WRITE"));
@@ -556,6 +581,28 @@ final class Descriptors {
         : new ParcelInput((InputStream) host, fd, close, length);
   }
 
+  /** Copies all of an open file, whose position stays where it is. A pipe or a socket has none. */
+  static void copy(Vm vm, Object parcel, java.nio.file.Path to) throws IOException {
+    Fd fd = fd(parcel);
+    if (fd.host != null) {
+      try (FileChannel out = FileChannel.open(to, java.nio.file.StandardOpenOption.WRITE)) {
+        for (long at = 0, size = fd.host.size(); at < size; ) {
+          long n = fd.host.transferTo(at, size - at, out);
+          if (n <= 0) throw new java.io.EOFException(fd.path);
+          at += n;
+        }
+      }
+    } else if (fd.file != null) {
+      Object at = vm.call(fd.file, "getFilePointer", "()J");
+      vm.call(fd.file, "seek", "(J)V", 0L);
+      try (OutputStream out = java.nio.file.Files.newOutputStream(to)) {
+        ((InputStream) vm.storage.stream(fd.file, false)).transferTo(out);
+      } finally {
+        vm.call(fd.file, "seek", "(J)V", at);
+      }
+    } else throw new IOException("No file: " + fd.path);
+  }
+
   /** FileInputStream.getFD() and FileOutputStream.getFD() return only the guest handle. */
   static Fd descriptor(Object data) {
     return data instanceof ParcelInput in ? in.fd : data instanceof ParcelOutput out ? out.fd : null;
@@ -630,13 +677,15 @@ final class Descriptors {
       last = --fd.uses[0] == 0;
     }
     GuestFiles.invalidateChannels(fd);
-    if (last) {
-      if (fd.file != null) vm.call(fd.file, "close", "()V");
-      else try { if (fd.host != null) fd.host.close(); else fd.input.close(); }
-      catch (IOException e) { throw new Vm.Thrown(e); }
-    }
+    if (last) closeFile(vm, fd);
     notifyListener(vm, fd, false);
     return true;
+  }
+
+  private static void closeFile(Vm vm, Fd fd) {
+    if (fd.file != null) vm.call(fd.file, "close", "()V");
+    else try { if (fd.host != null) fd.host.close(); else fd.input.close(); }
+    catch (IOException e) { throw new Vm.Thrown(e); }
   }
 
   private static void notifyListener(Vm vm, Fd fd, boolean detached) {
@@ -843,11 +892,19 @@ final class Descriptors {
   }
 
   static final String JAVA = "Ljava/io/FileDescriptor;";
+  /** A number assigned to an empty descriptor is only a guest field. It never grants access to a host or guest file. */
+  static void number(Obj descriptor, int number) {
+    if (descriptor instanceof Handle || !(descriptor.data == null || "".equals(descriptor.data) || descriptor.data instanceof Integer))
+      throw new Vm.Thrown(new IllegalStateException("FileDescriptor is already in use"));
+    descriptor.data = number == -1 ? "" : Integer.valueOf(number);
+  }
+
   /** FileDescriptor.descriptor, a hidden field that native libraries read. */
   static int number(Vm vm, Obj descriptor) {
     if (descriptor instanceof Handle h) return h.owner.closed ? -1 : h.owner.number;
     Object data = descriptor.data;
     if (data == null || data.equals("")) return -1;
+    if (data instanceof Integer number) return number;
     if (data instanceof Fd fd) return fd.closed ? -1 : fd.number;
     if (data instanceof String standard) return java.util.List.of("in", "out", "err").indexOf(standard);
     Descriptors all = of(vm);

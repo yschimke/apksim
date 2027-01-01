@@ -2,6 +2,7 @@ package dev.apksim.art;
 
 import dev.apksim.art.Vm.Obj;
 import dev.apksim.dex.DexFile.FieldRef;
+import dev.apksim.video.ContainerReader;
 import dev.apksim.video.MacCodecs;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -35,6 +36,7 @@ public final class AudioMediaParityTest {
   private static void fails(Class<?> type, Runnable op) {
     try { op.run(); }
     catch (Vm.Thrown e) { if (type.isInstance(e.getCause())) return; throw e; }
+    catch (RuntimeException e) { if (type.isInstance(e)) return; throw e; } // thrown by the engine's own code
     throw new AssertionError("Expected " + type.getName());
   }
 
@@ -96,7 +98,8 @@ public final class AudioMediaParityTest {
   }
 
   private static void mediaRecorder(Vm vm) throws Exception {
-    if (!MacCodecs.supported("video/avc", true)) return;
+    // FFmpeg can give a host the H.264 encoder alone.
+    if (!MacCodecs.supported("video/avc", true) || !MacCodecs.supported("audio/mp4a-latm", true)) return;
     String outPath = vm.storage.tempDir() + "/recorded.mp4";
     Object mr = vm.construct(RECORDER);
     vm.call(mr, "setVideoSource", "(I)V", 2); // SURFACE
@@ -205,6 +208,190 @@ public final class AudioMediaParityTest {
     for (short s : buf3) expect((short) 0, s);
     vm.call(ar3, "stop", "()V");
     vm.call(ar3, "release", "()V");
+
+    // A program's own sound, over the connection it gave `micwatch` on, instead of the source.
+    Object ar4 = vm.construct(AUDIO_RECORD, "(IIIII)V", 1, 16000, 16, 2, minBuf * 2);
+    feeding(vm, (program, lines) -> {
+      expect("mic idle", lines.readLine());
+      vm.call(ar4, "startRecording", "()V");
+      expect("mic recording", lines.readLine());
+      program.println("pcm 16000 " + pcmOf((short) 1234, 16000));
+      Thread.sleep(50); // heard from when it comes
+      short[] sound = new short[1600];
+      expect(1600, vm.call(ar4, "read", "([SII)I", sound, 0, sound.length));
+      expect((short) 1234, sound[1599]);
+      expect("mic: off, but hears what a program sends (micwatch)", Microphone.of(vm).command(""));
+      vm.call(ar4, "stop", "()V");
+      expect("mic idle", lines.readLine());
+    });
+    vm.call(ar4, "release", "()V");
+
+    // A source that comes while the program is behind goes on under what is awaited.
+    Object ar5 = vm.construct(AUDIO_RECORD, "(IIIII)V", 1, 16000, 16, 2, minBuf * 2);
+    short[] steps = new short[32000]; // 2 s, each sample its own number
+    for (int i = 0; i < steps.length; i++) steps[i] = (short) (i + 1);
+    long beforeFeed = System.nanoTime();
+    feeding(vm, (program, lines) -> {
+      vm.call(ar5, "startRecording", "()V");
+      program.println("pcm 16000 " + pcmOf((short) 0, 1600)); // 100 ms
+      Thread.sleep(300);
+      expect(null, Microphone.of(vm).file("steps.wav", new java.io.ByteArrayInputStream(wavOf(16000, 1, steps))));
+      Thread.sleep(100);
+    });
+    // Read through the disconnect plus 100 ms. On a busy runner the program can still own the first 500 ms.
+    long elapsedMs = (System.nanoTime() - beforeFeed) / 1_000_000;
+    short[] after = new short[Math.toIntExact((elapsedMs + 100) * 16)];
+    expect(after.length, vm.call(ar5, "read", "([SII)I", after, 0, after.length));
+    int first = 1600; // before it, what the last program sent ahead may still be heard
+    while (first < after.length && after[first] == 0) first++;
+    check(first < after.length && after[first] > 1000, "the file began when the program ended, at frame " + first);
+    check(first - after[first] >= 4700, "the file is taken for older than it is: at frame " + first + " its sample " + after[first]);
+    vm.call(ar5, "stop", "()V");
+    vm.call(ar5, "release", "()V");
+    Microphone.of(vm).command("off");
+
+    Object ar7 = vm.construct(AUDIO_RECORD, "(IIIII)V", 1, 16000, 16, 2, minBuf * 2);
+    feeding(vm, (program, lines) -> {
+      expect("mic idle", lines.readLine());
+      vm.call(ar7, "startRecording", "()V");
+      expect("mic recording", lines.readLine());
+      // Every third sample at 48 kHz, each in a piece of its own: the mean of three at 16 kHz.
+      program.print(("pcm 48000 " + pcmOf((short) 0, 1) + "\n").repeat(2).concat("pcm 48000 " + pcmOf((short) 9000, 1) + "\n").repeat(1600));
+      program.flush();
+      short[] sound = new short[3200];
+      expect(3200, vm.call(ar7, "read", "([SII)I", sound, 0, sound.length));
+      int at = 0;
+      while (at < 2000 && sound[at] == 0) at++;
+      for (int i = at + 2; i < at + 1000; i++) check(Math.abs(sound[i] - 3000) <= 1, "one-sample pieces: " + sound[i] + " at " + i);
+      vm.call(ar7, "stop", "()V");
+      expect("mic idle", lines.readLine());
+
+      // The silence of a program that is behind, but still there, is in a recording that is over.
+      vm.call(ar7, "startRecording", "()V");
+      program.println("pcm 16000 " + pcmOf((short) 1234, 1600)); // 100 ms
+      Thread.sleep(300);
+      vm.call(ar7, "stop", "()V");
+      int got = (int) vm.call(ar7, "read", "([SII)I", new short[16000], 0, 16000);
+      check(got >= 4700, "a stopped recording of 300 ms has " + got + " frames");
+    });
+    vm.call(ar7, "release", "()V");
+
+    // What lies more than 10 s ahead is dropped, of one piece and of one that begins within them. Also when it ends at once.
+    String ofTwelve = "pcm 8000 " + pcmOf((short) 1234, 96000), ofEight = "pcm 8000 " + pcmOf((short) 1234, 64000);
+    for (var sent : List.of(List.of(ofTwelve, "end"), List.of(ofEight, ofEight, "end"))) {
+      var feed = new dev.apksim.MicFeed();
+      var lines = sent.iterator();
+      long from = System.nanoTime();
+      feed.serve(() -> lines.hasNext() ? lines.next() : null, new java.io.PrintWriter(java.io.Writer.nullWriter()));
+      long late = (System.nanoTime() - from) / 1_000_000 + 1;
+      short[] heard = {7};
+      feed.over(heard, 1, from, 9_900 * 8, 8000);
+      expect((short) 1234, heard[0]);
+      heard[0] = 7;
+      feed.over(heard, 1, from, (10_000 + late) * 8, 8000);
+      expect((short) 7, heard[0]);
+    }
+
+    // Of a piece that another program cuts short, only what was heard is kept.
+    var taken = new dev.apksim.MicFeed();
+    for (String piece : List.of(ofEight, "pcm 8000 " + pcmOf((short) 1, 1))) {
+      var lines = List.of(piece).iterator();
+      taken.serve(() -> lines.hasNext() ? lines.next() : null, new java.io.PrintWriter(java.io.Writer.nullWriter()));
+    }
+    var pieces = dev.apksim.MicFeed.class.getDeclaredField("pieces");
+    pieces.setAccessible(true);
+    long kept = 0;
+    for (Object piece : (List<?>) pieces.get(taken)) {
+      var samples = piece.getClass().getDeclaredField("samples");
+      samples.setAccessible(true);
+      kept += ((short[]) samples.get(piece)).length;
+    }
+    check(kept < 32000, "a takeover keeps " + kept + " samples of 8 s at 8 kHz");
+
+    // The rate changes within one sample of a recorder at 8 kHz: it is the mean over their time, here a sixth of 9000.
+    Object ar8 = vm.construct(AUDIO_RECORD, "(IIIII)V", 1, 8000, 16, 2, minBuf * 2);
+    feeding(vm, (program, lines) -> {
+      expect("mic idle", lines.readLine());
+      vm.call(ar8, "startRecording", "()V");
+      expect("mic recording", lines.readLine());
+      String fast = java.util.Base64.getEncoder().encodeToString(ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN).putShort(4, (short) 9000).array());
+      String slow = "pcm 16000 " + pcmOf((short) 0, 1) + "\n", both = (slow + "pcm 48000 " + fast + "\n").repeat(600);
+      program.print(both + slow + both); // the one between moves the recorder's samples by half of one, from one piece to the other
+      program.flush();
+      short[] sound = new short[2400];
+      expect(2400, vm.call(ar8, "read", "([SII)I", sound, 0, sound.length));
+      int at = 0;
+      while (at < 1000 && sound[at] == 0) at++;
+      for (int i = at + 2; i < at + 1190; i++) if (i < at + 590 || i > at + 610) check(Math.abs(sound[i] - 1500) <= 1, "pieces of two rates: " + sound[i] + " at " + i);
+      vm.call(ar8, "stop", "()V");
+    });
+    vm.call(ar8, "release", "()V");
+
+    // Two switches before the app reads as far as the first.
+    Object ar6 = vm.construct(AUDIO_RECORD, "(IIIII)V", 1, 16000, 16, 2, minBuf * 2);
+    vm.call(ar6, "startRecording", "()V");
+    Thread.sleep(150);
+    Microphone.of(vm).command("synthetic");
+    short[] some = new short[1600];
+    expect(1600, vm.call(ar6, "read", "([SII)I", some, 0, some.length));
+    for (short s : some) expect((short) 0, s);
+    Thread.sleep(150);
+    Microphone.of(vm).command("off");
+    Thread.sleep(50);
+    int heard = 0, last = -1;
+    short[] rest = new short[8000];
+    expect(8000, vm.call(ar6, "read", "([SII)I", rest, 0, rest.length));
+    for (int i = 0; i < rest.length; i++) if (rest[i] != 0) { heard++; last = i; }
+    check(heard >= 2000 && last < 7900, "between two switches: " + heard + " frames heard, the last at " + last);
+    vm.call(ar6, "stop", "()V");
+    // Stopped and kept, it does not hold on to what the microphone hears later.
+    laterFileGoes(vm, "a stopped AudioRecord");
+    vm.call(ar6, "release", "()V");
+  }
+
+  /** Switches to a WAV file and away from it, which [who] never hears and must not keep. */
+  private static void laterFileGoes(Vm vm, String who) throws Exception {
+    expect(null, Microphone.of(vm).file("later.wav", new java.io.ByteArrayInputStream(wavOf(16000, 1, new short[1600]))));
+    var field = Microphone.class.getDeclaredField("source");
+    field.setAccessible(true);
+    Object source = field.get(Microphone.of(vm));
+    var input = source.getClass().getDeclaredField("input");
+    input.setAccessible(true);
+    var later = new java.lang.ref.WeakReference<>(input.get(source));
+    source = null;
+    Microphone.of(vm).command("off");
+    for (int i = 0; i < 50 && later.get() != null; i++) { System.gc(); Thread.sleep(20); }
+    check(later.get() == null, who + " keeps a later WAV file");
+  }
+
+  private interface Program { void run(java.io.PrintWriter out, java.io.BufferedReader in) throws Exception; }
+
+  private static String pcmOf(short value, int count) {
+    ByteBuffer b = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN);
+    for (int i = 0; i < count; i++) b.putShort(value);
+    return java.util.Base64.getEncoder().encodeToString(b.array());
+  }
+
+  /** Runs [program] with a real `micwatch` connection, whose end ends its sound. */
+  private static void feeding(Vm vm, Program program) throws Exception {
+    try (var server = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+         var client = new java.net.Socket(server.getInetAddress(), server.getLocalPort());
+         var socket = server.accept()) {
+      client.setSoTimeout(5000);
+      Thread served = new Thread(() -> {
+        try {
+          Microphone.of(vm).serve(socket, new java.io.InputStreamReader(socket.getInputStream()),
+              new java.io.PrintWriter(socket.getOutputStream(), true));
+        } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+      }, "apksim-test-micwatch");
+      served.start();
+      var lines = new java.io.BufferedReader(new java.io.InputStreamReader(client.getInputStream()));
+      expect("ok micwatch", lines.readLine());
+      program.run(new java.io.PrintWriter(client.getOutputStream(), true), lines);
+      client.shutdownOutput();
+      served.join(3000);
+      check(!served.isAlive(), "micwatch outlived its connection");
+    }
   }
 
   private static void visualizer(Vm vm) {
@@ -222,14 +409,16 @@ public final class AudioMediaParityTest {
     vm.call(viz, "release", "()V");
   }
 
-  private static void expectSound(Vm vm, Runnable play) throws Exception {
+  private static void expectSound(Vm vm, Runnable play) throws Exception { expectSound(vm, 2, play); }
+
+  private static void expectSound(Vm vm, int seconds, Runnable play) throws Exception {
     var audible = new java.util.concurrent.CountDownLatch(1);
     AudioMixer.of(vm).tap = pcm -> {
       for (short sample : pcm) if (Math.abs((int) sample) > 500) { audible.countDown(); break; }
     };
     try {
       play.run();
-      check(audible.await(2, java.util.concurrent.TimeUnit.SECONDS), "no non-silent stereo PCM");
+      check(audible.await(seconds, java.util.concurrent.TimeUnit.SECONDS), "no non-silent stereo PCM within " + seconds + " s");
     } finally { AudioMixer.of(vm).tap = null; }
   }
 
@@ -243,7 +432,7 @@ public final class AudioMediaParityTest {
          var socket = server.accept()) {
       client.setSoTimeout(5000);
       var watcher = new java.util.concurrent.FutureTask<Void>(() -> {
-        AudioFeed.of(vm).serve(socket, new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream())),
+        dev.apksim.video.AudioTap.serve(new String[] {"audiowatch"}, new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream())),
             new java.io.PrintWriter(socket.getOutputStream(), true));
         return null;
       });
@@ -272,7 +461,7 @@ public final class AudioMediaParityTest {
       expect(ramp.length, write.get(3, java.util.concurrent.TimeUnit.SECONDS));
       client.shutdownOutput();
       watcher.get(3, java.util.concurrent.TimeUnit.SECONDS);
-      check(!AudioFeed.of(vm).wanted(), "leaked audio listener");
+      check(!dev.apksim.video.AudioTap.wanted(), "leaked audio listener");
     } finally { vm.call(track, "release", "()V"); }
   }
 
@@ -429,6 +618,107 @@ public final class AudioMediaParityTest {
     vm.call(pool, "release", "()V");
   }
 
+  /** What a WebM's blocks leave out is not heard, and Opus of several streams is not played. */
+  private static void opusBlocks(Vm vm) throws Exception {
+    var files = java.nio.file.Path.of("testapks/sound-fixture");
+    byte[] webm = java.nio.file.Files.readAllBytes(files.resolve("res/raw/webm.webm"));
+    var source = new ContainerReader(input(webm));
+    byte[] head = ((ByteBuffer) source.format(0).get("csd-0")).array();
+    int lead = (head[10] & 255) | (head[11] & 255) << 8;
+    source.select(0, true);
+    byte[][] packets = new byte[22][];
+    for (int i = 0; i < packets.length; i++, source.advance()) {
+      packets[i] = new byte[(int) source.size()];
+      source.read(ByteBuffer.wrap(packets[i]), 0);
+    }
+    byte[] cut = opusWebm(head, packets[20], packets[21]);
+    var reader = new ContainerReader(input(cut));
+    reader.select(0, true);
+    expect(480, reader.trim());
+    reader.advance();
+    expect(0, reader.trim());
+    byte[] one = java.util.Arrays.copyOf(head, 22), two = one.clone();
+    one[18] = one[19] = two[18] = 1;  // a mapping of another family: of one stream, and of two
+    two[19] = 2;
+    byte[] mp4 = java.nio.file.Files.readAllBytes(files.resolve("files/opus.mp4")), mapped = mp4.clone();
+    int box = new String(mp4, java.nio.charset.StandardCharsets.ISO_8859_1).indexOf("dOps") + 4;
+    mapped[box + 10] = 1;
+    expect(false, new ContainerReader(input(mp4)).severalStreams(0));
+    expect(true, new ContainerReader(input(mapped)).severalStreams(0));
+    if (!MacCodecs.supported("audio/opus", false)) {
+      System.out.println("skip Opus blocks: no decoder");
+      return;
+    }
+    expect(144_000, decoded(vm, webm));  // 3 s: its last block leaves some out too
+    expect(480 + 960 - lead, decoded(vm, cut));
+    expect(480 + 960 - lead, decoded(vm, opusWebm(one, packets[20], packets[21])));
+    expect(0, decoded(vm, opusWebm(two, packets[20], packets[21])));
+    check(decoded(vm, mp4) > 0, "Opus in an MP4");
+    expect(0, decoded(vm, mapped));
+    fails(IllegalArgumentException.class, () -> opus(head[9], two));
+    opus(head[9], one).close();
+    opus(head[9], head).close();
+    // 2.5 ms of silence first, which the Mac's converter keeps to itself, and then an ordinary packet.
+    MacCodecs decoder = opus(head[9], null);
+    decoder.queue(new byte[] {(byte) (head[9] == 2 ? 0xe4 : 0xe0), (byte) 0xff, (byte) 0xfe}, 0, 0);
+    decoder.queue(packets[20], 2500, 0);
+    int bytes = 0;
+    for (MacCodecs.Packet p; (p = decoder.poll()) != null;) bytes += p.bytes().length;
+    decoder.close();
+    expect((120 + 960) * 2 * head[9], bytes);
+    System.out.println("Opus blocks: what they leave out, and several streams");
+  }
+
+  private static MacCodecs opus(int channels, byte[] header) {
+    return MacCodecs.open("audio/opus", false, 0, 0, 0, 0, 0, 0, 0, 48000, channels, false, header, null, 0, false);
+  }
+
+  /** The samples that SoundPool has of a file, 0 when it does not load. */
+  private static int decoded(Vm vm, byte[] data) throws Exception {
+    String path = vm.storage.tempDir() + "/blocks";
+    try (var file = vm.storage.new Cursor(path, true, false, true)) { file.write(0, data, 0, data.length); }
+    Object extractor = vm.construct("Landroid/media/MediaExtractor;");
+    vm.call(extractor, "setDataSource", "(Ljava/lang/String;)V", path);
+    Obj output = (Obj) vm.construct("Landroid/media/AudioOutput;");
+    int loaded = (int) vm.call(output, "load", "(Landroid/media/MediaExtractor;)Z", extractor);
+    vm.call(extractor, "release", "()V");
+    return loaded == 0 ? 0 : ((AudioMixer.Voice) output.data).clip.length;
+  }
+
+  private static ContainerReader.Input input(byte[] data) {
+    return new ContainerReader.Input() {
+      @Override public long length() { return data.length; }
+      @Override public int read(long at, byte[] out, int offset, int n) {
+        n = (int) Math.min(n, data.length - at);
+        if (n > 0) System.arraycopy(data, (int) at, out, offset, n);
+        return Math.max(-1, n);
+      }
+    };
+  }
+
+  /** Two blocks of 20 ms, the first of which leaves out its last 10. */
+  private static byte[] opusWebm(byte[] head, byte[] first, byte[] second) {
+    byte[] entry = element(0xae, element(0xd7, new byte[] {1}), element(0x86, "A_OPUS".getBytes()), element(0x63a2, head),
+        element(0xe1, element(0xb5, ByteBuffer.allocate(8).putDouble(48000).array()), element(0x9f, new byte[] {1})));
+    byte[] cluster = element(0x1f43b675, element(0xe7, new byte[] {0}),
+        element(0xa0, element(0xa1, new byte[] {(byte) 0x81, 0, 0, 0}, first), element(0x75a2, ByteBuffer.allocate(4).putInt(10_000_000).array())),
+        element(0xa3, new byte[] {(byte) 0x81, 0, 10, (byte) 0x80}, second));
+    var file = new ByteArrayOutputStream();
+    file.writeBytes(element(0x1a45dfa3, element(0x4282, "webm".getBytes())));
+    file.writeBytes(element(0x18538067, element(0x1654ae6b, entry), cluster));
+    return file.toByteArray();
+  }
+
+  private static byte[] element(int id, byte[]... parts) {
+    var out = new ByteArrayOutputStream();
+    int size = 0;
+    for (byte[] part : parts) size += part.length;
+    for (int shift = 24; shift >= 0; shift -= 8) if (id >>> shift != 0) out.write(id >>> shift);
+    out.writeBytes(ByteBuffer.allocate(4).putInt(size | 1 << 28).array());
+    for (byte[] part : parts) out.writeBytes(part);
+    return out.toByteArray();
+  }
+
   /** Hold the guest looper beyond the end of a clip. The mixer continues on its own thread. */
   private static void stalledPlayer(Vm vm, String path, int minimumFrames, int stallMs) throws Exception {
     Object player = vm.construct(PLAYER);
@@ -497,25 +787,36 @@ public final class AudioMediaParityTest {
     }
     int[] blocks = {0};
     var held = new java.util.concurrent.CountDownLatch(1);
-    var first = new java.util.concurrent.atomic.AtomicLong();
-    var last = new java.util.concurrent.atomic.AtomicLong();
+    var release = new java.util.concurrent.CountDownLatch(1);
+    var silent = new java.util.concurrent.atomic.AtomicInteger();
+    var audible = new java.util.concurrent.atomic.AtomicInteger();
+    // Counts blocks, not time: a busy machine wakes the mixer late, which changes when blocks arrive but not which
+    // of them hold the clip.
     AudioMixer.of(vm).tap = pcm -> {
-      for (short sample : pcm) if (sample != 0) { first.compareAndSet(0, System.nanoTime()); last.set(System.nanoTime()); break; }
+      boolean sound = false;
+      for (short sample : pcm) if (sample != 0) { sound = true; break; }
+      if (sound) audible.incrementAndGet();
+      else if (blocks[0] >= 10 && audible.get() == 0) silent.incrementAndGet();
       if (++blocks[0] == 10) {
         held.countDown();
-        java.util.concurrent.locks.LockSupport.parkNanos(700_000_000);
+        try { release.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
       }
     };
     try {
       vm.call(players[0], "start", "()V");
       check(held.await(5, java.util.concurrent.TimeUnit.SECONDS), "no silence was mixed");
-      Thread.sleep(500);
+      Thread.sleep(300);
       vm.call(players[1], "start", "()V");
-      Thread.sleep(1200);
-      long span = (last.get() - first.get()) / 1_000_000;
-      System.out.println("a 500 ms clip begun behind a late mixer sounded for " + span + " ms");
-      // About 300: the mixer woke 200 ms after the start and makes up for those.
-      check(span >= 200 && span < 900, "a 500 ms clip begun behind a late mixer sounded for " + span + " ms");
+      release.countDown();
+      long deadline = System.nanoTime() + 5_000_000_000L;
+      while (audible.get() < 50 && System.nanoTime() < deadline) Thread.sleep(10);
+      Thread.sleep(100);
+      System.out.println("a clip begun behind a late mixer: " + silent + " blocks before it, " + audible + " of it");
+      // The mixer makes up time from before the start without the clip (300 ms headless, 90 ms when audible),
+      // then mixes all 500 ms of it.
+      check(silent.get() >= 5 && audible.get() >= 49 && audible.get() <= 51,
+          "a clip begun behind a late mixer: " + silent + " blocks before it, " + audible + " of it");
     } finally {
       for (Object player : players) vm.call(player, "release", "()V");
       AudioMixer.of(vm).tap = null;
@@ -557,30 +858,173 @@ public final class AudioMediaParityTest {
         for (int i = 0; i < tone.length; i++) tone[i] = (short) (9000 * Math.sin(i * .25));
         expect(null, Microphone.of(vm).file("tone.wav", new java.io.ByteArrayInputStream(wavOf(16000, 1, tone))));
       }
-      String path = vm.storage.tempDir() + "/mic" + source + ".mp4";
-      Object recorder = vm.construct(RECORDER);
-      vm.call(recorder, "setAudioSource", "(I)V", source);
-      vm.call(recorder, "setOutputFormat", "(I)V", source == 1 ? 2 : 1);
-      vm.call(recorder, "setAudioEncoder", "(I)V", 3);
-      vm.call(recorder, "setOutputFile", "(Ljava/lang/String;)V", path);
-      vm.call(recorder, "prepare", "()V");
-      vm.call(recorder, "start", "()V");
-      Thread.sleep(130);
-      while (vm.framework.loopers.dispatch(vm.framework.clock.getAsLong())) {}
-      vm.call(recorder, "pause", "()V");
-      Thread.sleep(20);
-      vm.call(recorder, "resume", "()V");
-      Thread.sleep(50);
-      Microphone.of(vm).command("off"); // PCM captured before this switch must survive stop.
-      Thread.sleep(30);
-      vm.call(recorder, "stop", "()V");
-      vm.call(recorder, "release", "()V");
-      Object player = vm.construct(PLAYER);
-      vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
-      vm.call(player, "prepare", "()V");
-      expectSound(vm, () -> vm.call(player, "start", "()V"));
-      vm.call(player, "release", "()V");
+      recordAndPlay(vm, source);
     }
+    // A program's own sound, over a source that is off.
+    feeding(vm, (program, lines) -> {
+      short[] tone = new short[16000];
+      for (int i = 0; i < tone.length; i++) tone[i] = (short) (9000 * Math.sin(i * .25));
+      ByteBuffer pcm = ByteBuffer.allocate(tone.length * 2).order(ByteOrder.LITTLE_ENDIAN);
+      for (short sample : tone) pcm.putShort(sample);
+      program.println("pcm 16000 " + java.util.Base64.getEncoder().encodeToString(pcm.array()));
+      long until = System.nanoTime() + 3_000_000_000L;
+      while (!Microphone.of(vm).command("").contains("micwatch") && System.nanoTime() < until) Thread.sleep(1);
+      recordAndPlay(vm, 6); // VOICE_RECOGNITION
+    });
+    sourceWhileBehind(vm);
+    clockSkips(vm);
+    processDeath(vm);
+  }
+
+  private static void awaitProgramsEnd(Vm vm) throws Exception {
+    long until = System.nanoTime() + 5_000_000_000L;
+    while (Microphone.of(vm).command("").contains("micwatch")) { // what the last program sent ahead
+      check(System.nanoTime() < until, "the last program's sound never ended");
+      Thread.sleep(1);
+    }
+  }
+
+  /** What a program sent stays where it was heard when Android's clock then skips ahead: at the start, not before the end. */
+  private static void clockSkips(Vm vm) throws Exception {
+    String path = vm.storage.tempDir() + "/skips.mp4";
+    Object recorder = vm.construct(RECORDER);
+    vm.call(recorder, "setAudioSource", "(I)V", 1);
+    vm.call(recorder, "setOutputFormat", "(I)V", 2);
+    vm.call(recorder, "setAudioEncoder", "(I)V", 3);
+    vm.call(recorder, "setOutputFile", "(Ljava/lang/String;)V", path);
+    vm.call(recorder, "prepare", "()V");
+    short[] tone = new short[4800]; // 300 ms
+    for (int i = 0; i < tone.length; i++) tone[i] = (short) (9000 * Math.sin(i * .25));
+    ByteBuffer pcm = ByteBuffer.allocate(tone.length * 2).order(ByteOrder.LITTLE_ENDIAN);
+    for (short sample : tone) pcm.putShort(sample);
+    awaitProgramsEnd(vm);
+    var clock = vm.framework.clock;
+    feeding(vm, (program, lines) -> {
+      vm.call(recorder, "start", "()V");
+      program.println("pcm 16000 " + java.util.Base64.getEncoder().encodeToString(pcm.array()));
+      Thread.sleep(400);
+      try {
+        vm.framework.clock = () -> clock.getAsLong() + 4000;
+        vm.call(recorder, "stop", "()V");
+      } finally {
+        vm.framework.clock = clock;
+      }
+    });
+    vm.call(recorder, "release", "()V");
+    Object player = vm.construct(PLAYER);
+    vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
+    vm.call(player, "prepare", "()V");
+    int length = (int) vm.call(player, "getDuration", "()I");
+    check(length >= 4300, "a recording over a skip of 4 s lasts " + length + " ms");
+    expectSound(vm, 1, () -> vm.call(player, "start", "()V"));
+    vm.call(player, "release", "()V");
+  }
+
+  /** `mic file` while the program is behind: the file goes on under what is awaited, and is not taken for older than it is. */
+  private static void sourceWhileBehind(Vm vm) throws Exception {
+    String path = vm.storage.tempDir() + "/behind.mp4";
+    awaitProgramsEnd(vm);
+    Object recorder = vm.construct(RECORDER);
+    vm.call(recorder, "setAudioSource", "(I)V", 1);
+    vm.call(recorder, "setOutputFormat", "(I)V", 2);
+    vm.call(recorder, "setAudioEncoder", "(I)V", 3);
+    vm.call(recorder, "setOutputFile", "(Ljava/lang/String;)V", path);
+    vm.call(recorder, "prepare", "()V");
+    short[] tone = new short[3200]; // 200 ms
+    for (int i = 0; i < tone.length; i++) tone[i] = (short) (9000 * Math.sin(i * .25));
+    feeding(vm, (program, lines) -> {
+      vm.call(recorder, "start", "()V");
+      program.println("pcm 16000 " + pcmOf((short) 0, 1600)); // 100 ms
+      Thread.sleep(350);
+      expect(null, Microphone.of(vm).file("tone.wav", new java.io.ByteArrayInputStream(wavOf(16000, 1, tone))));
+      Thread.sleep(50);
+    });
+    Thread.sleep(200);
+    vm.call(recorder, "pause", "()V");
+    laterFileGoes(vm, "a paused MediaRecorder");
+    vm.call(recorder, "resume", "()V");
+    vm.call(recorder, "stop", "()V");
+    vm.call(recorder, "release", "()V");
+    Microphone.of(vm).command("off");
+    Object player = vm.construct(PLAYER);
+    vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
+    vm.call(player, "prepare", "()V");
+    expectSound(vm, () -> vm.call(player, "start", "()V"));
+    vm.call(player, "release", "()V");
+  }
+
+  private static Object memoTo(Vm vm, String path) {
+    Object recorder = vm.construct(RECORDER);
+    vm.call(recorder, "setAudioSource", "(I)V", 1);
+    vm.call(recorder, "setOutputFormat", "(I)V", 2);
+    vm.call(recorder, "setAudioEncoder", "(I)V", 3);
+    vm.call(recorder, "setOutputFile", "(Ljava/lang/String;)V", path);
+    vm.call(recorder, "prepare", "()V");
+    return recorder;
+  }
+
+  /** A recorder that `process-death` ended writes no more: not to the file of the one that takes its place either. */
+  private static void processDeath(Vm vm) throws Exception {
+    String path = vm.storage.tempDir() + "/again.mp4";
+    Microphone.of(vm).command("synthetic");
+    Object forgotten = memoTo(vm, path);
+    vm.call(forgotten, "start", "()V");
+    Thread.sleep(300);
+    vm.call(forgotten, "getMaxAmplitude", "()I"); // hands the encoder what was heard, and no turn has written any of it
+    vm.callStatic(RECORDER, "processDied", "()V");
+    Object next = memoTo(vm, path);
+    byte[] before = vm.storage.read(path);
+    Thread.sleep(200);
+    while (vm.framework.loopers.dispatch(vm.framework.clock.getAsLong())) {}
+    byte[] after = vm.storage.read(path);
+    check(java.util.Arrays.equals(before, after), "after process-death the old recorder wrote " + (after.length - before.length) + " bytes");
+    vm.call(next, "start", "()V");
+    Thread.sleep(200);
+    vm.call(next, "stop", "()V");
+    vm.call(next, "release", "()V");
+    before = vm.storage.read(path);
+    // The app may still use it, from an onDestroy that runs late.
+    vm.call(forgotten, "pause", "()V");
+    vm.call(forgotten, "resume", "()V");
+    expect(0, vm.call(forgotten, "getMaxAmplitude", "()I"));
+    vm.call(forgotten, "stop", "()V");
+    vm.call(forgotten, "release", "()V");
+    check(java.util.Arrays.equals(before, vm.storage.read(path)), "the old recorder's stop() wrote to the new one's file");
+    Microphone.of(vm).command("off");
+    Object player = vm.construct(PLAYER);
+    vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
+    vm.call(player, "prepare", "()V");
+    expectSound(vm, () -> vm.call(player, "start", "()V"));
+    vm.call(player, "release", "()V");
+  }
+
+  private static void recordAndPlay(Vm vm, int source) throws Exception {
+    String path = vm.storage.tempDir() + "/mic" + source + ".mp4";
+    Object recorder = vm.construct(RECORDER);
+    vm.call(recorder, "setAudioSource", "(I)V", source);
+    vm.call(recorder, "setOutputFormat", "(I)V", source == 1 ? 2 : 1);
+    vm.call(recorder, "setAudioEncoder", "(I)V", 3);
+    vm.call(recorder, "setOutputFile", "(Ljava/lang/String;)V", path);
+    vm.call(recorder, "prepare", "()V");
+    vm.call(recorder, "start", "()V");
+    expect(0, vm.call(recorder, "getMaxAmplitude", "()I")); // the first call begins to measure
+    Thread.sleep(130);
+    while (vm.framework.loopers.dispatch(vm.framework.clock.getAsLong())) {}
+    vm.call(recorder, "pause", "()V");
+    Thread.sleep(20);
+    vm.call(recorder, "resume", "()V");
+    Thread.sleep(50);
+    int loudest = (int) vm.call(recorder, "getMaxAmplitude", "()I");
+    check(loudest > 8000, "the loudest sample was " + loudest);
+    Microphone.of(vm).command("off"); // PCM captured before this switch must survive stop.
+    Thread.sleep(30);
+    vm.call(recorder, "stop", "()V");
+    vm.call(recorder, "release", "()V");
+    Object player = vm.construct(PLAYER);
+    vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
+    vm.call(player, "prepare", "()V");
+    expectSound(vm, () -> vm.call(player, "start", "()V"));
+    vm.call(player, "release", "()V");
   }
 
   private static void mediaPlayerAndSync(Vm vm) throws Exception {
@@ -642,6 +1086,7 @@ public final class AudioMediaParityTest {
   public static void main(String[] args) throws Exception {
     Vm vm = new Vm(List.of(), "audio-media-parity");
     vm.networkAllowed = vm.network = false;
+    opusBlocks(vm);
     if (MacCodecs.supported("audio/mp4a-latm", false)) delayedCallbacks(vm);
     if (args.length > 0) decodedPool(java.nio.file.Path.of(args[0]));
     persistentSurface(vm);

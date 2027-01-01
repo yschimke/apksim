@@ -598,6 +598,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.LinuxVpn")) LinuxVpn.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimJobScheduler")) ShadowSimJobScheduler.reset();
       if (isLoaded(loader, "dev.apksim.ShadowSimCookieManager")) ShadowSimCookieManager.reset();
+      if (isLoaded(loader, "dev.apksim.health.ShadowSimPackageManager")) dev.apksim.health.ShadowSimPackageManager.resetSim();
       if (isLoaded(loader, "dev.apksim.webview.Mac")) dev.apksim.webview.Mac.reset();
       if (isLoaded(loader, "dev.apksim.webview.JsSandbox")) dev.apksim.webview.JsSandbox.reset();
       if (isLoaded(loader, "dev.apksim.webview.WebViewShadows")) dev.apksim.webview.WebViewShadows.reset();
@@ -612,9 +613,9 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.net.NetFailures")) dev.apksim.net.NetFailures.reset();
       if (isLoaded(loader, "dev.apksim.net.TrafficCounters")) dev.apksim.net.TrafficCounters.reset();
       if (isLoaded(loader, "dev.apksim.camera.FakeCamera")) dev.apksim.camera.FakeCamera.reset();
-      if (isLoaded(loader, "dev.apksim.camera.ShadowSimLegacyCamera")) dev.apksim.camera.ShadowSimLegacyCamera.reset();
       if (isLoaded(loader, "dev.apksim.camera.ShadowSimCameraManager")) dev.apksim.camera.ShadowSimCameraManager.reset();
       if (isLoaded(loader, "dev.apksim.ExternalBinders")) ExternalBinders.clear();
+      if (isLoaded(loader, "dev.apksim.xr.XrNatives")) dev.apksim.xr.XrNatives.clear();
       if (isLoaded(loader, "dev.apksim.Glasses")) Glasses.reset();
       if (isLoaded(loader, "dev.apksim.xr.XrScene")) dev.apksim.xr.XrScene.clear();
       if (isLoaded(loader, "dev.apksim.DesktopIpc") && DesktopIpc.active) DesktopIpc.unregisterAll();
@@ -723,6 +724,11 @@ public class SimRunner extends RobolectricTestRunner {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.webkit.WebViewFactory",
           "dev.apksim.webview.WebViewShadows$ShadowStandInWebViewFactory", false);
     }
+    // PdfDocument's pages, written as images.
+    org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.graphics.pdf.PdfDocument",
+        "dev.apksim.ShadowSimPdfWriter", false);
+    org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.graphics.pdf.PdfDocument$Page",
+        "dev.apksim.ShadowSimPdfWriter$ShadowSimPage", false);
     // PdfRenderer's documents are drawn by macOS's PDFKit (native/pdf.m). The Linux image has no PDF library.
     if (HostOs.MAC) {
       org.robolectric.internal.bytecode.LazyShadows.add(builder, "android.graphics.pdf.PdfDocumentProxy",
@@ -923,9 +929,9 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.app.compat.CompatChanges", "dev.apksim.CompatShadows$ShadowSimCompatChanges", "0"},
       {"android.hardware.SensorManager", "dev.apksim.Sensors$ShadowSimSensorManager", "0"},
       {"android.media.audiofx.Visualizer", "dev.apksim.AudioFx", "0"},
+      {"android.hardware.Camera", "dev.apksim.camera.ShadowSimLegacyCamera", "0"},
       {"android.hardware.camera2.impl.CameraCaptureSessionImpl", "dev.apksim.camera.ShadowSimCameraCaptureSession", "0"},
       {"android.media.ImageReader", "dev.apksim.camera.ShadowSimImageReader", "1"},
-      {"android.hardware.Camera", "dev.apksim.camera.ShadowSimLegacyCamera", "0"},
       {"android.hardware.camera2.CameraManager", "dev.apksim.camera.ShadowSimCameraManager", "0"},
       {"android.hardware.camera2.impl.CameraDeviceImpl", "dev.apksim.camera.ShadowSimCameraDevice", "0"},
       {"android.view.Surface", "dev.apksim.video.ShadowSimSurface", "1"},
@@ -958,10 +964,13 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.os.Debug", "dev.apksim.ShadowSimDebug", "0"},
       {"android.app.ActivityManager$AppTask", "dev.apksim.AppTasks$ShadowSimAppTask", "0"},
       {"android.os.StatFs", "dev.apksim.ShadowSimStatFs", "0"},
+      {"android.app.usage.StorageStatsManager", "dev.apksim.ShadowSimStorageStatsManager", "0"},
+      {"android.speech.tts.TextToSpeech", "dev.apksim.ShadowSimTextToSpeech", "0"},
       {"android.os.BatteryManager", "dev.apksim.ShadowSimBatteryManager", "0"},
       {"android.app.UiModeManager", "dev.apksim.ShadowSimUiModeManager", "0"},
       {"android.content.RestrictionsManager", "dev.apksim.EmptyServices$ShadowSimRestrictionsManager", "0"},
       {"android.app.SearchManager", "dev.apksim.EmptyServices$ShadowSimSearchManager", "0"},
+      {"android.content.pm.ShortcutManager", "dev.apksim.ShadowSimShortcutManager", "0"},
       {"android.content.pm.LauncherApps", "dev.apksim.EmptyServices$ShadowSimLauncherApps", "0"},
       {"android.view.translation.TranslationManager", "dev.apksim.EmptyServices$ShadowSimTranslationManager", "0"},
       {"android.credentials.CredentialManager", "dev.apksim.EmptyServices$ShadowSimCredentialManager", "0"},

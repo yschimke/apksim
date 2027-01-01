@@ -1,12 +1,23 @@
 # JNI in the optional DEX interpreter
 
-The [standalone interpreter](art.md) leaves APK native code disabled by default. An app can catch
-`UnsatisfiedLinkError` and use its Java implementation. To run native code, pass **both** `--engine art`
-and `--allow-native` for a trusted APK. Host JNI code can read or change host files, use the network, start
-processes and crash the whole simulator. The in-memory guest filesystem does not constrain host JNI.
-On a Mac it stays inside [the sandbox](art.md#the-mac-sandbox), which denies your home folder and apksim's files.
-The launcher refuses `--allow-native` with `--no-network` unless you also specify `--translate-arm64`.
-That flag keeps all APK libraries in the interpreter, even when a host build is present.
+On the [ART engine](art.md) an APK's ARM64 libraries load without an option, as on a phone and on the default engine. On an
+Apple silicon Mac they run on the processor, inside [the sandbox](art.md#the-mac-sandbox), which denies your home folder and
+apksim's files. Everywhere else, and with `--no-sandbox` or `--network replay`, the engine interprets them, which gives them
+no access to the computer. Three options change that:
+
+- `--no-native` keeps an APK's libraries out. An app can catch `UnsatisfiedLinkError` and use its Java implementation.
+- `--translate-arm64` interprets the libraries on a Mac too.
+- `--allow-native` runs them on the processor with `--no-sandbox` too, and loads [host JNI builds](#host-builds-on-windows-macos-and-linux)
+  from the APK. Use it for a trusted APK only: such code can read or change host files, use the network, start processes and crash the whole
+  simulator. The in-memory guest filesystem does not constrain it.
+
+`--no-network` holds for native code in the sandbox. Without the sandbox the launcher refuses `--allow-native` with it, unless
+you also pass `--translate-arm64`, which keeps all APK libraries in the interpreter even when a host build is present.
+
+The app can list and read its ABI's shared libraries in `ApplicationInfo.nativeLibraryDir`,
+including libraries stored uncompressed in the APK. A device can leave this directory empty
+for uncompressed libraries. The guest files are read-only and use no app storage quota.
+The directory supports up to 256 MiB per library and 1 GiB in total.
 
 An APK's own ARM64 libraries run in one of two ways:
 
@@ -17,12 +28,12 @@ An APK's own ARM64 libraries run in one of two ways:
 
 ## ARM64 Android libraries on an Apple silicon Mac
 
-With `--engine art --allow-native`, an APK's `lib/arm64-v8a` libraries run on the Mac's processor. The default engine's ELF
+With `--engine art`, an APK's `lib/arm64-v8a` libraries run on the Mac's processor. The default engine's ELF
 loader and Bionic layer map and link them. JNI, the app's files, sockets, windows, input, assets and OpenGL ES remain the
 engine's own, so an app sees the same guest files and screen in both ways.
 
 ```bash
-./apksim --engine art --allow-native --move-shared-data --headless --control 7400 app.apk
+./apksim --engine art --move-shared-data --headless --control 7400 app.apk
 ```
 
 The startup log names the way, and why:
@@ -61,21 +72,21 @@ Windows DLL or an APK rebuild. Use only APKs you trust.
 
 ```bash
 scripts/build-art.sh
-./apksim --engine art --allow-native --headless --control 7400 app.apk
+./apksim --engine art --headless --control 7400 app.apk
 ```
 
 ```powershell
 .\scripts\build-art.ps1
-.\apksim.ps1 --engine art --allow-native --headless --control 7400 app.apk
+.\apksim.ps1 --engine art --headless --control 7400 app.apk
 ```
 
-On x64 Linux and Windows, an APK with ARM64 libraries automatically takes this path when it has
-no matching host JNI build or usable host ABI directory. A Mac takes it for the reasons above. Linux prefers the x86-64 directory when
-present. Pass `--translate-arm64` alongside `--allow-native` to select ARM64 explicitly, including
-for a mixed APK. For example, to capture the first frame offline on a Mac, run
+On Linux and Windows an APK with ARM64 libraries takes this path. A Mac takes it for the reasons above. With `--allow-native`
+a matching host JNI build comes first, and on Linux x86-64 the APK's x86-64 directory. Without that option,
+ART ignores both even when the APK also contains ARM64 libraries. Add `--translate-arm64` to select ARM64
+for such a mixed APK. For example, to capture the first frame offline on a Mac, run
 
 ```bash
-./apksim --engine art --headless --allow-native --translate-arm64 --no-network \
+./apksim --engine art --headless --translate-arm64 --no-network \
   --shot first.png --exit-after-first-frame app.apk
 ```
 
@@ -85,7 +96,20 @@ calls, `arm64Instructions` counts execution steps including bridge traps, and `a
 live guest mappings. Those mappings are already included in heap and process memory.
 
 The engine maps ELF segments from the APK, resolves dependencies and relocations, and executes constructors and
-`JNI_OnLoad`. An import that apksim lacks stops the app only when it is called, and the message names it. Read-only
+`JNI_OnLoad`. If a library is packaged as `libfoo.so` but declares the SONAME `libfoo.so.1`, load
+`libfoo.so` before a library that needs `libfoo.so.1`. A bare name can match an already loaded SONAME.
+The interpreter looks for an exact filename in the APK and honors `RTLD_NOLOAD`.
+
+JNI string calls accept both standard and modified UTF-8. As on Android, a surrogate pair comes
+back as four bytes, an embedded NUL as two. The C library's `mbrtoc16` and `c16rtomb` keep the
+other half of a pair across calls in the conversion state. Wide printf and scanf calls count
+Unicode code points and use UTF-8 for files. Collation follows the C locale, with English day
+and month names. Column widths are approximate for some Unicode characters. `strptime` handles
+common date and 24-hour time fields, without time zones.
+
+Dependency scanners can read the names of built-in libraries from ELF headers under `/system/lib64`.
+Some unavailable NDK media constructors return null, and optional media keys and interface IDs can be null.
+Other missing function imports stop the app when called, and the message names the function. Read-only
 pages of large library segments and system fonts are read on demand. For compressed libraries with
 such segments the engine first inflates the library into a temporary file, up to 256 MiB per library.
 When the app goes quiet, the engine can release those pages and read them again on demand. On large native heaps a background
@@ -108,12 +132,60 @@ Shared buffers stay resident. The guest's allocation limit is unchanged.
 - **C library**: memory, strings, stdio, formats, math, time, threads, mutexes, condition variables, semaphores, barriers, TLS,
   `epoll`, `poll`, `select`, timers, event and memory files, `mmap`, `dlopen`, signals between threads, zlib, and system calls made
   directly with `svc`. Guest pointers address memory of the VM only, and no system call reaches the host's kernel.
-  `inotify` and extended attributes answer with an error, and there are no other processes or terminals.
+  A timer or an asynchronous pipe can signal a specific guest thread. Blocked standard signals
+  coalesce. Thread-directed real-time signals queue in order. A guest can inspect pending signals
+  and wait for a signal with or without a timeout. `signalfd` and `signalfd64` read blocked signals,
+  also through `poll`, `select` and `epoll`. A thread sees its own signals in the descriptor. The main
+  looper cannot watch one. There is no process-wide delivery or SIGEV_THREAD callback.
+  Condition variables and semaphores support realtime and monotonic deadlines. Threads can use
+  an app-supplied guest stack (16 KiB to 8 MiB) and run cleanup handlers on `pthread_exit`.
+  An `SA_ONSTACK` handler uses the registered alternate stack. A nested handler continues below
+  the interrupted stack pointer. A thread cannot replace an alternate stack while using it.
+  The interpreter supports PI futex lock, trylock, unlock and requeue within one VM, including
+  shared aliases. Waiters acquire in FIFO order. Host priorities do not change. There is no
+  cross-process locking. On JDK 21 and later, detached interpreted pthreads beyond 256 or the available
+  platform slots use virtual threads. These report zero per-thread CPU time and create new unshared
+  EGL contexts in software. They cannot bind or share an existing GPU context.
+  Busy ARM64 loops periodically yield to other virtual threads. Scheduling is best effort.
+  Competing loops, Java code, pinned host calls and signal handlers can still delay them indefinitely.
+  The guest allows up to 1,024 workers and timers combined, including at most 512 platform workers and timers.
+  The `android_res_*` functions can resolve a single address question through a pollable guest
+  descriptor. Network selection, resolver flags and general DNS packet forwarding are unavailable.
+  `MADV_DONTNEED` clears whole anonymous pages of a library's `.bss` and preserves its file pages.
+  Libraries can redirect standard descriptors with `dup2`. Android log messages still go to the
+  simulator log. Raw calls to change user and group IDs only accept the guest's own identity
+  or the leave-unchanged value where allowed.
+  Guest `/proc/self/maps` includes anonymous and file mappings. A library can copy between its
+  own accessible guest buffers. These operations do not read any other process. Fixed shared
+  writable file views need 64 KiB alignment and must be replaced or unmapped as a whole. While
+  such views are live, shrinking the file or growing it beyond its backing capacity fails.
+  Read-only `popen` accepts the same limited guest commands as `Runtime.exec`. A command can
+  take up to 4 KiB and its output up to 64 KiB. There is no host shell or child process.
+  Native and Java workers share the [512-thread limit](art.md).
+  `TMPDIR` names the app's private cache. `mkostemp` honors append and close-on-exec flags.
+  For a regular guest file, `SEEK_DATA` sees data through the last byte and `SEEK_HOLE` finds EOF.
+  `gzopen` reads and writes regular guest files, including `gzprintf` and `gzvprintf`.
+  Gzip seeking and descriptor adoption are unavailable. Long double square root and rounding
+  to a long use all 113 bits of precision. Parsing long doubles still uses double precision.
+  `fts`, `ftw`, `nftw` and `glob` walk guest storage. Glob supports wildcards and simple brace alternatives.
+  It lacks tilde expansion and alternate directory functions.
+  Native `user.*` extended attributes share the guest file's values with Android's `Os` calls.
+  `fallocate` can extend files or reserve guest space with `FALLOC_FL_KEEP_SIZE`. Reservations last for the
+  guest's lifetime. Extended attributes survive guest restarts and saves to a named data slot. There are no other processes or terminals.
 - **Bad accesses**: a handler for `SIGSEGV` runs with the exact registers and can go on elsewhere, which Go needs for a
   nil pointer. Without one the app ends with a native stack trace, as on a phone. Java code cannot catch it.
 - **Sockets** between threads of the app stay inside the VM, also with `--no-network`, and so does a Java `Socket` to a
   loopback port on which native code listens. Other connections need the network.
+  `socketpair` makes Unix domain pairs of streams, datagrams or `SOCK_SEQPACKET`. `sendmsg` over a Unix socket can
+  carry up to 253 descriptors of any kind (`SCM_RIGHTS`) and the app's own credentials. `sendmmsg` and `recvmmsg` move
+  several messages a call. A `NETLINK_ROUTE` socket lists the loopback addresses and answers no other question.
+  Two sockets that only messages to each other still hold are not closed.
 - **libandroid**: loopers, assets, `ANativeWindow_lock` on surfaces, bitmaps, hardware buffers in memory, and the Choreographer.
+  `ASharedMemory` and Java's `SharedMemory` share bytes through guest descriptors. A protection change limits new
+  shared mappings. Earlier mappings keep their access. Map without `MAP_FIXED` and unmap the whole view at once.
+  Native frame callbacks and callbacks for pipes, socket pairs, eventfds and timerfds run
+  on the main looper, a HandlerThread or a native thread calling `ALooper_pollOnce`.
+  Vsync callbacks report one frame timeline. Network sockets and inotify require native polling.
   Software producers can request fixed-size RGBA_8888 or RGBX_8888 buffers with
   `ANativeWindow_setBuffersGeometry`. Posting scales the image to the surface. Setting both dimensions
   to zero restores the surface size.
@@ -122,15 +194,19 @@ The limit is 384 MiB of guest memory per VM.
 
 ### Libraries from a child DEX loader
 
-For an app that loads an APK or DEX from its private files, use all three options
-`--allow-native --translate-arm64 --no-network`. The interpreter resolves the child's library
+For an app that loads an APK or DEX from its private files, use
+`--translate-arm64 --no-network`. The interpreter resolves the child's library
 search path inside guest storage. It reads ARM64 libraries from private files or from the
-`lib/arm64-v8a` entries of a guest APK. No guest path goes to a host dynamic loader. The
+`lib/arm64-v8a` entries of a guest APK. A library APK can be separate from the DEX path,
+including for an in-memory loader. It contributes no classes. No guest path goes to a host dynamic loader. The
 interpreter limits an archive or library to 64 MiB. The loader owns its JNI registrations
 and dependency lookup. The same file cannot be loaded by a second class loader.
 
 The Compose sample tests include two loaders with the same class names, nested callbacks
-from JNI_OnLoad, and a lookup of an already loaded library. Hidden shared-library APIs,
+from JNI_OnLoad, and a lookup of an already loaded library. After building both sample APKs, run
+`python3 scripts/art-guest-check.py --offline-child-only` to check all seven cases in this mode.
+The full suite keeps its default launch policy and reports those refusals separately.
+Hidden shared-library APIs,
 dependencies on the app's private libraries and process-wide ELF symbol groups are gaps.
 
 ### Flutter, React Native and Go
@@ -240,7 +316,8 @@ python3 scripts/art-arm64-apks.py --fetch --rounds 1000
 ```
 
 On an Apple silicon Mac, `python3 scripts/art-arm64-check.py --cycles 200` runs the fixture both ways and checks that the
-native run interpreted no instruction, that an offline launch is refused and that a missing loader falls back.
+native run interpreted no instruction. It checks that a mixed APK uses ARM64 by default, that an offline launch with
+`--allow-native --no-sandbox` is refused and that a missing loader falls back to interpretation.
 `python3 scripts/art-guest-check.py --native-arm64` runs the sample's native tests on the processor, among them its loader tests
 that the engine supports. `scripts/art-sandbox-check.py` has an Android library ask macOS's kernel itself for files outside
 the sandbox.

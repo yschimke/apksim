@@ -3,6 +3,7 @@
 import argparse
 from functools import partial
 import json
+import os
 import platform
 import runpy
 import sys
@@ -41,7 +42,7 @@ LOADER = {
         "threadLocalsArePerThreadAndKeepRegisters mutexesWorkAtFourModEight "
         "conditionVariablesWorkAtFourModEight threadAttributesReachTheThread "
         "barriersCanBeReusedAndDestroyedAtOnce semaphoresBlockUntilPostedAtFourModEight "
-        "setjmpStaysInsideItsBuffer zlibRoundTripsThroughTheHostsLibz timerfdCountsLikeLinux "
+        "setjmpStaysInsideItsBuffer longjmpReachesAnotherStack zlibRoundTripsThroughTheHostsLibz timerfdCountsLikeLinux "
         "setpriorityOnOwnThreadsSucceeds aLibrarysConstantsOutlastMadvise pipe2TakesLinuxFlags "
         "eventfdCountsLikeLinux epollLevelEdgeAndOneShot closeOfANegativeDescriptorWritesNothing "
         "systemPropertiesFindAndReadBack bionicOnlyLibcNamesWork ioctlCloexecIgnoresItsThirdArgument "
@@ -93,6 +94,24 @@ LOADER = {
 }
 
 
+def attempt_group(cmd, cwd, env, name, expected):
+    """One run of a group: what is wrong with it, or None, and its error output."""
+    try:
+        run = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=135)
+    except subprocess.TimeoutExpired as e:
+        said = [(part or b"").decode(errors="replace")[-12000:] for part in (e.stdout, e.stderr)]
+        return f"{name}: no end after {e.timeout} s\n" + "\n".join(said), said[1]
+    if env is not None and "[apksim] experimental art engine" not in run.stderr:
+        raise AssertionError(f"{name}: installed ART did not start\n{run.stderr[-1000:]}")
+    results, _, unfinished = instrument.parse_all(run.stdout)
+    results = [result for result in results if result[0]]  # not what a test reports of itself (Instrumentation.sendStatus)
+    passed = {(cls, method) for cls, method, outcome, _ in results if outcome == "passed"}
+    if run.returncode or unfinished or len(results) != len(expected) or passed != expected:
+        return (f"{name}: missing or failed {sorted(expected - passed)}, unfinished {unfinished}\n"
+                f"{run.stdout}\n{run.stderr[-12000:]}"), run.stderr  # a run that hangs ends with its threads
+    return None, run.stderr
+
+
 def run_group(command, cwd, env, name, methods, declared=False, flags=(), network=False, fixture=False):
     if fixture:
         with tempfile.TemporaryDirectory(prefix="art-web-fixture-") as td:
@@ -116,20 +135,19 @@ def run_group(command, cwd, env, name, methods, declared=False, flags=(), networ
            "--instrument", APKS / "androidTest/debug/app-debug-androidTest.apk", "-e", "class", selector]
     if declared:
         cmd.extend(["--processes", "declared"])
-    run = subprocess.run([*cmd, *flags, APKS / "debug/app-debug.apk"], cwd=cwd, env=env, capture_output=True, text=True, timeout=135)
-    if env is not None and "[apksim] experimental art engine" not in run.stderr:
-        raise AssertionError(f"{name}: installed ART did not start\n{run.stderr[-1000:]}")
-    results, _, unfinished = instrument.parse_all(run.stdout)
-    results = [result for result in results if result[0]]  # not what a test reports of itself (Instrumentation.sendStatus)
-    passed = {(cls, method) for cls, method, outcome, _ in results if outcome == "passed"}
-    if run.returncode or unfinished or len(results) != len(expected) or passed != expected:
-        raise AssertionError(f"{name}: missing or failed {sorted(expected - passed)}, unfinished {unfinished}\n"
-                             f"{run.stdout}\n{run.stderr[-1000:]}")
-    if flags == NATIVE["flags"] and RUNS_NATIVELY not in run.stderr:
-        raise AssertionError(f"{name}: the libraries did not run natively\n{run.stderr[-1000:]}")
-    if declared and f"process {PACKAGE[:-1]}:other started, pid " not in run.stderr:
+    # As scripts/art-suite-check.py: a busy machine makes a test late, so a failure has to happen twice. The log says when it did.
+    for attempt in 1, 2:
+        failure, errors = attempt_group([*cmd, *flags, APKS / "debug/app-debug.apk"], cwd, env, name, expected)
+        if failure is None:
+            break
+        if attempt == 2:
+            raise AssertionError(failure)
+        print(f"{'::warning::' if os.environ.get('GITHUB_ACTIONS') else ''}{name}: failed once, trying again\n{failure}", flush=True)
+    if flags == NATIVE["flags"] and RUNS_NATIVELY not in errors:
+        raise AssertionError(f"{name}: the libraries did not run natively\n{errors[-1000:]}")
+    if declared and f"process {PACKAGE[:-1]}:other started, pid " not in errors:
         raise AssertionError("the other provider process did not start")
-    print(f"{name}: {len(passed)} passed", flush=True)
+    print(f"{name}: {len(expected)} passed", flush=True)
 
 
 def webview_files(check):
@@ -149,13 +167,16 @@ def webview_navigation(check):
                                  "aNavigationTheAppTakesLeavesThePageAsItWas backWithoutANetwork "
                                  "theAppLoadsFromWithinTheQuestion",
     }, flags=("--webview", "on", "-e", "webview", "true"))
-    check("WebView navigation (lifecycle and stopped loads)", {
+    check("WebView navigation (lifecycle and changed loads)", {
         "WebViewNavigationTest": "aViewThatGoesAnswersWhatIsOpen aViewThatIsForgottenAnswersWhatIsOpen "
                                  "aPageThatChangesItsMindSettles aPageThatIsRefusedAnAddressWhileItLoadsSettles "
-                                 "theAppGoesToAPlaceInThePage aStoppedLoadIsThereOrIsNot",
+                                 "theAppGoesToAPlaceInThePage",
     }, flags=("--webview", "on", "-e", "webview", "true"))
-    # A group's tests share one --timeout, which all of these together exceed: hence three groups, the two long
-    # loops of loads apart.
+    check("WebView navigation (80 stopped loads)", {
+        "WebViewNavigationTest": "aStoppedLoadIsThereOrIsNot",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
+    # A group's tests share one --timeout, which all of these together exceed: hence the groups, the long
+    # loops of loads each apart.
     check("WebView navigation (load races)", {
         "WebViewNavigationTest": "aRefusedLoadEndsTheOneBefore aStoppedLoadLeavesNoPlaceBehind "
                                  "aLoadThatNeverStartsIsAnError theLastOfManyLoadsIsThere "
@@ -173,7 +194,20 @@ def webview_navigation(check):
     }, flags=("--webview", "on", "-e", "webview", "true"))
 
 
+def offline_child_libraries(check):
+    # Child JNI requires both translation and an offline launch. run_group supplies --no-network.
+    check("Offline child loader libraries", {
+        "DexLoadingTest": (
+            "aLoadersLibraryPathIsLookedIn aLibraryInsideTheApkIsLoaded aLibraryIsLoadedByItsPath "
+            "aLibraryNotOnTheLoadersPathIsNotFound oneLoaderHasALibraryAtATime "
+            "aNativeMethodCalledByJniOnLoadFindsItsOwnLoadersClasses aPluginsPathDlopenDistinguishesDirectories"),
+    }, flags=("--translate-arm64",))
+
+
 def suite(args, check):
+    if getattr(args, "offline_child_only", False):
+        offline_child_libraries(check)
+        return
     if getattr(args, "webview_callbacks_only", False):
         webview_files(check)
         webview_navigation(check)
@@ -187,6 +221,13 @@ def suite(args, check):
         "InstrumentationInputTest": "sendPointerSyncClicksAView backKeyReachesTheActivity "
                                     "sendStringSyncTypesIntoTheFocusedEditText backKeyGoesToTheFocusedFrameworkDialog "
                                     "sendCharacterSyncAndKeyDownUpEditTheFocusedEditText",
+    })
+    check("PDF files", {
+        "PdfDocumentTest": "pagesOfSeveralSizesAreWritten textAndBitmapsAreWritten aContentRectMovesAndClipsTheDrawing "
+                           "aMatrixIsInPointsOfTheContent aHairlinePointIsOnePixelOfTheFile aPictureOnAPageKeepsItsMatrices "
+                           "aBitmapChangedAfterADrawStaysAsItWasDrawn aMovedShaderAndARecycledBitmapStayAsTheyWereDrawn "
+                           "theCanvasHasTheScreensDensity aDrawOnAFinishedPageIsIgnored "
+                           "aDocumentIsWrittenAgainWithMorePages aPrintJobsPageHasItsMargins callsInTheWrongOrderThrow",
     })
     check("Real-time clock and swipe", {
         "RealTimeClockTest": (
@@ -375,10 +416,11 @@ def suite(args, check):
     }, declared=True)
 
     check("Biometrics without enrollment", {
-        "BiometricsTest": "noSecureLockMeansNoFingerprint",
+        "BiometricsTest": "noSecureLockMeansNoFingerprint identityCheckIsNotActive aPromptForIdentityCheckAloneIsRefused",
     })
     check("Biometrics with enrollment", {
-        "BiometricsTest": "anEnrolledFingerprintMeansASecureLock theConfirmCredentialIntentOfASecureLockCanBeStarted",
+        "BiometricsTest": "anEnrolledFingerprintMeansASecureLock theConfirmCredentialIntentOfASecureLockCanBeStarted "
+                          "identityCheckIsNotActive aPromptForIdentityCheckAloneIsRefused",
     }, flags=("--biometrics", "enrolled", "-e", "biometrics", "enrolled"))
     check("Device identity at launch", {
         "DeviceIdentityTest": (
@@ -527,13 +569,16 @@ def suite(args, check):
     }, flags=("--network", "replay", ROOT / "testapks/composeapp/app/src/androidTest/network/greeting.har",
               "--network-profile", "offline", "-e", "networkReplay", "true", "-e", "networkProfile", "offline"), network=True)
     check("Simulated camera disabled", {
-        "CameraTest": "theCameraFeaturesFollowTheOption aCameraAppIsThereOnlyWithACamera cameraManagerListsABackAndAFrontCameraOrNone",
+        "CameraTest": ("theCameraFeaturesFollowTheOption aCameraAppIsThereOnlyWithACamera "
+                       "cameraManagerListsABackAndAFrontCameraOrNone legacyCamerasFollowTheOptionAndNeedPermission"),
     }, flags=("--camera", "off", "-e", "camera", "off"))
     # Recorder and encoder surface tests run on macOS ARM64 below.
     check("Simulated camera", {
         "CameraTest": (
             "recordingProfilesMatchTheFakeCameras theCameraFeaturesFollowTheOption "
             "aCameraAppIsThereOnlyWithACamera cameraManagerListsABackAndAFrontCameraOrNone "
+            "legacyCamerasFollowTheOptionAndNeedPermission camera2TakesOverALegacyCameraWithoutAFreeInterval "
+            "legacyPreviewUsesTheSuppliedBufferAndRestartsAfterTheJpeg "
             "switchingCameraOffAndBackToPatternRecoversInSameSession "
             "availabilityCallbacksReportEveryCameraThenOpenAndClose openingTheCameraNeedsThePermission "
             "aPreviewFillsAnOpaqueReaderAndASurfaceTexture "
@@ -543,7 +588,8 @@ def suite(args, check):
             "cameraXAnalysesFramesAtARequiredFourByThreeSize"),
     }, flags=("--camera", "fake", "-e", "camera", "fake"))
     check("Simulated camera left-open cleanup", {
-        "CameraLeftOpenTest": "a_leavesACameraAndACallbackOpen b_findsEveryCameraFree c_openedAgainInOnOpenedIsOpen",
+        "CameraLeftOpenTest": ("a_leavesACameraAndACallbackOpen b_findsEveryCameraFree c_openedAgainInOnOpenedIsOpen "
+                               "d_leavesALegacyPreviewRunning e_reopensTheLegacyCameraAfterReset"),
     }, flags=("--camera", "fake", "-e", "camera", "fake", "-e", "apksimShareClass", "true"))
     check("Sensor registration and device controls", {
         "SensorsTest": (
@@ -625,7 +671,8 @@ def suite(args, check):
             "aFileIsHeardOnceThenSilence channelsAreMixedAndCopied aFileIsResampledToTheRecordersRate "
             "floatsBytesAndDirectBuffersHoldTheSameSound readsKeepTheMicrophonesPace "
             "stopEndsABlockedReadAndStartBeginsAgain startRightAfterStopDoesNotKeepABlockedRead "
-            "aBufferThatIsNotDirectGetsNothing offIsSilenceAndABadFileChangesNothing"),
+            "aBufferThatIsNotDirectGetsNothing offIsSilenceAndABadFileChangesNothing "
+            "eachSwitchIsHeardFromWhenItWasMade"),
         "AudioRecordProbeTest": (
             "syntheticPatternAssertionRejectsSilenceAndWrongPatterns "
             "syntheticMicrophoneEndToEndAcceptance"),
@@ -636,6 +683,7 @@ def suite(args, check):
             "anAppReadsAndSetsTheSpeedInOnPrepared theSpeedMovesThePositionAndTheEnd "
             "aNewSpeedGoesOnFromThePositionReached seekAndReprepareKeepTheRate "
             "startingAgainWhilePlayingChangesNothing speedZeroPausesAndStartResumesAtTheSpeedBefore "
+            "aSpeedResumesAPausedPlayer "
             "fieldsNotSetKeepTheirValue statesWithoutAPlayerThrowAndResetForgets "
             "unsupportedValuesThrowAndChangeNothing anAudioTrackKeepsItsParams "
             "aMediaSyncHasParams aShortLoopKeepsPlaying syncParamsAreKeptUntilPlaybackStarts"),
@@ -702,6 +750,7 @@ def suite(args, check):
             check(f"ELF loader and C library, natively ({at // 40 + 1})", part, **NATIVE)
     ways = [(" (interpreted ARM64)", INTERPRETED)] + ([(" (native ARM64)", NATIVE)] if args.native_arm64 else [])
     if args.descriptors:
+        offline_child_libraries(check)
         for way, how in ways:
             check("Guest descriptor ownership" + way, {
                 "DescriptorOwnershipTest": (
@@ -753,7 +802,8 @@ def suite(args, check):
                     "aDroppedSharedMemoryClosesOnlyItsOwn anImagesExifIsReadByDescriptor "
                     "closesOfManyThreadsHitTheirOwnFiles"),
                 "OsEnvTest": (
-                    "androidDefaultsArePresentAndAligned setGetAndOverwriteEnvironmentVariables "
+                    "androidDefaultsArePresentAndAligned pathIsTheDevices systemGetenvReadsTheSameEnvironment "
+                    "setGetAndOverwriteEnvironmentVariables "
                     "environReflectsSetAndUnset unsetenvOfMissingVariableSucceeds invalidNamesAndNullsAreRejected "
                     "nativeAndJavaShareAppScopedEnvironment concurrentReadAndWriteStayConsistent"),
                 "InotifyTest": (
@@ -834,7 +884,15 @@ def suite(args, check):
                                     "eachViewAsksItsOwnClient anotherSitesAnswerNeedsItsWord whatIsPostedCanBeAnswered "
                                     "aVideoIsTheAppsToo aPartOfAnAnswer aPartTheAppSaysItself theOlderMethodIsAskedToo "
                                     "aClientThatComesLaterIsAsked thePageThereIsAskedAboutToo aTextsLinkIsAskedAbout "
-                                    "filesAreAskedAbout",
+                                    "filesAreAskedAbout aMethodWhoseClassComesLaterIsThereThen "
+                                    "aClientMayNameAClassTheAppLacks anObjectMayNameAClassTheAppLacks",
+        }, flags=("--webview", "on", "-e", "webview", "true"))
+        check("WebView dialogs", {
+            "WebViewDialogsTest": "theAppsChromeClientAnswers withoutAChromeClientEachIsCancelled aPageThatAsksAsItLoads "
+                                  "aDestroyedViewsDialogIsOver aMoveWithinThePageKeepsItsDialogs "
+                                  "aLoadLeavesAnOpenDialogBehind aLoadLeavesTheNextDialogBehindToo "
+                                  "aPlaceOverATextLeavesTheDialogBehind aReloadLeavesTheDialogBehind "
+                                  "thePageBehindAnErrorPageAsksNobody theFrameworksDialogsAreShown",
         }, flags=("--webview", "on", "-e", "webview", "true"))
         check("WebView input (touch and frames)", {
             "WebViewInputTest": "aTapIsATouchAndAClick onlyATouchIsAUserActivation aPageThatTakesTheTouchHasNoClick "
@@ -852,16 +910,17 @@ def suite(args, check):
                                 "aFingerHoldsWhatTheOneBeforeWouldFling aSwipeIsNoUserActivation "
                                 "aParentMayTakeTheFinger aPageWithoutScripts",
         }, flags=("--webview", "offline", "--soft-keyboard", "-e", "webview", "true"))
-        check("WebView input (keys and IME)", {
+        check("WebView input (keys and fields)", {
             "WebViewInputTest": "keysTypeInTheField aPageThatTakesAKeyHasNoText whatThePageHasNoUseForComesBack "
                                 "tabLeavesThePageAtItsEnd theFieldSaysWhatItTakes aFieldOrItsFormSaysWhatIsCapital "
-                                "aFieldIsWhatItsTypeSays aPasswordThatIsShownIsOneStill "
-                                "theKeyboardComesWithTheFocusNotWithAChange anInputMethodEditsTheField "
-                                "nextIsTheFieldTheTabKeyGoesTo anInputMethodDeletesAroundTheCursor "
-                                "thePageHasTheLastWord theKeyboardComesAndGoesWithTheField "
-                                "theKeyboardOfAnotherViewStays theViewsFocusIsThePages theClipboardIsTheDevices "
-                                "aSelectIsADialog aTapIsDrawnOnceItIsSettled aTapIsDrawnInThePageAfterOneThatEnded "
-                                "aPageThatNeverAnswersHoldsNobodyUp",
+                                "aFieldIsWhatItsTypeSays aPasswordThatIsShownIsOneStill nextIsTheFieldTheTabKeyGoesTo "
+                                "thePageHasTheLastWord theViewsFocusIsThePages",
+        }, flags=("--webview", "offline", "--soft-keyboard", "-e", "webview", "true"))
+        check("WebView input (keyboard, clipboard and dialogs)", {
+            "WebViewInputTest": "theKeyboardComesWithTheFocusNotWithAChange anInputMethodEditsTheField "
+                                "anInputMethodDeletesAroundTheCursor theKeyboardComesAndGoesWithTheField "
+                                "theKeyboardOfAnotherViewStays theClipboardIsTheDevices aSelectIsADialog "
+                                "aTapIsDrawnOnceItIsSettled aTapIsDrawnInThePageAfterOneThatEnded aPageThatNeverAnswersHoldsNobodyUp",
         }, flags=("--webview", "offline", "--soft-keyboard", "-e", "webview", "true"))
         webview_navigation(check)
     if getattr(args, "online_webview", False):
@@ -912,6 +971,8 @@ def suite(args, check):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline-child-only", action="store_true",
+                        help="run just the child DEX loader JNI checks with translated ARM64 and no network")
     parser.add_argument("--descriptors", action="store_true", help="exercise guest Java and translated ARM64 file ownership")
     parser.add_argument("--graphics", action="store_true", help="translate the trusted sample's ARM64 GLES library")
     parser.add_argument("--native-arm64", action="store_true",

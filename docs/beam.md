@@ -8,6 +8,24 @@ simulator window when either is resized.
 
 This page is the plan: what "seamless" has to mean, the design, then phases with what finishes each.
 
+## Local pages with ART
+
+On a Mac, run `apksim beam --engine art` for **trusted APKs only**. In another terminal run
+`apksim serve --allow-beam --apps APP.apk`, open its localhost page and choose **On this Mac**.
+In a source checkout build both engines first (`scripts/build.sh` and `scripts/build-art.sh`).
+The agent's owner chooses the engine. A page cannot change it. Without the option the agent runs
+the default engine described below. The option applies to the running agent only, not `beam install` or `beam run`.
+
+- Only pages on `localhost`, `127.0.0.1` or `[::1]` can start a session. Existing site trust applies.
+  A new permission prompt grants just one launch. The page uploads the APK if the agent lacks the build.
+  The usual build retention and session logs apply. The agent does not fetch a URL for the page.
+- The app runs headless in the beam sandbox. The tab gets the screen and controls. Each launch starts
+  fresh, with no APK native libraries and no outbound connections, even to allowed loopback ports.
+  There is no tab relay, network inspector, adb, shell, device session, file transfer or recording.
+- App data stays in memory. There is no **Keep**, saved or moved data, or **Show in Simulator**.
+  To move from the server, uncheck **With its data** first. The app starts again on the Mac.
+  Apps that require native libraries or a backend may fail. The agent never retries with a different engine.
+
 ## Status (2026-11-08)
 
 | Phase | State |
@@ -1663,7 +1681,7 @@ the screen size), `wheel X Y AMOUNT` (inject-scroll: apksim's notches over scrcp
 `rotate portrait|landscape|left|right` (auto-rotate off and `user_rotation` set; an app that fixes its orientation, the
 lock screen included, stays as it is, as in a hand), `logcat on|off` (`adb logcat --pid` of the app into the session's
 log). The tab's `device`, `viewport`, `window`, `camera`, `sensor`, `sysfs`, `fold`, `inspect` (in a session without the inspector), `rec`, `keep`,
-`appearance`, `locale`, `fontscale`, `animscale`, `permission`, `audio`, `video`, `rotary`, `ambient`, `tile`, `complication`, `watchface`, `whs`, `watch`,
+`appearance`, `locale`, `fontscale`, `animscale`, `permission`, `audio`, `video`, `rotary`, `ambient`, `tile`, `complication`, `watchface`, `whs`, `watch`, `car`,
 `detach`, `attach` and `handoff` answer `r refused: not on a device session` (`Session.SIMULATOR_ONLY`), and the bridge answers any other
 command it lacks (`network failures` too) `error: X: not on a device session`. A shell line (`shell ID LINE`) runs as `adb shell` on the device:
 full (as typed) only for a start with `"adb": true` while `allow-adb` is on (the agent starts the bridge with

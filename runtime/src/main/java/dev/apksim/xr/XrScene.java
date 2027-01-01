@@ -86,6 +86,14 @@ public final class XrScene {
     Executor visibilityExecutor;
     Consumer<VisibilityState> onVisibility;
     VisibilityState shown;
+
+    /** One in the same space, and with nothing of the activity's: its callbacks would keep that in memory. */
+    Session space() {
+      Session s = new Session();
+      s.full = full;
+      s.aspectRatio = aspectRatio;
+      return s;
+    }
   }
 
   /** A window on the screen: its panel's transform, and the window's place on that panel. */
@@ -112,6 +120,8 @@ public final class XrScene {
   private record Subscription(SceneNode node, Executor executor, Consumer<NodeTransform> callback) {}
 
   private static final Map<Activity, Session> sessions = new WeakHashMap<>();
+  /** By an activity that was made again ({@link #madeAgain}): the space of the one before, until it has a session. Of a destroyed one: its own. */
+  private static final Map<Activity, Session> before = new WeakHashMap<>();
   private static final Map<Subscription, NodeTransform> subscriptions = new IdentityHashMap<>();
   private static volatile Activity front;
   /** The class of an activity that is being started in Full Space ({@link #START_FULL_SPACE}). */
@@ -155,9 +165,22 @@ public final class XrScene {
   private static synchronized Session session(Activity activity) {
     return sessions.computeIfAbsent(activity, a -> {
       Session s = new Session();
-      s.full = a.getClass().getName().equals(startingFull) || startsInFullSpace(a);
+      Session was = before.remove(a);
+      if (was != null) {
+        s.full = was.full;
+        s.aspectRatio = was.aspectRatio;
+      } else {
+        s.full = a.getClass().getName().equals(startingFull) || startsInFullSpace(a);
+      }
       return s;
     });
+  }
+
+  /** {@code now} takes the place of {@code was}, for a change of configuration or from its saved state: it is in the same space. */
+  public static synchronized void madeAgain(Activity was, Activity now) {
+    Session s = sessions.get(was);
+    if (s == null) s = before.remove(was);  // made again itself, and nothing asked for its session
+    if (s != null) before.put(now, s.space());
   }
 
   /** The next activity of that class starts in Full Space, until {@link #started}. */
@@ -209,7 +232,8 @@ public final class XrScene {
   }
 
   public static int preferAspectRatio(Activity activity, float ratio) {
-    session(activity).aspectRatio = ratio;
+    Session s = session(activity);
+    s.aspectRatio = ratio;
     tellState(activity);
     return XrExtensionResult.XR_RESULT_SUCCESS;
   }
@@ -454,6 +478,7 @@ public final class XrScene {
         Map.Entry<Activity, Session> e = it.next();
         if (!e.getKey().isDestroyed()) continue;
         Node scene = e.getValue().scene;
+        before.put(e.getKey(), e.getValue().space());  // it may be made again yet, from its saved state
         it.remove();
         if (scene == null) continue;
         subscriptions.keySet().removeIf(s -> s.node.under(scene.state));
@@ -466,6 +491,7 @@ public final class XrScene {
   /** Between tests. */
   public static synchronized void clear() {
     sessions.clear();
+    before.clear();
     subscriptions.clear();
     captured = null;
     captureExecutor = null;
@@ -708,6 +734,20 @@ public final class XrScene {
       if (at[0] >= from[0] && at[1] >= from[1] && at[0] < from[0] + r.getWidth() && at[1] < from[1] + r.getHeight()) return p;
     }
     return null;
+  }
+
+  /** {@code roots} and the panels that are not among them, being out of sight: one of those may have the focus still. */
+  public static List<View> withHidden(List<View> roots) {
+    if (!spatial()) return roots;
+    Session s = frontSession();
+    List<View> out = new ArrayList<>(roots);
+    synchronized (XrScene.class) {
+      for (Node n : withContent(s)) {
+        View v = viewOf(s, n);
+        if (v != null && !out.contains(v)) out.add(v);
+      }
+    }
+    return out;
   }
 
   /** The windows on that panel. */
@@ -976,11 +1016,15 @@ public final class XrScene {
           String before = focus;
           focus = "";
           changed();
+          List<View> all = dev.apksim.Host.xrWindows();
           if (!wanted.equals("none")) {
             if (panels().stream().noneMatch(p -> wanted.equalsIgnoreCase(label(p.node)))) {
               focus = before;
               changed();
               return Answers.failed("error: no panel " + wanted + ": " + names());
+            }
+            for (Placement p : panels()) {
+              if (wanted.equalsIgnoreCase(label(p.node))) dev.apksim.Host.xrFocus(on(p, all), all);  // not left with one that is hidden now
             }
             focus = wanted;
           }

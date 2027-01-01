@@ -3,8 +3,9 @@
 # libraries, the native runtime and a JDK 24 runtime (jlink). Users need nothing else installed, not even the Xcode
 # command-line tools. The test app, which trains the startup cache, is a separate file the first launch downloads.
 # Usage: scripts/package-release.sh VERSION [OUTDIR]   (after scripts/setup.sh, or its steps without training)
-# Writes OUTDIR/apksim-VERSION-macos-arm64.tar.gz and OUTDIR/apksim-testapp-VERSION.apk (default OUTDIR: dist) and
-# prints their SHA-256.
+# Writes OUTDIR/apksim-VERSION-macos-arm64.tar.gz, OUTDIR/apksim-testapp-VERSION.apk and OUTDIR/apksim-launcher.jar, the
+# JVM client (docs/jvm-client.md; default OUTDIR: dist), and prints their SHA-256. A release's smaller .tar.xz is made
+# of the tarball once that is signed (scripts/notarize-release.sh).
 # An installed release keeps what it writes in its state folder (~/Library/Application Support/apksim on a Mac), not in
 # its own folder (see the launcher), so the folder can be read-only, as under Homebrew.
 set -euo pipefail
@@ -39,7 +40,7 @@ mkdir "$D/licenses" && cp "$ROOT"/licenses/* "$D/licenses/"
 # test suites; snapshot.py screenshot tests; crawl.py reads an APK's package with subsystem-audit.py's manifest reader.
 # pr-evidence.py (docs/bug-to-pr.md) runs crawl.py and crawl-select.py beside it; appmap.py (`apksim map`, and crawl.py's report) fills
 # in appmap.html, with its font.
-cp "$ROOT/scripts/art-jdk.sh" "$ROOT/scripts/art-sandbox.sh" "$ROOT/scripts/use.sh" "$ROOT/scripts/gles.sh" "$ROOT/scripts/launch-config.sh" "$ROOT/scripts/finder.sh" "$ROOT/scripts/avd.sh" "$ROOT/scripts/migrate-state.sh" "$ROOT/scripts/train.sh" "$ROOT/scripts/ctl.py" "$ROOT/scripts/drive.py" "$ROOT/scripts/instrument.py" "$ROOT/scripts/throughput.py" \
+cp "$ROOT/scripts/art-jdk.sh" "$ROOT/scripts/art_jdk.py" "$ROOT/scripts/art-sandbox.sh" "$ROOT/scripts/use.sh" "$ROOT/scripts/gles.sh" "$ROOT/scripts/launch-config.sh" "$ROOT/scripts/finder.sh" "$ROOT/scripts/avd.sh" "$ROOT/scripts/migrate-state.sh" "$ROOT/scripts/train.sh" "$ROOT/scripts/ctl.py" "$ROOT/scripts/drive.py" "$ROOT/scripts/instrument.py" "$ROOT/scripts/throughput.py" \
   "$ROOT/scripts/affected.py" "$ROOT/scripts/suitetimes.py" "$ROOT/scripts/suites.py" "$ROOT/scripts/launch-options.tsv" "$ROOT/scripts/capacity.py" "$ROOT/scripts/workers.py" "$ROOT/scripts/accounting.py" "$ROOT/scripts/coverage.py" "$ROOT/scripts/baseline-profile.py" "$ROOT/scripts/snapshot.py" "$ROOT/scripts/crawl.py" "$ROOT/scripts/appmap.py" "$ROOT/scripts/appmap.html" "$ROOT/scripts/appmap.woff2" "$ROOT/scripts/appmap-font-OFL.txt" "$ROOT/scripts/crawl-select.py" "$ROOT/scripts/pr-evidence.py" "$ROOT/scripts/device-profile.py" "$ROOT/scripts/device-profile-args.py" "$ROOT/scripts/droidsim-engine.py" "$ROOT/scripts/replay-adb.py" "$ROOT/scripts/headless-os.py" "$ROOT/scripts/maestro.py" "$ROOT/scripts/ArtMaestro.java" "$ROOT/scripts/mcp.py" \
   "$ROOT/scripts/layout.py" "$ROOT/scripts/layout.html" "$ROOT/scripts/smoke.py" \
   "$ROOT/scripts/subsystem-audit.py" "$ROOT/scripts/compat.py" "$ROOT/scripts/compat-stubs.tsv" "$ROOT/scripts/so-imports.py" "$D/scripts/"
@@ -129,6 +130,9 @@ APKSIM_JDK="$JDK" "$ROOT/scripts/build-art.sh" --package "$D/work"
 # to read this list to build their own archive, just as they need to read the engine jar.
 chmod 644 "$D/work/art.classlist"
 python3 -I "$ROOT/scripts/notices.py" --package "$D" mac || fail "the package lacks a licence notice"
+# Once every jar is in place: stored, not deflated, so that the archive's own compression works on the classes
+# (notarize-release.sh's .tar.xz is two fifths smaller for it, and a launch reads them as fast).
+python3 -I "$ROOT/scripts/store-jars.py" "$D/work"
 # The launcher reads the JDK from work/jdk.path, relative to its folder.
 printf 'work/jre\n' > "$D/work/jdk.path"
 # Marks an installed release: state goes to ~/Library/Application Support/apksim. Also what --version prints.
@@ -157,5 +161,9 @@ else
   tar -C "$STAGE" -czf "$TAR.tmp" "$NAME"
 fi
 mv -f "$TAR.tmp" "$TAR"
-(cd "$OUTDIR" && shasum -a 256 "$NAME.tar.gz" "apksim-testapp-$VERSION.apk")
+# The JVM client, a release file of its own: a program that drives an installed apksim needs no checkout. It holds no
+# version, so its name has none and releases/latest/download/apksim-launcher.jar stays one address.
+"$ROOT/scripts/build-client.sh"
+cp "$ROOT/work/dist/apksim-launcher.jar" "$OUTDIR/apksim-launcher.jar"
+(cd "$OUTDIR" && shasum -a 256 "$NAME.tar.gz" "apksim-testapp-$VERSION.apk" apksim-launcher.jar)
 du -h "$TAR" | cut -f1

@@ -18,6 +18,7 @@ import javax.net.ssl.*;
  * --network-host & --network-trust across HttpURLConnection, Socket, SSLContext/TrustManagerFactory & AndroidCAStore;
  * --header, --header-file & --netrc download auth + cross-origin redirect stripping;
  * HAR recording, redaction, replay matching, fetch:OUT & .secrets;
+ * cookies, redirects and traffic conditions the same as when nothing is recorded;
  * and `network` control commands + inspector rules + AdbShell routing.
  */
 public final class GuestNetworkParityTest {
@@ -463,6 +464,33 @@ public final class GuestNetworkParityTest {
       HttpURLConnection fw = (HttpURLConnection) GuestNet.url(vm, null, "http://insp.example.test/alias").openConnection();
       expect(200, fw.getResponseCode());
       expect("{\"a\":1,\"b\":\"old\"}", new String(fw.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+      expect("1", String.valueOf(fw.getHeaderField("X-Apksim-Rule") == null ? 0 : 1));
+      // What the target is sent: where the app meant it to go, without the headers recordings redact. Its redirect is the app's.
+      var asked = new java.util.concurrent.atomic.AtomicReference<com.sun.net.httpserver.Headers>();
+      var target = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+      target.createContext("/", ex -> {
+        asked.set(ex.getRequestHeaders());
+        ex.getResponseHeaders().add("Location", "/elsewhere");
+        ex.sendResponseHeaders(302, -1);
+        ex.close();
+      });
+      target.start();
+      String to = Base64.getEncoder().encodeToString(("http://127.0.0.1:" + target.getAddress().getPort() + "/t").getBytes(StandardCharsets.UTF_8));
+      Connectivity.command(vm, "rule clear");
+      Connectivity.command(vm, "rule add GET */alias forward 0 - " + to + " -");
+      HttpURLConnection sent = (HttpURLConnection) GuestNet.url(vm, null, "http://insp.example.test/alias").openConnection();
+      sent.setInstanceFollowRedirects(false);
+      sent.setRequestProperty("Authorization", "Bearer app-secret");
+      sent.setRequestProperty("X-Kept", "yes");
+      expect(302, sent.getResponseCode());
+      expect("http://insp.example.test/alias", asked.get().getFirst("X-Apksim-Original-Url"));
+      expect("yes", asked.get().getFirst("X-Kept"));
+      check(!asked.get().containsKey("Authorization"), "a forward rule passed on a redacted header");
+      target.stop(0);
+      HttpURLConnection gone = (HttpURLConnection) GuestNet.url(vm, null, "http://insp.example.test/alias").openConnection();
+      expect(502, gone.getResponseCode());
+      check(gone.getHeaderField("X-Apksim-Error") != null, "a forward target that is gone says why");
+      Connectivity.command(vm, "failures clear");
       expect("ok", Connectivity.command(vm, "rule clear"));
       expect("[]", Connectivity.command(vm, "rule list"));
 
@@ -485,6 +513,520 @@ public final class GuestNetworkParityTest {
     }
   }
 
+  /** Sends METHOD and answers with the status and what the app then reads. */
+  private static String send(Vm vm, String method, String url, String body, String... headers) throws IOException {
+    return send(vm, method, url, body, c -> {}, headers);
+  }
+
+  private static String send(Vm vm, String method, String url, String body, java.util.function.Consumer<HttpURLConnection> with, String... headers) throws IOException {
+    HttpURLConnection c = (HttpURLConnection) GuestNet.url(vm, null, url).openConnection();
+    with.accept(c);
+    c.setRequestMethod(method);
+    for (int i = 0; i < headers.length; i += 2) c.setRequestProperty(headers[i], headers[i + 1]);
+    c.setReadTimeout(5000);
+    if (body != null) {
+      c.setDoOutput(true);
+      try (OutputStream out = c.getOutputStream()) { out.write(body.getBytes(StandardCharsets.UTF_8)); }
+    }
+    return c.getResponseCode() + " " + new String(c.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+  }
+
+  /** A connection that is recorded or inspected sends what one does when neither is on. */
+  private static void checkCookiesAndRedirects(Path dir) throws Exception {
+    List<String> asked = Collections.synchronizedList(new ArrayList<>());
+    HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    int port = srv.getAddress().getPort();
+    srv.createContext("/", ex -> {
+      StringBuilder line = new StringBuilder(ex.getRequestMethod() + " " + ex.getRequestURI() + " body="
+          + new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+      for (String name : List.of("Cookie", "Content-Length", "Content-Type", "X-App", "Authorization", "Accept",
+          "Cache-Control", "Pragma", "If-Modified-Since", "Transfer-Encoding"))
+        if (ex.getRequestHeaders().containsKey(name)) line.append(' ').append(name).append('=').append(ex.getRequestHeaders().get(name));
+      asked.add(line.toString());
+      String path = ex.getRequestURI().getPath(), status = path.replaceAll("\\D", "");
+      if (path.startsWith("/login")) {
+        ex.getResponseHeaders().add("Set-Cookie", "sid=in-" + status + "; Path=/; HttpOnly");
+        ex.getResponseHeaders().add("Set-Cookie", "theme=dark; Path=/home");
+        ex.getResponseHeaders().add("Set-Cookie", "theme=light; Path=/home");
+        ex.getResponseHeaders().add("Set-Cookie", "lang=en; Path=/");
+      }
+      if (path.equals("/home")) ex.getResponseHeaders().add("Set-Cookie", "seen=1");
+      String to = path.startsWith("/login") ? "/home" : path.startsWith("/away") ? "http://localhost:" + port + "/home"
+          : path.startsWith("/chain") && !status.equals("9") ? "/chain" + (status.isEmpty() ? 1 : Integer.parseInt(status) + 1) : null;
+      if (to != null) ex.getResponseHeaders().add("Location", to);
+      byte[] body = (ex.getRequestMethod().equals("HEAD") || to != null ? "" : path).getBytes(StandardCharsets.UTF_8);
+      ex.sendResponseHeaders(to == null ? 200 : path.startsWith("/chain") ? 302 : Integer.parseInt(status), body.length == 0 ? -1 : body.length);
+      ex.getResponseBody().write(body);
+      ex.close();
+    });
+    srv.start();
+    try {
+      String site = "http://127.0.0.1:" + port;
+      for (boolean jar : new boolean[]{true, false}) {
+        List<String> want = null;
+        for (String watch : List.of("nothing", "record", "inspector", "rule")) {
+          Vm vm = new Vm(List.of(), "dev.apksim.test");
+          Connectivity.Profile.ONLINE.initialize(vm);
+          if (watch.equals("record")) vm.net.startRecord(dir.resolve("cookies.har"), MatchConfig.DEFAULT);
+          else if (!watch.equals("nothing")) vm.net.inspector.configure(true, 16);
+          // A patched answer is buffered and takes the other way through GuestHttp.
+          if (watch.equals("rule")) Connectivity.command(vm, "rule add * * patch 0 - " + Base64.getEncoder().encodeToString("{}".getBytes(StandardCharsets.UTF_8)) + " -");
+          CookieManager cookies = jar ? new CookieManager() : null;
+          cookies(vm, cookies);
+          asked.clear();
+          String[] own = {"X-App", "mine", "Content-Type", "text/plain", "Cookie", "own=1", "Authorization", "Bearer mine"};
+          for (String status : List.of("301", "302", "303", "307")) for (String path : List.of("/login", "/away"))
+            asked.add(send(vm, "POST", site + path + status, "name=me", own));
+          asked.add(send(vm, "PUT", site + "/login303", "name=me", own));
+          asked.add(send(vm, "HEAD", site + "/login303", null, own));
+          asked.add(send(vm, "GET", site + "/away302", null, own));
+          asked.add(send(vm, "GET", site + "/home?q=a%20b", null));
+          asked.add(send(vm, "GET", site + "/chain", null));
+          // A 308 as the 307 above: a POST's goes to the app.
+          asked.add(send(vm, "GET", site + "/login308", null, own));
+          asked.add(send(vm, "POST", site + "/login308", "name=me", own));
+          // What the connection adds itself. A server reads a form by the type that the app left to it.
+          for (String path : List.of("/echo", "/login302", "/login307")) asked.add(send(vm, "POST", site + path, "name=me"));
+          asked.add(send(vm, "POST", site + "/echo", ""));
+          asked.add(send(vm, "PUT", site + "/echo", "name=me"));
+          asked.add(send(vm, "DELETE", site + "/echo", "name=me"));
+          asked.add(send(vm, "GET", site + "/echo", null, "Accept", "text/plain"));
+          for (String method : List.of("GET", "HEAD", "DELETE", "POST", "PUT"))
+            asked.add(send(vm, method, site + "/echo", null, "Content-Length", "7", "Transfer-Encoding", "chunked"));
+          for (String body : Arrays.asList(null, "name=me")) asked.add(send(vm, body == null ? "GET" : "POST", site + "/login302", body, c -> {
+            c.setUseCaches(false);
+            c.setIfModifiedSince(1_000_000_000_000L);
+          }));
+          if (watch.equals("record")) Connectivity.command(vm, "save");
+          List<String> sent = new ArrayList<>(asked);
+          if (jar) for (HttpCookie c : cookies.getCookieStore().getCookies()) sent.add(c.getDomain() + c.getPath() + " " + c);
+          Collections.sort(sent.subList(asked.size(), sent.size()));
+          if (want == null) want = sent;
+          else for (int i = 0; i < want.size(); i++) check(i < sent.size() && want.get(i).equals(sent.get(i)),
+              watch + (jar ? " with" : " without") + " a cookie manager changed a request\n  from " + want.get(i) + "\n  to   " + (i < sent.size() ? sent.get(i) : "nothing"));
+          expect(want.size(), sent.size());
+          check(sent.stream().anyMatch(l -> l.startsWith("POST /echo body=name=me ") && l.contains(" Content-Type=[application/x-www-form-urlencoded]")), "no form: " + sent);
+          if (jar) check(String.join("\n", sent).matches("(?s).*GET /home body= Cookie=\\[own=1, theme=light; [^\n]*sid=in-302[^\n]*\\].*"), "no cookies: " + sent);
+        }
+      }
+
+      // The body's length is what is sent, not what the app announced: a server would wait for the rest.
+      Vm vm = new Vm(List.of(), "dev.apksim.test");
+      Connectivity.Profile.ONLINE.initialize(vm);
+      vm.net.inspector.configure(true, 16);
+      asked.clear();
+      expect("200 /home", send(vm, "POST", site + "/login302", "name=me", "Content-Length", "7"));
+      expect("200 /echo", send(vm, "POST", site + "/echo", "name=me", "Content-Length", "70"));
+      expect("200 /echo", send(vm, "GET", site + "/echo", null, "Content-Length", "7"));
+      check(asked.get(0).contains("Content-Length=[7]"), asked.get(0));
+      expect("GET /home body= Accept=[" + GuestRequest.ACCEPT + "]", asked.get(1));
+      check(asked.get(2).startsWith("POST /echo body=name=me Content-Length=[7]"), asked.get(2));
+      expect("GET /echo body= Accept=[" + GuestRequest.ACCEPT + "]", asked.get(3));
+
+      // A rule's own answer and a replayed one sign the app in too.
+      CookieManager cookies = new CookieManager();
+      cookies(vm, cookies);
+      String b64 = Base64.getEncoder().encodeToString("Set-Cookie: mock=1; Path=/\n".getBytes(StandardCharsets.ISO_8859_1));
+      Connectivity.command(vm, "rule add GET */mocked 200 0 text/plain - " + b64);
+      send(vm, "GET", site + "/mocked", null);
+      asked.clear();
+      send(vm, "GET", site + "/echo", null);
+      expect(List.of("GET /echo body= Cookie=[mock=1] Accept=[" + GuestRequest.ACCEPT + "]"), List.copyOf(asked));
+      Path har = dir.resolve("replay-cookies.har");
+      Files.writeString(har, """
+          {"log":{"entries":[{"request":{"method":"GET","url":"http://replay.test/login"},
+          "response":{"status":200,"headers":[{"name":"Set-Cookie","value":"sid=replayed"}],"content":{"text":"in"}}},
+          {"request":{"method":"GET","url":"http://replay.test/home","headers":[{"name":"Cookie","value":"sid=replayed"},{"name":"Accept","value":"text/html, image/gif, image/jpeg, */*; q=0.2"}]},
+          "response":{"status":200,"content":{"text":"home"}}}]}}
+          """);
+      Vm replay = new Vm(List.of(), "dev.apksim.test");
+      Connectivity.Profile.ONLINE.initialize(replay);
+      cookies(replay, new CookieManager());
+      HarReplay.install(replay, HarReplay.load(har, new MatchConfig(Set.of("method", "url", "headers"), Set.of(),
+          Set.of("user-agent"), MatchConfig.parseRedact("-Cookie,-Set-Cookie"), false, true, false), HarReplay.UnmatchedPolicy.FAIL, null));
+      expect("200 in", send(replay, "GET", "http://replay.test/login", null));
+      expect("200 home", send(replay, "GET", "http://replay.test/home", null));
+      // Headers as from a server: a null value is none, and the app finds an answer's by a name in any case.
+      cookies(replay, null);
+      HttpURLConnection replayed = connection(replay, "GET", "http://replay.test/login", "X-App", null);
+      check(!replayed.getRequestProperties().containsKey("X-App"), "a null header");
+      check(replayed.getHeaderFields().containsKey("set-COOKIE"), "no cookie in " + replayed.getHeaderFields());
+
+      // A form that a replay fetches has its type and length too.
+      Vm fetch = new Vm(List.of(), "dev.apksim.test");
+      Connectivity.Profile.ONLINE.initialize(fetch);
+      HarReplay.install(fetch, HarReplay.load(har, MatchConfig.DEFAULT, HarReplay.UnmatchedPolicy.FETCH, dir.resolve("form-out.har")));
+      asked.clear();
+      expect("200 /echo", send(fetch, "POST", site + "/echo", "name=me"));
+      expect(List.of("POST /echo body=name=me Content-Length=[7] Content-Type=[application/x-www-form-urlencoded] Accept=[" + GuestRequest.ACCEPT + "]"), List.copyOf(asked));
+    } finally {
+      srv.stop(0);
+    }
+  }
+
+  private static final String COOKIES = "Ljava/net/CookieHandler;";
+
+  private static void cookies(Vm vm, CookieHandler handler) {
+    vm.callStatic(COOKIES, "setDefault", "(" + COOKIES + ")V", handler);
+  }
+
+  private static HttpURLConnection connection(Vm vm, String method, String url, String... headers) throws IOException {
+    HttpURLConnection c = (HttpURLConnection) GuestNet.url(vm, null, url).openConnection();
+    c.setRequestMethod(method);
+    c.setReadTimeout(5000);
+    for (int i = 0; i < headers.length; i += 2) c.addRequestProperty(headers[i], headers[i + 1]);
+    return c;
+  }
+
+  /** The answer's status, or why there is none. */
+  private static Object code(HttpURLConnection c) {
+    try { return c.getResponseCode(); } catch (IOException e) { return e.toString(); }
+  }
+
+  /** Why the app cannot connect or, when OUT, have its output stream; null when it can. */
+  private static String start(HttpURLConnection c, boolean out) {
+    try {
+      if (out) c.getOutputStream();
+      else c.connect();
+      return null;
+    } catch (IOException e) { return e.toString(); }
+  }
+
+  /** A cookie handler of the app's own, which looks headers up in a case of its own. */
+  private static class AppCookies extends CookieHandler {
+    final List<Object> told = new ArrayList<>();
+    @Override public Map<String, List<String>> get(URI uri, Map<String, List<String>> headers) {
+      told.add("get " + uri.getPath() + " " + headers.get("x-APP"));
+      return Map.of();
+    }
+    @Override public void put(URI uri, Map<String, List<String>> headers) { told.add("put " + uri.getPath() + " " + headers.get("set-COOKIE")); }
+  }
+
+  /** Answers every request with a line that has no colon, and sends the first to /end. */
+  private static ServerSocket oddServer(int port, List<String> asked) throws IOException {
+    ServerSocket srv = new ServerSocket(port, 10, InetAddress.getByName("127.0.0.1"));
+    Thread t = new Thread(() -> {
+      try {
+        for (;;) try (Socket s = srv.accept()) {
+          BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
+          String first = in.readLine();
+          asked.add(first);
+          while (!in.readLine().isEmpty()) { /* the headers */ }
+          s.getOutputStream().write(((first.contains(" /end ") ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 302 Found\r\n") + "no colon here\r\nLocation: /end\r\n"
+              + "Set-Cookie: odd=1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+        }
+      } catch (IOException closed) { /* the test is over */ }
+    }, "odd-server");
+    t.setDaemon(true);
+    t.start();
+    return srv;
+  }
+
+  /**
+   * What Android's connection does with headers, redirects and cookies, whoever listens. From the source of
+   * android-17.0.0_r1: HttpEngine.followUpRequest and networkRequest, HttpURLConnectionImpl, both in external/okhttp.
+   */
+  private static void checkAsOnAPhone(Path dir) throws Exception {
+    int closed;
+    try (ServerSocket s = new ServerSocket(0)) { closed = s.getLocalPort(); }
+    List<String> asked = Collections.synchronizedList(new ArrayList<>());
+    HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    int port = srv.getAddress().getPort();
+    srv.createContext("/", ex -> {
+      StringBuilder line = new StringBuilder(ex.getRequestMethod() + " " + ex.getRequestURI() + " "
+          + new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+      for (String name : List.of("Host", "Origin", "Access-Control-Request-Method", "Via", "User-Agent", "X-App", "Authorization", "Cookie",
+          "Content-Type", "Content-Length", "Transfer-Encoding"))
+        if (ex.getRequestHeaders().containsKey(name)) line.append('|').append(name).append('=').append(String.join(",", ex.getRequestHeaders().get(name)));
+      asked.add(line.toString());
+      String[] path = ex.getRequestURI().getPath().split("/"); // /STATUS/where to
+      int status = path[1].matches("\\d+") ? Integer.parseInt(path[1]) : 200;
+      if (path[1].equals("hops")) {
+        int left = Integer.parseInt(path[2]);
+        status = left == 0 ? 200 : 302;
+        if (left > 0) ex.getResponseHeaders().add("Location", "/hops/" + (left - 1));
+      } else if (status != 200) {
+        ex.getResponseHeaders().add("Location", switch (path[2]) {
+          case "other" -> "http://localhost:" + port + "/end";
+          case "https" -> "https://127.0.0.1:" + port + "/end";
+          case "closed" -> "http://localhost:" + closed + "/end";
+          case "app" -> "market://details";
+          default -> "/end";
+        });
+      }
+      ex.getResponseHeaders().add("Set-Cookie", "at" + path[1] + "=1; Path=/; HttpOnly");
+      ex.sendResponseHeaders(status, ex.getRequestMethod().equals("HEAD") ? -1 : 4);
+      if (!ex.getRequestMethod().equals("HEAD")) ex.getResponseBody().write("body".getBytes(StandardCharsets.UTF_8));
+      ex.close();
+    });
+    srv.start();
+    try {
+      String host = "127.0.0.1:" + port, site = "http://" + host;
+      List<String> wrong = new ArrayList<>();
+      for (String watch : List.of("nothing", "record", "inspector", "rule")) {
+        Vm vm = new Vm(List.of(), "dev.apksim.test");
+        Connectivity.Profile.ONLINE.initialize(vm);
+        if (watch.equals("record")) vm.net.startRecord(dir.resolve("phone.har"), MatchConfig.DEFAULT);
+        else if (!watch.equals("nothing")) vm.net.inspector.configure(true, 16);
+        if (watch.equals("rule")) Connectivity.command(vm, "rule add * * patch 0 - " + Base64.getEncoder().encodeToString("{}".getBytes(StandardCharsets.UTF_8)) + " -");
+        String agent = "|User-Agent=" + vm.system.property("http.agent");
+        java.util.function.BiConsumer<Object, Object> same = (want, got) -> {
+          if (!Objects.equals(want, got)) wrong.add(watch + "\n  expected " + want + "\n  got      " + got);
+        };
+
+        // The headers that the JDK calls restricted.
+        asked.clear();
+        connection(vm, "GET", site + "/x", "Origin", "https://app.test", "Access-Control-Request-Method", "PUT", "Via", "1.1 app").getResponseCode();
+        same.accept(List.of("GET /x |Host=" + host + "|Origin=https://app.test|Access-Control-Request-Method=PUT|Via=1.1 app" + agent), List.copyOf(asked));
+
+        // Its own Host, after a redirect too. JDK 24's connection, and no other's, puts the address's there.
+        if (!watch.equals("nothing") || Runtime.version().feature() != 24) {
+          asked.clear();
+          same.accept(200, code(connection(vm, "GET", site + "/302/same", "Host", "app.test")));
+          same.accept(List.of("GET /302/same |Host=app.test" + agent, "GET /end |Host=app.test" + agent), List.copyOf(asked));
+        }
+
+        // A null value changes nothing.
+        asked.clear();
+        HttpURLConnection none = connection(vm, "GET", site + "/x", "X-App", "mine");
+        none.setRequestProperty("X-App", null);
+        none.addRequestProperty("X-App", null);
+        none.setRequestProperty("Origin", null);
+        same.accept("mine", none.getRequestProperty("X-App"));
+        same.accept(200, code(none));
+        same.accept(List.of("GET /x |Host=" + host + agent + "|X-App=mine"), List.copyOf(asked));
+
+        // Every method but GET and HEAD becomes a GET, without the headers about the body. Credentials stay on the same server.
+        String[] own = {"Content-Type", "text/plain", "X-App", "mine", "Authorization", "Bearer mine", "Cookie", "own=1", "Origin", "https://app.test"};
+        String kept = "|Origin=https://app.test" + agent + "|X-App=mine", sign = "|Authorization=Bearer mine";
+        for (int status : new int[] {300, 301, 302, 303}) for (String method : List.of("POST", "PUT", "DELETE", "OPTIONS")) for (String to : List.of("same", "other")) {
+          asked.clear();
+          HttpURLConnection c = connection(vm, method, site + "/" + status + "/" + to, own);
+          if (!method.equals("OPTIONS")) {
+            c.setDoOutput(true);
+            if (method.equals("PUT")) c.setFixedLengthStreamingMode(4);
+            if (method.equals("DELETE")) c.setChunkedStreamingMode(0);
+            try (OutputStream out = c.getOutputStream()) { out.write("name".getBytes(StandardCharsets.UTF_8)); }
+          }
+          same.accept(200, code(c));
+          same.accept("GET /end |Host=" + (to.equals("same") ? host + kept + sign : "localhost:" + port + kept) + "|Cookie=own=1", asked.size() < 2 ? asked : asked.get(1));
+        }
+
+        // A 307 and a 308 are followed for a GET and a HEAD only.
+        for (int status : new int[] {307, 308}) for (String method : List.of("GET", "HEAD", "POST", "PUT", "DELETE")) {
+          asked.clear();
+          HttpURLConnection c = connection(vm, method, site + "/" + status + "/same", "X-App", "mine");
+          if (method.startsWith("P")) {
+            c.setDoOutput(true);
+            c.getOutputStream().write("name".getBytes(StandardCharsets.UTF_8));
+          }
+          boolean follows = method.equals("GET") || method.equals("HEAD");
+          same.accept(method + " " + (follows ? 200 : status), method + " " + code(c));
+          same.accept(follows ? 2 : 1, asked.size());
+          if (follows) same.accept(method + " /end |Host=" + host + agent + "|X-App=mine", asked.get(asked.size() - 1));
+          else same.accept("/end", c.getHeaderField("Location"));
+          if (watch.equals("nothing")) same.accept(follows ? "/end" : "/" + status + "/same", c.getURL().getPath());
+        }
+
+        // The app gets a redirect that leaves the protocol, and any other if it asked for that.
+        for (String to : List.of("https", "app")) same.accept(302, code(connection(vm, "GET", site + "/302/" + to)));
+        HttpURLConnection c = connection(vm, "GET", site + "/302/same");
+        c.setInstanceFollowRedirects(false);
+        same.accept(302, code(c));
+
+        // Twenty redirects, and no more.
+        same.accept(200, code(connection(vm, "GET", site + "/hops/20")));
+        asked.clear();
+        c = connection(vm, "GET", site + "/hops/21");
+        same.accept("java.net.ProtocolException: Too many follow-up requests: 21", code(c));
+        same.accept(302, code(c)); // told once, then the app has the last answer
+        same.accept("/hops/0", c.getHeaderField("Location"));
+        same.accept("body", new String(c.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        same.accept(21, asked.size());
+
+        // An output stream that there is not, or no longer, does not fail the request.
+        asked.clear();
+        c = connection(vm, "GET", site + "/x");
+        for (int i = 0; i < 2; i++) {
+          String no = start(c, true);
+          check(no != null && no.startsWith("java.net.ProtocolException"), watch + ": " + no);
+          same.accept(200, code(c));
+        }
+        same.accept("body", new String(c.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+        same.accept(1, asked.size());
+
+        // An app with a cookie handler sees every cookie, and its own header is sent beside the kept ones.
+        cookies(vm, new CookieManager());
+        same.accept(200, code(connection(vm, "GET", site + "/302/same")));
+        asked.clear();
+        c = connection(vm, "GET", site + "/x", "Cookie", "own=1");
+        same.accept("atx=1; Path=/; HttpOnly", c.getHeaderField("Set-Cookie"));
+        same.accept(List.of("atx=1; Path=/; HttpOnly"), c.getHeaderFields().entrySet().stream().filter(e -> "Set-Cookie".equalsIgnoreCase(e.getKey())).findFirst().map(Map.Entry::getValue).orElse(null));
+        for (int i = 1; c.getHeaderFieldKey(i) != null; i++)
+          if (c.getHeaderFieldKey(i).equalsIgnoreCase("Set-Cookie")) same.accept("atx=1; Path=/; HttpOnly", c.getHeaderField(i));
+        same.accept(List.of("GET /x |Host=" + host + agent + "|Cookie=own=1,at302=1; atend=1"), List.copyOf(asked));
+
+        // A request that failed stays failed: nothing is sent again, and no cookie goes to another server.
+        asked.clear();
+        c = connection(vm, "POST", site + "/302/closed");
+        c.setDoOutput(true);
+        c.getOutputStream().write("name".getBytes(StandardCharsets.UTF_8));
+        Object why = code(c);
+        check(why instanceof String s && s.startsWith("java.net.ConnectException"), watch + ": " + why);
+        same.accept(null, c.getHeaderField("Location"));
+        same.accept(null, c.getHeaderFields().get(null));
+        same.accept(why, code(c));
+        for (boolean out : new boolean[] {false, true}) same.accept(why, start(c, out));
+        same.accept(1, asked.size());
+
+        // An app's own handler gets the headers under names in any case, of every answer.
+        AppCookies app = new AppCookies();
+        cookies(vm, app);
+        c = connection(vm, "GET", site + "/302/same", "X-App", "mine");
+        same.accept(List.of("atend=1; Path=/; HttpOnly"), c.getHeaderFields().get("set-COOKIE"));
+        same.accept(List.of("get /302/same [mine]", "put /302/same [at302=1; Path=/; HttpOnly]", "get /end [mine]", "put /end [atend=1; Path=/; HttpOnly]"), app.told);
+
+        // A line without a colon hides none of those after it.
+        List<String> lines = Collections.synchronizedList(new ArrayList<>());
+        app.told.clear();
+        try (ServerSocket odd = oddServer(0, lines)) {
+          same.accept(200, code(connection(vm, "GET", "http://127.0.0.1:" + odd.getLocalPort() + "/odd")));
+        }
+        same.accept(List.of("GET /odd HTTP/1.1", "GET /end HTTP/1.1"), lines);
+        same.accept(List.of("get /odd null", "put /odd [odd=1]", "get /end null", "put /end [odd=1]"), app.told);
+
+        // Disconnected between a redirect and the next request: that one is never sent.
+        if (watch.equals("nothing")) {
+          asked.clear();
+          HttpURLConnection[] cut = new HttpURLConnection[1];
+          cookies(vm, new AppCookies() {
+            @Override public Map<String, List<String>> get(URI uri, Map<String, List<String>> headers) {
+              if (uri.getPath().equals("/end")) cut[0].disconnect();
+              return Map.of();
+            }
+          });
+          cut[0] = connection(vm, "HEAD", site + "/302/same");
+          for (int i = 0; i < 2; i++) same.accept("java.net.SocketException: Socket closed", code(cut[0]));
+          same.accept(null, cut[0].getHeaderField("Set-Cookie"));
+          same.accept(1, asked.size());
+
+          // Disconnected while it connects, for the app's request or a redirect's: that one is never sent either.
+          cookies(vm, null);
+          ProxySelector before = ProxySelector.getDefault(); // which the JDK asks on its way to a server
+          try {
+            ProxySelector.setDefault(new ProxySelector() {
+              @Override public List<Proxy> select(URI uri) {
+                if (uri.getPath().equals("/end")) cut[0].disconnect();
+                return List.of(Proxy.NO_PROXY);
+              }
+              @Override public void connectFailed(URI uri, SocketAddress to, IOException e) {}
+            });
+            for (String path : List.of("/end", "/302/same")) {
+              asked.clear();
+              cut[0] = connection(vm, "GET", site + path);
+              for (int i = 0; i < 2; i++) same.accept("java.net.SocketException: Socket closed", code(cut[0]));
+              same.accept(path.equals("/end") ? 0 : 1, asked.size());
+            }
+          } finally {
+            ProxySelector.setDefault(before);
+          }
+
+          // One that could not connect stays failed, though the server is there when the app asks.
+          for (boolean out : new boolean[] {false, true}) {
+            int free;
+            try (ServerSocket s = new ServerSocket(0)) { free = s.getLocalPort(); } // one that closes late could still answer the next
+            c = connection(vm, "POST", "http://127.0.0.1:" + free + "/late");
+            c.setDoOutput(out);
+            String failed = start(c, out);
+            check(failed != null && failed.startsWith("java.net.ConnectException"), "connecting: " + failed);
+            lines.clear();
+            try (ServerSocket late = oddServer(free, lines)) {
+              same.accept(failed, code(c));
+              same.accept(failed, start(c, out));
+            }
+            same.accept(List.of(), lines);
+          }
+
+          // Once there is an answer, connect() does nothing, whether the server is still there or not.
+          try (ServerSocket odd = oddServer(0, lines)) {
+            c = connection(vm, "GET", "http://127.0.0.1:" + odd.getLocalPort() + "/end");
+            same.accept(200, code(c));
+          }
+          c.disconnect();
+          same.accept(null, start(c, false));
+          same.accept(200, code(c));
+        }
+        if (watch.equals("record")) Connectivity.command(vm, "save");
+      }
+      check(wrong.isEmpty(), wrong.size() + " unlike a phone's:\n" + String.join("\n", wrong));
+    } finally {
+      srv.stop(0);
+    }
+  }
+
+  /** A shaped connection costs one profile's delays, whoever else listens to it. */
+  private static void checkShapedOnce(Path dir) throws Exception {
+    HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    srv.createContext("/", ex -> {
+      ex.getRequestBody().readAllBytes();
+      ex.sendResponseHeaders(200, 100);
+      ex.getResponseBody().write(new byte[100]);
+      ex.close();
+    });
+    srv.start();
+    try {
+      int port = srv.getAddress().getPort();
+      String address = "http://127.0.0.1:" + port + "/shaped";
+      Path empty = dir.resolve("empty.har");
+      Files.writeString(empty, "{\"log\":{\"entries\":[]}}");
+      for (String watch : List.of("nothing", "record", "inspector", "map", "fetch")) {
+        Vm vm = new Vm(List.of(), "dev.apksim.test");
+        FakeClock clock = new FakeClock();
+        vm.state(Traffic.Delay.class, ignored -> clock);
+        Connectivity.Profile.ONLINE.initialize(vm);
+        switch (watch) {
+          case "record" -> vm.net.startRecord(dir.resolve("shaped.har"), MatchConfig.DEFAULT);
+          case "inspector" -> vm.net.inspector.configure(true, 16);
+          case "map" -> vm.net.map("127.0.0.1=127.0.0.1:" + port);
+          case "fetch" -> HarReplay.install(vm, HarReplay.load(empty, MatchConfig.DEFAULT, HarReplay.UnmatchedPolicy.FETCH, dir.resolve("shaped-out.har")));
+        }
+        Connectivity.command(vm, "latency 100");
+        URL url = GuestNet.url(vm, null, address);
+        Object c = vm.call(url, "openConnection", "()Ljava/net/URLConnection;");
+        InputStream in = (InputStream) vm.call(c, "getInputStream", "()Ljava/io/InputStream;");
+        expect(100, in.readAllBytes().length);
+        expect(watch + " 200", watch + " " + clock.ms); // the connection's round trip and the answer's
+        Connectivity.command(vm, "bandwidth 8"); // a byte a millisecond
+        c = vm.call(GuestNet.url(vm, null, address + "2"), "openConnection", "()Ljava/net/URLConnection;");
+        vm.call(c, "setDoOutput", "(Z)V", 1);
+        try (OutputStream out = (OutputStream) vm.call(c, "getOutputStream", "()Ljava/io/OutputStream;")) { out.write(new byte[50]); }
+        in = (InputStream) vm.call(c, "getInputStream", "()Ljava/io/InputStream;");
+        expect(100, in.readAllBytes().length);
+        expect(watch + " 350", watch + " " + clock.ms);
+        if (watch.equals("record")) Connectivity.command(vm, "save");
+      }
+
+      // A socket that a rule answers is shaped as a socket, not once more for the request sent on.
+      Vm vm = new Vm(List.of(), "dev.apksim.test");
+      FakeClock clock = new FakeClock();
+      vm.state(Traffic.Delay.class, ignored -> clock);
+      Connectivity.Profile.ONLINE.initialize(vm);
+      vm.net.inspector.configure(true, 16);
+      vm.net.map("shaped.example.test=127.0.0.1:" + port);
+      Connectivity.command(vm, "rule add GET *shaped.example.test* patch 0 - " + Base64.getEncoder().encodeToString("{}".getBytes(StandardCharsets.UTF_8)) + " -");
+      Connectivity.command(vm, "latency 100");
+      try (GuestSocket sock = new GuestSocket(vm)) {
+        sock.connect(new InetSocketAddress(GuestNet.addresses(vm, "shaped.example.test")[0], 80), 5000);
+        check(sock.wire != null, "the rule does not concern the socket");
+        sock.getOutputStream().write("GET / HTTP/1.1\r\nHost: shaped.example.test\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+        check(sock.getInputStream().readAllBytes().length > 100, "no answer");
+      }
+      expect(200L, clock.ms);
+    } finally {
+      srv.stop(0);
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     Path dir = Files.createTempDirectory("art-net-parity-");
     try {
@@ -492,6 +1034,9 @@ public final class GuestNetworkParityTest {
       checkHeadersNetrcAndDownload(dir);
       checkRecordRedactReplayAndFetch(dir);
       checkControlCommandsAndInspector(dir);
+      checkAsOnAPhone(dir);
+      checkCookiesAndRedirects(dir);
+      checkShapedOnce(dir);
       System.out.println("ART guest network parity passed");
     } finally {
       try (var walk = Files.walk(dir)) {

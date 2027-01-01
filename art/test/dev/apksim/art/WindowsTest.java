@@ -46,6 +46,45 @@ public final class WindowsTest {
   private static final String CONTROL = "Landroid/view/AttachedSurfaceControl;";
   private static Object control(Object owner) { return vm.call(owner, "getRootSurfaceControl", "()" + CONTROL); }
 
+  private static void hostedView() {
+    String type = SurfaceHosts.TYPE, pkg = SurfaceHosts.PACKAGE, attrs = SurfaceHosts.PARAMS;
+    String ctor = "(" + Contexts.TYPE + Configs.DISPLAY + "Landroid/os/IBinder;)V";
+    Object display = vm.call(activity, "getDisplay", "()" + Configs.DISPLAY);
+    Obj host = vm.construct(type, ctor, activity, display, vm.construct("Landroid/os/Binder;"));
+    Obj parent = vm.construct("Landroid/widget/FrameLayout;", "(" + Contexts.TYPE + ")V", activity);
+    Obj child = text("hosted");
+    vm.call(parent, "addView", "(" + VIEW + "II)V", child, -1, -1);
+    Win active = vm.framework.windows.active;
+    int windows = vm.framework.windows.all.size();
+    vm.call(host, "setView", "(" + VIEW + "II)V", parent, 320, 80);
+    Object handle = vm.call(host, "getSurfacePackage", "()" + pkg);
+    Obj duplicate = vm.construct(pkg, "(" + pkg + ")V", handle);
+    vm.call(handle, "release", "()V");
+    frame();
+    expect(parent, vm.call(host, "getView", "()" + VIEW));
+    expect(1, vm.call(child, "isAttachedToWindow", "()Z"));
+    expect(320, vm.call(child, "getWidth", "()I"));
+    expect(80, vm.call(child, "getHeight", "()I"));
+    expect(windows, vm.framework.windows.all.size());
+    expect(active, vm.framework.windows.active);
+    expect(null, vm.framework.windows.of(parent));
+    Obj params = vm.construct(attrs, "(IIZ)V", 140, 90, 0);
+    vm.call(host, "relayout", "(" + attrs + ")V", params);
+    frame();
+    expect(140, vm.call(child, "getWidth", "()I"));
+    expect(90, vm.call(child, "getHeight", "()I"));
+    vm.call(child, "setLayoutParams", "(" + PARAMS + ")V", vm.construct("Landroid/widget/FrameLayout$LayoutParams;", "(II)V", 32, 20));
+    frame();
+    expect(32, vm.call(child, "getWidth", "()I"));
+    vm.call(host, "relayout", "(II)V", 200, 200);
+    vm.call(host, "release", "()V");
+    vm.call(duplicate, "release", "()V");
+    frame();
+    expect(0, vm.call(child, "isAttachedToWindow", "()Z"));
+    expect(null, vm.call(parent, "getParent", "()Landroid/view/ViewParent;"));
+    expect(null, vm.call(host, "getView", "()" + VIEW));
+  }
+
   private static void surfaceControl() {
     Obj dialog = vm.construct("Landroid/app/Dialog;", "(Landroid/content/Context;I)V", activity, 16974382);
     Object window = vm.call(dialog, "getWindow", "()Landroid/view/Window;");
@@ -96,6 +135,34 @@ public final class WindowsTest {
     expect(true, control(content) != null && control(content) != root);
     vm.call(dialog, "dismiss", "()V");
     frame();
+  }
+
+  /** Change a floating window's background and then let it wrap its content again. */
+  private static void dialogContent() {
+    Obj dialog = vm.construct("Landroid/app/Dialog;", "(Landroid/content/Context;)V", activity);
+    Object window = vm.call(dialog, "getWindow", "()Landroid/view/Window;");
+    Obj content = text("one line");
+    vm.call(dialog, "requestWindowFeature", "(I)Z", 1);
+    vm.call(dialog, "setContentView", "(" + VIEW + ")V", content);
+    String drawable = "Landroid/graphics/drawable/Drawable;";
+    Obj plain = Drawables.vmColor(vm, 0xffffffff);
+    Obj inset = vm.construct("Landroid/graphics/drawable/InsetDrawable;", "(" + drawable + "I)V", plain, 12);
+    vm.call(window, "setBackgroundDrawable", "(" + drawable + ")V", inset);
+    vm.call(window, "setLayout", "(II)V", 320, 240);
+    vm.call(dialog, "show", "()V");
+    frame();
+    Widget child = (Widget) content.data;
+    expect(296, child.width);
+    expect(216, child.height);
+    vm.call(window, "setBackgroundDrawable", "(" + drawable + ")V", Drawables.vmColor(vm, 0xff000000));
+    frame();
+    expect(320, child.width);
+    expect(240, child.height);
+    vm.call(window, "setLayout", "(II)V", 320, Lp.WRAP);
+    frame();
+    expect(true, child.height > 0 && child.height < 240);
+    expect(child.height, child.attachedWin().height);
+    vm.call(dialog, "dismiss", "()V");
   }
 
   private static void transformAtLayout() {
@@ -182,7 +249,15 @@ public final class WindowsTest {
     expect("5000,300 200x100", place(floating));
 
     refused("already been added", () -> vm.call(manager, "addView", add, floating, at));
-    refused("BadToken", () -> vm.call(manager, "addView", add, text("orphan"), panel(10, 10, 1000, 8, null, 0, 0)));
+    // Only the activity's own manager can supply the missing parent window token.
+    expect(manager, vm.call(activity, "getWindowManager", "()" + WINDOWS));
+    Obj childView = text("child"), childParams = panel(10, 10, 1000, 8, null, 0, 0);
+    vm.call(manager, "addView", add, childView, childParams);
+    expect(token, ((Lp.Window) childParams.data).token);
+    vm.call(manager, "removeViewImmediate", "(" + VIEW + ")V", childView);
+    Object global = vm.framework.context.instance(WINDOWS);
+    refused("BadToken", () -> vm.call(global, "addView", add, text("orphan"), panel(10, 10, 1000, 8, null, 0, 0)));
+    refused("BadToken", () -> vm.call(manager, "addView", add, text("invalid"), panel(10, 10, 1000, 8, vm.allocate("Landroid/os/Binder;"), 0, 0)));
     refused("BadToken", () -> vm.call(manager, "addView", add, text("overlay"), panel(10, 10, 2038, 8, null, 0, 0)));
     vm.call(manager, "removeViewImmediate", "(" + VIEW + ")V", floating);
     expect(0, vm.call(floating, "isAttachedToWindow", "()Z"));
@@ -226,6 +301,39 @@ public final class WindowsTest {
       vm.call(dialog, "dismiss", "()V");
       frame();
     }
+  }
+
+  private static void metricsVisibility() {
+    Object window = vm.call(activity, "getWindow", "()Landroid/view/Window;");
+    Object controller = vm.call(window, "getInsetsController", "()Landroid/view/WindowInsetsController;");
+    Object manager = vm.call(activity, "getWindowManager", "()" + WINDOWS);
+    for (int mask : new int[]{1, 2, 3, 0}) {
+      vm.call(controller, "show", "(I)V", 3);
+      vm.call(controller, "hide", "(I)V", mask);
+      frame();
+      for (String query : List.of("getCurrentWindowMetrics", "getMaximumWindowMetrics")) {
+        Object metrics = vm.call(manager, query, "()" + Configs.BOUNDS);
+        Obj insets = (Obj) vm.call(metrics, "getWindowInsets", "()" + INSETS);
+        expect((mask & 1) == 0 ? 1 : 0, vm.call(insets, "isVisible", "(I)Z", 1));
+        expect((mask & 2) == 0 ? 1 : 0, vm.call(insets, "isVisible", "(I)Z", 2));
+        expect((mask & 1) == 0 ? 48 : 0, Insets.type(insets, 1)[1]);
+        expect((mask & 2) == 0 ? 48 : 0, Insets.type(insets, 2)[3]);
+        int[] stable = Rects.get((Obj) vm.call(insets, "getInsetsIgnoringVisibility", "(I)Landroid/graphics/Insets;", 3));
+        expect(48, stable[1]);
+        expect(48, stable[3]);
+      }
+    }
+    vm.call(window, "addFlags", "(I)V", 0x400);
+    frame();
+    Obj global = vm.framework.context.instance(WINDOWS);
+    for (Object m : List.of(manager, global)) {
+      Object metrics = vm.call(m, "getCurrentWindowMetrics", "()" + Configs.BOUNDS);
+      Obj insets = (Obj) vm.call(metrics, "getWindowInsets", "()" + INSETS);
+      expect(m == manager ? 0 : 48, Insets.type(insets, 1)[1]);
+      expect(48, Insets.type(insets, 2)[3]);
+    }
+    vm.call(window, "clearFlags", "(I)V", 0x400);
+    frame();
   }
 
   private static void hover() {
@@ -337,6 +445,11 @@ public final class WindowsTest {
     UiAutomation.virtualVisibility(siblings);
     expect(0, vm.call(icon, "isVisibleToUser", "()Z"));
     expect(List.of(icon), vm.call(tree, "findAccessibilityNodeInfosByText", find, "target"));
+    // Direct lookups include invisible descendants. Resource names match exactly, unlike text.
+    Beans.set(icon, "viewIdResourceName", "fixture:id/target");
+    expect(List.of(icon), vm.call(tree, "findAccessibilityNodeInfosByViewId", find, "fixture:id/target"));
+    expect(List.of(), vm.call(tree, "findAccessibilityNodeInfosByViewId", find, "target"));
+    expect(List.of(), vm.call(tree, "findAccessibilityNodeInfosByViewId", find, "fixture:id/Target"));
     String event = "Landroid/view/accessibility/AccessibilityEvent;";
     String filterType = "Landroid/app/UiAutomation$AccessibilityEventFilter;";
     String execute = "(Ljava/lang/Runnable;" + filterType + "J)" + event;
@@ -437,22 +550,87 @@ public final class WindowsTest {
     app.resume(screen);
     frame();
     expect(null, screen.window.win);
+    Object manager = vm.call(peer, "getWindowManager", "()" + WINDOWS);
+    Runnable panel = () -> vm.call(manager, "addView", "(" + VIEW + PARAMS + ")V", text("no parent"), panel(10, 10, 1000, 8, null, 0, 0));
+    refused("BadToken", panel);
     vm.call(peer, "setVisible", "(Z)V", 1);
     frame();
     expect(true, screen.window.win != null && screen.window.win.visible && screen.window.win.attached());
     expect(screen.window.win, app.windows.top());
     app.destroy(screen);
+    refused("BadToken", panel);
+  }
+
+  /** A hosted tree has no display traversal to retry a canceled draw or consume an invalidate. */
+  private static void hostedDraw(boolean hold) {
+    Vm test = new Vm(List.of(), "fixture");
+    test.networkAllowed = test.network = false;
+    Framework fw = test.framework;
+    long[] time = {1000};
+    fw.clock = () -> time[0];
+    fw.launch("Landroid/app/Activity;");
+    Obj context = fw.stack.element().activity;
+    Obj host = test.construct(SurfaceHosts.TYPE, "(" + Contexts.TYPE + Configs.DISPLAY + "Landroid/os/IBinder;)V",
+        context, test.call(context, "getDisplay", "()" + Configs.DISPLAY), null);
+    Group panel = Views.make(test, "Landroid/widget/FrameLayout;", context, Group.class);
+    int[] draws = {0}, passes = {0};
+    Widget child = new Widget(test, test.allocate(VIEW)) {
+      @Override void onDraw(Obj canvas) {
+        if (++draws[0] == 2) invalidate(); // next frame, not the same turn
+      }
+    };
+    child.init(context);
+    panel.addView(child, Views.frame(test, 40, 20));
+    Obj listener = new Obj("Landroid/view/ViewTreeObserver$OnPreDrawListener;");
+    listener.data = new Dynamic.Target() {
+      public boolean matches(String key) { return key.equals("onPreDraw()Z"); }
+      public Object call(Vm vm, String key, Object[] words) { return ++passes[0] == 1 && hold ? 0 : 1; }
+    };
+    ((Observers) panel.getViewTreeObserver().data).addOnPreDrawListener(listener);
+    test.call(host, "setView", "(" + VIEW + "II)V", panel.peer, 40, 20);
+    fw.tick();
+    expect(hold ? 0 : 1, draws[0]);
+    if (hold) {
+      time[0] += 20;
+      fw.tick();
+      expect(1, draws[0]);
+    }
+    child.invalidate();
+    child.invalidate();
+    time[0] += 20;
+    fw.tick();
+    expect(2, draws[0]);
+    time[0] += 20;
+    fw.tick();
+    expect(3, draws[0]);
+    expect(hold ? 4 : 3, passes[0]);
+    panel.invalidate();
+    time[0] += 20;
+    fw.tick();
+    expect(hold ? 5 : 4, passes[0]);
+    expect(3, draws[0]); // the child was clean
+    child.invalidate();
+    test.call(host, "release", "()V");
+    time[0] += 20;
+    fw.tick();
+    expect(3, draws[0]);
+    expect(false, child.attached);
   }
 
   public static void main(String[] args) throws Exception {
+    hostedDraw(false);
+    hostedDraw(true);
     vm = new Vm(List.of(), "fixture");
     vm.networkAllowed = vm.network = false;
     vm.framework.launch("Landroid/app/Activity;");
     activity = vm.framework.stack.element().activity;
     windows();
+    dialogContent();
     surfaceControl();
+    hostedView();
     transformAtLayout();
     hiddenBars();
+    metricsVisibility();
     hover();
     keys();
     gestures();

@@ -5,8 +5,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * The JUnit RunListeners of a test run: those the runner's "listener" argument names, after its onCreate had the
- * arguments. They run in the test's guest, on its instrumentation thread. A guest usually lives for one test, so its
- * listeners hear a run of that test, as under Android Test Orchestrator. A listener that throws stops hearing the run
+ * arguments. They run in the test's guest, on its instrumentation thread. A guest runs many tests, and its
+ * listeners hear one run of them all. A listener that throws stops hearing the run
  * and fails it.
  */
 final class TestListeners {
@@ -60,7 +60,7 @@ final class TestListeners {
     failures++;
     java.io.StringWriter text = new java.io.StringWriter();
     java.io.PrintWriter out = new java.io.PrintWriter(text);
-    if (e instanceof Vm.Thrown t) vm.stack.print(vm, t.value, out);
+    if (e instanceof Vm.Thrown t) vm.stack.report(vm, t, out);
     else e.printStackTrace(out);
     System.err.println("[apksim] " + what + " failed: " + text.toString().stripTrailing());
   }

@@ -32,6 +32,7 @@ final class GuestSystem {
   private final Set<Object> hooks = Collections.newSetFromMap(new IdentityHashMap<>());
   volatile PrintStream out = stream(System.out), err = stream(System.err);
   volatile Object urls; // the app's URLStreamHandlerFactory
+  volatile Object cookies; // the app's default CookieHandler
   volatile InputStream in = InputStream.nullInputStream();
 
   /** Ends the app's process. Tests replace it. */
@@ -71,7 +72,12 @@ final class GuestSystem {
         "java.specification.vendor", "The Android Project", "java.specification.version", "0.9",
         "java.vendor", "The Android Project", "java.vendor.url", "http://www.android.com/", "java.version", "0",
         "java.class.version", "50.0", "java.class.path", ".", "java.home", "/apex/com.android.art", "java.ext.dirs", "",
-        "java.library.path", "/system/lib64:/system_ext/lib64", "java.boot.class.path", "",
+        "java.library.path", "/system/lib64:/system_ext/lib64", "java.boot.class.path",
+        // What a device names. Objenesis tells the OpenJDK library by its core-oj.jar.
+        "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar"
+            + ":/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar"
+            + ":/system/framework/framework-graphics.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar"
+            + ":/system/framework/voip-common.jar:/system/framework/ims-common.jar",
         "java.runtime.name", "Android Runtime", "java.runtime.version", "0.9", "java.net.preferIPv6Addresses", "false",
         "file.separator", "/", "path.separator", ":", "line.separator", "\n", "file.encoding", "UTF-8",
         "os.name", "Linux", "os.version", "6.6.0-android", "os.arch", vm.natives.abi().equals("arm64-v8a") ? "aarch64" : "x86_64",
@@ -79,6 +85,8 @@ final class GuestSystem {
         "user.region", vm.resources.locale().getCountry(), "http.agent",
         "Dalvik/2.1.0 (Linux; U; Android " + release + "; " + model + ")"};
     for (int i = 0; i < values.length; i += 2) p.setProperty(values[i], values[i + 1]);
+    // Dexmaker reads the app's folder out of an install path with a device's random parts, which this engine's has not.
+    if (vm.instrumentation != null) p.setProperty("dexmaker.dexcache", vm.storage.tempDir());
     return properties = p;
   }
 
@@ -104,16 +112,19 @@ final class GuestSystem {
     exit.accept(status);
   }
 
-  /** An app sandbox has no permission to run most binaries, and this engine has none to offer. */
-  private static IOException refused(List<?> command) {
-    if (command.isEmpty()) throw new IndexOutOfBoundsException("empty command");
-    System.err.println("[apksim] art: refused to start the process " + command.get(0));
-    return new IOException("Cannot run program \"" + command.get(0) + "\": error=13, Permission denied");
-  }
-
-  private static List<?> command(Object arg) {
-    if (arg instanceof Object[] parts) return Arrays.asList(parts);
-    return List.of(((String) arg).trim().split("\\s+"));
+  private Obj exec(Object[] args) throws IOException {
+    if ("".equals(args[0])) throw new IllegalArgumentException("Empty command");
+    List<?> line = args[0] instanceof Object[] parts ? Arrays.asList(parts) : List.of(((String) args[0]).trim().split("\\s+"));
+    Map<String, String> env = null;
+    if (args.length > 1 && args[1] != null) {
+      env = new LinkedHashMap<>();
+      for (Object entry : (Object[]) args[1]) {
+        String pair = (String) Interpreter.identity(entry);
+        int equal = pair.indexOf('=');
+        if (equal > 0) env.put(pair.substring(0, equal), pair.substring(equal + 1));
+      }
+    }
+    return GuestProgram.start(vm, line, env, args.length > 2 ? args[2] : null);
   }
 
   static void install(HostHooks.Table t) {
@@ -158,7 +169,7 @@ final class GuestSystem {
         (vm, self, a) -> "lib" + Objects.requireNonNull((String) a[0]) + ".so");
     t.on(SYSTEM, "nanoTime()J", (vm, self, a) -> System.nanoTime());
     t.on(SYSTEM, "currentTimeMillis()J", (vm, self, a) -> vm.currentTimeMillis());
-    t.on(SYSTEM, "identityHashCode(Ljava/lang/Object;)I", (vm, self, a) -> System.identityHashCode(Interpreter.identity(a[0])));
+    t.on(SYSTEM, "identityHashCode(Ljava/lang/Object;)I", (vm, self, a) -> Header.hash(Interpreter.identity(a[0])));
     t.on(SYSTEM, "arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V", (vm, self, a) -> {
       Interpreter.arrayCopy(vm, a[0], (int) a[1], a[2], (int) a[3], (int) a[4]);
       return null;
@@ -193,7 +204,8 @@ final class GuestSystem {
     });
     for (String args : new String[]{"Ljava/lang/String;", "[Ljava/lang/String;"})
       for (String more : new String[]{"", "[Ljava/lang/String;", "[Ljava/lang/String;Ljava/io/File;"})
-        t.on(RUNTIME, "exec(" + args + more + ")Ljava/lang/Process;", (vm, self, a) -> { throw refused(command(a[0])); });
+        t.on(RUNTIME, "exec(" + args + more + ")Ljava/lang/Process;", (vm, self, a) -> vm.system.exec(a));
+    GuestProgram.install(t);
 
     // The builder is plain data until start().
     t.on(BUILDER, "<init>([Ljava/lang/String;)V", (vm, self, a) -> {
@@ -205,19 +217,26 @@ final class GuestSystem {
       ((Command) ((Obj) self).data).line = new ArrayList<>(Arrays.asList((Object[]) a[0])); return self; });
     t.on(BUILDER, "command(Ljava/util/List;)Ljava/lang/ProcessBuilder;", (vm, self, a) -> {
       ((Command) ((Obj) self).data).line = (List<?>) vm.bridge.toHost(a[0], List.class); return self; });
-    t.on(BUILDER, "environment()Ljava/util/Map;", (vm, self, a) -> ((Command) ((Obj) self).data).environment);
+    t.on(BUILDER, "environment()Ljava/util/Map;", (vm, self, a) -> {
+      Command command = (Command) ((Obj) self).data;
+      if (command.environment == null) command.environment = vm.system.variables();
+      return command.environment;
+    });
     t.on(BUILDER, "directory()Ljava/io/File;", (vm, self, a) -> ((Command) ((Obj) self).data).directory);
     t.on(BUILDER, "directory(Ljava/io/File;)Ljava/lang/ProcessBuilder;", (vm, self, a) -> {
       ((Command) ((Obj) self).data).directory = a[0]; return self; });
     t.on(BUILDER, "redirectErrorStream(Z)Ljava/lang/ProcessBuilder;", (vm, self, a) -> {
       ((Command) ((Obj) self).data).merged = (int) a[0]; return self; });
     t.on(BUILDER, "redirectErrorStream()Z", (vm, self, a) -> ((Command) ((Obj) self).data).merged);
-    t.on(BUILDER, "start()Ljava/lang/Process;", (vm, self, a) -> { throw refused(((Command) ((Obj) self).data).line); });
+    t.on(BUILDER, "start()Ljava/lang/Process;", (vm, self, a) -> {
+      Command command = (Command) ((Obj) self).data;
+      return GuestProgram.start(vm, command.line, command.environment, command.directory);
+    });
   }
 
   private static final class Command implements Bridge.Internal {
     List<?> line;
-    final Map<String, String> environment = new HashMap<>(ENV);
+    Map<String, String> environment; // inherit at start until the app asks for its own copy
     Object directory;
     int merged;
     Command(List<?> line) { this.line = line; }

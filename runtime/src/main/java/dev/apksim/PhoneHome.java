@@ -44,9 +44,9 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
   static final String HOME = "home";
   static final String APPS = "apps";
 
-  private static final int SHEET = 0xFF1B1B1F, CARD = 0xFFF1F3F4, INK = 0xFF202124;
   /** What the icons and the way to the list of apps take below the widgets, in dp. */
   static final int BOTTOM = 124;
+  private static final int SHEET = 0xFF1B1B1F, CARD = 0xFFF1F3F4, INK = 0xFF202124;
   /** A cell, and an icon in it, in dp. */
   private static final int CELL = 80, ICON = 48;
 
@@ -55,8 +55,12 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
   private String screen;
   /** The widgets' place on {@link #HOME}, else null. */
   private WidgetScreen.Grid widgets;
+  /** What the icons were when the screen was drawn ({@link #tick}). */
+  private String drawn = "";
   /** The icons on the screen, by the component or the shortcut's id. */
   private final Map<Object, View> icons = new LinkedHashMap<>();
+  /** The shortcuts on the card over them, by their id. */
+  private final Map<String, View> menu = new LinkedHashMap<>();
 
   /** {@code start}: what a tap on an app does with its launcher intent. */
   PhoneHome(Application app, Consumer<Intent> start) {
@@ -84,7 +88,9 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
   @Override
   void show(String which) {
     screen = which;
+    drawn = entries();
     icons.clear();
+    menu.clear();
     widgets = null;
     Root next = new Root();
     WindowManager.LayoutParams lp = new WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT,
@@ -93,13 +99,19 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
     lp.setFitInsetsTypes(0);  // the wallpaper goes on under the bars
     lp.setTitle(which.equals(APPS) ? "Apps" : "Home screen");
     app.getSystemService(WindowManager.class).addView(next, lp);
-    leave();
+    close();
     window = next;
     if (widgets != null) WidgetScreen.shownOn(app, this);
   }
 
+  /** The app is in front of a question that has no answer yet: at the next visit it is the user who came. */
   @Override
   void leave() {
+    WidgetScreen.stay();
+    close();
+  }
+
+  private void close() {
     if (window != null) {
       WidgetScreen.shownOn(app, null);
       app.getSystemService(WindowManager.class).removeViewImmediate(window);
@@ -126,7 +138,7 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
 
   @Override
   public void configure(Intent intent, int widget) {
-    WidgetScreen.configure(app, intent, widget);
+    WidgetScreen.configure(intent, widget);
   }
 
   @Override
@@ -168,9 +180,26 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
 
   private View widgetCard(int id) {
     LinearLayout card = card();
-    if (WidgetScreen.reconfigurable(id)) card.addView(row("Settings", null, () -> widget("configure", String.valueOf(id))));
+    if (WidgetScreen.reconfigurable(app, id)) card.addView(row("Settings", null, () -> widget("configure", String.valueOf(id))));
     card.addView(row("Remove", null, () -> widget("remove", String.valueOf(id))));
     return card;
+  }
+
+  // What is there
+
+  private String entries() {
+    StringBuilder out = new StringBuilder();
+    for (ResolveInfo r : launchable(app)) out.append(r.activityInfo.name).append('\n');
+    for (ShortcutInfo s : Shortcuts.pinned(app)) {
+      out.append(s.getId()).append(' ').append(Shortcuts.enabled(s)).append(' ').append(Shortcuts.label(app, s)).append('\n');
+    }
+    return out.toString();
+  }
+
+  /** The icons follow what the app pins, disables and renames behind the home screen, not under a finger or a card. */
+  @Override
+  void tick() {
+    if (!window.touched && window.card == null && !entries().equals(drawn)) show(screen);
   }
 
   /** {@code launcher info}: what is there, as one line of JSON. SHOWN is null while the app is in front. */
@@ -205,7 +234,7 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
   }
 
   private static void bounds(JsonOut o, PhoneHome shown, Object what) {
-    View v = shown == null ? null : shown.icons.get(what);
+    View v = shown == null ? null : shown.menu.getOrDefault(what, shown.icons.get(what));
     if (v == null || !v.isLaidOut()) return;
     int[] at = new int[2];
     v.getLocationInWindow(at);
@@ -283,12 +312,15 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
   }
 
   private View icon(ShortcutInfo s) {
-    View v = icon(Shortcuts.label(app, s), Shortcuts.icon(app, s, true), () -> {
-      if (Shortcuts.enabled(s)) Shortcuts.start(app, s);
-    });
+    View v = icon(Shortcuts.label(app, s), Shortcuts.icon(app, s, true), () -> start(s.getId()));
     if (!Shortcuts.enabled(s)) v.setAlpha(0.4f);
     icons.put(s.getId(), v);
     return v;
+  }
+
+  private void start(String shortcut) {
+    String failed = Shortcuts.start(app, shortcut);
+    if (failed != null) System.err.println("[apksim] launcher: " + failed);
   }
 
   private View icon(CharSequence label, Drawable picture, Runnable tapped) {
@@ -364,7 +396,12 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
   private View shortcuts(ComponentName activity) {
     LinearLayout card = card();
     for (ShortcutInfo s : Shortcuts.shown(app, activity)) {
-      card.addView(row(Shortcuts.label(app, s), Shortcuts.icon(app, s, false), () -> Shortcuts.start(app, s)));
+      View row = row(Shortcuts.label(app, s), Shortcuts.icon(app, s, false), () -> {
+        window.close(false);  // also when nothing opens
+        start(s.getId());
+      });
+      card.addView(row);
+      menu.put(s.getId(), row);
     }
     Map<String, CharSequence> widgets = WidgetScreen.choices(app);
     if (!widgets.isEmpty()) card.addView(row("Widgets", null, () -> window.card(null, choices(widgets), null)));
@@ -381,6 +418,7 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
     private Runnable dismissed;
     private float downX;
     private float downY;
+    private boolean touched;
     /** The widget the finger came down on, or 0. */
     private int on;
     /** A finger that stays on a widget or the wallpaper: what it is on hears that the touch is over. */
@@ -396,8 +434,8 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
 
     Root() {
       super(PhoneHome.this.context);
-      if (screen.equals(HOME)) addView(widgets = new WidgetScreen.Grid(getContext()));  // with the wallpaper
       content = screen.equals(APPS) ? apps() : workspace();
+      if (screen.equals(HOME)) addView(widgets = new WidgetScreen.Grid(getContext()));  // with the wallpaper
       addView(content);
       setFocusableInTouchMode(true);
       setDefaultFocusHighlightEnabled(false);
@@ -406,8 +444,8 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
 
     @Override
     public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-      if (widgets != null) widgets.onApplyWindowInsets(insets);
       android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+      if (widgets != null) widgets.onApplyWindowInsets(insets);
       content.setPadding(bars.left, bars.top, bars.right, bars.bottom);
       return insets;
     }
@@ -424,15 +462,17 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
       int screenWidth = getWidth() > 0 ? getWidth() : screen.widthPixels;
       int screenHeight = getHeight() > 0 ? getHeight() : screen.heightPixels;
       int width = Math.min(dp(240), screenWidth - dp(16));
-      what.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(screenHeight, MeasureSpec.AT_MOST));
-      int height = what.getMeasuredHeight();
+      ScrollView rows = new ScrollView(getContext());  // an app may have many widgets, and a turned phone little room
+      rows.addView(what);
+      rows.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(screenHeight - 2 * dp(32), MeasureSpec.AT_MOST));
+      int height = rows.getMeasuredHeight();
       int[] at = {(screenWidth - width) / 2, (screenHeight + height) / 2};
       if (of != null) of.getLocationInWindow(at);
       LayoutParams lp = new LayoutParams(width, height);
       lp.leftMargin = Math.max(dp(8), Math.min(at[0], screenWidth - width - dp(8)));
       int above = at[1] - height - dp(8);
       lp.topMargin = above >= dp(24) ? above : Math.max(dp(8), Math.min(at[1] + (of == null ? 0 : of.getHeight()) + dp(8), screenHeight - height - dp(8)));
-      card.addView(what, lp);
+      card.addView(rows, lp);
       addView(card);
     }
 
@@ -441,6 +481,7 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
       if (card == null) return false;
       removeView(card);
       card = null;
+      menu.clear();
       if (user && dismissed != null) dismissed.run();
       return true;
     }
@@ -457,6 +498,7 @@ final class PhoneHome extends SystemHome implements WidgetScreen.Home {
           || Math.hypot(e.getX() - downX, e.getY() - downY) > ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
         removeCallbacks(held);
       }
+      touched = what != MotionEvent.ACTION_UP && what != MotionEvent.ACTION_CANCEL;
       return super.dispatchTouchEvent(e);
     }
 

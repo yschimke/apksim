@@ -13,17 +13,12 @@ android-simulator (`simulator/apksim-plugins/`), on the plugin API in [internals
 
 | Part | Where it goes |
 | --- | --- |
-| Home screen for widgets: the `widget` command ([app-widgets.md](internals/app-widgets.md)) | aglose, next: the widget service it needs has landed there |
-| A phone's home screen: `--launcher` on a phone ([phone-home.md](internals/phone-home.md)) | aglose, after the `widget` command. A launcher that looks like a maker's own is a plugin |
-| Headset: `--device xr`, `xr` ([xr.md](internals/xr.md)) | aglose |
-| Car apps: `car` ([car-apps.md](internals/car-apps.md)) | aglose |
-| AI glasses: `--glasses`, `glasses` ([glasses.md](internals/glasses.md)) | aglose, after the headset |
+| The car's own service: `android.car.Car` on `--device auto` ([car-apps.md](internals/car-apps.md)) | aglose, one change. The `car` command has landed there |
 | The app's data as a whole: `data`, `--data-from` and `adb shell content` ([storage-and-device.md](internals/storage-and-device.md)) | aglose, as two or three changes |
 | `apksim os --headless` and the client's `ApksimApp` ([multi-app.md](multi-app.md)) | aglose |
-| `audiowatch` for all the apps of one device ([media.md](internals/media.md)) | aglose, with `os --headless` |
-| Microphone: `--mic live` with `micwatch`, and `MediaRecorder`'s sound ([media.md](internals/media.md) "Microphone") | aglose, as two changes; `micwatch` for all apps goes with `os --headless` |
-| Wear SDK: versions, `RemoteInteractionsManager`, `WearSettings` ([wear.md](internals/wear.md)) | aglose, once the watch's own screens are in |
-| Plugin hooks beyond aglose's service plugins: commands with names of their own, `command`, `calls`, `appPackages`, `addWearManager` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. `plugin ID ARGS` (#1610) and activity results (#1609) have landed there: the plugins move to those, and then the fork's own goes |
+| `audiowatch` and `micwatch` for all the apps of one device ([media.md](internals/media.md)) | aglose, with `os --headless` |
+| Wear SDK: versions, `RemoteInteractionsManager`, `WearSettings` ([wear.md](internals/wear.md)) | aglose |
+| Plugin hooks beyond aglose's service plugins: commands with names of their own, `command`, `calls`, `appPackages`, `addWearManager` ([plugins.md](internals/plugins.md)) | aglose, one at a time, each for a plugin that uses it. `plugin ID ARGS`, activity results and `addSystemService` have landed there: the plugins move to those, and then the fork's own goes |
 | `loadApk`, which the fork's plugins use to draw tiles, Wear widgets and Watch Face Format faces ([plugins.md](internals/plugins.md) "Renderers") | The hooks for renderers have landed at aglose; `loadApk` goes there or stays out |
 | Headphones and serial Bluetooth devices: `bluetooth connect`, `rfcommwatch` ([bluetooth.md](bluetooth.md)) | aglose, as two changes: headphones, then the serial sockets |
 | Smaller ones: `battery`, `cutout`, `network rule`, a frozen clock, `debug rtl`, screen reader headings and actions, fixes to the native loader | aglose, one small change each |

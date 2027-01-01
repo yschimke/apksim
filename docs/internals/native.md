@@ -5,19 +5,213 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Standalone DEX interpreter
 
-The optional [JNI path](../art-jni.md) starts only with `--engine art --allow-native`. `GuestNatives`
-selects one ABI per VM. On macOS and x64 Linux and Windows, APKs with ARM64 libraries and no matching host build use
-`ArmRuntime`, as do launches with `--translate-arm64`. On an Apple silicon Mac that runtime runs the code on the
-processor when it can ("The ART engine" below). The rest of this section is about the interpreter. `ArmElf` streams ELF segments into `ArmMemory`, resolves dependencies and
+The [JNI path](../art-jni.md) of the ART engine selects one ABI per VM. `Main.chooseNative` chooses a `GuestNatives.Mode`
+once per launch, including instrumentation. `OFF` keeps libraries out (`--no-native`, or no ARM64 library by default).
+An APK with ARM64 libraries gets `ARM64` inside the sandbox on an Apple silicon Mac, where `HostArm` runs them on the
+processor when it can. Elsewhere, for replay or with `--translate-arm64`, it gets `INTERPRET`. Both use `ArmRuntime`
+even if the APK also has a matching host JNI build. Only `--allow-native` without `--translate-arm64` gives
+`ALLOW_HOST`, where `GuestNatives.enable` looks for a host build or a Linux library first. A fresh guest after an app
+restart reuses the mode. Declared processes receive the original native options and choose for themselves.
+The rest of this section is about the interpreter. `ArmElf` streams ELF segments into `ArmMemory`, resolves dependencies and
 relocations, installs static TLS and runs constructors. `ArmCpu` and `ArmSimd` decode AArch64 in place.
 `ArmJni` maps guest table calls to DEX objects and callbacks. `ArmLibc` handles selected Bionic calls.
 Guest addresses never become host pointers. The interpreter handles guest file descriptors, file
 status after unlink, local socket pairs, a subset of pthread synchronization and NEON shift-accumulate
 instructions. A translated bundled SQLite driver executed opens, prepares and steps on macOS.
-These paths have no external networking. Their EGL contexts are on the GPU where ANGLE is (rendering.md "ART on the GPU").
+Guest sockets follow the network options. Loopback within the VM still works offline. EGL contexts are on the GPU
+where ANGLE is (rendering.md "ART on the GPU").
+
+In the interpreter, `ArmSyscalls` passes the calling guest TID into `ArmSync` for PI locks. Private keys
+use the guest address. Shared keys use the backing and offset so different mappings contend. A contended
+unlock installs the next owner before waking it. Waiters check for a departed owner while parked. There
+is no host priority donation or cross-VM handoff. `WAIT_REQUEUE_PI` and `CMP_REQUEUE_PI` move a waiter
+from the condition to the target lock under the same monitor. One deadline covers both queues.
+`ArmPiRequeueTest` checks shared aliases, timeouts, FIFO order and owner exit. The sample's shared
+round still needs `fork`.
+
+`ArmRuntime` releases the attachment after TLS and signal cleanup. Only a joinable pthread retains
+its result. The first 256 detached interpreted pthreads use platform threads when slots are available.
+On JDK 21+ additional ones use virtual threads with stable guest TIDs. They can park without tying
+up a carrier. To let another virtual pthread break a spin loop, the overflow CPU yields at the first
+dispatch check after 65,536 instructions. It checks after each translated region, which can itself
+run about a million instructions. Platform CPUs keep the usual 1,000-region batch. The single-carrier
+test starts two more pthreads behind 600 parked ones and needs the second to stop the first.
+The yield is best effort. Multiple runnable loops on the same carrier can still delay other work.
+Guest Java loops, pinned host calls and separately dispatched signal handlers can monopolize a carrier.
+Overflow workers' per-thread CPU clocks read zero. New unshared EGL contexts use software. Binding an existing GPU context
+fails with `EGL_BAD_ACCESS` and sharing one fails with `EGL_BAD_ALLOC` because the native context
+belongs to one OS thread. `ArmDetachedTest` checks a busy group, 600 simultaneous pthreads, the combined cap of
+1,024 and the Java 17 fallback. Platform workers and timers still share a limit of 512.
+
+`ArmDns` handles a single IN address question. Localhost and unmapped .invalid names stay in the VM.
+A bounded executor uses `GuestNet.addresses` for external A, AAAA and address-only ANY queries.
+Closing the descriptor discards late replies. A running JDK lookup may still complete. `ArmDnsTest`
+checks readiness, cancellation, mapped addresses, malformed questions and the offline policy.
+`ArmMemory` tracks the anonymous pages beyond the last file page of each ELF segment for
+`MADV_DONTNEED`, including rollback on load failure.
+
+`ArmFiles` keeps console output on the open description, so a saved stderr survives `dup2` onto a pipe.
+C streams use the same descriptor lookup as raw writes. Android logging stays separate. `ArtProc` uses
+the open node for rename and deletion, and one pipe identity for both ends. The ID syscalls reuse the
+guest's Bionic checks. An invalid `ppoll` timespec fails before waiting, even if a descriptor is ready.
+`sigaltstack` validates flags and the ARM64 minimum of 5,120 bytes before writing the previous state,
+including when the caller reuses one structure. `ArmRuntime.State.signalTop` selects the alternate
+stack on first entry and preserves the interrupted pointer on nested delivery. While active, the
+stack reports `SS_ONSTACK` and changes fail with `EPERM`. Bionic's fortified `sendto` puts the buffer size before the flags. `ArmCRuntimeTest`, `ArmLibcTest`,
+`ArmElfTest` and the sample's `NativeLoaderTest` cover these paths.
+
+`ArmSignals` starts Java threads with SIGQUIT, SIGUSR1 and SIGPIPE blocked. Pthreads inherit
+their creator's mask. The first standard signal keeps its siginfo. Thread-directed real-time
+signals queue per number. Synchronous waits consume the selected events without running their
+handlers. An ignored signal outside the wait set does not interrupt the wait. An exit releases
+undelivered entries from the guest's 8,192-event quota. No host signal mask changes.
+`ArmSignalsTest` checks inheritance, coalescing, timeouts and delivery order.
+
+`ArmSignalFd` is signalfd over those same queues. A descriptor is a set and `O_NONBLOCK`, shared by its duplicates,
+and holds no signals. Reads and polls look at the calling thread's queue, found by its TLS because a handler can run
+on another host thread. So `sigtimedwait` can still take what a descriptor shows, and closing one loses nothing.
+`ArmSignals.send` wakes the looper's monitor after it lets go of the inbox's lock (the order is looper, then inbox).
+Different from Linux: a signal the thread does not block goes to its handler and never to the descriptor, and a read
+goes on after a handler where Linux can answer EINTR. `ALooper_addFd` works for a thread that polls, not on the main
+looper. `fstat` and `/proc/self/fd` do not know the descriptor. Natively run libraries do not have it: their
+signals are in `bionic_signals.c`, their descriptors here. Checked with `ArmSignalFdTest` and
+`NativeLoaderTest.signalfdReadsBlockedSignals`.
+
+`ArmSockets` implements local Unix pairs and batched datagrams in the interpreter. `ArmUnix` holds
+the open file behind each `SCM_RIGHTS` entry until receipt or discard, so closing the sender's number
+does not affect the recipient. Received numbers get their own close-on-exec flags. Release unread
+entries outside the looper monitor. `ArmUnixTest` checks these lifetimes and the two `NativeLoaderTest`
+cases exercise transfer and batching through JNI. There is no cycle collector for sockets held only
+by each other's messages. A bound socket held only in a message loses its name until receipt.
+Inotify watches stay active during transfer. Epoll sets in transit lose a closed number's watch
+even if another number still names the open file. A full receiving table reports `MSG_CTRUNC`,
+including when 1,024 signal descriptors are already open.
+Closing a Java wrapper drains unread rights outside the looper monitor so a waiting reader sees EOF.
+
+`ArmStreams.popen` uses the same in-memory `GuestProgram` parser as the Java process API. Only
+`r` and `re` are accepted. The writer is closed before returning the read pipe. `pclose` returns
+the saved wait status. `ArmPosix` keeps the C search table and group record in guest memory.
+A half-full table adds a larger block so `hsearch` entry pointers remain valid until `hdestroy`.
+`ArmCRuntimeTest` covers the stream, close-on-exec, command refusal and table lifetime.
+
+`ArmSystemFiles` delegates maps and smaps to `ArtProc`, which combines the ELF ranges with
+`ArmMaps` reservations. Snapshots include guest protections, file offsets and inodes. Shared
+writable file views occupy whole 64 KiB table entries. A fixed replacement needs an aligned base
+and exclusive space through its final entry. Only a whole view can be replaced or unmapped.
+`GuestFiles` pins the backing array while any translated view is live. Below 1 MiB the first view
+reserves up to twice the current file size, capped at 1 MiB. Shrinking or outgrowing that backing
+fails until the last unmap. `ArmElfTest` checks growth from 32 to 64 KiB, file reads after writes
+through both views, the unused tail and an adjacent reservation. In smaps an inaccessible reservation
+has its virtual size and zero estimated resident pages.
+`ArmLibcTest` checks a large reservation and a moved read-only mapping. The interpreter implements
+`process_vm_readv` and `process_vm_writev` only between buffers in its own guest arrays. A fault
+after an accessible page returns the number of bytes copied. The host execution path has no new
+memory access. `ArmCRuntimeTest` covers inaccessible pages, directions and foreign IDs.
+
+Translated `ASharedMemory` and Java's `SharedMemory` use the same `Descriptors.SharedRegion` array.
+`ArmMemory.mapShared` gives each `MAP_SHARED` view its own guest pages. A page keeps the region's protection
+mask at map time for `mprotect`, even after close. The array may begin before the view, so accesses use
+the checked path with the array offset. No fixed placement or partial unmap for these views.
+Checked by `ArmLibcTest` (offset aliases and page protection) and `NativeLoaderTest`'s three shared memory tests.
+
+`ArmRaw` reads the two array offsets once with `Field.getLong`. JDK 25 widened the fields from int
+to long. Binding either field type directly broke the jar when run on the other JDK. The ARM64 fixture
+passed on Windows with 22 and 25 as either the compiler or the runtime.
+
+`TMPDIR` starts at the guest's cache, as does `java.io.tmpdir`. Changing the variable leaves the property alone.
+`ArmFiles` counts a `mkstemps` suffix in bytes, uses exclusive creation and passes through `mkostemp` flags.
+Guest files have no internal holes. Seeking data or a hole at or past EOF gives ENXIO.
+Checked with `GuestFilesTest`, `ArmCRuntimeTest` and the sample's file transfer and errno tests.
+
+The interpreter's `getdents64` and `readdir` include both dot entries. They take inode and type
+from guest metadata without opening files or following links. Entries synthesized outside the tree
+can have `DT_UNKNOWN`. The four character devices supply Linux poll masks, with only read readiness
+on `/dev/random`. The twelve xattr calls (also system calls 5–16) share `GuestOs` checks and the
+guest NIO store. A regular file descriptor keeps the attributes of an unlinked file.
+`fallocate` (also system call 47) and `posix_fallocate` check and grow the file under the write lock.
+`KEEP_SIZE` charges guest quota through the requested end and increases the block count without
+changing EOF. No hole punching or range moves. Data slots save xattrs. Reservations expire when the guest exits.
+A secondary process cannot set reservations or read or change xattrs through the file protocol.
+Checked with `ArmCRuntimeTest` and the sample's `extendedAttributesAreLinuxs`, `roomIsSetAsideForAFile`,
+`rawFileCallsAnswerAsTheKernel` and `characterDevicesPollAsOnLinux`.
+
+`ArmWalk` uses `GuestFiles` for `fts_*`, `ftw`, `nftw` and `glob`. The guest reads Android LP64 structures
+and supplies the comparator and callbacks. The walk keeps each parent entry through its second visit and updates
+all live entries when their shared path buffer moves. A walk that changes directory sets the base of relative
+native file calls in this VM and restores it on close. A chain of short names passed to `mkdirat` can make a
+directory key up to 16,384 characters long, even though a single name passed to a system call must fit in PATH_MAX.
+The guest has one device. Checked with the sample's `ftsWalksAsAndroids`, `ftsListsAFolderOfTheDevice` and
+`nftwAndFtwWalkAsAndroids`. `ArmLibcTest` checks glob separately because the sample's combined test also calls
+`popen`, which the engine refuses. No alternate glob directory functions, tilde or nested brace expansion.
+
+When ARM64 translation is active, `GuestFiles` lists the built-in libraries under `/system/lib64`.
+`ArmElf.systemStub` gives dependency readers an ELF header, program headers and a SONAME. The linker resolves
+the name directly. There is no executable code in those files. For direct imports, `ArmRuntime` supplies null
+cells for absent media format keys and OpenSL and OpenMAX interface IDs. The optional NDK media constructors
+in `missingImport` return null with ENOSYS. These fallbacks stay invisible to `dlsym` (`ArmNativeLibsTest`).
+
+`GuestFiles` exposes the selected ABI's direct `.so` entries under `ApplicationInfo.nativeLibraryDir`.
+`ArmApkLibraries` uses `ApkIndex.mapEntry` on first read, with a 256 MiB limit per library and
+1 GiB total. Stored entries need no extraction on Unix. Unlike a device with
+`extractNativeLibs=false`, ART also lists uncompressed entries in this folder. This provides an
+openable path for an unwinder. The interpreter uses that path for `dladdr`, `dl_iterate_phdr` and
+`/proc/self/maps`. Child libraries keep their own loader paths. The files are read-only and outside
+the data slot. In both ARM64 modes, maps and smaps give file-backed pages the guest path, inode
+and page offset. Whole zero-fill pages are anonymous. Checked by `GuestFilesTest` and the sample's
+unwinder copy, library path and proc tests. The unwinder fixture's signal loop is x86-64 only.
+
+The installed APK can be over 2 GiB, so a guest file's size and every place in one are `long`: `GuestFiles.Node.size`
+and `Cursor`, and with them `File.length`, streams, channels, `android.system.Os`, native `fstat`, `lseek`, `pread` and
+`mmap`, media sources and the file protocol between an app's processes. Files the app writes stay within the 1 GiB
+quota, so a write past it fails with ENOSPC and the arrays that hold small files keep `int` indexes. Reading a whole
+file over 2 GiB into one array is an IOException, and `FileChannel.map` of over 2 GiB an IllegalArgumentException
+before anything is copied. Before, `install` failed on such an APK and left its folder without
+`base.apk` and `lib` (issue 1804). `GuestFilesTest` checks it with a sparse APK whose entries and directory start past
+2 GiB, `DescriptorStatusTest` a place past an int's range in another process's file. `DexFile` and a class loader
+given the APK's path still refuse one over 64 MiB (`GuestDex`), and ZIP64 is not read (`ApkIndex`).
+
+For the APK's own libraries, `ArmElf.loadFile` looks up an exact filename first. A bare `dlopen` or
+`DT_NEEDED` may also use the first loaded image with that SONAME. Neither a path nor a Java load
+aliases a different APK entry by SONAME. `RTLD_NOLOAD` stops before opening the ZIP, and a versioned
+name that is missing from the ZIP needs a preload by filename. Relocations search earlier global
+libraries in the same namespace before the load's breadth-first group. A handle still sees its own
+group. `RTLD_NEXT` looks past the caller in the global list, then in its dependencies. Libraries
+linked with `-z global` and app libraries opened with `RTLD_GLOBAL` enter that list. The child's
+file lookup stays in `GuestDexNative`. Checked with the sample's SONAME, scope and OnLoad fixtures.
+
+`ArmJni` follows the UTF rules of `jnistrings.h` below, including a terminating zero for an empty
+UTF region. Bounds errors leave a pending guest exception and the buffer untouched.
+`ArmStrings` uses strict UTF-8 for libc, with eight-byte conversion states for partial input or
+the remaining UTF-16 surrogate. The implicit states occupy TLS bytes 216–255 after the thread's
+`struct tm`. `__get_h_errno` uses the int after `errno` in the interpreter. Native execution keeps
+the shim's resolver error. `ArmJniTest`, `ArmCRuntimeTest` and the sample's UTF and libc fixtures
+cover these calls, GNU `strerror_r` truncation, regex errors and Android's `pathconf` numbers.
+
+The interpreter keeps Android's C locale in guest memory. `ArmTime` uses bionic's `nl_item` numbers
+and English names for `nl_langinfo`, `strftime` and the date and 24-hour fields of `strptime`.
+`ArmStrings` compares wide strings by code point, folds case one character at a time and approximates
+column widths for common East Asian and emoji blocks. `ArmLibc` supplies the signal name and text
+tables and uses the same guest lookup for `dlvsym` as for `dlsym` (the version is ignored).
+
+`ArmFormat` reads a byte or a four-byte character at a time from the format. A wide call measures
+width, precision and `%n` in code points. A narrow printf's `%ls` stops before a partial UTF-8
+character. `ArmStreams` keeps a wide scanf's delimiter in the guest stream even across buffer
+fills. `freopen` replaces the guest descriptor and buffer at the same FILE address. Checked by
+`ArmCRuntimeTest` and the sample's locale, scanf and variadic fixtures. `ArmZlib.bindFile` keeps
+gzip handles out of `ArmLibc.pure` so they always use guest descriptors. The JDK gzip streams
+wrap a regular guest file's cursor. The descriptor owns the cursor across duplicates. The
+`exec` family reports guest lookup errors for explicit paths and never starts a process.
+
+`ArmMath` rounds Android's binary128 `lroundl` and `llroundl` directly from Q0. For `sqrtl`,
+the integer square root and its remainder decide the last bit, even for subnormals.
+`fesetround`, `nearbyint`, `rint`, FRINTI and FRINTX share the CPU's FPCR. FPSR records
+invalid and inexact results of `sqrtl` and inexact integer rounding where requested.
+Other floating-point arithmetic still uses Java rounding. Checked with `ArmCpuTest`,
+`ArmCRuntimeTest` and the sample's numbers fixture.
+
 `native/artmetal.m` (`libartmetal.dylib`, built by `build-native.sh`) is the ART engine's Metal renderer, called through
-`java.lang.foreign`. `native/vulkanprobe.c` is in no build: `scripts/art-vulkan-probe.sh` compiles it. Host JNI remains incompatible
-with `--no-network`. An explicit `--translate-arm64` prevents host fallback. Worker shutdown frees the thread's stack and TLS.
+`java.lang.foreign`. `native/vulkanprobe.c` is in no build: `scripts/art-vulkan-probe.sh` compiles it. The Mac sandbox enforces
+`--no-network` for host JNI too. Outside it, `Main` refuses host JNI with `--no-network`. Worker shutdown frees the thread's stack and TLS.
 
 `ArmWindow` keeps a native producer's requested buffer size separate from the consumer's. A zero pair
 restores the surface dimensions. The lock reports the chosen format and stride. On post, `GuestSurface`
@@ -49,7 +243,11 @@ On the host JNI path, `GuestNatives`
 creates a class loader per VM, parented to the platform loader. Its copy of `GuestNatives.Load` calls
 `System.load` so that JNI looks up the right loader. `NativeClass` emits JNI declarations and forwarding
 methods for supported primitive, string and array signatures. Guest app code stays in DEX. Each forwarder
-uses a typed method handle to re-enter the interpreter, preserving return values and Java exceptions.
+uses a typed method handle to re-enter the interpreter, preserving return values and Java exceptions. What comes out of a
+native method or `JNI_OnLoad` is the app's exception, whatever its type: the library may have made it, and a platform method
+may throw `UnsupportedOperationException` as Android's does. Only a call back into Java that the engine cannot answer is not.
+`Callback` marks it (`Failed`), so it ends the run and the app cannot catch it, unless the native code clears it (`NativeTest`).
+`run_onload` clears it too, on the Linux ELF bridge: a `JNI_OnLoad` that returns `JNI_ERR` gives an `UnsatisfiedLinkError` in its place.
 Looking up a peer class leaves the guest's static initializer untouched. Native calls cache a method handle
 and marshal raw DEX words through the interpreter's primitive conversions. The receiver and its peer hold
 each other directly so a JNI global reference keeps the guest alive, without a VM-wide map that could
@@ -91,6 +289,8 @@ belong to the default engine (its JNI bridge, windows, GL, assets, audio). `artb
 - **Threads** attach as daemons at their first call and detach in a key destructor. Thread ids are `0x3fffffff - id` in both ways:
   a PI futex keeps its owner in 30 bits.
 - **Signals:** `bionic_signals.c` remembers handlers and answers `sigaction`, as in the default engine. HotSpot's own are the ones installed.
+  Native ARM64 uses that same library for `sigpending`, `sigwait`, `sigwaitinfo`, `sigtimedwait` and their 64 forms. The
+  interpreter has its own queue and cannot see a signal that native `raise` or `pthread_kill` left pending.
 - **Shared mappings** of guest files are `ArmMemory.Alias`: the Java array, a native copy and a snapshot, merged by
   `sync()` at each call boundary. Only bytes that differ from the snapshot move, so both sides can write to one page.
   All of a mapping is read then, so unmapping or protecting a part of one succeeds and changes nothing (`in_shared`).
@@ -101,8 +301,8 @@ belong to the default engine (its JNI bridge, windows, GL, assets, audio). `artb
 
 `HostArm.prepare` decides before any code runs. It extracts the libraries and asks `elf_refuses` about each: the page layout,
 with a dry run of `--move-shared-data` on a scratch copy, and a Go build ID. One refusal and the whole app is interpreted, with
-the reason in the log. `--translate-arm64` never gets here, and neither do `--no-network` and `--network replay`: a native
-library could connect past the engine. Child DEX loaders keep the interpreter's path and its three options.
+the reason in the log. `--translate-arm64` and `--network replay` never get here. With `--no-network` a library may
+still run on the processor inside the Mac sandbox. Outside it, an offline launch uses the interpreter.
 
 The way is a property of the VM, so a check can hold both to the same answers: `NativeWay.enable` in the Java tests
 follows `-Dapksim.art.test.native=true` and fails if the libraries ran the other way.
@@ -115,11 +315,12 @@ Not done: Go, the app's own signal handlers, `MADV_DONTNEED` on .bss, unmapping 
 
 ### ARM64 libraries loaded by a child DEX loader
 
-Only with `--allow-native --translate-arm64 --no-network`, a guest DEX loader can
+With offline ARM64 interpretation (`--translate-arm64 --no-network`), a guest DEX loader can
 also load ARM64 libraries from the guest filesystem. `DexLinks` keeps the caller for
 `System` and `Runtime` load calls from a child. `GuestDexNative` looks up a library in
 that loader's path or accepts a guest absolute path. An archive member must be an
-exact `lib/arm64-v8a/libNAME.so` entry. Both files and archives use only guest storage,
+exact `lib/arm64-v8a/libNAME.so` entry. For an archive outside the DEX path, `findLibrary`
+checks the member with the same bounded reader without adding the archive's classes. Both files and archives use only guest storage,
 with a 64 MiB input limit. There is no host JNI fallback for the child.
 
 The ARM interpreter shares the VM's memory budget across namespaces. The linker
@@ -135,10 +336,26 @@ APK members, repeated loads, nested calls and path-sensitive `dlopen` with RTLD_
 A child's dependency cannot fall back to an application-private library or import
 the application's global ELF group. Native libraries stay mapped for the VM's lifetime.
 
+### ARM64 loopers and native frames
+
+`ArmLooper` gives a Java looper its native handle on first use. A pthread without one needs
+`ALooper_prepare`. Pipe, socket-pair, eventfd and timerfd callbacks run on the owning Java
+queue or in `ALooper_pollOnce`. Each registration checks readiness again at dispatch and a
+zero return removes only that registration. Closing or replacing an fd cancels queued work.
+Guest network sockets and inotify still need an explicit native poll. On a HandlerThread,
+`ALooper_pollOnce` can deliver them even though its Java queue cannot (`ArmLibcTest`).
+
+`ArmChoreographer` uses the same looper handle. Each frame takes the callbacks due on the
+guest's monotonic clock before calling out, so a callback can post for the next frame. Java
+uptime can skip ahead in tests, so a Java tick checks the native deadline again. A polling
+pthread waits for that deadline alongside its fds. There is one display mode and one timeline.
+`NativeLoaderTest` checks a pthread, the main thread and a HandlerThread. `ArmLibcTest`
+covers cancellation, duplicate timer descriptors and a Java looper inside a native poll.
+
 ### NativeActivity in the standalone interpreter
 
 `Apk.read` accepts a no-DEX package declaring `android:hasCode="false"` and
-`android.app.NativeActivity`. Launch still requires native opt-in and the ARM64 interpreter.
+`android.app.NativeActivity`. It uses the same ARM64 selection as an app with DEX code.
 `NativeActivity` uses the activity's `android.app.lib_name` and `android.app.func_name`
 metadata (defaults `main` and `ANativeActivity_onCreate`). The 80-byte NDK struct,
 128-byte callback table, paths, asset manager and saved-state buffers live in guest memory.
@@ -156,8 +373,8 @@ can poll the queue and a command pipe together, by identifier or callback. An ev
 until finishEvent or disposal. Unhandled keys go back to the activity. There is no IME pre-dispatch
 or batched history. At 1024 queued or unfinished events further input goes to normal Java dispatch.
 
-`NativeActivityTest` first checks refusal without opt-in, then runs the no-DEX fixture under
-ARM64 interpretation. It checks startup fields, low-memory and configuration calls back
+`NativeActivityTest` first checks refusal with libraries disabled, then runs the no-DEX fixture
+through `NativeWay`. It checks startup fields, low-memory and configuration calls back
 through JNI, content and focus, a recreation with three saved bytes and the final finish.
 
 ## Code notes
@@ -263,8 +480,12 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   were right.
   `NewStringUTF` with bytes that are no UTF-8 is ART's too: the first byte alone says how long a character is, later ones are not
   checked, and one the end cuts off is a `?`. `NewStringUTF(NULL)` and `GetStringUTFChars(NULL)` are NULL; the other two end
-  the process, as on a device. Not done: CheckJNI, which ends a debuggable app's process on a device at such bytes, and
-  `ThrowNew`, whose message ART reads with `NewStringUTF` and HotSpot still reads itself.
+  the process, as on a device. Not done: CheckJNI, which ends a debuggable app's process on a device at such bytes.
+  `ThrowNew` takes the same text (issue 1711), as ART makes the message with `NewStringUTF`. Text the two read differently is
+  read as ART reads it and handed to HotSpot's `ThrowNew` in modified UTF-8, so the constructor, a NULL message and an
+  exception already pending are HotSpot's as before. So is the return code: 0 also where the type has no constructor of a
+  String, for which ART returns JNI_ERR (both throw NoSuchMethodError). Not done: an abstract type, at which HotSpot's
+  `ThrowNew` crashes with any text; ART throws InstantiationException.
   The host's libraries share the table and keep HotSpot's answers (the JDK's `Class.forName` gives the JVM a class name by
   `GetStringUTFRegion`). Who calls (`jni_guest_call`) is asked only for a string in which the two differ, as a tail call takes
   a stack walk on Linux. That walk sees the app's native method on top for a host library the method called too, so such a
@@ -275,7 +496,8 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   `NewStringUTF` 91 -> 98 / 2930 -> 3340, `GetStringUTFChars` 59 -> 58 / 1410 -> 1480, `GetStringUTFRegion` 32 -> 38 /
   1060 -> 1210, `GetStringUTFLength` 36 -> 61 / 420 -> 800 (one more call for the length, and a look at the chars if it differs).
   Checked by `utffixture.c` (`libloaderfixture.so`) / `NativeLoaderTest.jniTextHasFourByteCharacters`,
-  `jniTextInATailCallHasFourByteCharacters`, `jniTextThatIsNoUtf8IsReadAsArtReadsIt` and `theHostsJniTextIsUnchanged`, and
+  `jniTextInATailCallHasFourByteCharacters`, `jniTextThatIsNoUtf8IsReadAsArtReadsIt`, `thrownMessagesHaveFourByteCharacters`,
+  `thrownMessagesThatAreNoUtf8AreReadAsArtReadsThem` and `theHostsJniTextIsUnchanged`, and
   `assetsReadThroughLibandroid` opens and lists an asset with an emoji in its name.
 - `System.load(path)` from the app's own code loads the file there when it is a library of this machine's and not one of
   the extracted ones; anything else is looked up in the APK by its file name, as all paths were before.
@@ -328,7 +550,7 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
 - **`longjmp` to another stack** (Linux): the app's `longjmp` is glibc's `_longjmp` by name (`unchecked_longjmp`,
   `linux/bionic_linux.c`). Built with FORTIFY, as the image's gcc does by default, `<setjmp.h>` made it `__longjmp_chk`, which
   ended the process ("longjmp causes uninitialized stack frame") when a coroutine library jumped to a stack at a lower address.
-  Bionic has no such check. `NativeLoaderTest.longjmpReachesAnotherStack`.
+  Bionic has no such check. ART's `work/art-elf.so` is built from the same file and had the fault too. `NativeLoaderTest.longjmpReachesAnotherStack`.
 - `dlsym(RTLD_NEXT, name)` (bionic's handle -1) finds the next definition after the calling library, never its own
   (issue 875): `s_dlsym` takes the caller from its return address and `elf_find_next` searches the libraries loaded
   after it (ahead of it in the newest-first `modules` list; the nearest wins), then its local group past it (its
@@ -385,7 +607,7 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   nested class (`Outer$Inner`, `_00024` in the symbol) or any other such character was never bound
   (UnsatisfiedLinkError at its first call; issue 813). `loaderfixture.c` `overloaded` /
   `NativeLoaderTest.overloadedNativesWithANestedClassInTheSignatureAreBound`. JNI's own table is HotSpot's apart from the
-  varargs slots, RegisterNatives (`jnibridge.c`), FindClass and NewObjectArray (`jniclasses.h`), GetFieldID (`jnifields.h`), the UTF calls (`jnistrings.h`), and the library-load / ClassLoader.loadClass hooks (`jniload.h`, `jninames.h`), so
+  varargs slots, RegisterNatives (`jnibridge.c`), FindClass and NewObjectArray (`jniclasses.h`), GetFieldID (`jnifields.h`), the UTF calls and ThrowNew (`jnistrings.h`), and the library-load / ClassLoader.loadClass hooks (`jniload.h`, `jninames.h`), so
   `IsAssignableFrom(clazz1, clazz2)` is HotSpot's, and right: "can clazz1 be cast to clazz2", as ART's `c2->IsAssignableFrom(c1)` (issue 812 read it the other way round);
   `loaderfixture.c` `assignable` / `NativeLoaderTest.isAssignableFromFollowsTheJniSpec` pins it.
 - On the Mac every registered ELF method enters through `jnibridge.c`'s `jt_common`, including those with all
@@ -561,7 +783,7 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   and falls back to `Unknown error N`).
   `loaderfixture.c` `properties`, `priority`, `libcNames`. What `_FORTIFY_SOURCE` makes of ordinary calls, each with the buffer's size last and an abort past it: `__poll_chk`,
   `__ppoll_chk`, `__pread64_chk`, `__pwrite64_chk`, `__readlinkat_chk`, `__recvfrom_chk`, `__sendto_chk`, `__mempcpy_chk`, `__memrchr_chk`, `__getcwd_chk`, `__umask_chk` (`__stpncpy_chk2` is still missing); and `ppoll`, whose
-  wait is rounded up to a whole millisecond and whose signal mask is ignored (Linux: only those glibc lacks). `fortifyfixture.c` / `NativeLoaderTest.fortifiedCallsAreThere`. And the app-scoped environment (`getenv`, `setenv`, `unsetenv`, `putenv`, `clearenv`, `environ`, in `bionic_common.c` for Mac and Linux, shared with Java's `OsEnv` once `ElfLoader` attaches) starts with a device's `PATH` and `ANDROID_ROOT` (`/system`), `ANDROID_DATA` (`/data`) and `ANDROID_STORAGE` (`/storage`), which init gives every app (Skia opens `$ANDROID_ROOT/fonts/...` with no fallback), without reading or mutating the host process's live `environ`; only `TZ` is passed on to the host, whose `localtime` and `mktime` read it there (when one of these functions changes it, not when `environ` itself is assigned). As in bionic, `environ` is the environment whoever made the array (one that native code assigned is copied at the next change), and no string or array is freed. Not done: what native code starts with `system`, `popen`, `execv`, `execvp`, `execl` or `execlp` gets the host's environment, not the app's changes (`execve` and `posix_spawn` with `environ` do).
+  wait is rounded up to a whole millisecond and whose signal mask is ignored (Linux: only those glibc lacks). `fortifyfixture.c` / `NativeLoaderTest.fortifiedCallsAreThere`. And the app-scoped environment (`getenv`, `setenv`, `unsetenv`, `putenv`, `clearenv`, `environ`, in `bionic_common.c` for Mac and Linux, shared with Java's `OsEnv` once `ElfLoader` attaches) starts with a device's `PATH` and `ANDROID_ROOT` (`/system`), `ANDROID_DATA` (`/data`) and `ANDROID_STORAGE` (`/storage`), which init gives every app (Skia opens `$ANDROID_ROOT/fonts/...` with no fallback), without reading or mutating the host process's live `environ`; only `TZ` is passed on to the host, whose `localtime` and `mktime` read it there (when one of these functions changes it, not when `environ` itself is assigned). As in bionic, `environ` is the environment whoever made the array (one that native code assigned is copied at the next change), and no string or array is freed. Not done: what native code starts with `system`, `popen`, `execv`, `execvp`, `execl` or `execlp` gets the host's environment, not the app's changes (`execve` and `posix_spawn` with `environ` do, so a shell started that way looks for its commands in the device's folders, which the host lacks).
   The fonts themselves and `/proc/self/exe`, which the Dart VM reads as it starts, are storage-and-device.md's.
   `libcfixture.c` `deviceFiles` / `NativeLoaderTest.aDevicesEnvironmentAndSystemFilesAreThere`, `envfixture.c` / `OsEnvTest`.
 - `assets.c` (Mac and Linux): libandroid's asset calls, through the app's own Java AssetManager
@@ -1040,17 +1262,34 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
     a thread writes them (`refill`; a burst once left its rest pending until another signal came). It starts when a signal finds no room, and ends once
     there is room and all are in, or the descriptor is closed.
     So a read that does not wait can find it empty for a moment (EAGAIN) with the rest still to come, which makes it readable again.
-    A forked child starts with nothing pending, as on Linux, so it does not write its parent's there too, but it shares the pipe: a descriptor from before the fork gives it the parent's unread
-    signals, and the parent the child's, where on Linux each reads its own; and a `read` of less than 128 bytes
-    takes part of a record where Linux says EINVAL.
+    A forked child starts with nothing pending, as on Linux, and a descriptor from before the fork reads each one's own signals: the child
+    puts a new, empty pipe in its place, by all its numbers (`own_pipe`; once they shared it, and a signal of the child's reached the parent). An `O_PATH` handle of the descriptor is none of them, and stays as it was. An
+    `epoll` from before the fork still watches the parent's, as Linux's does (on a Mac it is a kqueue, which a child does not get). Different from Linux: a new set given to the descriptor is only for the process that gives it;
+    in such an `epoll` the child's `EPOLL_CTL_MOD` and `DEL` of the descriptor answer ENOENT, where Linux's change the parent's entry; and
+    a child goes on sharing the parent's pipe if it has no descriptors left for one, or cannot replace every number (one above a limit lowered since: `dup2` refuses it), as half of them would read another pipe than the rest. A `read` of less than 128 bytes takes part of a record where Linux says EINVAL.
+  - *Alternate stacks* (`SA_ONSTACK`): HotSpot unblocks `SIGPIPE` and `SIGXFSZ` and catches them in user space without
+    `SA_ONSTACK`, solely to ignore them and return. A Go `c-shared` or `gomobile` library gives each thread a 32 KB
+    `sigaltstack`, unblocks signals with a raw `rt_sigprocmask` system call, and calls bionic's `sigaction` (through
+    `runtime/cgo`'s `x_cgo_sigaction`) with `SA_ONSTACK`; Rust and C libraries ignore `SIGPIPE` with `SIG_IGN`. Without
+    `SA_ONSTACK` on HotSpot's handler, a broken-pipe or reset-socket `write` on a 2-4 KB goroutine stack pushed ~3 KB of
+    `rt_sigframe` and `javaSignalHandler` frames below the goroutine's stack base into the adjacent goroutine stack in
+    Go's `stackpool` (SIGSEGV or `fatal error: traceback did not unwind completely`). When `sigaction`/`sigaction64` sets
+    `SA_ONSTACK` or `SIG_IGN`, or `signal`/`bsd_signal` sets `SIG_IGN`, for `SIGPIPE` or `SIGXFSZ`, `use_alt_stack` adds
+    `SA_ONSTACK` to any handler the host already has installed for that signal (a no-op on threads with `SS_DISABLE`; on
+    the Mac it runs on `jt_alt_install`'s 256 KB stack, and raw `rt_sigaction` goes through `sigaction` too). Other
+    signals (such as `SIGSEGV`, `SIGBUS`, `SIGFPE` and `SIGILL`) are left alone so HotSpot's own fault handlers are not
+    moved onto a library's small alternate stack.
   - System calls: the Mac's `syscall()` and raw `svc` go here too (74, 137, 138, 240 besides those of before). On Linux
     `syscall()` is a shim for these alone, which keeps a library's `rt_sigprocmask` from the JVM's thread; a raw `svc` (Go's) is still the kernel's
     there, and does change the host's mask. A `how` there is none of, by which libunwind asks whether memory can be read, is answered as before.
-  - Not done: handlers do not run; a signal from outside (the kernel's SIGCHLD, a timer's, another process's) is never seen; the masks of `ppoll`,
+  - Not done: handlers do not run; `sigaction` zeroes `oldact`, so a library that only queries `sigaction(s, NULL, &old)`
+    before adding `SA_ONSTACK` (as Go's `initsig` does in `c-shared` mode for signals it leaves to the host, such as
+    `SIGXFSZ`) leaves `SIGXFSZ`'s host handler without `SA_ONSTACK`; a signal from outside (the kernel's SIGCHLD, a timer's, another process's) is never seen; the masks of `ppoll`,
     `pselect` and `epoll_pwait` (on Linux the kernel's, for the length of the call); EINTR; `sigsuspend` (it returns after a handler, so it is refused, on Linux too now) and
     the old BSD calls (`sigblock`, `sigpause`...); `killpg`.
-  - Tests: `signalfixture.c` / `NativeLoaderTest.signalMasksAreKeptByThread`, `aBlockedSignalWaitsUntilItIsTaken`, `signalfdReadsBlockedSignals`, `aForkedChildHasNoSignalsOfItsParents` (Linux only),
-    `aSignalToTheProcessWaitsForItsSender`, `javaRunsOnAThreadThatBlocksEverySignal`. Written from the kernel's and ART's sources, not compared with a device.
+  - Tests: `signalfixture.c` / `NativeLoaderTest.signalMasksAreKeptByThread`, `aBlockedSignalWaitsUntilItIsTaken`, `signalfdReadsBlockedSignals`, `aForkedChildHasNoSignalsOfItsParents` (Linux only; on a Mac `signalfork.c`, from `native-loader-check.sh`),
+    `aSignalToTheProcessWaitsForItsSender`, `javaRunsOnAThreadThatBlocksEverySignal`; `native-stubs-check.py` (`signal_altstack`) and
+    `rawfixture.c` `pipeStack` / `NativeLoaderTest.sigpipeUsesTheAlternateSignalStack`. Written from the kernel's and ART's sources, not compared with a device.
 
 ## Libraries that make their own system calls
 
@@ -1094,8 +1333,9 @@ How it works:
   refuses unaligned addresses are the shim's too; `/proc/self/auxv` has the page size, 16384.
 - A SIGSEGV or SIGBUS handler such a library sets (Mac) goes in front of HotSpot's: it is called only for a fault whose pc is in that library,
   on the stack it gave `sigaltstack`, with Linux's siginfo and context, whose registers are put back. Every other fault
-  goes to HotSpot, and nothing is installed until a library asks. On Linux Go's `rt_sigaction` reaches the kernel: its
-  handler is the process's, in front of HotSpot's, and passes on what is not Go's, as it does on a device with ART's.
+  goes to HotSpot, and nothing is installed until a library asks. On Linux a raw `rt_sigaction` reaches the kernel: its
+  handler is the process's, in front of HotSpot's, and passes on what is not its own (Go's `c-shared` and `gomobile`
+  builds link `runtime/cgo` instead and call bionic's `sigaction`, above).
 - `exit_group` (Go's `os.Exit(N)`) on the Mac prints `[apksim] exit N: native code ended the process ...` and ends at
   once, without the JVM's shutdown.
 
@@ -1435,3 +1675,26 @@ In a wrapped shim `__builtin_return_address(0)` is `_esync_ret`, not the library
 `s_mmap` and `s_mprotect` do for the refusal of issue 1289, goes through `behind_esync`
 (`NativeLoaderTest.mprotectDoesNotStripExecuteFromActiveCodePages`). Not done: a crash inside a wrapped libc function has
 `_esync_ret` in its native frames where the library's function was, so the crash summary may not name that library.
+
+### ART guest limits and thread clocks
+
+The ARM64 interpreter shares one resource-limit table between getrlimit, prlimit and proc. Portable
+thread IDs fit the signed Linux clock encoding. CPU time can be queried for another live guest thread.
+Pipe owner metadata follows duplicate descriptors. The scheduler answers refer to the guest only.
+For SIGEV_NONE, `ArmTime` computes expiry on query. Armed SIGEV_THREAD_ID timers share a worker
+that sleeps until the next deadline (at least 1 ms). `ArmSignals` delivers to the original guest thread.
+Reusing its TID does not move a timer to its successor. A pipe with O_ASYNC and F_OWNER_TID can
+notify a guest thread when data arrives. Pending signals of the same number can coalesce.
+No SIGEV_THREAD callbacks or process-wide dispatch.
+Checked with `ArmLibcTest`, `ArmSignalsTest`, `ThreadTest`, `ProcFilesTest` and `NativeLoaderTest`.
+
+`ArmSync` reads bit 1 of the first word of a condition variable for CLOCK_MONOTONIC, including
+static initializers. `ArmThreads` also uses the guest's clock for monotonic and explicit-clock
+semaphore waits. On `pthread_exit`, the thread runs its cleanup handlers in reverse order while
+their guest stack frames are still there. Key destructors follow. Checked with the condition,
+semaphore and thread-exit cases of `NativeLoaderTest`.
+
+A stack supplied with `pthread_attr_setstack` stays in guest memory. Only TLS belongs to the
+interpreter in that case. `ArmLibcTest` checks the initial stack pointer and that the caller can
+free the stack after joining. `threadAttributesReachTheThread` also starts 600 simultaneous detached
+threads. It passes on JDK 21+ and exceeds the 512-worker limit on Java 17.

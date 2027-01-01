@@ -52,6 +52,7 @@ expect 'the head moved' 'yaw 10' 'xr head 0.5 0.1 1.2 10 5'
 shown 'head: 0.5 0.1 1.2'
 
 # Full Space, asked for by the app: its panels beside its window, each pressed and typed in where it is seen.
+expect 'an intent of its own' tapped 'tap-text New intent'  # which says nothing of its space, when it is made again
 expect 'Full Space' tapped 'tap-text Full Space'
 shown 'spatial: true'
 expect 'the panels' 'panels: Controls, Movable, Turned, main' 'settle 5000 300' xr
@@ -59,6 +60,12 @@ expect 'a press' tapped 'tap-text Press'
 shown 'pressed 1'
 expect 'a field on a panel' ok 'tap-text Type here' 'type hello'
 shown hello
+expect 'a dialog of a panel'"'"'s' tapped 'tap-text Ask'
+shown 'Really?'
+expect 'Back closes it alone' ok back
+expect 'and the panels stay' 'panels: Controls' 'settle 5000 300' xr
+if drive nodes | grep -q 'Really?'; then echo "xr-check: Back left the dialog" >&2; exit 1; fi
+shown 'spatial: true'
 expect 'a press from the side' tapped 'xr view 30 10' 'tap-text Press'
 shown 'pressed 2'
 expect 'the view back' 'view 0 0' 'xr view 0 0' 'settle 5000 300' "shot $shots/panels.png"
@@ -70,19 +77,40 @@ shown '0.60 x 0.50'
 expect 'a panel that does not move' error: 'xr move Turned 0 0 0'
 expect 'one panel alone' '"focus":"Turned"' 'xr focus Turned' 'xr info'
 expect 'all of them' 'panels: ' 'xr focus none' xr
+expect 'the field again' ok 'tap-text hello' 'type y' 'xr focus Turned' 'xr focus none' 'type x' 'settle 5000 300'
+expect 'which lost the focus while it was hidden' 'text="helloy"' nodes
 expect 'an anchor' tapped 'tap-text Anchor'
 shown 'anchors: 1'
 expect 'half of the room' tapped 'tap-text Half'
 shown 'passthrough: 0.5'
 expect 'an activity started in Full Space' tapped 'tap-text Straight to panels'
 shown Orbiter
+expect 'made again' ok 'appearance dark'
+shown Orbiter
+expect 'in Full Space still' 'panels: ' xr
+expect 'as it was' ok 'appearance light'
+shown Orbiter
 expect 'and back from it' ok back
 shown 'XR fixture'
+expect 'made again' ok 'appearance dark'
+shown 'spatial: true'
+expect 'in Full Space still' 'panels: ' xr
+expect 'as it was' ok 'appearance light'
+shown 'spatial: true'
+expect 'its process killed' ok process-death 'settle 5000 300'
+expect 'in Full Space after that' 'panels: ' xr
 expect 'Home Space again' tapped 'tap-text Home Space'
 shown 'spatial: false'
 
 # Compose for XR: two panels in a row, one with an orbiter.
 expect 'Compose' tapped 'tap-text Compose'
+shown 'Compose in Home Space'
+expect 'one whose manifest asks for Full Space' tapped 'tap-text Declared'
+shown Orbiter
+expect 'made again' ok 'appearance dark'
+shown Orbiter
+expect 'in Full Space still' 'panels: ' xr
+expect 'as it was, and back' ok 'appearance light' 'settle 5000 300' back
 shown 'Compose in Home Space'
 expect 'its Full Space' tapped 'tap-text Expand'
 shown Orbiter
@@ -130,7 +158,7 @@ def pixel(path, x, y):
     line = now
   return tuple(line[x * bytes_per:x * bytes_per + 3])
 # The window (white), the panel that has its own place (blue), the turned one (green), and the room between them.
-for x, y, want in ((1024, 430, (255, 255, 255)), (260, 560, (220, 235, 255)), (1080, 140, (215, 245, 215)), (500, 640, (0x1c, 0x22, 0x2e))):
+for x, y, want in ((1024, 430, (255, 255, 255)), (300, 520, (220, 235, 255)), (1080, 140, (215, 245, 215)), (500, 640, (0x1c, 0x22, 0x2e))):
   got = pixel(sys.argv[1], x, y)
   if max(abs(a - b) for a, b in zip(got, want)) > 12: sys.exit(f'xr-check: {got} at {x},{y} of {sys.argv[1]}, not {want}')
 PY

@@ -49,8 +49,13 @@ android/app/PictureInPictureParams ~ actions aspectRatio expandedAspectRatio sou
 android/app/RemoteAction icon title contentDescription actionIntent enabled=true shouldShowIcon=true : (Landroid/graphics/drawable/Icon;Ljava/lang/CharSequence;Ljava/lang/CharSequence;Landroid/app/PendingIntent;)=icon,title,contentDescription,actionIntent
 android/app/assist/AssistContent intent clipData webUri structuredData extras
 android/content/pm/FeatureInfo name version reqGlEsVersion flags
+android/content/pm/SharedLibraryInfo name type version=-1 longVersion=-1 declaringPackage dependentPackages* optionalDependentPackages* certDigests*
 android/content/pm/ModuleInfo name packageName hidden
 android/content/pm/PackageManager$Property name packageName className
+android/content/pm/PackageManager$ComponentEnabledSetting ~ componentName enabledState enabledFlags : (Landroid/content/ComponentName;II)=componentName,enabledState,enabledFlags
+android/content/pm/ApkChecksum type value splitName installerPackageName installerCertificate
+android/content/pm/ArchivedActivityInfo label componentName icon monochromeIcon : (Ljava/lang/CharSequence;Landroid/content/ComponentName;)=label,componentName
+android/content/pm/ArchivedPackageInfo packageName signingInfo versionCode versionCodeMajor targetSdkVersion defaultToDeviceProtectedStorage requestLegacyExternalStorage userDataFragile launcherActivities* : (Ljava/lang/String;Landroid/content/pm/SigningInfo;Ljava/util/List;)=packageName,signingInfo,launcherActivities
 android/print/PrintDocumentInfo$Builder name pageCount=-1 contentType : (Ljava/lang/String;)=name >android/print/PrintDocumentInfo
 android/print/PrintDocumentInfo ~ name pageCount=-1 contentType dataSize
 android/view/inputmethod/EditorInfo inputType imeOptions privateImeOptions actionLabel actionId initialSelStart=-1 initialSelEnd=-1 initialCapsMode hintText label packageName fieldId fieldName extras hintLocales contentMimeTypes stylusHandwritingEnabled supportedHandwritingGestures supportedHandwritingGesturePreviews autofillId initialToolType writingToolsEnabled
@@ -89,8 +94,9 @@ android/content/pm/ServiceInfo permission flags foregroundServiceType : (Landroi
 android/content/pm/ProviderInfo authority readPermission writePermission grantUriPermissions forceUriPermissions pathPermissions uriPermissionPatterns multiprocess initOrder isSyncable flags : (Landroid/content/pm/ProviderInfo;)=&
 android/content/pm/ResolveInfo activityInfo serviceInfo providerInfo filter priority preferredOrder match specificIndex=-1 labelRes nonLocalizedLabel icon resolvePackageName isDefault isInstantAppAvailable : (Landroid/content/pm/ResolveInfo;)=&
 android/content/pm/PackageInfo packageName splitNames versionName versionCode longVersionCode sharedUserId sharedUserLabel applicationInfo firstInstallTime lastUpdateTime gids activities receivers services providers instrumentation permissions requestedPermissions requestedPermissionsFlags attributions signatures signingInfo configPreferences reqFeatures featureGroups installLocation=-1 isApex baseRevisionCode splitRevisionCodes
-android/content/pm/PermissionInfo group protectionLevel flags descriptionRes nonLocalizedDescription protection protectionFlags
-android/content/pm/PermissionGroupInfo priority flags descriptionRes nonLocalizedDescription
+android/content/pm/PermissionInfo group protectionLevel flags descriptionRes nonLocalizedDescription protection protectionFlags : (Landroid/content/pm/PermissionInfo;)=&
+android/content/pm/PermissionGroupInfo priority flags descriptionRes nonLocalizedDescription : (Landroid/content/pm/PermissionGroupInfo;)=&
+android/content/pm/InstrumentationInfo targetPackage targetProcesses sourceDir publicSourceDir splitNames splitSourceDirs splitPublicSourceDirs dataDir handleProfiling functionalTest : (Landroid/content/pm/InstrumentationInfo;)=&
 android/content/pm/ConfigurationInfo reqTouchScreen reqKeyboardType reqNavigation reqInputFeatures reqGlEsVersion
 android/content/pm/InstallSourceInfo installingPackageName initiatingPackageName originatingPackageName updateOwnerPackageName initiatingPackageSigningInfo packageSource
 android/content/pm/ResolveInfo$DisplayNameComparator
@@ -181,3 +187,8 @@ android/os/storage/operations/FileOperationEnqueueResult successful errorCode re
 android/os/storage/operations/FileOperationResult status errorCode errorMessage requestId source target failedPaths*
 android/telecom/PhoneAccount$Builder accountHandle label capabilities address extras shortDescription icon : (Landroid/telecom/PhoneAccountHandle;Ljava/lang/CharSequence;)=accountHandle,label >android/telecom/PhoneAccount
 android/telecom/PhoneAccount accountHandle label capabilities address extras shortDescription icon
+
+# android.hardware.Camera
+android/hardware/Camera$CameraInfo facing orientation canDisableShutterSound
+android/hardware/Camera$Size ~ width height : (Landroid/hardware/Camera;II)=-,width,height
+android/hardware/Camera$Area ~ rect weight : (Landroid/graphics/Rect;I)=rect,weight

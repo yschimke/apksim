@@ -90,6 +90,9 @@ public final class GraphicsTest {
     gl.linked(program, true);
     gl.call("glUseProgram", program);
     check((int) gl.call("glGetAttribLocation", program, "point") == 3, "bound location");
+    int[] attribute = new int[3];
+    check("point".equals(gl.call("glGetActiveAttrib", program, 0, attribute, 0, attribute, 1))
+        && attribute[0] == 1 && attribute[1] == 0x8b50, "active index independent of bound location");
     check((int) gl.call("glGetUniformLocation", program, "missing") == -1, "missing uniform");
     int uniform = (int) gl.call("glGetUniformLocation", program, "tint");
     gl.call("glUniform4f", uniform, one, 0, 0, one);
@@ -193,6 +196,12 @@ public final class GraphicsTest {
     check(status[0] == 2, "two active attributes");
     gl.call("glGetProgramiv", texProg, 0x8b8a, status, 0);
     check(status[0] == 5, "longest attribute includes its terminator");
+    byte[] names = {1, 1, 1, 1, 1};
+    gl.call("glGetActiveAttrib", texProg, 0, 3, attribute, 0, attribute, 1, attribute, 2, names, 1);
+    check(attribute[0] == 2 && attribute[1] == 1 && attribute[2] == 0x8b51
+        && java.util.Arrays.equals(names, new byte[]{1, 'a', 'P', 0, 1}), "truncated vec3 attribute name");
+    check("aUv".equals(gl.call("glGetActiveAttrib", texProg, 1, attribute, 0, attribute, 1))
+        && attribute[0] == 1 && attribute[1] == 0x8b50, "second active attribute");
 
     // 2x1 RGBA texture on unit 1: left pixel red (255,0,0,255), right pixel blue (0,0,255,255).
     int[] texIds = new int[1];
@@ -381,7 +390,27 @@ public final class GraphicsTest {
     Object[] configs = new Object[2];
     int[] attrs = {0x3040, 0x40, 0x3033, 1, 0x3024, 8, 0x3026, 8, 0x3038}; // ES3, eight stencil bits
     check((int) gl.call("eglChooseConfig", "Z", d, attrs, 0, configs, 1, 1, out, 0) == 1 && out[0] == 1, "ES3 config");
+    Object rgba = configs[1];
+    check((int) gl.call("eglGetConfigs", "Z", d, null, 0, 0, out, 0) == 1 && out[0] == 2, "count both configs");
+    Object[] both = new Object[3];
+    check((int) gl.call("eglGetConfigs", "Z", d, both, 1, 2, out, 0) == 1 && out[0] == 2
+        && both[0] == null && both[1] == rgba && both[2] != rgba, "RGBA first, then RGBX");
+    Object rgbx = both[2];
+    for (int[] want : new int[][]{{0x3021, 1, 0x3038}, {0x3020, 32, 0x3038}}) {
+      check((int) gl.call("eglChooseConfig", "Z", d, want, 0, both, 0, 2, out, 0) == 1
+          && out[0] == 1 && both[0] == rgba, "alpha and 32-bit requests exclude RGBX");
+    }
+    check((int) gl.call("eglGetConfigAttrib", "Z", d, rgbx, 0x3028, out, 0) == 1, "RGBX ID");
+    int rgbxId = out[0];
+    check((int) gl.call("eglChooseConfig", "Z", d, new int[]{0, 0x3028, rgbxId, 0x3038}, 1, both, 0, 2, out, 0) == 1
+        && out[0] == 1 && both[0] == rgbx, "choose RGBX by ID");
     Object empty = vm.framework.context.instance(context);
+    Object opaque = gl.call("eglCreateContext", context, d, rgbx, empty, new int[]{0x3098, 2, 0x3038}, 0);
+    Object opaqueBuffer = gl.call("eglCreatePbufferSurface", surface, d, rgbx, new int[]{0x3057, 1, 0x3056, 1, 0x3038}, 0);
+    check((int) gl.call("eglQueryContext", "Z", d, opaque, 0x3028, out, 0) == 1 && out[0] == rgbxId, "context config");
+    check((int) gl.call("eglQuerySurface", "Z", d, opaqueBuffer, 0x3028, out, 0) == 1 && out[0] == rgbxId, "pbuffer config");
+    gl.call("eglDestroyContext", "Z", d, opaque);
+    gl.call("eglDestroySurface", "Z", d, opaqueBuffer);
     Object c = gl.call("eglCreateContext", context, d, configs[1], empty, new int[]{0x3098, 2, 0x3038}, 0);
     check((int) gl.call("eglQueryContext", "Z", d, c, 0x3098, out, 0) == 1 && out[0] == 2, "ES 2 context version");
     Object c3 = gl.call("eglCreateContext", context, d, configs[1], empty, new int[]{0x3098, 3, 0x3038}, 0);
@@ -546,10 +575,40 @@ public final class GraphicsTest {
     }
     vm.call(buffer.wrapper(), "release", "()V");
     check(buffer.valid() && buffer.painted(), "a wrapper does not own the texture producer");
+    Vm.Obj wrapper = buffer.wrapper();
+    try (Parcels parcel = new Parcels()) {
+      Parcels.write(vm, GuestSurface.SURFACE, producer, parcel, 0);
+      parcel.setPosition(0);
+      vm.call(wrapper, "readFromParcel", "(" + Parcels.TYPE + ")V", Parcels.peer(vm, parcel));
+    }
+    GuestSurface copy = (GuestSurface) wrapper.data;
+    check(copy != buffer && copy.valid(), "a parcel gives a wrapper its own producer");
+    vm.call(wrapper, "release", "()V");
+    check(!copy.valid() && buffer.valid(), "the wrapper releases only its new producer");
     vm.call(producer, "release", "()V");
     check(!buffer.valid() && !buffer.painted(), "release frees texture producer pixels");
     vm.call(texture, "setDefaultBufferSize", "(II)V", 17, 9);
     check(!buffer.valid(), "texture resize cannot revive a released producer");
+    // The APK can count retained producers only on the default engine. Here keep each
+    // replaced producer long enough to check that readFromParcel released it.
+    Vm.Obj other = vm.construct(Textures.TYPE, "(Z)V", 0);
+    Vm.Obj receiver = vm.construct(GuestSurface.SURFACE, "(" + Textures.TYPE + ")V", other);
+    Vm.Obj sender = vm.construct(GuestSurface.SURFACE, "(" + Textures.TYPE + ")V", texture);
+    try (Parcels parcel = new Parcels()) {
+      Vm.Obj peer = Parcels.peer(vm, parcel);
+      vm.call(sender, "writeToParcel", "(" + Parcels.TYPE + "I)V", peer, 1); // PARCELABLE_WRITE_RETURN_VALUE
+      check((int) vm.call(sender, "isValid", "()Z") == 0, "returning a Surface releases the sender");
+      for (int i = 0; i < 2; i++) {
+        GuestSurface previous = (GuestSurface) receiver.data;
+        parcel.setPosition(0);
+        vm.call(receiver, "readFromParcel", "(" + Parcels.TYPE + ")V", peer);
+        check(!previous.valid() && previous.texture() == null, "readFromParcel retires the previous producer");
+      }
+    }
+    GuestSurface received = (GuestSurface) receiver.data;
+    check(received.valid() && received.texture() == texture, "the received producer survives parcel recycling");
+    vm.call(receiver, "release", "()V");
+    vm.call(other, "release", "()V");
     Object target = gl.call("eglCreateWindowSurface", surface, d, configs[1], texture, null, 0);
     check((int) gl.call("eglQuerySurface", "Z", d, target, 0x3057, out, 0) == 1 && out[0] == 17,
         "standalone SurfaceTexture width");

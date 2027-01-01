@@ -19,6 +19,8 @@ final class Control {
   /** A command waiting to run on the Android main thread. */
   static class Pending {
     final String[] args;
+    // A socket thread waits until this command finishes before it admits another on this client.
+    WriteLease.Client client;
     private final CountDownLatch done = new CountDownLatch(1);
     private String result = "ok";
     private boolean failed;
@@ -60,18 +62,18 @@ final class Control {
     Host.wake();
   }
 
-  private static final WriteLease leases = new WriteLease();
+  static final WriteLease leases = new WriteLease();
 
   private Control() {}
 
   private static void serve(Socket socket) {
+    WriteLease.Client client = new WriteLease.Client();
     try (Socket s = socket;
         BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
         PrintWriter out = new PrintWriter(s.getOutputStream(), true)) {
       s.setTcpNoDelay(true);  // replies are small and a tool may wait on each one
       String line;
       boolean first = true;
-      WriteLease.Client client = new WriteLease.Client();
       while ((line = in.readLine()) != null) {
         if (first) {
           first = false;
@@ -97,25 +99,14 @@ final class Control {
           }
         }
         if (args[0].equals("stream")) {
-          // stream [QUALITY] [CODEC [KBPS] [still]] [bars]: this connection becomes a stream of frames (FrameStream)
-          // until it closes: JPEG, or the first supported video codec from CODEC (e.g. `h264`, `vp9`, `vp9,h264`);
-          // the answer names the chosen codec when one was asked. With `bars`, the system bars are drawn into the
-          // frames (StreamBars). With `still` (video only), a settled screen is sent once more as a lossless PNG.
-          boolean bars = args.length > 1 && args[args.length - 1].equals("bars");
-          if (bars) args = java.util.Arrays.copyOf(args, args.length - 1);
-          boolean still = args.length > 4 && args[args.length - 1].equals("still");
-          if (still) args = java.util.Arrays.copyOf(args, args.length - 1);
-          String asked = args.length > 2 ? args[2] : null;
-          String chosen = asked == null ? "jpeg" : FrameStream.pickCodec(asked);
-          out.println(asked != null ? "ok stream " + chosen : "ok stream");
-          FrameStream.serve(s.getInputStream(), s.getOutputStream(), args.length > 1 ? Integer.parseInt(args[1]) : 80,
-              chosen, args.length > 3 ? Integer.parseInt(args[3]) : 4000, bars, still);
+          StreamEngine.install();
+          FrameStream.serve(args, s.getInputStream(), s.getOutputStream(), out);
           return;
         }
         if (args[0].equals("surfacewatch")) {
           // surfacewatch NAME: this connection becomes a feed of the screen as shared IOSurfaces, their Mach rights sent
           // to the host's service NAME (SharedSurface; Mac only).
-          if (!SharedSurface.serve(args, s, in, out)) continue;  // refused: still a control connection
+          if (!SharedSurface.serve(args, s, in, out, () -> submit(new Pending(new String[] {"redraw"})))) continue;  // refused: still a control connection
           return;
         }
         if (args[0].equals("framewatch")) {
@@ -138,11 +129,6 @@ final class Control {
           // audiowatch [opus]: this connection becomes the app's audio as PCM chunks, `u ...` lines, or Opus packets,
           // `o ...` lines, where asked for and an encoder works (dev.apksim.video.AudioTap).
           dev.apksim.video.AudioTap.serve(args, in, out);
-          return;
-        }
-        if (args[0].equals("micwatch")) {
-          // micwatch: this connection says when the app records and feeds its microphone, `pcm RATE BASE64` (MicWatch).
-          MicWatch.serve(in, out);
           return;
         }
         if (args[0].equals("rfcommwatch")) {
@@ -191,6 +177,11 @@ final class Control {
           out.println(answer(decision, Answers.isFailed(decision), checked));
           continue;
         }
+        if (args[0].equals("micwatch")) {
+          // micwatch: this connection is told when the app records and feeds its microphone, `pcm RATE BASE64` (MicFeed).
+          if (!Microphone.serve(in, out)) continue;  // refused: still a control connection
+          return;
+        }
         if (args[0].equals("tabshell")) {
           // tabshell: an adb shell line from a browser tab (TabShell), run here: its commands wait for Host's loop.
           String reply = TabShell.run(args);
@@ -222,12 +213,20 @@ final class Control {
           }
         }
         Pending p = new Pending(args);
+        p.client = client;
         submit(p);
         String reply = p.await();
         out.println(answer(reply, p.failed, checked));
       }
     } catch (IOException | InterruptedException | RuntimeException e) {
       // The client went away (or sent a bad stream request).
+    } finally {
+      // Human possession belongs to this connection, unlike an automation lease resumed with an ID.
+      if (leases.holding(client)) {
+        Pending release = new Pending(new String[] {"claim", "release"});
+        release.client = client;
+        submit(release);
+      }
     }
   }
 

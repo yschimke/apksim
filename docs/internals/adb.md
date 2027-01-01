@@ -480,6 +480,13 @@ The ART transport handles `shell:`, `exec:` and single-command shell v2 with sep
 `uiautomator dump [--compressed] [/dev/tty|FILE]` and `apksim nodes`. Dump walks the real and virtual accessibility
 children, masks password fields and omits invisible nodes. An implicit VIEW launch pins the
 exported activity or alias before resuming the task and checks that it remains enabled afterward.
+Before the first activity, ART answers `dumpsys window` and `dumpsys activity` with null focus and
+resumed activity. This lets an instrumentation fixture inspect focus during teardown (`Target28Test`).
+ART also accepts a leading `/system/bin/`, `touch`, `ls -a` and `ls -A` within the simulated file system.
+`am broadcast` waits up to ten seconds for the local ordered result, including asynchronous completion.
+`dumpsys alarm` shows the guest's alarm tags, windows and flags. The simulated shell has its own serial.
+Java log filtering uses tag and default log properties. Native property reads report UTF-8 byte lengths
+(`ShellCommandTest`, `LogTagTest`, `BuildPropertiesTest`, `AdbTest` and `ArmJniTest`).
 `AdbSync` implements v1 STAT/LIST/SEND/RECV on `/sdcard` and `/storage/emulated/0` (shared guest storage)
 and `/data/local/tmp` (a separate GuestFiles map for this adb server). Each push stages a hidden sibling
 until DONE. The latter volume never enters the app's data slot or file observers, is unavailable to guest
@@ -501,6 +508,9 @@ Explicit starts, launcher starts and VIEW links (including `apksim open`) requir
 activity without an activity or application permission. A VIEW link accepts the running package and
 the BROWSABLE category. No arbitrary intent extras. The launch request returns the activity name
 itself so an activity that immediately finishes cannot strand a second request on the main queue.
+With `--launcher`, destroying the last activity shows Home. Both `restart` and `restart URL` leave
+Home again before starting the replacement activity synchronously. AdbTest checks the new root
+is resumed and in front, including a restart issued from Home.
 
 `AdbListeners` routes `adb forward tcp:0 tcp:PORT` and `adb forward tcp:0 localabstract:NAME` to listeners
 inside this VM, also with `--no-network`. The host adb server owns the first port. The device has a private
@@ -553,7 +563,9 @@ the APK selects the installation. `scripts/maestro.py` source-launches `ArtMaest
 Maestro's own YAML reader and Orchestra execute the flow. The driver uses a private authenticated control
 connection to the headless, offline ART process. It installs no companion apps and uses neither adb nor grpcio.
 Each flow has its own temporary state folder. An orderly quit saves the `maestro` data slot, so changes
-survive stopApp and a later launchApp. clearState starts a fresh slot. A worker has a 600-second timeout.
+survive stopApp and a later launchApp. The ART guest can restart on an imminent launcher alarm
+inside the worker. The same authenticated connection continues the flow (maestro-restart.yaml).
+clearState starts a fresh slot. A worker has a 600-second timeout.
 Screenshots go to the flow's requested paths. The installed Maestro engine and the flow itself run on the host.
 
 Checked `scripts/maestro-art.yaml` with the keyboard fixture, and `scripts/maestro-check.yaml`,
@@ -649,6 +661,12 @@ and two started in the same second share a log folder, which the first to end de
 `adb disconnect` it. The device's side is read from AOSP 16's source, not run on an emulator. Not done: on a plain
 `--adb` device `launchApp` after Home stays behind the home screen in those cases; `setLocation` fails (2.2.0 grants the driver's package its
 location permission with `pm grant`, which knows only the app).
+**A spinner on the first screen** (issue 1272): two starts have the app's screen up before the driver, a link after
+`stopApp` and the app's own restart, so a driver that waited for the main thread to go idle never started there. What
+lets it start is `ShadowSimInstrumentation.waitForIdleSync` ("adb device" above); starting the process with no activity
+is not enough. `maestro-lazy-launch-check.py` has both cases: they pass with Maestro 2.2.0 and 2.13.0, and fail
+without that method (2.13.0; the Linux image on x86_64). ART needs nothing: its `apksim maestro` installs no driver, its
+`am instrument` runs the test in a process of its own, and its `waitForIdleSync` has a limit.
 **Typing** (issue 1129): `inputText` and `eraseText` inject a key press per character through UiAutomation, 2.2.0 by
 `UiDevice.pressKeyCode`, 2.13.0 by reflection on the three-argument `injectInputEvent`, whose answer it ignores. Upper
 case is the letter with META_SHIFT_ON, `!` and its like the key with META_SHIFT_LEFT_ON alone, `+` is NUMPAD_ADD.

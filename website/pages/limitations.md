@@ -47,10 +47,10 @@ This page is about apksim, the open-source project at [github.com/aglose/apksim]
 | **JavaScript without a WebView** | `androidx.javascriptengine` runs scripts on a Mac, with the system's JavaScriptCore: values, errors, scripts from files, separate isolates, and closing an isolate or the sandbox stops a script that does not end. Awaited promises, named data, heap limits, console messages and message ports are not there, and `isFeatureSupported` says so. The sandbox ends if an isolate takes more than 1 GB or the service cannot send a result. A desktop app crash releases its connection for a relaunch even if the engine already died. Renaming AndroidX internals can prevent this cleanup. With `--peer`, scripts from an app-created pipe wait for local writers, including copies made with `ParcelFileDescriptor.fromFd`. A script’s declared length counts unread bytes only. A writer in another process or using a detached descriptor can leave the script incomplete. Scripts use the Mac's locale. For fractional time zones use a region name such as `Asia/Kolkata`. A raw offset such as `GMT+05:30` falls back to the Mac's zone. In the Linux image there is no engine: `JavaScriptSandbox.isSupported()` still answers `true`, and `createConnectedInstanceAsync()` fails ("bindService() returned false"). |
 | **Indirect relocations** | Local ELF IRELATIVE resolvers run before constructors. On a Mac, rebuild for 16 KB pages if the result slot shares a page with code. |
 | **SMS** | `SmsManager` sends nothing and calls no sent or delivered intent back. |
-| **Microphone** | Simulated for `AudioRecord` and `MediaRecorder` (`--mic FILE.wav`, or what a program sends), never the machine's own. `MediaRecorder` writes AAC only, silent without `--mic`. |
+| **Microphone** | Simulated for `AudioRecord` and `MediaRecorder` (`--mic FILE.wav`, or what a program sends), never the Mac's own. Without `--mic`, `MediaRecorder` writes silent AAC audio. |
 | **Processes (`android:process`)** | One process per app: activities, services and receivers declared in another process run in the app's one process; a content provider declared in another process is not created. `--processes declared` runs them apart. See [One process per app](#one-process-per-app). |
 | **File watches** | `FileObserver` skips missing watch directories. A watch on another directory in the same list can still deliver events. On a Mac, file events can take several seconds to arrive. |
-| **PDF files** | On a Mac, `PdfRenderer` opens PDFs, with a password too, and draws their pages with the system's PDFKit, so text edges differ slightly from a device's. Reading a page's text, links, annotations and form fields (Android 15 and later) and writing PDFs with `PdfDocument` do not work. The Linux image has no PDF library: `PdfRenderer`'s constructor throws there. |
+| **PDF files** | On a Mac, `PdfRenderer` opens PDFs, with a password too, and draws their pages with the system's PDFKit, so text edges differ slightly from a device's. Reading a page's text, links, annotations and form fields (Android 15 and later) does not work. The Linux image has no PDF library: `PdfRenderer`'s constructor throws there. `PdfDocument` writes PDFs on both, each page as one image at 144 dots per inch on white, so their text cannot be selected or searched. |
 | **Drawing into a Surface yourself** | `lockCanvas`, `lockHardwareCanvas` and `HardwareRenderer` work on the Surface of a SurfaceView, a TextureView, an `ImageReader` and a `SurfaceTexture`. On a Mac, the bytes of an `ImageReader` image that `lockHardwareCanvas`, `HardwareRenderer`, native code's OpenGL or a video decoder drew have blue first: `Bitmap.copyPixelsFromBuffer` reads them correctly, code that reads the bytes itself sees red and blue swapped. Frames that Java or Kotlin code draws with `EGL14` into an `ImageReader`'s or a `SurfaceTexture`'s Surface do not arrive. A producer does not wait for a free buffer, a frame is dropped instead; only one that draws into a video encoder's Surface waits, and native code's OpenGL that is ahead of a view's display. |
 | **`GLSurfaceView` and `VideoView`** | A `GLSurfaceView` calls its renderer at the display's rate, and shows what it draws with `--gles on`; without it the view stays blank, as nothing is drawn. The same goes for an app's own EGL code on a `TextureView` or `SurfaceView`, as long as Java or Kotlin makes the context and calls `eglSwapBuffers`: native code can draw in between. (On an Apple Silicon Mac a library's own EGL shows its frames too, also without `--gles on`: see native code below.) In test runs (`--instrument`) only a `TextureView` shows its frames: a `SurfaceView` or `GLSurfaceView` gets no surface there. A `VideoView` prepares, reports its position and completes on time, without picture or sound. Media3 (ExoPlayer) shows video. |
 | **Large ARM64 libraries** | Libraries using raw system calls can span more than 128 MiB when every patched site can reach a thunk before or after the image. Both banks identify the calling module for signal registration. |
@@ -109,11 +109,11 @@ The option has no effect on Linux or in instrumentation runs.
 
 ## Recording and media sources
 
-With `--camera fake`, use Camera2 and `MediaRecorder.VideoSource.SURFACE`, or `android.hardware.Camera` and
-`MediaRecorder.setCamera`, to record the simulated camera. Both camcorder profile APIs report sizes up to 1080p. The recorder writes H.264 video and
-silent AAC audio in MP4 or 3GP files. It also accepts Canvas frames, and with
-[`--gles on`](devices-and-launch-options.md) what the app draws with OpenGL. CameraX VideoCapture,
-recording limits and file rollover are unsupported.
+With `--camera fake`, use Camera2 and `MediaRecorder.VideoSource.SURFACE` to record the simulated
+camera. Both camcorder profile APIs report sizes up to 1080p. The recorder writes H.264 video and
+AAC audio, which is silent without `--mic`, in MP4 or 3GP files. It also accepts Canvas frames, and with
+[`--gles on`](devices-and-launch-options.md) what the app draws with OpenGL. CameraX VideoCapture, the
+legacy camera API, and recording limits and file rollover are unsupported.
 
 `MediaCodec`'s H.264 encoder takes an input Surface (`createInputSurface`, `COLOR_FormatSurface`) where
 the app's OpenGL draws: in test runs with an OpenGL ES library, and in a running instance with
@@ -212,7 +212,7 @@ Pages are drawn by WebKit (WKWebView on macOS, WebKitGTK on Linux), not by Chrom
 When an app meets one of these limits, apksim says so on stderr instead of leaving a blank screen to explain:
 
 - At launch, one line when the manifest declares something apksim ignores (`android:process`, `isolatedProcess`, `sharedUserId`).
-- One line the first time in a run that the app meets a missing part of WebView, sends an SMS or starts a `MediaRecorder` with audio. An app that only contains such code gets no line.
+- One line the first time in a run that the app meets a missing part of WebView, sends an SMS or starts a `MediaRecorder` with audio and without `--mic`. An app that only contains such code gets no line.
 - The `gaps` command lists both, and they follow the `[apksim] exit N: ...` line. A native crash also names the functions the library called that apksim does not implement, and a library that makes Linux system calls itself is named as the cause when macOS ends the process for it.
 
 ## Key technical constraints

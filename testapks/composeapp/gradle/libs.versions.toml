@@ -15,6 +15,7 @@ coroutines = "1.10.2"
 junit = "4.13.2"
 mockito = "5.11.0"
 mockk = "1.14.11"
+dexmaker = "2.28.6"
 kotlin = "2.3.20"
 nav3Core = "1.0.1"
 lifecycleViewmodelNav3 = "2.10.0"
@@ -48,9 +49,9 @@ xrGlimmer = "1.0.0-alpha22"
 androidx-car-app = { module = "androidx.car.app:app", version.ref = "carApp" }
 androidx-xr-scenecore = { module = "androidx.xr.scenecore:scenecore", version.ref = "xr" }
 androidx-xr-arcore = { module = "androidx.xr.arcore:arcore", version.ref = "xr" }
+android-extensions-xr = { module = "com.android.extensions.xr:extensions-xr", version.ref = "xrExtensions" }
 androidx-xr-projected = { module = "androidx.xr.projected:projected", version.ref = "xrProjected" }
 androidx-xr-glimmer = { module = "androidx.xr.glimmer:glimmer", version.ref = "xrGlimmer" }
-android-extensions-xr = { module = "com.android.extensions.xr:extensions-xr", version.ref = "xrExtensions" }
 androidx-xr-compose = { module = "androidx.xr.compose:compose", version.ref = "xrCompose" }
 androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 androidx-work-testing = { module = "androidx.work:work-testing", version.ref = "work" }
@@ -91,6 +92,7 @@ androidx-test-services-storage = { module = "androidx.test.services:storage", ve
 androidx-test-services = { module = "androidx.test.services:test-services", version.ref = "androidxTestServices" }
 junit = { module = "junit:junit", version.ref = "junit" }
 mockito-android = { module = "org.mockito:mockito-android", version.ref = "mockito" }
+dexmaker-mockito-inline-extended = { module = "com.linkedin.dexmaker:dexmaker-mockito-inline-extended", version.ref = "dexmaker" }
 mockk-android = { module = "io.mockk:mockk-android", version.ref = "mockk" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 androidx-navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "nav3Core" }

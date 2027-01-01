@@ -24,10 +24,10 @@ final class Vm {
     @Override public boolean equals(Object other) {
       return this == other || data instanceof Data && other instanceof Obj o && o.type.equals(type) && data.equals(o.data);
     }
-    @Override public int hashCode() { return data instanceof Data value ? value.hashCode() : System.identityHashCode(this); }
+    @Override public int hashCode() { return data instanceof Data value ? value.hashCode() : Header.hash(this); }
     @Override public String toString() {
       if (data instanceof Throwable || data instanceof Data || type.equals("Ljava/io/File;") && data != null) return data.toString();
-      return data instanceof CharSequence s ? s.toString() : binary(type) + "@" + Integer.toHexString(System.identityHashCode(this));
+      return data instanceof CharSequence s ? s.toString() : binary(type) + "@" + Integer.toHexString(Header.hash(this));
     }
   }
 
@@ -45,9 +45,12 @@ final class Vm {
       return this == other || (int) call(this, "equals", "(Ljava/lang/Object;)Z", Interpreter.boxed(other)) != 0;
     }
     @Override public int hashCode() { return (int) call(this, "hashCode", "()I"); }
-    @Override public String toString() { return (String) call(this, "toString", "()Ljava/lang/String;"); }
+    @Override public String toString() { return text(this); }
     @Override public int compareTo(Object other) { return compare(this, other); }
   }
+
+  /** The guest's toString. The text may be an object of its own, as from new String(). */
+  String text(Obj o) { return (String) Interpreter.identity(call(o, "toString", "()Ljava/lang/String;")); }
 
   Obj valueObject(String type) { return new Value(type); }
 
@@ -75,6 +78,8 @@ final class Vm {
   /** An exception from the guest, distinct from a bug in the interpreter or an unsupported API. */
   static final class Thrown extends RuntimeException {
     final Object value;
+    /** Made of a plain Java exception that came out of a call ({@link Vm#thrown}). */
+    private boolean plain;
     Thrown(Object value) {
       // The exception itself has the trace that matters.
       super(null, value instanceof Throwable t ? t : value instanceof Obj o && o.data instanceof Throwable t ? t : null, true, TRACE);
@@ -94,7 +99,7 @@ final class Vm {
   private final Map<String, TypeLink> types = new ConcurrentHashMap<>();
   final MethodKey.Table keys = new MethodKey.Table();
   final MethodKey clinitKey = key("<clinit>", "()V"), equalsKey = key("equals", "(Ljava/lang/Object;)Z"),
-      hashKey = key("hashCode", "()I"), constructorKey = key("<init>", "()V");
+      hashKey = key("hashCode", "()I"), toStringKey = key("toString", "()Ljava/lang/String;"), constructorKey = key("<init>", "()V");
   private final ArrayTypes arrayTypes = new ArrayTypes();
   private static final ClassValue<String> HOST_TYPES = new ClassValue<>() {
     @Override protected String computeValue(Class<?> c) { return c.descriptorString().intern(); }
@@ -103,6 +108,7 @@ final class Vm {
   final Bridge bridge = new Bridge(this);
   final GuestSystem system = new GuestSystem(this);
   final GuestLoaders loaders = new GuestLoaders(this);
+  final GuestMocks mocks = new GuestMocks(this);
   final GuestTypes generics = new GuestTypes(this);
   HarReplay replay;
   /** Whether a socket may use the host network. False under --no-network and replay. */
@@ -164,6 +170,9 @@ final class Vm {
     path = links;
     natives = new GuestNatives(this);
     storage = new GuestFiles(this, packageName);
+    // Native libraries looking for temporary storage cannot write to /tmp. Give
+    // them the same guest cache as java.io.tmpdir before libc copies the environment.
+    system.changed("TMPDIR", storage.tempDir());
     framework = new Framework(this, packageName);
   }
 
@@ -182,6 +191,14 @@ final class Vm {
     entries.add(links[links.length - 1]); // The framework kit is never replaceable by a guest path.
     path = entries.toArray(DexLinks[]::new);
     absentClasses.clear();
+    path = path.clone(); // whatever was looked up by name in between and found absent is asked for again (named)
+  }
+
+  /** Classes that every loader finds, as a phone's boot class path does. */
+  synchronized void appendPath(List<DexFile> files) {
+    List<DexLinks> entries = new ArrayList<>(Arrays.asList(path).subList(0, path.length - 1));
+    for (DexFile dex : files) entries.add(new DexLinks(this, dex));
+    replacePath(entries);
   }
 
   DexLinks links(DexFile dex) {
@@ -219,6 +236,8 @@ final class Vm {
     Gpu.idle();
   }
   int loaded() { return classes.size(); }
+  /** Whether the class TYPE is loaded. */
+  boolean known(String type) { return classes.containsKey(type); }
   static Object ref(Object value) { return value instanceof Integer i && i == 0 ? null : value; }
   static boolean reference(String t) { return t.startsWith("L") || t.startsWith("["); }
   static boolean wide(String t) { return t.equals("J") || t.equals("D"); }
@@ -320,9 +339,9 @@ final class Vm {
       return target.equals("Ljava/lang/reflect/Proxy;");
     }
     if (HostApi.boot(target) && Core.assignable(actual, target)) return true;
+    if (GuestLoaders.handles(actual)) return GuestLoaders.assignable(actual, target);
     if (HostApi.boot(actual)) return false;
     if (instrumentation != null && InstrumentationApi.isRunner(actual)) return assignable("Landroid/app/Instrumentation;", target);
-    if (GuestLoaders.handles(actual)) return GuestLoaders.assignable(actual, target);
     for (String iface : Hierarchy.interfaces(actual)) if (assignable(iface, target)) return true;
     String parent = Hierarchy.parent(actual);
     return parent != null && assignable(parent, target);
@@ -369,7 +388,7 @@ final class Vm {
 
   /** The same for the parent of an APK's class. The library's own names below java are reserved, so they are known too. */
   boolean absent(String type) {
-    if (instrumentation != null && (InstrumentationApi.registry(type) || type.equals(InstrumentationApi.RESOURCE))) return false; // the engine's own
+    if (instrumentation != null && (InstrumentationApi.isRunner(type) || instrumentation.answersFor(type) || type.equals(InstrumentationApi.RESOURCE))) return false; // the engine's own
     return missing(type) || type.startsWith("Ljava/") && !HostApi.onAndroid(type);
   }
 
@@ -403,7 +422,7 @@ final class Vm {
   }
 
   DexClass definition(String type) {
-    if (instrumentation != null && InstrumentationApi.registry(type)) return null;
+    if (instrumentation != null && (InstrumentationApi.isRunner(type) || instrumentation.answersFor(type))) return null;
     DexClass known = classes.get(type);
     if (known != null) return known;
     if (!type.startsWith("L") || library(type)) return null;
@@ -422,6 +441,7 @@ final class Vm {
       int index = l.dex.classDefIndexOf(type);
       if (index < 0) continue;
       DexClass d = new DexClass(this, l.dex, l, index);
+      if (instrumentation != null && instrumentation.stripped(this, d)) return null;
       DexClass raced = classes.putIfAbsent(d.type, d);
       return raced == null ? d : raced;
     }
@@ -529,7 +549,10 @@ final class Vm {
     if (receiver == null && HostApi.boot(f.owner())) return Core.field(this, f);
     FieldRef inherited = platformField(f, receiver);
     if (inherited != null) return AndroidContext.field(this, inherited, receiver);
-    if (f.owner().equals(Descriptors.JAVA) && receiver instanceof Obj o) return Descriptors.number(this, o);
+    if (f.owner().equals(Descriptors.JAVA) && f.name().equals("descriptor") && f.type().equals("I") && receiver instanceof Obj o)
+      return Descriptors.number(this, o);
+    GuestMember member = GuestMember.flagsOwner(f, receiver);
+    if (member != null) return member.accessFlags;
     if (f.owner().equals(GuestLoaders.BASE) && f.name().equals("pathList") && receiver instanceof Obj o)
       return loaders.pathList(o);
     if (f.owner().equals(GuestPathList.TYPE) && receiver instanceof Obj o && o.data instanceof GuestPathList list)
@@ -542,14 +565,20 @@ final class Vm {
   }
 
   void put(FieldRef f, Object receiver, Object value) {
+    GuestMember member = GuestMember.flagsOwner(f, receiver);
+    if (member != null) { member.accessFlags = (int) value; return; }
+    if (f.owner().equals(Descriptors.JAVA) && f.name().equals("descriptor") && f.type().equals("I") && receiver instanceof Obj o) {
+      Descriptors.number(o, (int) value);
+      return;
+    }
     if (f.owner().equals(GuestPathList.TYPE) && f.name().equals("dexElements")
         && receiver instanceof Obj o && o.data instanceof GuestPathList list) {
       list.set(this, (Object[]) value);
       return;
     }
-    if (platform(f.owner())) { AndroidContext.put(f, receiver, value); return; }
+    if (platform(f.owner())) { AndroidContext.put(this, f, receiver, value); return; }
     FieldRef inherited = platformField(f, receiver);
-    if (inherited != null) { AndroidContext.put(inherited, receiver, value); return; }
+    if (inherited != null) { AndroidContext.put(this, inherited, receiver, value); return; }
     java.lang.invoke.VarHandle library = libraryField(f, receiver);
     if (library != null) { Core.putField(this, library, f.type(), receiver, value); return; }
     slot(f.owner(), f.name(), f.type(), receiver).set(value);
@@ -589,18 +618,31 @@ final class Vm {
   }
 
   private int invoke(DexMethod m, long[] p, Object[] r) {
-    boundary(m, p, r);
+    try { m.invoke(this, p, r); }
+    catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { throw thrown(e); }
     return (int) p[0];
   }
 
-  /** Enters guest code from the host, which sees every guest exception as a Thrown. */
-  private Object boundary(DexMethod m, long[] p, Object[] r) {
-    try {
-      return m.invoke(this, p, r);
-    } catch (RuntimeException | StackOverflowError | OutOfMemoryError e) {
-      if (e instanceof Thrown || Interpreter.guest(e) == null) throw e;
-      throw new Thrown(e);
+  /**
+   * What ended a call into the guest, for the host that made it: a guest exception is a Thrown, whether an app's method
+   * or the platform's threw it, and has the guest's frames. The engine's own failure is thrown again as it is.
+   */
+  Thrown thrown(Throwable e) {
+    Object value = Interpreter.guest(e);
+    if (value == null) {
+      if (e instanceof Error own) throw own;
+      throw (RuntimeException) e;
     }
+    stack.note(value);
+    if (e instanceof Thrown known) return known;
+    Thrown made = new Thrown(e);
+    made.plain = true;
+    return made;
+  }
+
+  /** What to report when nobody caught it: a plain exception with no app code around it is the engine's own failure. */
+  Throwable uncaught(Throwable t) {
+    return t instanceof Thrown e && e.plain && !stack.inApp(e.getCause()) ? e.getCause() : t;
   }
 
   Object invoke(int opcode, MethodRef m, Object[] words) {
@@ -626,6 +668,25 @@ final class Vm {
 
   /** A call by name with boxed words: from the framework, reflection and natives, and every call the platform answers. */
   Object dispatch(String owner, MethodKey k, Object receiver, Object[] words, String caller) {
+    try { return mocks.asks(k) ? mocked(owner, k, receiver, words, caller) : answer(owner, k, receiver, words, caller); }
+    catch (RuntimeException | StackOverflowError | OutOfMemoryError e) { throw thrown(e); }
+  }
+
+  /** A platform method that a mocking library put its question ahead of. */
+  private Object mocked(String owner, MethodKey k, Object receiver, Object[] words, String caller) {
+    DexClass root = definition(owner);
+    if (root != null) {
+      if (named(root, k, receiver != null) != null) return answer(owner, k, receiver, words, caller); // the app's own version
+      owner = root.platformParent;
+    }
+    Object mock = mocks.ask(owner, k, receiver, words);
+    if (mock != GuestMocks.NOT_MOCKED) return mock;
+    Object result = answer(owner, k, receiver, words, caller);
+    if (k.name.equals("<init>")) mocks.made(owner, k, receiver, words);
+    return result;
+  }
+
+  private Object answer(String owner, MethodKey k, Object receiver, Object[] words, String caller) {
     String name = k.name, descriptor = k.descriptor, key = k.text();
     if (receiver instanceof Obj obj && obj.data instanceof GuestMember member && !(receiver instanceof Inst))
       { if (member.matches(key)) return member.call(this, key, words, caller); }
@@ -636,8 +697,7 @@ final class Vm {
     if (root == null && receiver == null && missing(owner) && !(instrumentation != null && InstrumentationApi.handles(owner)))
       throw new Thrown(new NoClassDefFoundError(binaryName(owner)));
     if (root != null) {
-      DexMethod m = root.declared(k);
-      if (m == null && receiver != null && !name.equals("<init>")) m = root.defaultMethod(k);
+      DexMethod m = named(root, k, receiver != null);
       if (m != null) {
         if (m.isStatic() != (receiver == null)) throw new Thrown(new IncompatibleClassChangeError(key));
         if (receiver == null) m.owner.initialize();
@@ -663,11 +723,12 @@ final class Vm {
       if (key.equals("hashCode()I")) return Peer.hash(this, obj);
       if (key.equals("toString()Ljava/lang/String;")) {
         if (framework(owner)) {
-          Object text = Platform.invoke(this, owner, key, obj, args);
+          Object text = Peer.text(this, owner, obj);
+          if (text == Peer.UNMADE) return binaryName(obj.type) + "@" + Integer.toHexString(Header.hash(obj));
           if (text != Platform.MISSING) return text;
         }
         if (obj.data instanceof GuestThreads.State s) return "Thread[" + s.name + "," + s.priority + ",main]";
-        if (HostApi.boot(owner)) return binaryName(obj.type) + "@" + Integer.toHexString(System.identityHashCode(obj));
+        if (HostApi.boot(owner)) return binaryName(obj.type) + "@" + Integer.toHexString(Header.hash(obj));
       }
     }
     if (framework(owner)) {
@@ -675,7 +736,7 @@ final class Vm {
       catch (UnsupportedOperationException e) {
         // Every object prints as something. Platform classes with text of their own answer before this.
         if (receiver == null || !key.equals("toString()Ljava/lang/String;") || e.getMessage() == null || !e.getMessage().endsWith("." + key)) throw e;
-        return binaryName(type(receiver)) + "@" + Integer.toHexString(System.identityHashCode(receiver));
+        return binaryName(type(receiver)) + "@" + Integer.toHexString(Header.hash(receiver));
       }
     }
     if (caller != null && caller.startsWith(GuestDex.PREFIX)
@@ -691,6 +752,22 @@ final class Vm {
     return Core.invoke(this, owner, name, descriptor, k.params, receiver, args);
   }
 
+  /** The method of the APK that a call by name reaches in a class, or null when the platform answers. A new path may add an interface. */
+  private record Named(DexLinks[] path, DexClass root, MethodKey key, boolean instance, DexMethod method) {}
+  private final Named[] named = new Named[1024];
+
+  /** The framework calls the same few hundred again and again, most of which the app does not have: that took every class and interface above. */
+  private DexMethod named(DexClass root, MethodKey k, boolean instance) {
+    int at = (root.id ^ k.id) >>> 22;
+    Named known = named[at];
+    DexLinks[] now = path;
+    if (known != null && known.root == root && known.key == k && known.instance == instance && known.path == now) return known.method;
+    DexMethod m = root.declared(k);
+    if (m == null && instance && !k.name.equals("<init>")) m = root.defaultMethod(k);
+    named[at] = new Named(now, root, k, instance, m);
+    return m;
+  }
+
   /** Runs a DEX method with boxed words and boxes its result. */
   private Object enter(DexMethod m, Object[] words) {
     byte[] kinds = m.key.words;
@@ -704,7 +781,7 @@ final class Vm {
       case MethodKey.UPPER -> {}
       default -> p[at] = Interpreter.bits(words[at], m);
     }
-    Object result = boundary(m, p, r);
+    Object result = m.invoke(this, p, r);
     return switch (m.key.returns) {
       case 'I' -> (Object) (int) p[0];
       case 'J' -> (Object) p[0];
@@ -722,6 +799,8 @@ final class Vm {
     try {
       if ((m.access & 0x100) != 0) {
         Object[] values = Interpreter.box(m.key, !m.isStatic(), p, r);
+        if (instrumentation != null && GuestMocks.handles(m.owner.type)) return store(mocks.call(m.owner.type, m.key.text(), values), m.key.returns, p, m);
+        if (m instanceof DexClass.Answered known) return callStatic("Landroid/os/HiddenMembers;", known.answer, m.key.descriptor, values);
         Object result = Kit.has(m.owner.type) ? KitNatives.call(this, m.owner.type, m.key.text(), values) : natives.invoke(m.owner.type, m.key.text(), m.access, values);
         return store(result, m.key.returns, p, m);
       }

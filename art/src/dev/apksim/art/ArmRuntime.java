@@ -1,5 +1,6 @@
 package dev.apksim.art;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Modifier;
 import java.nio.file.Path;
 import java.util.*;
@@ -32,12 +33,14 @@ final class ArmRuntime {
   private final Set<String> rejected = new HashSet<>();
   private final Map<String, Long> traps = new HashMap<>();
   private final LongAdder instructions = new LongAdder(), calls = new LongAdder();
-  private final ThreadLocal<State> threads = new ThreadLocal<>();
+  // Weak: a test run's main thread outlives each test's app and would keep it by this state. The map has them.
+  private final ThreadLocal<WeakReference<State>> threads = new ThreadLocal<>();
+  private final Map<Thread, State> attached = Collections.synchronizedMap(new WeakHashMap<>());
   private final java.util.concurrent.atomic.AtomicLong threadIds = new java.util.concurrent.atomic.AtomicLong(0x100000000L);
 
   final class State {
     final int stack;
-    final long tls;
+    final long tls, stackBase;
     // Handles outlive native stacks until pthread_join or pthread_detach.
     final long threadId = threadIds.incrementAndGet(), env;
     final ArmJni.Refs refs = jni.new Refs();
@@ -45,11 +48,12 @@ final class ArmRuntime {
     int tid;
     volatile ArmCpu current;
     GuestDexNative child; // defining loader of the innermost JNI call, null for the app
+    long cleanup; // top __pthread_cleanup_t in this thread's guest frames
     long[] specific = new long[16];
     List<long[]> atExit; // C++ thread_local destructors: function, object
     long locale = -1; // LC_GLOBAL_LOCALE
     long dlerror, strtok;
-    volatile long signalMask;
+    volatile long signalMask = ArmSignals.ART_MASK;
     boolean nativeThread;
     final ArmSignals.Inbox inbox = new ArmSignals.Inbox();
     ArmSignals signals() { return signals; }
@@ -64,10 +68,28 @@ final class ArmRuntime {
       return frames.get(depth);
     }
 
-    State() { this(STACK); }
-    State(int stack) {
+    long stackTop() { return stackBase + stack & -16L; }
+
+    boolean onSignalStack(long sp) {
+      long base = signalStack[0], size = signalStack[2];
+      return signalStack[1] != 2 && base > 0 && size > 0 && size <= ArmMemory.SPACE - base
+          && sp > base && sp <= base + size;
+    }
+
+    /** SA_ONSTACK switches stacks only once. Nested handlers continue below the interrupted SP. */
+    long signalTop(long sp, int flags) {
+      if ((flags & 0x08000000) == 0 || signalStack[1] == 2 || onSignalStack(sp)) return sp;
+      long top = signalStack[0] + signalStack[2];
+      if (!onSignalStack(top)) throw ArmMemory.fault("invalid signal stack", signalStack[0]);
+      return top;
+    }
+
+    State() { this(0, STACK); }
+    State(long base, int stack) {
       this.stack = stack;
-      tls = mem.allocate(host != null ? 256 : TLS + stack); // native code has its thread's own stack and TLS
+      // Freeing TLS on detach must leave a stack supplied by pthread_attr_setstack with the app.
+      tls = mem.allocate(host != null ? 256 : base == 0 ? TLS + stack : TLS);
+      stackBase = base == 0 ? tls + TLS : base;
       if (host != null) mem.fill(tls, 256, 0);
       env = tls + 128;
       mem.write(tls, 8, tls);
@@ -77,7 +99,7 @@ final class ArmRuntime {
 
     ArmCpu cpu() {
       if (cpus.size() == depth) {
-        ArmCpu cpu = new ArmCpu(mem);
+        ArmCpu cpu = new ArmCpu(mem, nativeThread && host == null && vm.threads.virtualWorker());
         cpu.tls = tls;
         cpu.state = this;
         cpus.add(cpu);
@@ -119,11 +141,17 @@ final class ArmRuntime {
     Vm.Obj peer = vm.threads.current();
     if (peer != null) attachedPeers.put(state.threadId, peer);
     signals.started(state);
-    threads.set(state);
+    attached.put(Thread.currentThread(), state);
+    threads.set(new WeakReference<>(state));
+  }
+
+  private State known() {
+    WeakReference<State> known = threads.get();
+    return known == null ? null : known.get();
   }
 
   State state() {
-    State s = threads.get();
+    State s = known();
     if (s == null) attach(s = new State());
     return s;
   }
@@ -135,13 +163,16 @@ final class ArmRuntime {
   }
 
   private void detachActive() {
-    State s = threads.get();
+    State s = known();
     if (s != null) {
       if (!vm.threads.closed) libc.sync.finish(s);
       libc.looper.detach(s.tls);
       signals.finished(s);
+      // Only ArmThreads keeps a completed joinable thread, until pthread_join or pthread_detach.
+      attachedPeers.remove(s.threadId);
       mem.free(s.tls);
       for (long frame : s.frames) mem.free(frame);
+      attached.remove(Thread.currentThread());
       threads.remove();
     }
   }
@@ -159,6 +190,10 @@ final class ArmRuntime {
       Long known = traps.get(name);
       if (known != null) return known;
       long address = libc.dataSymbol(name);
+      // These NDK imports are pointer variables, not functions. A missing value is a null
+      // pointer in a guest cell, never the address of a trap. Keep it out of dlsym.
+      if (address == 0 && (name.startsWith("AMEDIAFORMAT_KEY_") || name.startsWith("SL_IID_") || name.startsWith("XA_IID_")))
+        address = mem.allocate(8);
       if (address == 0) {
         address = IMPORTS + 4L * imports.size();
         if (address >= SVC) throw new UnsatisfiedLinkError("ARM64 import limit");
@@ -210,7 +245,7 @@ final class ArmRuntime {
    * Java's below it: its frame of local references stays until it ends, as an attached thread's does.
    */
   State upcall() {
-    State s = threads.get();
+    State s = known();
     if (s == null) {
       if (vm.threads.closed) throw new java.util.concurrent.CancellationException("guest VM has closed");
       s = new State();
@@ -228,6 +263,18 @@ final class ArmRuntime {
   /** A thread the libraries made ends with an exception that nothing of theirs handles. */
   void died(Throwable error) { vm.threads.died(error); }
 
+  // Optional media constructors return a null handle on failure (native/ndk_returns.h).
+  // Only direct imports get this fallback. A probe through dlsym must still fail.
+  private ArmImport missingImport(String name) {
+    return switch (name) {
+      case "AMediaFormat_new", "AMediaExtractor_new", "AMediaMuxer_new", "AMediaDataSource_new", "AMediaDataSource_newUri",
+          "AMediaCodec_createCodecByName", "AMediaCodec_createDecoderByType", "AMediaCodec_createEncoderByType",
+          "AMediaCodecCryptoInfo_new", "AMediaCrypto_new", "AMediaDrm_createByUUID" ->
+          (cpu, state) -> { libc.errno(cpu, 38); return 0; };
+      default -> throw new UnsupportedOperationException("ARM64 unsupported import " + name);
+    };
+  }
+
   void answer(ArmCpu cpu, State s, long pc) {
     if (pc == SVC) {
       long x1 = cpu.x[1], x2 = cpu.x[2]; // a system call changes x0 only
@@ -242,7 +289,7 @@ final class ArmRuntime {
       ArmImport call = slot.call;
       if (call == null) {
         call = libc.bind(slot.name);
-        if (call == null) throw new UnsupportedOperationException("ARM64 unsupported import " + slot.name);
+        if (call == null) call = missingImport(slot.name);
         slot.call = call;
       }
       cpu.x[0] = call.call(cpu, s);
@@ -418,7 +465,7 @@ final class ArmRuntime {
   private record Call(Object type, String signature, boolean critical) {}
 
   private int executeOnLoad(long address, Vm.Thrown[] pendingOut) {
-    return (int) executeInternal(address, true, null, null, pendingOut);
+    return (int) executeInternal(address, true, null, null, pendingOut, 0);
   }
 
   long function(long address, long... args) {
@@ -433,18 +480,30 @@ final class ArmRuntime {
   }
 
   private Object execute(long address, boolean onLoad, Call method, Object[] words, long... args) {
-    return executeInternal(address, onLoad, method, words, null, args);
+    return executeInternal(address, onLoad, method, words, null, 0, args);
   }
 
-  private Object executeInternal(long address, boolean onLoad, Call method, Object[] words, Vm.Thrown[] onLoadPending, long... args) {
+  void signalHandler(long handler, int flags, long... args) {
+    mem.idle.enter();
+    try { executeInternal(handler, false, null, null, null, flags, args); }
+    finally { mem.idle.leave(); }
+  }
+
+  private Object executeInternal(long address, boolean onLoad, Call method, Object[] words, Vm.Thrown[] onLoadPending,
+                                 int signalFlags, long... args) {
     State state = state();
     ArmCpu parent = state.current;
     if (state.depth >= 512) throw new StackOverflowError("ARM64 callback depth");
     ArmCpu cpu = state.cpu();
     long frame = host != null ? state.frame() : 0;
-    long top = host != null ? HostArm.stack(frame) : parent == null ? state.tls + TLS + state.stack : parent.x[31] - 256 & -16;
-    if (host == null) if (top < state.tls + TLS + 4096 || top > state.tls + TLS + state.stack) throw new StackOverflowError("ARM64 stack");
-    cpu.x[31] = top;
+    if (host != null) cpu.x[31] = HostArm.stack(frame);
+    else {
+      long sp = state.signalTop(parent == null ? state.stackTop() : parent.x[31], signalFlags);
+      long top = parent == null ? sp & -16L : sp - 256 & -16L;
+      if ((top < state.stackBase + 4096 || top > state.stackTop()) && !state.onSignalStack(top))
+        throw new StackOverflowError("ARM64 stack");
+      cpu.x[31] = top;
+    }
     cpu.depth = parent == null ? 0 : parent.depth; // they share a Java stack
     elf.initTls(cpu.tls);
     ArmJni.Refs refs = state.refs;

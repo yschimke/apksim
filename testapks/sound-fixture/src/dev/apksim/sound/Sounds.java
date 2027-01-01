@@ -37,9 +37,9 @@ import java.util.Arrays;
 public class Sounds extends Activity {
   private static final String[] WAYS = {
     "track", "wav", "mp3", "ogg", "opus", "m4a", "movie", "webm", "loop", "pause", "resume", "seek", "speed", "quiet", "stop", "next", "early",
-    "seek-fast", "slow", "source", "source-twice", "source-late", "beat", "late", "hole", "cut", "seek-end", "call",
+    "seek-fast", "slow", "source", "source-twice", "source-late", "source-stuck", "again", "kept", "beat", "late", "hole", "cut", "seek-end", "call",
     "effect", "effect-mp3", "effects-loop", "effects-pause", "effects-resume", "effects-stop", "fast", "effects-steal",
-    "effects-beat", "effects-opus", "effects-mp4", "effects-hole", "effects-slot", "effects-oldest", "effects-clock", "effects-late", "effects-big", "effects-mix",
+    "effects-beat", "effects-opus", "effects-mp4", "effects-hole", "effects-slot", "effects-oldest", "effects-clock", "effects-late", "effects-big", "effects-gone", "effects-mix",
     "record", "memo", "memo-stop"
   };
 
@@ -123,6 +123,9 @@ public class Sounds extends Activity {
         reads = 2;
         source(false);
       }
+      case "source-stuck" -> stuck();
+      case "again" -> again();
+      case "kept" -> kept();
       case "beat" -> play(R.raw.beat, true, 1f);
       case "late" -> play(R.raw.late, false, 1f);
       case "hole" -> play(R.raw.hole, false, 1f);
@@ -155,6 +158,7 @@ public class Sounds extends Activity {
       case "effects-slot" -> slot();
       case "effects-late" -> lateLoop();
       case "effects-big" -> big();
+      case "effects-gone" -> gone();
       case "effects-clock" -> clock();
       case "effects-oldest" -> oldest();
       case "effects-mix" -> mix();
@@ -431,6 +435,20 @@ public class Sounds extends Activity {
     handler.postDelayed(() -> say("big: " + (used() - before >> 20) + " MB stay"), 4000);
   }
 
+  /** How long a pool's sound takes to load behind sixty of a pool that has been released. */
+  private void gone() {
+    SoundPool old = new SoundPool.Builder().build();
+    for (int i = 0; i < 60; i++) old.load(this, R.raw.vorbis, 1);
+    old.release();
+    long asked = SystemClock.elapsedRealtime();
+    SoundPool one = new SoundPool.Builder().build();
+    one.setOnLoadCompleteListener((p, id, status) -> {
+      say("gone: loaded after " + (SystemClock.elapsedRealtime() - asked) + " ms");
+      p.release();
+    });
+    one.load(this, R.raw.effect_ogg, 1);
+  }
+
   private static long used() {
     for (int i = 0; i < 3; i++) System.gc();
     return Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
@@ -449,6 +467,93 @@ public class Sounds extends Activity {
       for (int i = 0; i < 4; i++) p.play(id, 1f, 1f, 1, 0, 1f);
     });
     pool.load(this, R.raw.wav, 1);
+  }
+
+  /** Started twenty times while the app's own reader is stuck: how many threads wait for it. */
+  private void stuck() {
+    reads = 8;
+    source(false);
+    for (int i = 1; i <= 20; i++) {
+      handler.postDelayed(player::pause, 200 + 40 * i);
+      handler.postDelayed(player::start, 220 + 40 * i);
+    }
+    handler.postDelayed(() -> {
+      int threads = 0;
+      for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().equals("apksim-media-sound")) threads++;
+      say("stuck: " + threads + " threads");
+    }, 1100);
+  }
+
+  /** A sound that goes on after its file's stated end of 1 s. */
+  private byte[] longer() throws IOException {
+    try (InputStream in = getResources().openRawResource(R.raw.webm)) {
+      byte[] all = in.readAllBytes();
+      int at = 0;
+      while (all[at] != 0x44 || all[at + 1] != (byte) 0x89) at++;  // Duration
+      if (all[at + 2] == (byte) 0x88) ByteBuffer.wrap(all).putDouble(at + 3, 1000);
+      else ByteBuffer.wrap(all).putFloat(at + 3, 1000);
+      return all;
+    }
+  }
+
+  /** A sound that goes on after its file's stated end of 1 s, and the next one in the same player as soon as that has come. */
+  private void again() {
+    if (player != null) player.release();
+    player = new MediaPlayer();
+    try {
+      byte[] all = longer();
+      player.setDataSource(new MediaDataSource() {
+        @Override public long getSize() { return all.length; }
+        @Override public void close() {}
+        @Override
+        public int readAt(long position, byte[] buffer, int offset, int size) {
+          if (position >= all.length) return -1;
+          int n = (int) Math.min(size, all.length - position);
+          System.arraycopy(all, (int) position, buffer, offset, n);
+          return n;
+        }
+      });
+      player.setOnCompletionListener(p -> {
+        say("again: the first has ended");
+        p.setOnCompletionListener(null);
+        p.reset();
+        try (AssetFileDescriptor next = getResources().openRawResourceFd(R.raw.wav)) {
+          p.setDataSource(next);
+          p.prepare();
+          p.start();
+        } catch (IOException e) {
+          say("" + e);
+        }
+      });
+      player.prepare();
+      player.start();
+    } catch (IOException e) {
+      say("" + e);
+    }
+  }
+
+  /** A sound that goes on after its end, with 32 MB behind it in a file with no name, which is read into memory: what stays of it in a player that is reset and kept. */
+  private void kept() {
+    if (player != null) player.release();
+    File file = new File(getCacheDir(), "kept.webm");
+    long before = used();
+    player = new MediaPlayer();
+    try (java.io.RandomAccessFile all = new java.io.RandomAccessFile(file, "rw")) {
+      all.write(longer());
+      all.setLength(32 << 20);
+      file.delete();
+      player.setDataSource(all.getFD());
+      player.prepare();
+    } catch (IOException e) {
+      say("" + e);
+      return;
+    }
+    player.setOnCompletionListener(p -> {
+      say("kept: " + (used() - before >> 20) + " MB at its end");
+      p.reset();
+      handler.postDelayed(() -> say("kept: " + (used() - before >> 20) + " MB stay"), 1500);
+    });
+    player.start();
   }
 
   /** The app's own reader; [twice] is one so slow that a pause and a start come while it reads. */

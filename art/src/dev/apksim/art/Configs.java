@@ -30,7 +30,9 @@ final class Configs {
 
   private final Vm vm;
   private final Obj shared, metrics;
-  private final Set<Object> listeners = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+  private record Listener(Object handler, Object executor, long events) {}
+  private final Map<Object, Listener> listeners = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+  private int displayWidth, displayHeight, displayDpi, rotation;
   private Object languages; // LocaleManager.setOverrideLocaleConfig
   private List<Locale> override = List.of(); // LocaleManager.setApplicationLocales
   private volatile ResConfig wanted;
@@ -72,7 +74,14 @@ final class Configs {
     shared.fields = now;
     setMetrics(metrics);
     Resources.units(units(shared));
-    wanted = settings(now);
+    wanted = settings(now, null);
+    if (displayWidth != width || displayHeight != height || displayDpi != vm.framework.dpi || rotation != vm.framework.rotation) {
+      displayWidth = width;
+      displayHeight = height;
+      displayDpi = vm.framework.dpi;
+      rotation = vm.framework.rotation;
+      displayChanged();
+    }
     return before == null ? 0 : diff(before, now);
   }
 
@@ -103,17 +112,27 @@ final class Configs {
   private static int value(Map<String, Object> fields, String name) { return (int) fields.getOrDefault(name, 0); }
 
   /** What resource selection asks for with these values. */
-  private ResConfig settings(Map<String, Object> f) {
+  private ResConfig settings(Map<String, Object> f, Resources.Assets set) {
     List<Locale> locales = locales(f);
+    if (locales.size() > 1) locales = List.of(supported(locales, vm.resources.languages(set)));
     int keys = value(f, "keyboardHidden") == 2 ? 2 : value(f, "hardKeyboardHidden") == 2 ? 3 : 1;
     return ResConfig.of(locales.isEmpty() ? vm.resources.locale() : locales.get(0), value(f, "orientation"), value(f, "touchscreen"), value(f, "densityDpi"),
         value(f, "keyboard"), value(f, "navigation"), keys | value(f, "navigationHidden") << 2, vm.framework.width, vm.framework.height,
         value(f, "screenLayout") & 255, value(f, "uiMode"), value(f, "smallestScreenWidthDp"), value(f, "screenWidthDp"), value(f, "screenHeightDp"),
-        value(f, "colorMode"));
+        value(f, "colorMode"), value(f, "mcc"), value(f, "mnc"));
   }
 
-  /** The configuration of a context made for another one, as resource selection sees it. */
-  ResConfig settings(Obj config) { return settings(config.fields); }
+  /** Of the languages the user prefers, the first that the resources have. English counts as one they do. */
+  private static Locale supported(List<Locale> wanted, Set<String> have) {
+    for (Locale l : wanted) {
+      String language = l.getLanguage();
+      if (language.equals("en") || have.stream().anyMatch(h -> h.equals(language) || h.startsWith(language + "-"))) return l;
+    }
+    return wanted.get(0);
+  }
+
+  /** The configuration of a context made for another one, as resource selection sees it with these APKs, or the app's own. */
+  ResConfig settings(Obj config, Resources.Assets set) { return settings(config.fields, set); }
 
   /** The shared configuration with another laid over it. */
   Obj overlay(Obj base, Obj delta) {
@@ -131,7 +150,7 @@ final class Configs {
     if (!locales.isEmpty()) vm.resources.locale(locales.get(0));
     int mode = value(shared.fields, "uiMode") & 48;
     if (mode != 0) vm.framework.context.nightMode = mode == 32 ? 2 : 1;
-    wanted = settings(shared.fields);
+    wanted = settings(shared.fields, null);
     Resources.units(units(shared));
     metrics.fields = metrics(units(shared)).fields;
   }
@@ -439,6 +458,19 @@ final class Configs {
     };
   }
 
+  private void displayChanged() {
+    listeners.forEach((listener, registration) -> {
+      if ((registration.events & 4) == 0) return; // EVENT_TYPE_DISPLAY_CHANGED
+      Runnable changed = () -> {
+        if (listeners.get(listener) == registration) vm.call(listener, "onDisplayChanged", "(I)V", 0);
+      };
+      // A guest executor can run inline. Submit to it after leaving the configuration lock.
+      if (registration.executor != null)
+        vm.framework.loopers.postMain(() -> Tasks.execute(vm, registration.executor, changed));
+      else Tasks.post(vm, registration.handler, changed);
+    });
+  }
+
   private Object displays(String method, Object[] a) {
     Obj display = vm.framework.context.instance(DISPLAY);
     switch (method) {
@@ -448,11 +480,16 @@ final class Configs {
         if (Interpreter.length(all) == 1) Interpreter.arrayPut(vm, all, 0, display);
         return all;
       }
-      // One display that never changes, so nothing is ever reported.
       case "registerDisplayListener(" + LISTENER + "Landroid/os/Handler;)V", "registerDisplayListener(Ljava/util/concurrent/Executor;J" + LISTENER + ")V" -> {
         Object listener = a.length == 2 ? a[0] : a[2];
         if (listener == null) throw new Vm.Thrown(new IllegalArgumentException("listener must not be null"));
-        listeners.add(listener);
+        if (a.length == 2) {
+          Object handler = a[1] == null ? vm.framework.loopers.looper() : a[1];
+          listeners.put(listener, new Listener(handler, null, 4));
+        } else {
+          if (a[0] == null) throw new Vm.Thrown(new NullPointerException("executor"));
+          listeners.put(listener, new Listener(null, a[0], (long) a[1]));
+        }
         return null;
       }
       case "unregisterDisplayListener(" + LISTENER + ")V" -> {
@@ -466,28 +503,32 @@ final class Configs {
     }
   }
 
-  private Obj bounds() {
+  private Obj bounds(Obj manager) {
     Obj rect = vm.allocate(RECT), made = vm.allocate(BOUNDS);
     ArtSystemBars sys = ArtSystemBars.of(vm);
     ArtSkin skin = ArtSkin.of(vm);
     int top = sys.statusPx(vm.framework), bottom = sys.navPx(vm.framework);
+    // An activity's manager sees its window's visibility. Keep the physical sizes for getInsetsIgnoringVisibility.
+    Win window = manager.data instanceof AddedWindows.LocalManager local ? local.parent().win : null;
+    int hidden = (top == 0 || window != null && window.statusHidden() ? 1 : 0)
+        | (bottom == 0 || window != null && window.navHidden() ? 2 : 0);
     Obj[] corners = {skin.roundedCornerObj(vm.framework, 0), skin.roundedCornerObj(vm.framework, 1),
         skin.roundedCornerObj(vm.framework, 2), skin.roundedCornerObj(vm.framework, 3)};
     vm.call(rect, "<init>", "(IIII)V", 0, 0, vm.framework.width, vm.framework.height);
     vm.call(made, "<init>", "(" + RECT + "Landroid/view/WindowInsets;F)V", rect,
-        Insets.window(top, bottom, 0, (top == 0 ? 1 : 0) | (bottom == 0 ? 2 : 0),
+        Insets.window(top, bottom, 0, hidden,
             top == 0 && bottom == 0 ? 0 : vm.framework.width, new int[]{vm.framework.width, vm.framework.height},
             skin.cutoutObj(vm.framework), corners),
         Float.floatToIntBits(vm.framework.dpi / 160f));
     return made;
   }
 
-  private Object windows(String method, Object[] a) {
+  private Object windows(String method, Obj self, Object[] a) {
     return switch (method) {
       case "getDefaultDisplay()" + DISPLAY -> vm.framework.context.instance(DISPLAY);
-      case "getCurrentWindowMetrics()" + BOUNDS, "getMaximumWindowMetrics()" + BOUNDS -> bounds();
+      case "getCurrentWindowMetrics()" + BOUNDS, "getMaximumWindowMetrics()" + BOUNDS -> bounds(self);
       case "isCrossWindowBlurEnabled()Z" -> 1;
-      default -> AddedWindows.invoke(vm, method, a);
+      default -> AddedWindows.invoke(vm, self, method, a);
     };
   }
 
@@ -562,7 +603,7 @@ final class Configs {
       case PRODUCT -> self == vm.framework.context.instance(PRODUCT) ? configs.product(method) : Platform.MISSING;
       case EDID -> self == vm.framework.context.instance(EDID) ? edid(method) : Platform.MISSING;
       case MANAGER -> configs.displays(method, a);
-      case WINDOW -> configs.windows(method, a);
+      case WINDOW -> configs.windows(method, self, a);
       case BOUNDS -> configs.windowMetrics(method, self, a);
       case UI -> configs.uiMode(method, a);
       case LOCALES -> configs.languages(method, a);

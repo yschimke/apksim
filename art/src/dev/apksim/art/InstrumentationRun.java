@@ -330,11 +330,11 @@ final class InstrumentationRun {
     StringWriter text = new StringWriter();
     PrintWriter out = new PrintWriter(text);
     if (failure instanceof Vm.Thrown e) {
-      vm.stack.print(vm, e.value, out);
+      vm.stack.report(vm, e, out);
       // The VM wrapper owns suppressed hook failures, separate from the guest exception.
       for (Throwable other : e.getSuppressed()) {
         out.print("Suppressed: ");
-        if (other instanceof Vm.Thrown hook) vm.stack.print(vm, hook.value, out);
+        if (other instanceof Vm.Thrown hook) vm.stack.report(vm, hook, out);
         else other.printStackTrace(out);
       }
     } else failure.printStackTrace(out);
@@ -342,8 +342,8 @@ final class InstrumentationRun {
   }
 
   static int run(Path apk, Path testApk, Map<String, String> args, String locale, String device, String permissions,
-      Connectivity.Profile profile, boolean allowNative, boolean translateArm, List<Path> plugins, Main.Environment environment) throws Exception {
-    return run(apk, testApk, args, locale, device, permissions, profile, allowNative, translateArm, plugins, environment, Options.NONE);
+      Connectivity.Profile profile, GuestNatives.Mode nativeMode, List<Path> plugins, Main.Environment environment) throws Exception {
+    return run(apk, testApk, args, locale, device, permissions, profile, nativeMode, plugins, environment, Options.NONE);
   }
 
   private record WorkerUnit(String nonce, String number, Map<String, String> args) {}
@@ -393,9 +393,11 @@ final class InstrumentationRun {
   }
 
   static int run(Path apk, Path testApk, Map<String, String> args, String locale, String device, String permissions,
-      Connectivity.Profile profile, boolean allowNative, boolean translateArm, List<Path> plugins, Main.Environment environment,
+      Connectivity.Profile profile, GuestNatives.Mode nativeMode, List<Path> plugins, Main.Environment environment,
       Options options) throws Exception {
-    Apk archive = Apk.read(apk), tests = Apk.read(testApk);
+    // A library's test APK tests itself: it is the app too.
+    boolean self = java.nio.file.Files.isSameFile(apk, testApk) || java.nio.file.Files.size(apk) == java.nio.file.Files.size(testApk) && java.nio.file.Files.mismatch(apk, testApk) == -1;
+    Apk archive = Apk.read(apk), tests = self ? archive : Apk.read(testApk);
     ArtManifest manifest = archive.manifest();
     if (Boolean.getBoolean("apksim.deps") && (options.coverage != null ||
         options.childFlags != null && manifest.hasSecondaryProcesses()))
@@ -409,9 +411,10 @@ final class InstrumentationRun {
     if (!manifest.packageName().equals(tests.manifest().instrumentationTarget()))
       throw new IllegalArgumentException(testApk.getFileName() + " targets " + tests.manifest().instrumentationTarget() + ", not " + manifest.packageName());
     var files = new ArrayList<>(archive.files());
-    files.addAll(tests.files());
+    if (!self) files.addAll(tests.files());
 
     PrintStream out = System.out;
+    CallShapes.lasting = false; // what a guest compiled goes with it
     InputStream protocolIn = null;
     if (options.pooled || options.testWorker) {
       protocolIn = new BufferedInputStream(System.in);
@@ -442,7 +445,7 @@ final class InstrumentationRun {
           unitArgs.putAll(unit.args);
           boolean list = Boolean.parseBoolean(unitArgs.get("log"));
           Outcome result = runOnce(apk, testApk, archive, tests, manifest, runner, files, unitArgs, locale, device,
-              permissions, profile, allowNative, translateArm, manager, environment, options,
+              permissions, profile, nativeMode, manager, environment, options,
               list ? null : bundles, list ? null : coverage, out, false);
           totalFailures += result.failures;
           brokenListeners += result.brokenListeners;
@@ -468,7 +471,7 @@ final class InstrumentationRun {
     Outcome result;
     try (ServicePlugins manager = plugins.isEmpty() || list ? null : ServicePlugins.open(null, plugins)) {
       result = runOnce(apk, testApk, archive, tests, manifest, runner, files, args, locale, device, permissions,
-          profile, allowNative, translateArm, manager, environment, options, bundles, coverage, out, true);
+          profile, nativeMode, manager, environment, options, bundles, coverage, out, true);
     } finally {
       if (coverage != null) coverage.write();
     }
@@ -494,9 +497,12 @@ final class InstrumentationRun {
     }
   }
 
+  /** The app may fail on its own thread as its listeners are told something: the seconds they have to finish, or one half way through would fail too. */
+  private static final int LISTENERS = 10;
+
   private static void finishCallbacks(Vm guest, TestListeners listeners, Runnable callbacks) {
     try {
-      InstrumentationApi.test(guest, callbacks);
+      InstrumentationApi.test(guest, callbacks, LISTENERS);
     } finally {
       // JUnit already has this test's outcome. Drain new misses before a shared guest starts its next test.
       String missed = HarReplay.takeUnmatched(guest);
@@ -507,9 +513,39 @@ final class InstrumentationRun {
     }
   }
 
+  /** Closes what a test left open. False when this guest should not run another: it could not, or the heap is filling up. */
+  private static boolean leave(Vm guest) {
+    try {
+      if (!guest.framework.finished()) guest.framework.closeAll();
+      for (int i = 0; i < 64 && guest.framework.loopers.dispatch(guest.framework.now()); i++) {} // what closing posted is this test's
+      guest.threads.checkFailure();
+      guest.instrumentation.grants.run(); // a test that asks whether it has a permission would skip itself
+    } catch (RuntimeException | AssertionError e) {
+      System.err.println("[apksim] closing the app after a test: " + trace(guest, e));
+      return false;
+    }
+    for (var pool : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) {
+      var left = pool.getType() == java.lang.management.MemoryType.HEAP ? pool.getCollectionUsage() : null;
+      if (left != null && left.getMax() > 0 && left.getUsed() > left.getMax() / 2) return false;
+    }
+    return true;
+  }
+
+  /** Ends a guest between two tests. How many listeners of its run broke. */
+  private static int retire(Vm guest, TestListeners listeners) {
+    try (Database databases = guest.framework.database; GuestThreads threads = guest.threads) {
+      if (listeners != null) finishCallbacks(guest, listeners, listeners::runFinished);
+    } catch (RuntimeException | AssertionError e) {
+      System.err.println("[apksim] after the last test of an app: " + trace(guest, e));
+    }
+    guest.net.flush();
+    if (guest.nativeWebView) dev.apksim.webview.Mac.reset();
+    return listeners == null ? 0 : listeners.failures;
+  }
+
   private static Outcome runOnce(Path apk, Path testApk, Apk archive, Apk tests, ArtManifest manifest, String runner,
       List<DexFile> files, Map<String, String> args, String locale, String device, String permissions,
-      Connectivity.Profile profile, boolean allowNative, boolean translateArm, ServicePlugins manager,
+      Connectivity.Profile profile, GuestNatives.Mode nativeMode, ServicePlugins manager,
       Main.Environment environment, Options options, TestBundles bundles, TestCoverage coverage,
       PrintStream out, boolean emitFooter) throws Exception {
     long start = System.nanoTime();
@@ -522,6 +558,7 @@ final class InstrumentationRun {
       environment.initialize(scanner, profile);
       scanner.framework.manifest = manifest;
       scanner.instrumentation = new InstrumentationApi(scanner, testApk, locale, tests.manifest(), args, options.testOutputs);
+      scanner.instrumentation.publish(scanner);
       suites = discover(scanner, tests, args);
     }
     if (deps != null) deps.finish("*", null);
@@ -538,21 +575,51 @@ final class InstrumentationRun {
     }
     Method end = lastRun;
     int brokenListeners = 0;
+    // As on a phone, the tests of a process share the app: starting it for each took most of a run. What an earlier test left
+    // behind fails no test, and neither does time that was skipped while a worker needed it: one that fails after others or after
+    // a skip runs once more, in an app of its own and in real time, and only that counts. Records of what one test alone did
+    // need a guest for each.
+    boolean keep = !Boolean.parseBoolean(args.get("apksimFreshApp")) && deps == null && manager == null
+        && environment.replay() == null && options.childFlags == null;
+    Vm kept = null;
+    TestListeners keptListeners = null;
     for (Suite suite : suites) {
-      // Each method normally gets a fresh guest, including its app data. Class fixtures need shared static state.
+      // Class fixtures need static state that starts and ends with the class.
+      if (suite.shared() && kept != null) {
+        brokenListeners += retire(kept, keptListeners);
+        if (options.activeVm != null) options.activeVm[0] = null;
+        kept = null;
+        keptListeners = null;
+      }
+      boolean lasting = keep && !suite.shared();
+      // Not for a class with fixtures, whose tests belong together, nor for what records or replays a run.
+      boolean rerun = !suite.shared() && deps == null && manager == null && environment.replay() == null && options.childFlags == null;
       List<Method> runnable = suite.methods.stream().filter(m -> !suite.ignores(m)).toList();
-      Vm vm = null;
-      TestListeners listeners = null;
+      Vm vm = kept;
+      TestListeners listeners = keptListeners;
       String setupFailure = null;
       boolean setupAssumption = false;
-      for (Method method : suite.methods) {
-        report.current++;
-        report.status(suite, method, 1, null);
+      boolean again = false;
+      for (int i = 0; i < suite.methods.size(); i++) {
+        Method method = suite.methods.get(i);
+        if (!again) {
+          report.current++;
+          report.status(suite, method, 1, null);
+        }
         if (list || !runnable.contains(method)) {
           if (listeners == null) unheard.add(method.described(suite));
           else {
             TestListeners told = listeners;
-            finishCallbacks(vm, told, () -> told.ignored(method.described(suite)));
+            try { finishCallbacks(vm, told, () -> told.ignored(method.described(suite))); }
+            catch (RuntimeException | AssertionError e) { // of what an earlier test left behind: no reason to end the run
+              System.err.println("[apksim] at an ignored test: " + trace(vm, e));
+              if (lasting) {
+                brokenListeners += retire(vm, told);
+                if (options.activeVm != null) options.activeVm[0] = null;
+                kept = vm = null;
+                keptListeners = listeners = null;
+              }
+            }
           }
           report.status(suite, method, (!list || listIgnored) && !runnable.contains(method) ? -3 : 0, null);
           continue;
@@ -562,11 +629,15 @@ final class InstrumentationRun {
           report.status(suite, method, setupAssumption ? -4 : -2, setupFailure);
           continue;
         }
-        report.executed++;
-        boolean first = vm == null, last = !suite.shared() || runnable.get(runnable.size() - 1) == method;
+        if (!again) report.executed++;
+        boolean first = vm == null, used = !first, retried = again;
+        boolean last = lasting ? method == end : !suite.shared() || runnable.get(runnable.size() - 1) == method;
         if (first) vm = new Vm(files, manifest.packageName());
         Vm guest = vm;
         if (options.activeVm != null) options.activeVm[0] = guest;
+        // Only where a test that needed the time can have it in a second run. Processes of one app also share their uptime,
+        // which one of them cannot move.
+        guest.framework.skipsIdle = rerun && !retried && !environment.realtimeClock();
         guest.bundles = bundles;
         guest.dependencies = deps;
         guest.coverage = coverage;
@@ -605,8 +676,9 @@ final class InstrumentationRun {
             environment.apply(vm);
             if (manager != null) manager.attach(vm);
             vm.natives.moveSharedData = options.moveSharedData;
-            if (allowNative) vm.natives.enable(apk, translateArm);
+            vm.natives.enable(apk, nativeMode);
             vm.instrumentation.start(vm, runner, manifest.application());
+            vm.instrumentation.grants = app.context.permissions.keep();
             for (String b : environment.broadcasts()) Broadcasts.sendShell(vm, b);
             InstrumentationApi.idle(vm);
             TestListeners[] made = new TestListeners[1];
@@ -617,7 +689,7 @@ final class InstrumentationRun {
               InstrumentationApi.test(guest, () -> {
                 told.runStarted(runner, suite.shared() ? suite.methods.stream().map(m -> m.described(suite)).toList() : List.of(described));
                 unheard.forEach(told::ignored);
-              });
+              }, LISTENERS);
               unheard.clear();
             }
             if (suite.shared()) {
@@ -631,7 +703,7 @@ final class InstrumentationRun {
           if (listeners != null) {
             TestListeners told = listeners;
             started = true;
-            InstrumentationApi.test(guest, () -> told.started(described));
+            InstrumentationApi.test(guest, () -> told.started(described), LISTENERS); // a crash that the test before left behind
           }
           InstrumentationApi.test(guest, () -> {
             try { suite.test(guest, method); }
@@ -664,6 +736,8 @@ final class InstrumentationRun {
             last = true;
           }
         } finally {
+          last |= lasting && code == -2; // what runs next starts afresh
+          boolean repeats = false;
           if (deps != null && suite.shared() && last && ready) deps.defer(method.reported(suite), method.name);
           // Teardown can still fail or leave an unmatched request. Settle the outcome while the
           // guest can still deliver testFailure before testFinished and JUnit's final Result.
@@ -690,10 +764,12 @@ final class InstrumentationRun {
               code = -2;
               trace = (trace == null ? "" : trace + "\n") + missed;
             }
+            repeats = rerun && !retried && code == -2 && (used || guest.framework.skipped());
             if (listeners != null) {
               TestListeners told = listeners;
               Throwable cause = failure;
-              boolean ignored = code == -3, assumption = code == -4, finish = started, close = last;
+              // A test that runs again: a report must not have it failed.
+              boolean ignored = code == -3, assumption = code == -4 || repeats, finish = started, close = last, ended = method == end && !repeats;
               finishCallbacks(guest, told, () -> {
                 if (ignored) told.ignored(described);
                 else {
@@ -701,7 +777,7 @@ final class InstrumentationRun {
                   if (finish) told.finished(described);
                 }
                 if (close) {
-                  if (method == end) trailing.forEach(told::ignored);
+                  if (ended) trailing.forEach(told::ignored);
                   told.runFinished();
                 }
               });
@@ -723,11 +799,26 @@ final class InstrumentationRun {
             }
           }
           guest.framework.windows.flushMovie();
+          // What failed only as the listeners were told is no reason either: they hear of the test twice.
+          again = repeats || rerun && !retried && code == -2 && (used || guest.framework.skipped());
           TestMovies movies = guest.movies;
           guest.movies = null;
-          if (movies != null) movies.finish(code == -2);
+          if (movies != null) movies.finish(code == -2 && !again);
           if (code == -3) report.executed--;
-          if (bundles != null) bundles.testFinished(guest, code == 0, code == -2);
+          if (bundles != null) bundles.testFinished(guest, code == 0, code == -2 && !again);
+        }
+        if (lasting && vm != null && (code == -2 || !leave(vm))) {
+          brokenListeners += retire(vm, listeners);
+          if (options.activeVm != null) options.activeVm[0] = null;
+          vm = null;
+          listeners = null;
+        }
+        kept = lasting ? vm : null;
+        keptListeners = lasting ? listeners : null;
+        if (again) {
+          System.err.println("[apksim] " + method.reported(suite) + "#" + method.name + " failed after other tests or skipped time: again in an app of its own, in real time");
+          i--;
+          continue;
         }
         if (code == -2) report.failures++;
         report.status(suite, method, code, trace);

@@ -762,14 +762,21 @@ def check_h264_pacing(url, token, app, a):
     s.ws.s.close()
 
 
-def print_drag_keys(drag, turns):
-    """What a keyframe in a drag came after, for the run that fails on one: a stream drops to a keyframe when more than six
-    frames wait at the server, so something held them up. The ages (from the app's frame to this tab) grow when it was the
-    instance or the server; this script's own longest turn, when it was this tab, its acks with it."""
-    for i in (i for i, f in enumerate(drag) if f[7]):
-        near = range(max(0, i - 8), min(len(drag), i + 3))
-        print(f"     keyframe at frame {i} of the drag; frames {near[0]}-{near[-1]}, ms since the one before was drawn / arrived, age: "
-              + ", ".join(f"{drag[j][1] - drag[j - 1][1]:.0f}/{drag[j][0] - drag[j - 1][0]:.0f} {drag[j][0] - drag[j][1]:.0f}" for j in near if j)
+def print_drag(t_drag, drag, turns):
+    """Where a drag's frames went, for the run that fails: what a keyframe came after, and on a slow link (--ack-delay),
+    where drops to a keyframe are expected, every frame. A stream drops to a keyframe when more than six frames wait at
+    the server, so something held them up. The ages (from the app's frame to this tab) grow when it was the instance or
+    the server; this script's own longest turn, when it was this tab, its acks with it. A long gap before a K is the frames
+    the server dropped until that keyframe, in runs that pass too. One longer than a round trip before any other frame is a
+    pause: of the instance when the frames' drawing has it, of the server when only their arrival does. Even gaps over the
+    link's (a round trip per window) are a pace too slow."""
+    ranges = [range(len(drag))] if ACK_DELAY_MS and drag else \
+        [range(max(0, i - 8), min(len(drag), i + 3)) for i, f in enumerate(drag) if f[7]]
+    at = [(t_drag * 1000, t_drag * 1000)] + [(f[0], f[1]) for f in drag]  # the first frame's gaps are from the drag's start
+    for near in ranges:
+        print(f"     frames {near[0]}-{near[-1]} of the drag (K: a keyframe), ms since the one before was drawn / arrived, age: "
+              + ", ".join(f"{'K ' if drag[j][7] else ''}{at[j + 1][1] - at[j][1]:.0f}/{at[j + 1][0] - at[j][0]:.0f} {drag[j][0] - drag[j][1]:.0f}"
+                          for j in near)
               + f"; this script's longest turns {' '.join(f'{t * 1000:.0f}' for t in sorted(turns)[-3:])} ms", flush=True)
 
 
@@ -800,17 +807,16 @@ def check_h264(url, token, app, a):
         turns.append(time.time() - t)
     drag_s = time.time() - t_drag
     drag = s.frames[n0:]
-    s.ws.send("touch up 400 580")
-    s.pump(0.5)
     # (On a slow link, --ack-delay, a window at its cap leaves frames waiting past six: the stream then drops to
     # keyframes, as designed, so only the frames are counted.)
     s.stats = {}
-    s.ws.send("stats")
+    s.ws.send("stats")  # still dragging: half a second later a pace that was too slow has gone (issue 1807)
     s.pump(3, until=lambda: "window" in s.stats)
+    s.ws.send("touch up 400 580")
+    s.pump(0.5)
     print(f"     H.264 drag: {len(drag)} frames in {drag_s:.2f} s; window {s.stats.get('window')}, pace {s.stats.get('paceMs')} ms,"
           f" key drops {s.stats.get('keyDrops')}, tab busy {s.stats.get('busyMs')} ms, {s.stats.get('tabFrameMs')} ms a frame, ack round trip {s.stats.get('ackRttMs')} ms")
-    if not ACK_DELAY_MS:
-        print_drag_keys(drag, turns)
+    print_drag(t_drag, drag, turns)
     check(len(drag) > 10 and (ACK_DELAY_MS or not any(f[7] for f in drag)), f"delta frames while dragging ({len(drag)}, no keyframes)")
     drag_mb_s = sum(f[3] for f in drag) / drag_s / 1e6
     # A still screen still answers a keyframe request (a tab whose decoder failed asks for one).
@@ -884,8 +890,7 @@ def check_vp9(url, token, app, a):
     drag = s.frames[n0:]
     s.ws.send("touch up 400 700")
     s.pump(0.5)
-    if not ACK_DELAY_MS:
-        print_drag_keys(drag, turns)
+    print_drag(t_drag, drag, turns)
     check(len(drag) > 5 and (ACK_DELAY_MS or not any(f[7] for f in drag)),
           f"{s.codec}: delta frames while dragging ({len(drag)}, no keyframes)")
     s.pump(1)
@@ -1002,6 +1007,16 @@ def wait_held(url, token, sid, want=True, seconds=10):
     return session_state(url, token, sid)
 
 
+def input_owner(s, action, expected):
+    n = len(s.texts)
+    s.ws.send("input " + action)
+    prefix = 'd {"inputOwner"'
+    s.pump(8, until=lambda: any(t.startswith(prefix) for t in s.texts[n:]))
+    reply = next((json.loads(t[2:]) for t in s.texts[n:] if t.startswith(prefix)), {})
+    check(reply == {"inputOwner": expected, "handoff": action != "status"},
+          f"input {action}: expected {expected}, got {reply}")
+
+
 def rejoin_check(url, token, app, device, first_frame_timeout):
     """Issue 529: `hold`, a closed socket, and /ws?rejoin=ID&hold=TOKEN taking the session back."""
     status, body = http(url, "/api/status", token)
@@ -1079,6 +1094,17 @@ def rejoin_check(url, token, app, device, first_frame_timeout):
     again = WS(url, f"/ws?rejoin={sid}&hold={hold}", {"Origin": parts(url)[2], **({"Cookie": "apksim_token=" + token} if token else {})})
     check(again.status == 409, f"rejoin: the token works once ({again.status})")
     again.s.close()
+
+    # A hold keeps the runtime's socket, but cannot give the next tab the previous one's claim.
+    input_owner(r, "status", "free")
+    input_owner(r, "take", "owned")
+    input_owner(r, "release", "free")
+    input_owner(r, "take", "owned")
+    h = arm_hold(r)
+    close_ws(r)
+    wait_held(url, token, sid)
+    r = rejoin_ws(url, token, sid, h["hold"])
+    input_owner(r, "status", "free")
 
     # Held, and nobody comes back: the session ends once the grace is over.
     h = arm_hold(r)

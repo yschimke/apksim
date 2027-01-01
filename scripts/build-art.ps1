@@ -5,10 +5,19 @@ $suffix = if ($env:OS -eq 'Windows_NT') { '.exe' } else { '' }
 $javac = "javac$suffix"
 $jar = "jar$suffix"
 $java = "java$suffix"
-if ($env:JAVA_HOME) {
-  $javac = Join-Path $env:JAVA_HOME "bin/$javac"
-  $jar = Join-Path $env:JAVA_HOME "bin/$jar"
-  $java = Join-Path $env:JAVA_HOME "bin/$java"
+$jdk = if ($env:APKSIM_JDK) { $env:APKSIM_JDK } else { $env:JAVA_HOME }
+if (-not $jdk -and (Get-Command $javac -CommandType Application -ErrorAction SilentlyContinue)) {
+  # Oracle's javapath can supply javac and java but leave jar pointing at an older JDK.
+  # Settings go to stderr, which Windows PowerShell treats as errors when redirected.
+  $settings = & { $ErrorActionPreference = 'Continue'; & $javac '-J-XshowSettings:properties' -version 2>&1 }
+  foreach ($line in $settings) {
+    if ($line -match '^\s*java\.home = (.+)$') { $jdk = $Matches[1]; break }
+  }
+}
+if ($jdk) {
+  $javac = Join-Path $jdk "bin/$javac"
+  $jar = Join-Path $jdk "bin/$jar"
+  $java = Join-Path $jdk "bin/$java"
 }
 foreach ($tool in $javac, $jar, $java) {
   if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -23,18 +32,16 @@ $out = Join-Path $work 'art.jar'
 $new = Join-Path $scratch 'art.jar'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $root 'art/src') -Recurse -Filter '*.java' -File |
              Select-Object -ExpandProperty FullName)
-foreach ($name in 'Axml', 'BinderLink', 'CompatTable', 'DeviceProfile', 'NodeSelector', 'JsonOut', 'PropSpec', 'net/Json', 'net/Conditions', 'video/Mp4', 'video/Mp4Writer', 'video/WebM', 'video/OggOpus', 'video/MediaProbe', 'webview/BrowserProvider', 'webview/NativeBrowser', 'webview/PageScripts', 'DataSeeds', 'SdcardSeeds') {
-  $sources += Join-Path $root "runtime/src/main/java/dev/apksim/$name.java"
-}
-$sources += Join-Path $root 'runtime/src/main/java/dev/apksim/dex/DexFile.java'
 New-Item -ItemType Directory -Force -Path $classes | Out-Null
 try {
-  # The ARM64 interpreter's memory and a standby's last shutdown hook use the JDK's own classes. --release hides them, so
+  # Guest memory, the standby shutdown hook and update verification use the JDK's own classes. --release hides them, so
   # those files are built apart.
-  & $javac -source 17 -target 17 '-Xlint:-options' -encoding UTF-8 --add-exports 'java.base/jdk.internal.misc=ALL-UNNAMED' `
+  $raw = Get-ChildItem -LiteralPath (Join-Path $root 'art/raw') -Filter '*.java' -File | Select-Object -ExpandProperty FullName
+  & $javac '-J-XX:TieredStopAtLevel=1' -source 17 -target 17 '-Xlint:-options' -encoding UTF-8 --add-exports 'java.base/jdk.internal.misc=ALL-UNNAMED' `
     --add-exports 'java.base/jdk.internal.access=ALL-UNNAMED' `
-    -d $classes (Join-Path $root 'art/raw/ArmRaw.java') (Join-Path $root 'art/raw/LastHook.java')
-  if ($LASTEXITCODE -ne 0) { throw 'Compilation of the guest memory accessors failed.' }
+    --add-exports 'java.base/sun.security.pkcs=ALL-UNNAMED' --add-exports 'java.base/sun.security.x509=ALL-UNNAMED' `
+    --add-exports 'java.base/sun.nio.ch=ALL-UNNAMED' -d $classes @raw
+  if ($LASTEXITCODE -ne 0) { throw 'Compilation of the JDK adapters failed.' }
   # The full list of source paths can exceed CreateProcess's 32K limit. javac treats
   # backslashes inside quotes as escapes. Keep the checkout path out of the file so
   # a non-ASCII home directory works even with JDK 17's system code page.
@@ -43,20 +50,20 @@ try {
     Set-Content -LiteralPath $list -Encoding ascii
   Push-Location -LiteralPath $root
   try {
-    & $javac --release 17 -encoding UTF-8 -classpath $classes -d $classes "@$list"
+    & $javac '-J-XX:TieredStopAtLevel=1' --release 17 -encoding UTF-8 -classpath $classes -d $classes '@art/src/runtime-sources.args' "@$list"
   } finally {
     Pop-Location
   }
   if ($LASTEXITCODE -ne 0) { throw 'Compilation of the local DEX interpreter failed.' }
   if ((& $javac -version) -match 'javac\s+(\d+)' -and [int]$Matches[1] -ge 22) {
-    $sqlite = Join-Path $root 'art/ffm/Sqlite.java'
-    & $javac --release 22 -encoding UTF-8 -classpath $classes -d $classes $sqlite
-    if ($LASTEXITCODE -ne 0) { throw 'Compilation of the SQLite adapter failed.' }
+    $ffm = Get-ChildItem -LiteralPath (Join-Path $root 'art/ffm') -Filter '*.java' -File | Select-Object -ExpandProperty FullName
+    & $javac '-J-XX:TieredStopAtLevel=1' --release 22 -encoding UTF-8 -classpath $classes -d $classes @ffm
+    if ($LASTEXITCODE -ne 0) { throw 'Compilation of the foreign API adapters failed.' }
   } else {
     Write-Host 'JDK 22+ needed for SQLite support, building without SQLite.'
   }
   $manifest = Join-Path $scratch 'manifest'
-  Set-Content -LiteralPath $manifest -Encoding ascii -Value 'Add-Exports: java.base/jdk.internal.misc java.base/jdk.internal.access'
+  Set-Content -LiteralPath $manifest -Encoding ascii -Value 'Add-Exports: java.base/jdk.internal.misc java.base/jdk.internal.access java.base/sun.security.pkcs java.base/sun.security.x509 java.base/sun.nio.ch'
   # The platform's files one by one, so that the engine reads those an app uses and holds none.
   Copy-Item -Path (Join-Path $root 'art/res/*') -Destination $classes -Recurse -Force
   Copy-Item -Path (Join-Path $root 'runtime/src/main/resources/dev/apksim/compat-table.tsv') -Destination (Join-Path $classes 'dev/apksim/compat-table.tsv') -Force
@@ -90,7 +97,7 @@ try {
   $pluginSources = foreach ($dir in 'art/plugin', 'runtime/src/main/java/dev/apksim/plugin', 'art/kit/src/org/json') {
     Get-ChildItem -LiteralPath (Join-Path $root $dir) -Recurse -Filter '*.java' -File | Select-Object -ExpandProperty FullName
   }
-  & $javac --release 17 -encoding UTF-8 -cp $classes -d $adapter @pluginSources
+  & $javac '-J-XX:TieredStopAtLevel=1' --release 17 -encoding UTF-8 -cp $classes -d $adapter @pluginSources
   if ($LASTEXITCODE -ne 0) { throw 'Compilation of the service plugin adapter failed.' }
   $bridge = Join-Path $scratch 'art-plugin.jar'
   $api = Join-Path $scratch 'art-plugin-api.jar'

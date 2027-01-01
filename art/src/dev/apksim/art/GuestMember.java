@@ -17,17 +17,20 @@ final class GuestMember implements Dynamic.Target {
 
   private final Signature method;
   private final FieldRef field;
+  // Each Field has its own copy of accessFlags. Its declaration still
+  // decides visibility, where to find the value and whether a static is immutable.
   private final int flags;
+  volatile int accessFlags;
   private volatile boolean accessible;
 
   GuestMember(MethodRef method, FieldRef field, int flags) {
     this.method = method == null ? null : new Signature(method.owner(), method.name(), method.params(), method.ret());
     this.field = field;
-    this.flags = flags;
+    this.flags = accessFlags = flags;
   }
 
   GuestMember(int flags, String owner, String name, String ret, String... params) {
-    this.flags = flags;
+    this.flags = accessFlags = flags;
     method = new Signature(owner, name, params, ret);
     field = null;
   }
@@ -43,10 +46,19 @@ final class GuestMember implements Dynamic.Target {
       new GuestMember(Modifier.PUBLIC | Modifier.FINAL, Keys.TYPE, "getDisplayId", "I"),
       // API 31's hidden overload lets a test driver skip the animation wait.
       new GuestMember(Modifier.PUBLIC, "Landroid/app/UiAutomation;", "injectInputEvent", "Z", "Landroid/view/InputEvent;", "Z", "Z"),
+      // How apps load the resources of another APK.
+      new GuestMember(Modifier.PUBLIC, Resources.ASSETS, "<init>", "V"),
+      new GuestMember(Modifier.PUBLIC, Resources.ASSETS, "addAssetPath", "I", STRING),
+      new GuestMember(Modifier.PUBLIC, Resources.ASSETS, "getApkAssets", "[" + Resources.APK),
+      new GuestMember(Modifier.PUBLIC, Resources.APK, "getAssetPath", STRING),
       // Not public API, but every device answers it and native library loaders ask.
       new GuestMember(Modifier.PUBLIC, "Ldalvik/system/BaseDexClassLoader;", "getLdLibraryPath", STRING),
       new GuestMember(Modifier.PUBLIC, "Landroid/content/pm/ApplicationInfo;", "isOnBackInvokedCallbackEnabled", "Z"),
       new GuestMember(Modifier.PUBLIC, "Landroid/content/pm/ActivityInfo;", "isOnBackInvokedCallbackEnabled", "Z"),
+      // System API that reflection finds, and that throws without its permission.
+      new GuestMember(Modifier.PUBLIC, "Landroid/content/pm/PackageManager;", "getDeclaredSharedLibraries", "Ljava/util/List;", STRING, "I"),
+      new GuestMember(Modifier.PUBLIC, "Landroid/content/pm/PackageManager;", "getDeclaredSharedLibraries", "Ljava/util/List;", STRING,
+          "Landroid/content/pm/PackageManager$PackageInfoFlags;"),
       new GuestMember(Modifier.PUBLIC | Modifier.STATIC, CLASS, "forName", CLASS, STRING),
       new GuestMember(Modifier.PUBLIC | Modifier.STATIC, CLASS, "forName", CLASS, STRING, "Z", LOADER),
       new GuestMember(Modifier.PUBLIC, LOADER, "loadClass", CLASS, STRING),
@@ -57,12 +69,22 @@ final class GuestMember implements Dynamic.Target {
       new GuestMember(Modifier.PUBLIC | Modifier.STATIC, Compat.COMPAT, "isChangeEnabled", "Z", "J"));
 
   // Calls on these answer for the guest. Other library members are listed from the JDK's public API.
-  private static List<GuestMember> library(String owner, String target, boolean declared) {
+  /** A method or constructor with code, as a class's own list has it. */
+  boolean concrete() { return method != null && !Modifier.isAbstract(flags); }
+  String signature() { return method.descriptor(); }
+
+  static List<GuestMember> library(String owner, String target, boolean declared) {
     List<GuestMember> found = new ArrayList<>();
+    if (declared && target.equals(FIELD) && owner.equals(FIELD))
+      found.add(new GuestMember(null, DexFile.fieldRef(owner, "I", "accessFlags"), Modifier.PRIVATE));
+    if (declared && target.equals(FIELD) && SpanTypes.handles(owner))
+      SpanTypes.declaredFields(owner, found);
     if (declared && target.equals(FIELD) && owner.equals(GuestDexFile.TYPE))
       found.add(new GuestMember(null, DexFile.fieldRef(owner, "Ljava/lang/Object;", "mInternalCookie"), Modifier.PRIVATE));
     if (declared && target.equals(FIELD) && owner.equals(GuestLoaders.BASE))
       found.add(new GuestMember(null, DexFile.fieldRef(owner, GuestPathList.TYPE, "pathList"), Modifier.PRIVATE | Modifier.FINAL));
+    if (declared && target.equals(FIELD) && owner.equals(Descriptors.JAVA))
+      found.add(new GuestMember(null, DexFile.fieldRef(owner, "I", "descriptor"), Modifier.PRIVATE));
     if (declared && target.equals(FIELD) && owner.equals(GuestPathList.TYPE)) {
       found.add(new GuestMember(null, DexFile.fieldRef(owner, "[" + GuestPathList.ELEMENT, "dexElements"), Modifier.PRIVATE));
       found.add(new GuestMember(null, DexFile.fieldRef(owner, "Ljava/util/List;", "nativeLibraryDirectories"), Modifier.PRIVATE));
@@ -111,7 +133,6 @@ final class GuestMember implements Dynamic.Target {
     String target = isField ? FIELD : name.equals("<init>") ? CONSTRUCTOR : METHOD;
     List<GuestMember> all = library(owner, target, true);
     all.addAll(owner.equals(GuestAtomics.TYPE) ? UnsafeMemory.MEMBERS : BOOT);
-    if (isField && owner.equals(Descriptors.JAVA)) all.add(new GuestMember(null, DexFile.fieldRef(owner, "I", "descriptor"), Modifier.PRIVATE));
     for (GuestMember m : all)
       if (m.owner().equals(owner) && m.isField() == isField && m.name().equals(name) && m.descriptorText().equals(descriptor)
           && Modifier.isStatic(m.flags) == isStatic) return m;
@@ -149,6 +170,11 @@ final class GuestMember implements Dynamic.Target {
   private static final String METHOD = "Ljava/lang/reflect/Method;";
   private static final String CONSTRUCTOR = "Ljava/lang/reflect/Constructor;";
   private static final String FIELD = "Ljava/lang/reflect/Field;";
+
+  static GuestMember flagsOwner(FieldRef f, Object receiver) {
+    return FIELD.equals(f.owner()) && f.name().equals("accessFlags") && f.type().equals("I")
+        && receiver instanceof Obj o && o.data instanceof GuestMember m && m.isField() ? m : null;
+  }
 
   FieldUpdater instanceUpdater() {
     if (field == null || Modifier.isStatic(flags))
@@ -195,8 +221,8 @@ final class GuestMember implements Dynamic.Target {
           found.add(field);
         }
         List<GuestMember> members = library(d, target, declared);
-        if (target.equals(METHOD)) for (GuestMember boot : d.equals(GuestAtomics.TYPE) ? UnsafeMemory.MEMBERS : BOOT)
-          if (boot.owner().equals(d) && (declared || Modifier.isPublic(boot.flags))
+        if (!target.equals(FIELD)) for (GuestMember boot : d.equals(GuestAtomics.TYPE) ? UnsafeMemory.MEMBERS : BOOT)
+          if (boot.owner().equals(d) && boot.descriptor().equals(target) && (declared || Modifier.isPublic(boot.flags))
               && members.stream().noneMatch(m -> m.same(boot))) members.add(new GuestMember(boot.flags, d, boot.name(), boot.method.ret, boot.method.params));
         for (GuestMember m : members) {
           if (single) {
@@ -295,8 +321,13 @@ final class GuestMember implements Dynamic.Target {
   // ART checks the member's visibility, including when the declaring class is
   // package-private. Recheck each caller even when the same Method is reused.
   private void checkAccess(Vm vm, String caller, Object receiver, boolean write) {
+    // From target 37 ART checks the declared static final bits even on an
+    // accessible Field whose copy of FINAL has been cleared.
+    boolean dexWrite = write && vm.declaringDex(owner()) != null;
+    if (dexWrite && Modifier.isStatic(flags) && Modifier.isFinal(flags) && vm.framework.targetSdk() >= 37)
+      throw new Vm.Thrown(new IllegalAccessException(owner() + "." + name()));
     if (accessible) return;
-    if (!write || !Modifier.isFinal(flags)) {
+    if (!write || !Modifier.isFinal(dexWrite ? accessFlags : flags)) {
       if (Modifier.isPublic(flags) || owner().equals(caller)) return;
       if (caller != null && !Modifier.isPrivate(flags)) {
         if (packageOf(caller).equals(packageOf(owner()))) return;
@@ -325,7 +356,7 @@ final class GuestMember implements Dynamic.Target {
       case "getName()Ljava/lang/String;": return descriptor().equals(CONSTRUCTOR) ?
           vm.call(vm.classObject(owner()), "getName", "()Ljava/lang/String;") : name();
       case "getDeclaringClass()Ljava/lang/Class;": return vm.classObject(owner());
-      case "getModifiers()I": return flags & 0xffff;
+      case "getModifiers()I": return accessFlags & 0xffff;
       case "isAnnotationPresent(Ljava/lang/Class;)Z":
       case "getDeclaredAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;":
       case "getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;":
@@ -366,8 +397,8 @@ final class GuestMember implements Dynamic.Target {
         vm.registerArray(params, "[Ljava/lang/Class;");
         return params;
       case "isVarArgs()Z": return (flags & 0x80) != 0 ? 1 : 0;
-      case "isSynthetic()Z": return (flags & 0x1000) != 0 ? 1 : 0;
-      case "isEnumConstant()Z": return (flags & 0x4000) != 0 ? 1 : 0;
+      case "isSynthetic()Z": return (accessFlags & 0x1000) != 0 ? 1 : 0;
+      case "isEnumConstant()Z": return (accessFlags & 0x4000) != 0 ? 1 : 0;
       case "equals(Ljava/lang/Object;)Z":
         if (!(w[1] instanceof Obj obj && obj.data instanceof GuestMember m)) return 0;
         return same(m) ? 1 : 0;
@@ -383,6 +414,9 @@ final class GuestMember implements Dynamic.Target {
       case "invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;":
       case "newInstance([Ljava/lang/Object;)Ljava/lang/Object;":
         boolean constructor = descriptor().equals(CONSTRUCTOR);
+        // As in ART's InvokeMethod, this is no part of the call: its failure is not wrapped.
+        DexClass declaring = Modifier.isStatic(flags) ? vm.definition(owner()) : null;
+        if (declaring != null) declaring.initialize();
         checkAccess(vm, caller, constructor ? null : w[1], false);
         Object[] inputs = (Object[]) Vm.ref(w[constructor ? 1 : 2]);
         Object[] args = new Object[inputs == null ? 0 : inputs.length];
@@ -420,7 +454,7 @@ final class GuestMember implements Dynamic.Target {
 
   private String text(Vm vm) {
     StringBuilder s = new StringBuilder();
-    int shown = field != null ? flags & Modifier.fieldModifiers() : descriptor().equals(METHOD) ? flags & Modifier.methodModifiers() : flags & Modifier.constructorModifiers();
+    int shown = field != null ? accessFlags & Modifier.fieldModifiers() : descriptor().equals(METHOD) ? flags & Modifier.methodModifiers() : flags & Modifier.constructorModifiers();
     if (shown != 0) s.append(Modifier.toString(shown)).append(' ');
     if (!descriptor().equals(CONSTRUCTOR)) s.append(((Type) vm.classObject(returnType())).getTypeName()).append(' ');
     s.append(vm.binaryName(owner()));

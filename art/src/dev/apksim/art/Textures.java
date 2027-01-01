@@ -29,7 +29,17 @@ final class Textures {
   static Object call(Vm vm, String owner, String method, Obj self, Object[] a) {
     if (owner.equals(GuestSurface.SURFACE)) {
       if (method.equals("<init>(" + TYPE + ")V")) return surface(vm, self, (Obj) a[0]);
-      return self != null && self.data == null && method.equals("isValid()Z") ? 0 : Platform.MISSING;
+      if (method.equals("readFromParcel(Landroid/os/Parcel;)V")) {
+        readSurface(vm, self, Parcels.of(a[0]));
+        return null;
+      }
+      if (self != null && self.data == null) {
+        if (method.equals("isValid()Z")) return 0;
+        if (method.equals("release()V")) return null;
+        if (method.startsWith("lock") || method.startsWith("unlockCanvasAndPost(") || method.startsWith("setFrameRate(") || method.startsWith("clearFrameRate("))
+          throw new Vm.Thrown(new IllegalStateException("Surface has already been released."));
+      }
+      return Platform.MISSING;
     }
     String name = method.substring(0, method.indexOf('('));
     if (name.equals("<init>")) {
@@ -130,10 +140,24 @@ final class Textures {
       GuestSurface made = new GuestSurface(vm, q.released ? 0 : q.width, q.released ? 0 : q.height,
           GuestSurface.ConsumerType.TEXTURE, (frame, time) -> arrived(vm, texture, q, frame, time));
       made.standaloneTexture = true;
-      made.producer(self, () -> { synchronized (q) { q.producers.remove(made); } });
+      made.producer(self, texture, () -> { synchronized (q) { q.producers.remove(made); } });
       if (!q.released) q.producers.add(made);
-    } else throw new UnsupportedOperationException(GuestSurface.SURFACE + ".<init>(" + TYPE + ")V");
+    } else throw new UnsupportedOperationException(GuestSurface.SURFACE + ".<init>(" + TYPE + ")V of a texture without a queue");
     return null;
+  }
+
+  /** Each read makes its own producer for the same queue, or shares one that is no texture's. The parcel can outlive the sender. */
+  static Obj readSurface(Vm vm, Obj into, Parcels parcel) {
+    Object saved = parcel.readObject(vm);
+    if (into.data instanceof GuestSurface old) old.release(into);
+    into.data = null;
+    if (saved instanceof Obj object) {
+      if (object.type.equals(TYPE)) {
+        if (!(object.data instanceof Surfaces.Texture view) || view.getSurfaceTexture() == object)
+          surface(vm, into, object);
+      } else if (object.type.equals(GuestSurface.SURFACE)) into.data = object.data;
+    }
+    return into;
   }
 
   private static void arrived(Vm vm, Obj texture, Queue q, BufferedImage frame, long time) {
@@ -151,17 +175,16 @@ final class Textures {
 
   /** The Surface an image reader hands to producers. Its planes are in Android byte order. */
   static Obj reader(Vm vm, Object reader, int width, int height) {
-    Obj peer = vm.allocate(GuestSurface.SURFACE);
     int format = (int) vm.call(reader, "getImageFormat", "()I");
     GuestSurface surface = new GuestSurface(vm, width, height, GuestSurface.ConsumerType.IMAGE_READER,
-        (frame, time) -> vm.call(reader, "posted", "([BJ)V", bytes(frame, format), time));
+        (frame, time) -> vm.call(reader, "posted", "([BIIJ)V", bytes(frame, format), frame.getWidth(), frame.getHeight(), time));
     surface.reader = reader;
     surface.readerFormat = format;
-    peer.data = surface;
-    return peer;
+    return surface.surface;
   }
 
   static byte[] bytes(BufferedImage frame, int format) {
+    if (format == 35) return CameraFrames.yuv(frame); // YUV_420_888, the reader exposes NV21 as three planes
     int[] in = ((java.awt.image.DataBufferInt) frame.getRaster().getDataBuffer()).getData();
     if (format == 4) { // RGB_565
       byte[] out = new byte[in.length * 2];

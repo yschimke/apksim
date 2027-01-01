@@ -51,7 +51,7 @@ final class GuestNio extends FileSystem {
     return p -> regex.matcher(p.toString()).matches();
   }
   @Override public UserPrincipalLookupService getUserPrincipalLookupService() { throw new UnsupportedOperationException("FileSystem.getUserPrincipalLookupService"); }
-  @Override public WatchService newWatchService() { throw new UnsupportedOperationException("FileSystem.newWatchService"); }
+  @Override public WatchService newWatchService() { return new GuestWatch(vm); }
 
   private static String glob(String g) {
     StringBuilder out = new StringBuilder();
@@ -170,7 +170,10 @@ final class GuestNio extends FileSystem {
       for (LinkOption opt : options) if (opt == LinkOption.NOFOLLOW_LINKS) return path(GuestFiles.real(text));
       return path(vm.storage.resolvePath(text));
     }
-    @Override public WatchKey register(WatchService w, WatchEvent.Kind<?>[] k, WatchEvent.Modifier... m) { throw new UnsupportedOperationException("Path.register"); }
+    @Override public WatchKey register(WatchService w, WatchEvent.Kind<?>[] k, WatchEvent.Modifier... m) throws IOException {
+      if (!(Objects.requireNonNull(w) instanceof GuestWatch service)) throw new ProviderMismatchException();
+      return service.register(this, GuestFiles.real(toAbsolutePath().toString()), k, m);
+    }
     @Override public int compareTo(Path other) { return text.compareTo(((GuestPath) other).text); }
     @Override public boolean equals(Object other) { return other instanceof GuestPath o && o.getFileSystem() == getFileSystem() && o.text.equals(text); }
     @Override public int hashCode() { return text.hashCode(); }
@@ -384,9 +387,15 @@ final class GuestNio extends FileSystem {
             return v.length;
           }
           @Override public int write(String name, java.nio.ByteBuffer src) throws IOException {
+            if (!GuestFiles.validAttr(name) || src.remaining() > GuestFiles.MAX_XATTR_VALUE)
+              throw new IOException("Invalid user attribute");
             byte[] v = new byte[src.remaining()];
-            src.get(v);
-            if (!vm.storage.setAttr(path, name, v)) throw new NoSuchFileException(path);
+            src.duplicate().get(v);
+            if (!vm.storage.setAttr(path, name, v)) {
+              if (!vm.storage.present(path)) throw new NoSuchFileException(path);
+              throw new IOException("ENOSPC");
+            }
+            src.position(src.limit());
             return v.length;
           }
           @Override public void delete(String name) throws IOException {
@@ -394,10 +403,25 @@ final class GuestNio extends FileSystem {
           }
         });
       }
-      if (type != BasicFileAttributeView.class) return null; // what the API says for a view this file system lacks
-      return type.cast(new BasicFileAttributeView() {
-        @Override public String name() { return "basic"; }
-        @Override public BasicFileAttributes readAttributes() throws IOException { return attributes(p); }
+      if (type != BasicFileAttributeView.class && type != PosixFileAttributeView.class && type != FileOwnerAttributeView.class)
+        return null; // what the API says for a view this file system lacks
+      return type.cast(new PosixFileAttributeView() {
+        @Override public String name() { return type == BasicFileAttributeView.class ? "basic" : type == PosixFileAttributeView.class ? "posix" : "owner"; }
+        @Override public PosixFileAttributes readAttributes() throws IOException { return attributes(p, options); }
+        @Override public UserPrincipal getOwner() throws IOException { return readAttributes().owner(); }
+        @Override public void setOwner(UserPrincipal owner) throws IOException { denied(); }
+        @Override public void setGroup(GroupPrincipal group) throws IOException { denied(); }
+        private void denied() throws IOException { // only root gives files away
+          attributes(p);
+          throw new FileSystemException(p.toString(), null, "Operation not permitted");
+        }
+        @Override public void setPermissions(Set<PosixFilePermission> permissions) throws IOException {
+          GuestFiles.Info info = info(p);
+          if (info == null) throw new NoSuchFileException(p.toString());
+          int mode = 0; // The permissions are declared from the owner's read to the others' execute, as in the mode.
+          for (PosixFilePermission each : permissions) mode |= 0400 >> each.ordinal();
+          if (!info.own() || !vm.storage.mode(text(p), mode)) denied();
+        }
         @Override public void setTimes(FileTime modified, FileTime access, FileTime created) throws IOException {
           attributes(p);
           if (modified != null && !vm.storage.modified(text(p), modified.toMillis())) throw new AccessDeniedException(p.toString());
@@ -410,6 +434,10 @@ final class GuestNio extends FileSystem {
             getFileAttributeView(p, BasicFileAttributeView.class).setTimes((FileTime) value, null, null);
         // The other times are not kept, as on file systems without them.
         case "lastAccessTime", "basic:lastAccessTime", "creationTime", "basic:creationTime" -> attributes(p);
+        case "posix:permissions" -> {
+          @SuppressWarnings("unchecked") Set<PosixFilePermission> permissions = (Set<PosixFilePermission>) value;
+          getFileAttributeView(p, PosixFileAttributeView.class).setPermissions(permissions);
+        }
         default -> throw new UnsupportedOperationException("file attribute " + name);
       }
     }

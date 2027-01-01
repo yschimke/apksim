@@ -91,6 +91,38 @@ final class CallShapes {
     return d.append(')').append(jvm(returns)).toString();
   }
 
+  static final String LINK = "L" + PACKAGE + "MethodLink;";
+  /** The descriptor of {@code virtual} and {@code fixed}: the arguments, then the link. */
+  static String through(String desc) { return desc.replace(")", LINK + ")"); }
+
+  /**
+   * A static method that finds the code of a link, for its receiver if it is virtual, and calls it. Compiled code calls
+   * these where it does not know the method: written out at each such call, the same took a sixth of all compiled code.
+   */
+  private static void through(ClassBytes shape, boolean virtual, String kinds, char returns, String desc) {
+    String name = shape.name;
+    int last = 0;
+    for (int i = 0; i < kinds.length(); i++) last += kinds.charAt(i) == 'J' ? 2 : 1;
+    ClassBytes.Code c = shape.new Code(last + 1);
+    if (virtual) {
+      c.local(0x19, 0);
+      c.local(0x19, last);
+      c.invoke(0xb8, PACKAGE + "Rt", "target", "(" + OBJECT + LINK + ")L" + CODE + ";");
+    } else {
+      c.local(0x19, last);
+      c.invoke(0xb6, PACKAGE + "MethodLink", "staticCode", "()L" + CODE + ";");
+    }
+    c.type(0xc0, name);
+    for (int i = 0, at = 0; i < kinds.length(); i++) {
+      char k = kinds.charAt(i);
+      c.local(k == 'L' ? 0x19 : k == 'J' ? 0x16 : 0x15, at);
+      at += k == 'J' ? 2 : 1;
+    }
+    c.invoke(0xb6, name, "call", desc);
+    c.op(switch (returns) { case 'V' -> 0xb1; case 'I' -> 0xac; case 'J' -> 0xad; default -> 0xb0; });
+    shape.method(ClassBytes.STATIC, virtual ? "virtual" : "fixed", through(desc), c);
+  }
+
   private record Made(String name, byte[] shape, String adapter, byte[] adapt) {}
 
   private static Made files(String kinds, char returns, String id) {
@@ -117,6 +149,8 @@ final class CallShapes {
     if (returns != 'L') c.op(1);
     c.op(0xb0);
     shape.method(0, "enter", "([J" + REFS + ")" + OBJECT, c);
+    if (kinds.startsWith("L")) through(shape, true, kinds, returns, desc);
+    through(shape, false, kinds, returns, desc);
 
     ClassBytes adapt = new ClassBytes(adapter, name, ClassBytes.SUPER | ClassBytes.FINAL);
     adapt.constructor();
@@ -164,14 +198,18 @@ final class CallShapes {
   /** A compiled method's class, initialized, with its constants handed over by the caller. */
   static CallCode instance(byte[] file) { return create(hidden(file)); }
 
-  /** Whether compiled methods may stay for good, as in a process that runs one app. A standby's warm-up app may not. */
+  /** Whether compiled methods may stay for good, as in a process that runs one app. A standby's warm-up app may
+   * not, nor a test run's, which has many guests: a class that stays keeps its constants, and by them the guest. */
   static volatile boolean lasting = true;
+
+  static MethodHandles.Lookup.ClassOption[] options() {
+    return lasting ? new MethodHandles.Lookup.ClassOption[] {MethodHandles.Lookup.ClassOption.STRONG} : new MethodHandles.Lookup.ClassOption[0];
+  }
 
   /** STRONG shares the engine's class loader data: a class loader's worth of metaspace less for each method. */
   static Class<?> hidden(byte[] file) {
     try {
-      var options = lasting ? new MethodHandles.Lookup.ClassOption[] {MethodHandles.Lookup.ClassOption.STRONG} : new MethodHandles.Lookup.ClassOption[0];
-      return LOOKUP.defineHiddenClass(file, true, options).lookupClass();
+      return LOOKUP.defineHiddenClass(file, true, options()).lookupClass();
     } catch (IllegalAccessException e) {
       throw new IllegalStateException(e);
     }

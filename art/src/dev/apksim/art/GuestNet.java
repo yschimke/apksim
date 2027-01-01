@@ -19,8 +19,8 @@ final class GuestNet {
   // ---- URLs ----
 
   /** The path of an APK entry, as ClassLoader.getResource names it. */
-  static URL apkUrl(Vm vm, String entry) throws IOException {
-    return url(vm, null, "jar:file:" + vm.framework.context.sourceDir() + "!/" + entry);
+  static URL apkUrl(Vm vm, String apk, String entry) throws IOException {
+    return url(vm, null, "jar:file:" + apk + "!/" + entry);
   }
 
   static URL url(Vm vm, URL context, String spec) throws IOException {
@@ -60,8 +60,19 @@ final class GuestNet {
         String base = u.getFile(), rest = spec.substring(start, limit);
         int bang = base.indexOf("!/");
         if (bang < 0) throw new IllegalArgumentException("no !/ in " + base);
-        setURL(u, "jar", "", -1, "", null, rest.startsWith("/") ? base.substring(0, bang + 1) + rest
-            : base.substring(0, Math.max(bang + 1, base.lastIndexOf('/')) + 1) + rest, null, u.getRef());
+        // URL has already set a lone fragment on the same entry. An empty relative path, by itself, names its folder.
+        if (start == limit && limit < spec.length() && spec.charAt(limit) == '#') return;
+        String entry = rest.startsWith("/") ? rest : base.substring(bang + 1, Math.max(bang + 1, base.lastIndexOf('/')) + 1) + rest;
+        // As the platform's own handler: what leads above the archive's root stays there.
+        java.util.ArrayDeque<String> parts = new java.util.ArrayDeque<>();
+        String[] all = entry.substring(1).split("/", -1);
+        for (int i = 0; i < all.length; i++) {
+          boolean up = all[i].equals("..");
+          if (up) parts.pollLast();
+          if (!up && !all[i].equals(".")) parts.add(all[i]);
+          else if (i == all.length - 1) parts.add("");
+        }
+        setURL(u, "jar", "", -1, "", null, base.substring(0, bang + 2) + String.join("/", parts), null, u.getRef());
         return;
       }
       super.parseURL(u, spec, start, limit);
@@ -82,11 +93,8 @@ final class GuestNet {
       if (vm.replay != null) return vm.replay.open(vm, u);
       if (!vm.network) return new Offline(u);
       if (proxy == null && vm.net.interceptHttp(u.getHost())) return GuestHttp.open(vm, u);
-      URL plain = new URL(u.toExternalForm());
-      URLConnection c = proxy == null ? plain.openConnection() : plain.openConnection(proxy);
-      if (!Connectivity.track(vm, c)) return new Offline(u);
-      c.setRequestProperty("User-Agent", vm.system.property("http.agent"));
-      return c;
+      URLConnection c = JdkHttp.open(vm, u, proxy);
+      return Connectivity.track(vm, c) ? c : new Offline(u);
     }
   }
 
@@ -276,6 +284,10 @@ final class GuestNet {
       vm.system.urls = a[0];
       return null;
     });
+    // The JDK's connections see none: with one, they hide the HttpOnly cookies from the app. GuestRequest asks the app's.
+    String cookies = "Ljava/net/CookieHandler;";
+    t.on(cookies, "getDefault()" + cookies, (vm, self, a) -> vm.system.cookies);
+    t.on(cookies, "setDefault(" + cookies + ")V", (vm, self, a) -> { vm.system.cookies = a[0]; return null; });
     t.on("Ljava/net/HttpURLConnection;", "setFollowRedirects(Z)V", (vm, self, a) -> { HttpURLConnection.setFollowRedirects((int) a[0] != 0); return null; });
 
     t.on(ADDRESS, "getByName(" + STRING + ")" + ADDRESS, (vm, self, a) -> addresses(vm, (String) a[0])[0]);
@@ -323,7 +335,7 @@ final class GuestNet {
     if (host == null || literal(host)) return InetAddress.getAllByName(host);
     if (!Connectivity.online(vm)) {
       IOException err = unknown(host);
-      vm.net.noteFailure("DNS " + host + ": " + err);
+      vm.net.recordLookupFailure(host, err);
       throw err;
     }
     InetAddress[] mapped = vm.net.resolveMapped(host);
@@ -333,12 +345,12 @@ final class GuestNet {
     if (vm.network) {
       try { return InetAddress.getAllByName(host); }
       catch (UnknownHostException e) {
-        vm.net.noteFailure("DNS " + host + ": " + e);
+        vm.net.recordLookupFailure(host, e);
         throw e;
       }
     }
     IOException err = unknown(host);
-    vm.net.noteFailure("DNS " + host + ": " + err);
+    vm.net.recordLookupFailure(host, err);
     throw err;
   }
 

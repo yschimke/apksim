@@ -104,10 +104,31 @@ final class Win {
   void rootVisibilitySet() { hiddenRoot = false; }
   boolean hiddenByWindow() { return hiddenRoot && root.visibility == 4 && attached(); }
   boolean attached() { return !first && !removed; }
-  void requestLayout() { layoutRequested = true; fw.invalidate(); }
+  boolean windowless;
+  private boolean queued;
+  void requestLayout() {
+    layoutRequested = true;
+    if (!windowless) { fw.invalidate(); return; }
+    queueTraversal(false);
+  }
+  void requestDraw() {
+    if (windowless && !first) queueTraversal(true);
+  }
+  // A surface package has no display window to drive traversal. Defer redraws by a
+  // frame so an invalidating onDraw or a held pre-draw cannot spin its looper.
+  private void queueTraversal(boolean nextFrame) {
+    if (queued || removed) return;
+    queued = true;
+    Obj task = Loopers.task(() -> {
+      queued = false;
+      if (!removed && (nextFrame || first || layoutRequested || insetsDirty || root.drawDirty || root.childDirty)) traverse(null);
+    });
+    if (nextFrame) fw.loopers.postAtNanos(looper, task, fw.nowNanos() + fw.frameNanos(), true);
+    else fw.loopers.post(looper, task, 0);
+  }
   /** The layout parameters are new. */
   void changed() { insets = null; insetsDirty = true; fw.windows.refocus(); requestLayout(); }
-  void systemUi() { insetsDirty = true; fw.invalidate(); }
+  void systemUi() { insetsDirty = true; if (windowless) requestLayout(); else fw.invalidate(); }
   void hide(int types, boolean hide) {
     int next = hide ? hidden | types : hidden & ~types;
     if (next == hidden) return;
@@ -134,6 +155,7 @@ final class Win {
   }
 
   Obj insets() {
+    if (windowless) return Insets.window(0, 0, 0, 3, 0, new int[]{width, height});
     int curIme = focused || lastIme > 0 ? fw.imeInset() : 0;
     if (insets == null || curIme != cachedIme) {
       cachedIme = curIme;
@@ -250,7 +272,11 @@ final class Win {
     if (scrolled) { scrolled = false; observers().scrolled(); }
     boolean skip = observers().dispatchOnPreDraw();
     if (layoutRequested) { fw.invalidate(); return; }
-    if (skip) { fw.held = true; return; } // tried again at the next frame
+    if (skip) {
+      if (windowless) requestDraw();
+      else fw.held = true;
+      return;
+    }
     if (!fw.drawingEnabled) return;
     observers().dispatchOnDraw();
     Drawing.refresh(root, movie);

@@ -23,12 +23,29 @@ for f in native/{artbridge,elfloader,bionic,rawsyscalls,crashnotes}.c native/alt
 done
 want "scripts/native-tmpfile-check.c" "code loader"
 want "scripts/native-maps-check.c" "code loader"
+# The Mac package's jars, which the startup gate launches from.
+exists scripts/store-jars.py scripts/store-jars-check.py
+want "scripts/store-jars.py" "code startup package"
+want "scripts/store-jars-check.py" "code package"
 # Cross-engine checks and the installed Mac package.
-for f in art/src/dev/apksim/art/Main.java art/res/dev/apksim/art/kit.dex art/kit/build.sh art/jvm.options scripts/{art-jdk,art-sandbox,build-art,build-native}.sh \
-         runtime/src/main/java/dev/apksim/{BinderLink,plugin/PortablePlugin,webview/{BrowserProvider,NativeBrowser,PageScripts}}.java; do
+for f in art/src/runtime-sources.args art/src/dev/apksim/art/Main.java art/res/dev/apksim/art/kit.dex art/kit/build.sh art/jvm.options scripts/{art-jdk,art-sandbox,build-art,build-native}.sh \
+         runtime/src/main/java/dev/apksim/{BinderLink,SharedSurface,plugin/PortablePlugin,webview/{BrowserProvider,NativeBrowser,PageScripts}}.java; do
   exists "$f"
   want "$f" "code startup loader package"
 done
+# Check each shared source separately. Other jobs (for example Flutter) vary by source.
+while IFS= read -r f; do
+  exists "$f"
+  selected="$(printf '%s\n' "$f" | GITHUB_OUTPUT=/dev/null scripts/ci-changes.sh --files)"
+  if ! grep -qx 'loader=true' <<<"$selected" || ! grep -qx 'package=true' <<<"$selected"; then
+    echo "FAIL $f: a shared ART source must select loader and package"
+    failed=1
+  fi
+done < art/src/runtime-sources.args
+want "scripts/art-os-check.py" "code loader"
+want "scripts/art-serve-check.py" "code loader"
+want "runtime/src/main/java/dev/apksim/FrameStream.java" "code startup loader package"
+want "runtime/src/main/java/dev/apksim/video/AudioTap.java" "code startup loader flutter package"
 want "art/res/dev/apksim/art/boot.txt" "code loader package"
 want "runtime/src/main/java/dev/apksim/video/Mp4.java" "code startup loader flutter package"
 want "native/webview.m" "code startup arm64 loader package"
@@ -38,6 +55,8 @@ for f in testapks/{arm64-fixture/arm64-fixture,keyboard-fixture/keyboard-fixture
 done
 want "testapks/nativeinput-fixture/nativeinput-fixture.apk" "code loader package"
 want "testapks/process-fixture/process-fixture.apk" "code loader"
+want "testapks/sound-fixture/res/raw/webm.webm" "code loader"
+want "testapks/legacy-camera-fixture/legacy-camera-fixture.apk" "code loader"
 want "testapks/java-core-fixture/java-core.dex" "code loader"
 want "testapks/java-core-fixture/src/fixture/Net.java" "code loader"
 want "testapks/launch-priority/res/values/bools.xml" "code loader"
@@ -83,7 +102,7 @@ PYTHON
 )"
 while read -r f; do
   case "${f##*/}" in
-    CaFolderTest.kt|DescriptorOwnershipTest.kt|DexLoadingTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
+    CaFolderTest.kt|DescriptorOwnershipTest.kt|DexLoadingTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PdfDocumentTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
       want "$f" "code loader affected package" ;;
     *) want "$f" "code affected package" ;;
   esac
@@ -98,6 +117,7 @@ want "runtime/src/main/java/dev/apksim/ParcelBuffer.java" "code startup loader"
 want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/OsEnvTest.kt" "code loader affected package"
 want "runtime/src/main/java/dev/apksim/SysProps.java" "code startup loader"
 want "runtime/src/main/java/dev/apksim/ShadowSimPdfDocument.java" "code startup loader"
+want "runtime/src/main/java/dev/apksim/ShadowSimPdfWriter.java" "code startup loader"
 want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/PdfRendererTest.kt" "code loader affected"
 want "testapks/composeapp/app/src/androidTest/kotlin/dev/apksim/composeapp/LogTagTest.kt" "code loader affected"
 want "testapks/composeapp/app/src/main/kotlin/dev/apksim/composeapp/Settings.kt" "code app"
@@ -162,6 +182,11 @@ want "scripts/smoke.py" "code package"
 want "scripts/device-parity.py" "code"
 want "scripts/layout.py" "code package"
 want "packaging/homebrew/apksim.rb" "code package"
+# The JVM client is a release file, built with the package.
+want "client/src/main/java/dev/apksim/client/ApksimLaunch.java" "code startup package"
+want "scripts/build-client.sh" "code startup package"
+want "scripts/client-check.sh" "code package"
+want "client/examples/LiveView.java" "code startup"
 want "scripts/shipped-scripts-check.sh" "code package"
 # `apksim compat` reads the libraries of the machine's own architecture, and is all an arm64 image is needed for.
 want "scripts/compat-stubs.tsv" "code startup image=compat package"

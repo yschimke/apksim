@@ -9,12 +9,14 @@ import android.net.Uri;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -56,6 +58,12 @@ final class ActivityResults {
       return android.provider.MediaStore.ACTION_IMAGE_CAPTURE.equals(intent.getAction());
     }
 
+    int limit() {
+      if (MediaStore.ACTION_PICK_IMAGES.equals(intent.getAction()))
+        return Math.max(1, Math.min(MediaStore.getPickImagesMaxLimit(), intent.getIntExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 1)));
+      return intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false) ? Integer.MAX_VALUE : 1;
+    }
+
     /** The type of the file to save. */
     String type() {
       return intent.getType() == null ? "*/*" : intent.getType();
@@ -83,7 +91,6 @@ final class ActivityResults {
   private int nextId = 1;
   private Request picking;
   private int pickTicket = -1;
-  private boolean pickingMultiple;
   private DocumentChooser chooser;
   private android.app.AlertDialog captureDialog;
   private Activity captureOver;
@@ -109,7 +116,7 @@ final class ActivityResults {
   void cancelCallee(ActivityController<? extends Activity> done) {
     if (done == null) return;
     Integer token = forOther.remove(done);
-    if (token != null) answerOther(token, Activity.RESULT_CANCELED, null);
+    if (token != null && !answerHome(token, Activity.RESULT_CANCELED)) SystemLink.result(token, Activity.RESULT_CANCELED, null);
     Request r = inApp.remove(done);
     if (r != null) answer(r, Activity.RESULT_CANCELED, null);
   }
@@ -154,48 +161,27 @@ final class ActivityResults {
     return id;
   }
 
-  /** `system result ID CODE DATA`: another app's answer to request ID. */
+  /** `system result ID CODE DATA`: another app's answer to request ID, which comes after those that wait already. */
   String fromElsewhere(int id, int code, Intent data) {
     Request r = elsewhere.remove(id);
     if (r == null) return Answers.failed("no request " + id);
-    deliver(r, code, data);
+    answer(r, code, data);
     return "ok";
+  }
+
+  /** In another process: the answer to request ID, now, as the stand-in in the default one had it wait if it had to. */
+  void fromStandIn(int id, int code, Intent data) {
+    Request r = elsewhere.remove(id);
+    if (r != null) deliver(r, code, data);
   }
 
   /** Answers other apps' requests RESULT_CANCELED, as when the activities they started go away (restart, rebuild). */
   void cancelForOthers() {
     for (ActivityController<? extends Activity> c : forOther.keySet()) {
       Integer token = forOther.remove(c);
-      if (token != null && token > 0) answerOther(token, Activity.RESULT_CANCELED, null);
+      if (token != null) answerOther(token, Activity.RESULT_CANCELED, null);
     }
-    for (int token : handedOn) {
-      if (token > 0) answerHandedOn(token, Activity.RESULT_CANCELED, null);
-      else handedOn.remove(token);
-    }
-    List<ForHome> home = List.copyOf(FOR_HOME.values());
-    FOR_HOME.clear();
-    for (ForHome request : home) request.heard.accept(null);
-  }
-
-  /** Who hears the result of an activity the home screen started ({@link WidgetScreen}), by its token, which is below 0. Main thread. */
-  private static final Map<Integer, ForHome> FOR_HOME = new java.util.HashMap<>();
-
-  /** {@code overApp}: the app that asked the home screen for it is in front afterwards, not the home screen. */
-  private record ForHome(boolean overApp, java.util.function.Consumer<Integer> heard) {}
-
-  private static int lastForHome;
-
-  /** Whether the home screen started C for a result, so that the user is back there when it finishes. */
-  boolean fromHome(ActivityController<? extends Activity> c) {
-    Integer token = forOther.get(c);
-    ForHome request = token == null ? null : FOR_HOME.get(token);
-    return request != null && !request.overApp;
-  }
-
-  /** A token for an intent of the home screen's. {@code heard} gets the result code, or null when the activity went with the app's process. */
-  static int forHome(boolean overApp, java.util.function.Consumer<Integer> heard) {
-    FOR_HOME.put(--lastForHome, new ForHome(overApp, heard));
-    return lastForHome;
+    for (int token : handedOn) answerHandedOn(token, Activity.RESULT_CANCELED, null);
   }
 
   /** The token of another app's request that CHILD forwards (FLAG_ACTIVITY_FORWARD_RESULT) and no longer answers, or null. */
@@ -212,16 +198,87 @@ final class ActivityResults {
 
   /** To the system, or in another process of the app to the stand-in in its default one. */
   private static void answerOther(int token, int code, Intent data) {
-    if (token < 0) {
-      ForHome request = FOR_HOME.remove(token);
-      if (request != null) request.heard.accept(code);
-    } else if (AppProcesses.other()) AwayActivities.finished(token, code, data);
+    if (answerHome(token, code)) return;
+    if (AppProcesses.other()) AwayActivities.finished(token, code, data);
     else SystemLink.result(token, code, data);
+  }
+
+  /** Who hears the result of an activity that the phone's home screen started (--launcher), by its token, which is below 0. Main thread. */
+  private static final Map<Integer, java.util.function.IntConsumer> FOR_HOME = new java.util.HashMap<>();
+  private static int lastForHome;
+
+  /** A token for an intent of the home screen's: HEARD gets the result code. */
+  static int forHome(java.util.function.IntConsumer heard) {
+    FOR_HOME.put(--lastForHome, heard);
+    return lastForHome;
+  }
+
+  /** Whether the home screen started C for a result, so that the user is back there when it finishes. */
+  boolean fromHome(ActivityController<? extends Activity> c) {
+    Integer token = forOther.get(c);
+    return token != null && FOR_HOME.containsKey(token);
+  }
+
+  /**
+   * DONE, which the home screen started, has finished under another. One that is left of its task leads home in its place. STACK
+   * is top first, without DONE; ABOVE of them were over it.
+   */
+  void homeUnder(List<ActivityController<? extends Activity>> stack, int above) {
+    for (int i = above - 1; i >= 0; i--) {
+      ActivityController<? extends Activity> c = stack.get(i);
+      if (AppTasks.ownTask(c.get())) return;
+      if (c.get().isFinishing()) continue;
+      forOther.putIfAbsent(c, forHome(code -> {}));
+      return;
+    }
+  }
+
+  /**
+   * The user goes home. What the home screen started, and what that opened in its task, the launcher's own, is left. STACK is
+   * top first. Another task's screens over it stay, and so does what those opened. What has not started yet does not.
+   */
+  void cancelForHome(Collection<ActivityController<? extends Activity>> stack) {
+    if (FOR_HOME.isEmpty()) return;
+    List<ActivityController<? extends Activity>> over = new ArrayList<>();
+    for (ActivityController<? extends Activity> c : stack) {
+      over.add(c);
+      Integer token = forOther.get(c);
+      if (token == null || token > 0) {
+        if (AppTasks.ownTask(c.get())) over.clear();
+        continue;
+      }
+      // Its answer is heard now: they are home already, and where they go next is not for its end to change.
+      forOther.remove(c);
+      answerHome(token, c.get().isFinishing() ? shadowOf((Activity) c.get()).getResultCode() : Activity.RESULT_CANCELED);
+      Host.dropStarts(over);
+      for (ActivityController<? extends Activity> gone : over) gone.get().finish();
+      over.clear();
+    }
+    for (int token : List.copyOf(FOR_HOME.keySet())) if (!forOther.containsValue(token)) answerHome(token, Activity.RESULT_CANCELED);
+  }
+
+  /** Whether the start with TOKEN was for the home screen, which has been left since. */
+  static boolean cancelled(int token) {
+    return token < 0 && !FOR_HOME.containsKey(token);
+  }
+
+  /** False: TOKEN is no request of the home screen's. */
+  private static boolean answerHome(int token, int code) {
+    if (token > 0) return false;
+    java.util.function.IntConsumer heard = FOR_HOME.remove(token);
+    if (heard != null) heard.accept(code);
+    return true;
   }
 
   /** An activity started here for another app's request: its result goes back to the system under {@code token}. */
   void startedFor(ActivityController<? extends Activity> c, int token) {
     forOther.put(c, token);
+  }
+
+  /** Whether A started C for the result CODE. */
+  boolean startedBy(ActivityController<? extends Activity> c, Activity a, int code) {
+    Request r = inApp.get(c);
+    return r != null && r.requester() == a && r.code() == code;
   }
 
   /** A direct return to a live requester, rather than a task clear or an activity finishing under another. */
@@ -364,9 +421,26 @@ final class ActivityResults {
     return false;
   }
 
+  /** A chooser over a picker or the camera asks nothing, as there is one of each to choose from: what it holds. */
+  private static Request unwrapped(Request r) {
+    if (!Intent.ACTION_CHOOSER.equals(r.intent().getAction())) return r;
+    Intent inner = r.intent().getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+    if (inner == null || inner.getComponent() != null || inner.getAction() == null) return r;
+    boolean known = List.of(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT, Intent.ACTION_PICK, "android.provider.action.PICK_IMAGES",
+        Intent.ACTION_OPEN_DOCUMENT_TREE, Intent.ACTION_CREATE_DOCUMENT, android.provider.MediaStore.ACTION_IMAGE_CAPTURE).contains(inner.getAction());
+    if (!known) return r;
+    try {
+      Cameras.checkCapturePermission(r.requester(), inner);
+    } catch (SecurityException denied) {
+      // The app has already started the chooser. Its denied capture leaves the chooser to answer RESULT_CANCELED.
+      return r;
+    }
+    return new Request(r.record(), inner, r.code(), r.target());
+  }
+
   /** A for-result intent no activity here handles: a picker, something the Mac opens, or cancelled. */
   void outside(Request request) {
-    Request r = request;
+    Request r = unwrapped(request);
     Intent intent = r.intent();
     String action = String.valueOf(intent.getAction());
     if (action.equals("android.content.pm.action.REQUEST_PERMISSIONS")) return;  // Permissions answers these
@@ -400,14 +474,12 @@ final class ActivityResults {
     }
     if (picker && !SimWindow.isHeadless() && picking == null) {
       picking = r;
-      pickingMultiple = intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false) || intent.hasExtra("android.provider.extra.PICK_IMAGES_MAX");
-      pickTicket = SimWindow.pickFiles(offered(mime, intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)), pickingMultiple);
+      pickTicket = SimWindow.pickFiles(offered(mime, intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)), r.limit() > 1);
       System.err.println("[apksim] file picker for " + action + " (" + mime + "); or answer with `pick FILE...` / `pick cancel`");
       return;
     }
     if (picker && SimWindow.isHeadless() && picking == null) {
       picking = r;
-      pickingMultiple = intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
       String[] extra = intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES);
       if ("screen".equals(System.getProperty("apksim.picker"))) {
         String types = offered(mime, extra);
@@ -706,6 +778,7 @@ final class ActivityResults {
       return "cancelled";
     }
     List<Uri> uris = new ArrayList<>();
+    int limit = r.limit();
     for (String p : paths) {
       Path file = Path.of(p);
       if (!Files.isReadable(file)) {
@@ -714,14 +787,15 @@ final class ActivityResults {
         continue;
       }
       uris.add(PickedFiles.add(file));
-      if (!pickingMultiple) break;
+      if (uris.size() == limit) break;
     }
     if (uris.isEmpty()) {
       deliver(r, Activity.RESULT_CANCELED, null);
       return Answers.failed("nothing readable picked: cancelled");
     }
     Intent data = new Intent().setData(uris.get(0)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-    if (uris.size() > 1 || pickingMultiple) {
+    if (MediaStore.ACTION_PICK_IMAGES.equals(r.intent().getAction())) data.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+    if (limit > 1) {
       ClipData clip = ClipData.newRawUri("picked", uris.get(0));
       for (int i = 1; i < uris.size(); i++) clip.addItem(new ClipData.Item(uris.get(i)));
       data.setClipData(clip);

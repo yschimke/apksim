@@ -17,6 +17,7 @@ apksim serve [--port N] [--bind ADDR] [--token FILE] [--max N] [--idle SECONDS] 
              [--allow-origin ORIGIN]... [--warm auto|on|off] [--warm-standby 0|1] [--core-dumps] [--move-shared-data] [--trust-proxy]
              [--public-origin URL] [--base-path /PATH] [--device-size NAME=WxH@DENSITY]... [--skins DIR]...
              [--allow-beam] [--beam-port N] [--offer-install] [--keep-max N] [--keep-days N] [--allow-share] [--max-viewers N]
+             [--engine apksim|art]
 ```
 
 - `--port` (default 8080) and `--bind` (default `127.0.0.1`). Binding anywhere but loopback needs `--token`, or
@@ -31,6 +32,11 @@ apksim serve [--port N] [--bind ADDR] [--token FILE] [--max N] [--idle SECONDS] 
   not a built-in one. The page's Device menu lists each (`GET /api/devices`), and `/ws?device=NAME` and the tab's
   `device NAME` accept it. `device` stays a checked name: a size spelled out by a client, or any other name, is refused
   (`/ws` falls back to the app's default device, else the phone; a command is answered `r refused`).
+- `--engine apksim|art` (default `apksim`): what runs the apps. With `art` every session runs in the ART engine
+  (docs/art.md); a catalog line's own ` -- --engine art` chooses it for that app alone. The tab has the same stream, sound, controls,
+  skins, links, sign-ins and network inspector. Not there yet: a warm standby (a first frame takes about 1.1 s), and H.264 and Opus on a
+  server that is not a Mac (JPEG and PCM there). A [local beam agent](beam.md#local-pages-with-art)
+  chooses its engine independently with `apksim beam --engine art`.
 - `--skins DIR` (repeatable): more folders of skins (docs/skins.md), searched after the store (docs/skins.md "Where skins are",
   `APKSIM_SKINS_DIR`) and `APKSIM_SKINS`. See "Skins" below.
 - `--idle SECONDS` (default 600): a session with no input for that long is stopped and its tab told so.
@@ -133,7 +139,7 @@ apksim serve [--port N] [--bind ADDR] [--token FILE] [--max N] [--idle SECONDS] 
 ### Sessions
 
 - One session is one browser tab and one apksim instance: the APK, the device (phone, foldable, tablet, desktop,
-  TV, watch, watch-small, watch-large, the named phones and foldables such as galaxy-z-flip7: a round watch's stream has its corners cleared, and the wheel turns the crown), appearance, locale and font scale the tab asked for, and optionally a deep link opened once the app is up.
+  TV, xr (a headset), glasses (their screen), watch, watch-small, watch-large, the named phones and foldables such as galaxy-z-flip7: a round watch's stream has its corners cleared, and the wheel turns the crown), appearance, locale and font scale the tab asked for, and optionally a deep link opened once the app is up.
 - The instance is a normal launch: `apksim --headless --fresh --no-autofill --data-slots serve --control auto
   [options] APK` (`--no-autofill`: never the owner's saved sign-ins from `work/autofill`, which would sign a visitor
   in as them; `--data-slots serve`: app data in `serve-0`, `serve-1`..., never the `default`/`instance-N` slots an
@@ -151,6 +157,28 @@ apksim serve [--port N] [--bind ADDR] [--token FILE] [--max N] [--idle SECONDS] 
   against `--max` until its instance has exited.
 - A session ends when its tab closes (WebSocket closed; after a grace period if the tab armed a hold, below), on `--idle`, or when the app exits (Back on its last
   activity). The instance is asked to `quit`; if it is still running 5 s later, it is killed.
+
+### Take control from automation
+
+In a simulator session, the **Device** card shows who has input. **Input shared** means
+no one has reserved writes. Choose **Take control** and wait for **You control input**.
+An agent on another control connection can still inspect the screen. A takeover cancels
+queued keys, taps and gestures. Input already delivered to the app stays delivered.
+Choose **Release control** to return to shared input. An agent whose lease was displaced
+must claim again. Closing the tab releases its hold even if the session survives a reload.
+
+The Mac window can take priority. If the card reads **Mac window**, return to shared control
+from its Device menu first. View-only links cannot take control. The gate applies to the
+simulator control channel. It does not distinguish a script driving the same browser tab
+from the person using it. The **adb shell** card and `window.apksimShell` use a separate
+control connection and pause until input is shared again. External adb clients can keep
+sending commands. A handoff drops any adb input still in the shared queue, but a running
+shell command can submit more input later.
+
+On the controlling WebSocket send `input status`, `input take` or `input release`. Wait for
+`d {"inputOwner":"owned","handoff":true}` before assuming control. A status reply sets
+`handoff` to false. Other values are `free`, `busy` (another connection) and `mac`.
+The server can refuse a handoff. Check the owner in the reply.
 
 ### Rejoining after a reload (issue 529)
 
@@ -676,7 +704,7 @@ screen rectangle, a click at its centre landing at the app's centre, the cutout 
   for serve, past 30 waiting). A keyframe is several times a delta, so a tab that decodes a little slower than the
   app draws would repeat that cycle and the video would freeze and jump (issue 232): after a second drop within 2 s serve sends the
   instance `pace MS` (about 1.15 times what a frame costs the path to the tab, at most 250 ms: the larger of the tab's
-  busy time, the mean over its last 16 acks of the time since the later of the previous ack and the frame's arrival
+  busy time, the mean over its last 16 acks, the longest left out (one late ack is not a slow tab), of the time since the later of the previous ack and the frame's arrival
   (its send time plus the quickest ping round trip, so neither the app's idle time nor a slow link's delay counts), and
   the link's, an ack round trip per window of frames; before 4 acks with `--in-flight 1`, the ack round trip)), and the encoder makes at
   most one new frame per MS, the newest at that time, so the stream stays a valid chain at the rate the tab manages.
@@ -743,7 +771,7 @@ The tab sends commands in the control channel's own words, and serve passes on o
 | Home button / click on the home screen | `home` / `resume` |
 | Rotate buttons | `rotate left\|right` |
 | Dark mode toggle | `appearance dark\|light` |
-| Device menu | `device phone\|foldable\|tablet\|desktop\|tv\|watch\|watch-small\|watch-large` (or a named device: `pixel-10-pro-fold`, `galaxy-...`; the page's menu has the generic ones) (also `rotary N`, `ambient on [burnin] [lowbit]\|off`, `watch weather rain temp 8`, `watch step-goal N`), a `--device-size` name or the app's own default size |
+| Device menu | `device phone\|foldable\|tablet\|desktop\|tv\|xr\|glasses\|watch\|watch-small\|watch-large` (or a named device: `pixel-10-pro-fold`, `galaxy-...`; the page's menu has the generic ones) (also `rotary N`, `ambient on [burnin] [lowbit]\|off`, `watch weather rain temp 8`, `watch step-goal N`), a `--device-size` name or the app's own default size |
 | Open URL field | `open URL` (a URL without spaces); it and a page's `open=` parameter also open links whose filter lacks `BROWSABLE` (Security, below) |
 | A page's saved sign-in (see below) | `autofill fill FIELDS`, `autofill`, `autofill off` |
 | A page's script tapping an element by its text | `tap-text TEXT` (answered `tapped X,Y` or `not found: TEXT`) |
@@ -956,8 +984,10 @@ taken from the page's 120 ms margin, not added to when the sound plays. The end 
 it goes padded with silence as soon as the track pauses, stops or is flushed (ahead of its time: a player stops its
 track once it has written the last samples), and otherwise once the track has written nothing for 25 ms and what it
 wrote has played 40 ms ago, at most about 67 ms after its time, so a link of 40 ms each way still leaves it within the
-120. The page keeps a decoder per track for at most 30 s of silence (16 at most), and closes them all when its socket
-closes or the app restarts its process.
+120. With `--engine art`, the mixer copies sound in 10 ms blocks. While more samples are queued it can catch up
+after a late wake without the encoder putting silence in the middle of a clip. The page still drops late packets.
+It keeps a decoder per track for at most 30 s of silence (16 at most), and closes them all when its socket closes
+or the app restarts its process.
 
 Not done: a per-session switch for viewers, a beam session in a tab (the agent's route is not checked), sound in
 compare mode's panes, and a seekable resync beyond dropping late chunks. `scripts/audio-tap-check.py PORT CLIP.aac`

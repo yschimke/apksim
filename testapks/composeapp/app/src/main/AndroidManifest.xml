@@ -41,6 +41,10 @@
     <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
     <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
 
+    <!-- PackageManagerCallsTest: what addPermission may add to, and a permission in it that it may not change. -->
+    <permission-tree android:name="${applicationId}.tree" android:label="@string/app_name" />
+    <permission android:name="${applicationId}.tree.FIXED" android:label="@string/app_name" android:description="@string/app_name" />
+
     <!-- The peer fixture (testapks/composeapp/peer): visible to this app's PackageManager under `apksim os`
          (apksim://crossapp). -->
     <queries>
@@ -86,7 +90,15 @@
         </activity>
         <!-- Handles size and orientation changes itself (not recreated on rotation): StackWindowsTest. -->
         <activity android:name=".TripChooserActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
+            <!-- PackageManagerCallsTest: a filter with a type of its own and a MIME group, whose types the app sets. -->
+            <intent-filter>
+                <action android:name="${applicationId}.OPEN_GROUP" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/x-apksim" />
+                <data android:mimeGroup="${applicationId}.documents" />
+            </intent-filter>
+        </activity>
         <!-- apksim://network: an HTTPS fetch with OkHttp and with HttpURLConnection (docs/network.md "Checks"). -->
         <activity android:name=".NetworkActivity" android:exported="true">
             <intent-filter>
@@ -839,7 +851,6 @@
             <meta-data android:name="dev.apksim.composeapp.WIDER" android:resource="@xml/widget_counter" />
         </receiver>
         <service android:name=".ListWidgetRows" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />
-        <receiver android:name=".PinnedReceiver" android:exported="false" />
         <activity android:name=".CounterWidgetSettings" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
@@ -853,7 +864,10 @@
                 <data android:scheme="apksim" android:host="shortcuts" />
             </intent-filter>
         </activity>
-        <activity android:name=".PinWidgetActivity" android:exported="true">
+        <!-- One task of it, whatever the intent's flags say. -->
+        <activity android:name=".WidgetHelpActivity" android:documentLaunchMode="never" android:exported="false" />
+        <receiver android:name=".PinnedReceiver" android:exported="false" />
+        <activity android:name=".PinWidgetActivity" android:documentLaunchMode="always" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

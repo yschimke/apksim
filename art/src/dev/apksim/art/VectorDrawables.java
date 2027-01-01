@@ -439,6 +439,7 @@ final class VectorDrawables extends Drawables {
     }
 
     private boolean running() { return started >= 0; }
+    @Override void nextFrame() { if (running()) animate(); }
 
     /** Bring the vector to the present moment, and ask for the next frame while it moves. */
     private void advance() {

@@ -27,11 +27,15 @@ mkdir -p "$PREFIX" "$BIN"
 TMP="$(mktemp -d "$PREFIX/.download.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 echo "Downloading apksim $VERSION..."
-curl -fL --progress-bar -o "$TMP/$NAME.tar.gz" "$BASE/$NAME.tar.gz"
+# The checksums first: they say whether the release has the smaller .tar.xz (after 0.112.0).
 curl -fsSL -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS"
-(cd "$TMP" && grep " \*\{0,1\}$NAME.tar.gz\$" SHA256SUMS | shasum -a 256 -c -) >/dev/null \
-  || fail "checksum mismatch for $NAME.tar.gz"
-tar -xzf "$TMP/$NAME.tar.gz" -C "$TMP"
+ARCHIVE="$NAME.tar.gz"
+if grep -q " \*\{0,1\}$NAME.tar.xz\$" "$TMP/SHA256SUMS"; then ARCHIVE="$NAME.tar.xz"; fi
+curl -fL --progress-bar -o "$TMP/$ARCHIVE" "$BASE/$ARCHIVE"
+(cd "$TMP" && grep " \*\{0,1\}$ARCHIVE\$" SHA256SUMS | shasum -a 256 -c -) >/dev/null \
+  || fail "checksum mismatch for $ARCHIVE"
+# macOS's own tar, which reads xz by itself: a GNU tar ahead of it on PATH needs an xz command.
+/usr/bin/tar -xf "$TMP/$ARCHIVE" -C "$TMP"
 # Only folders that are apksim installs (work/release marks one) are replaced or removed: APKSIM_PREFIX may be shared.
 is_install() { [[ -f "$1/work/release" && -x "$1/apksim" ]]; }
 if [[ -e "$PREFIX/$VERSION" ]] && ! is_install "$PREFIX/$VERSION"; then

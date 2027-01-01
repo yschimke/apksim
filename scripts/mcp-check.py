@@ -141,6 +141,56 @@ check(len(c.rpc("tools/list")["result"]["tools"]) > 10, "legacy tools/list")
 p.stdin.close()
 p.wait(20)
 
+# A branch restores saved state, loses process-only state and leaves its source alone.
+p = start()
+c = Client(p, True)
+try:
+    check(c.ok("checkpoints") == "none", "a new server has no checkpoints")
+    c.ok("launch", apk=apk)
+    c.ok("open_url", url="apksim://faults")
+    c.ok("tap", text="Add to saved")
+    c.ok("tap", text="Add to count")
+    check(c.ok("checkpoint").startswith("checkpoint c1 from a1 "), "checkpoint without starting a recording")
+    check(c.ok("record").startswith("rec: off"), "a checkpoint leaves the recorder off")
+    c.ok("tap", text="Add to saved")
+    check("c1 from a1" in c.ok("checkpoints"), "saved checkpoint listed")
+    for bad in ({"checkpoint": "../c1"}, {"checkpoint": "c1", "apk": apk}):
+        check(c.tool("restore", **bad)[1].get("isError"), "restore takes only a checkpoint ID")
+    restored = c.ok("restore", checkpoint="c1")
+    check("launched a2 " in restored and "restored from c1" in restored, "restore identifies the new branch")
+    branch = c.ok("nodes", instance="a2")
+    check("saved: 1" in branch and "count: 0" in branch, "branch restored saveable state only")
+    check(c.tool("restore", checkpoint="c1")[1].get("isError"), "restore respects the live instance limit")
+    c.ok("tap", instance="a2", text="Add to count")
+    check("saved: 2" in c.ok("nodes", instance="a1"), "source still has its later state")
+    c.ok("quit", instance="a1")
+    c.ok("restore", checkpoint="c1")
+    check("count: 1" in c.ok("nodes", instance="a2") and "count: 0" in c.ok("nodes", instance="a3"),
+          "independent branches after the source exits")
+    c.ok("quit", instance="a2")
+    c.ok("drop_checkpoint", checkpoint="c1")
+    check(c.ok("checkpoints") == "none" and c.tool("restore", checkpoint="c1")[1].get("isError"),
+          "dropped checkpoint cannot be restored")
+    check("saved: 1" in c.ok("nodes"), "dropping leaves the running branch alone")
+
+    # Selection covers bc in abcd. Rebinding the same text on resume resets it
+    # to 0. A deliberate move or a new value should keep the app's caret.
+    for mode, expected in [("rebind", "azd"), ("move", "zabcd"), ("change", "zwxyz")]:
+        c.ok("open_url", url="apksim://edittext?resume=" + mode)
+        check('"abcd" hint="Type here" field' in c.ok("nodes"), mode + " editor is ready")
+        cid = c.ok("checkpoint").split()[1]
+        c.ok("type", text="z")
+        check(f'"{expected}" hint="Type here" field' in c.ok("nodes"), mode + " selection after capture")
+        restored = c.ok("restore", checkpoint=cid).split()[1]
+        c.ok("type", text="z", instance=restored)
+        check(f'"{expected}" hint="Type here" field' in c.ok("nodes", instance=restored), mode + " selection after restore")
+        c.ok("quit", instance=restored)
+        c.ok("drop_checkpoint", checkpoint=cid)
+        c.ok("back")
+finally:
+    p.stdin.close()
+    p.wait(30)
+
 # --- modern era
 p = start()
 c = Client(p, True)
@@ -245,8 +295,20 @@ check('"Roman vacation"' in t and "Italian" in t, "rename a trip: the answer sho
 # Three "Rename" icons share a label: a selector that names them all is refused with each one; their test tags tell them apart.
 t, res = c.tool("tap", selector="desc=Rename")
 check(res.get("isError") and "3 nodes match" in t and "#rename-2" in t, "an ambiguous selector names its matches, taps none: " + t)
+# The SQLite database must come from the checkpoint even if the source keeps writing.
+c.ok("checkpoint")
 t = c.ok("tap", selector="desc=Rename resId=rename-0")
 check('"Roman vacation" -> "Italian vacation"' in t, "the first trip's icon by its tag renames it back")
+c.ok("restore", checkpoint="c1")
+check("Roman vacation" in c.ok("nodes", instance="a2"), "checkpoint restores the renamed database row")
+c.ok("tap", instance="a2", selector="resId=rename-1")
+# Read the source database again, rather than its remembered list.
+c.ok("tap", instance="a1", text="Home")
+c.ok("tap", instance="a1", text="Trips")
+check("Tokyo weekend" not in c.ok("nodes", instance="a2") and "Tokyo weekend" in c.ok("nodes", instance="a1"),
+      "database writes in the branch leave the source alone")
+c.ok("quit", instance="a2")
+c.ok("drop_checkpoint", checkpoint="c1")
 # After leaving and returning to Trips, re-query Rename nodes and act on a fresh unique selector (#1024).
 c.ok("tap", text="Home")
 c.ok("tap", text="Trips")

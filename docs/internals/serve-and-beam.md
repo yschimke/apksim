@@ -193,6 +193,15 @@ with a kept session) whose port the tab hears as `d {"adb": PORT}`. The page has
 `scripts/shell-page-check.py URL` (the card, in Chrome), `scripts/beam-check.py APK --only adb` (the beam side, with the
 `adb` client when there is one). AdbServer now closes a connection whose packet header is not adb's (the command's
 complement in its last word), so a browser's request to the port is never read as a command.
+Input ownership (docs/serve.md "Take control from automation"). The page asks for `input status`
+when it gets stats. `Session.inputOwner` sends `claim source` on the same socket as the tab's writes.
+A take or release goes first so the page only enables input after Host has dealt with the change.
+The page drops pending wheel, pointer and text composition work. A held or detached session reuses
+the control connection, so `nextTab` queues release before any new tab can write. This also covers
+a tab closing while its claim is in flight. The shell uses a separate control connection, so
+the tab disables the card and rejects shell calls until input is shared. Viewers have their own read-only protocol. See
+`scripts/shell-page-check.py`, `serve-check.py --rejoin-only` and `share-check.py`.
+
 Shared sessions (docs/serve.md "Shared sessions"): with `--allow-share` (off by default) a session's tab is told a key
 (`i`'s `share`) and its link `/?join=ID&key=KEY` lets others watch, view only, without the server's token (the page and
 `/ws?join=` only; `Serve.joinTarget`, `joinSocket`); `--max-viewers N` (100) a session. `serve/Viewers`: every frame
@@ -241,7 +250,7 @@ match the tab's clock to the server's (`t` messages), so frame times compare acr
 
 H.264 (`native/linux/h264enc_linux.c`) is dispatched through an internal backend vtable (`native/linux/h264enc_backend.h`), selected by `APKSIM_H264_ENCODER`
 (`auto`, `x264`, `openh264`; default `auto`):
-- **Opt-in `libx264`** (`native/linux/h264enc_x264.c`, compiled only with `--build-arg ENABLE_X264=1` in `docker/Dockerfile`, GPL so kept out of the public image, opened at run time with `dlopen`): High Profile (CABAC, 8x8 transform), `superfast` + `zerolatency` (`b_vfr_input = 0`, `i_scenecut_threshold = 0`, sliced multi-threading up to 4 threads), CRF 20 with VBV maxrate = `kbps`, live `x264_encoder_reconfig` for adaptive bitrate. On 30 scrolling 822x1782 phone frames on arm64 (Colima): 1.36–1.40 ms p50, 13–17 KB/frame, 35.1 / 42.3 dB Y-PSNR at 4 / 12 Mbps (vs OpenH264's 3.59 ms, 43–45 KB, 26.9 / 27.5 dB); on `h264enc_bench --selftest`: motion 0.30 ms p50, 1.01 Mbps, 43.17 dB (min 42.02) vs OpenH264's 0.36 ms, 1.56 Mbps, 40.23 dB (min 35.83).
+- **Opt-in `libx264`** (`native/linux/h264enc_x264.c`, compiled only with `--build-arg ENABLE_X264=1` in `docker/Dockerfile`, GPL so kept out of the public image, opened at run time with `dlopen`): High Profile (CABAC, 8x8 transform), `superfast` + `zerolatency` (`b_vfr_input = 0`, `i_scenecut_threshold = 0`, sliced multi-threading up to 4 threads), CRF 20 with VBV maxrate = `kbps`, live `x264_encoder_reconfig` for adaptive bitrate. On 30 scrolling 822x1782 phone frames on arm64 (Colima): 1.36–1.40 ms p50, 13–17 KB/frame, 35.1 / 42.3 dB Y-PSNR at 4 / 12 Mbps (vs OpenH264's 3.59 ms, 43–45 KB, 26.9 / 27.5 dB); on `h264enc_bench --selftest`, at 1000 kbps then: motion 0.30 ms p50, 1.01 Mbps, 43.17 dB (min 42.02) vs OpenH264's 0.36 ms, 1.56 Mbps, 40.23 dB (min 35.83).
 - **OpenH264** (default in the public Apache-2.0 image): OpenH264 2.4 (Ubuntu's `libopenh264-7`, Constrained Baseline only), one thread, one slice, `RC_BITRATE_MODE`, no
 frame skipping, keyframes only when asked. Three things changed after measuring it (2026-12-15) with
 `native/linux/h264enc_bench.c`, which compiles the encoder in, drives it as `FrameStream` does (present times as
@@ -479,6 +488,23 @@ link did not change. The two corrections to the prototype, each found by that ru
   1000 kbps). Floored at a round trip per `--in-flight` frames (6.25 ms at 150 ms / 24: still no pace): keyDrops 2,
   1500-2500 kbps. `PacerCheck` covers both links.
 
+**A late ack at a session's start (issue 1807).** CI's drag on the slow link (`--ack-delay 200`, `--in-flight 4`) gave 10
+frames once, where it gives 15-19, and its stats (window 4, pace 58 ms, 2 drops to a keyframe) were those of a run that
+passes. Two things lose frames and leave such stats, both tried in the x86_64 image:
+- A pace too slow. The tab's busy time was a plain mean, and a settled screen has sent a tab about six frames when a drag
+  begins: one ack 800 ms late made it 133 ms, so the drag's second drop asked for 154 ms a frame where the link carries
+  one per 50 (9 frames). The pace eased to 58 after a second, before the check read it. `Pacer.busyMs` now leaves out the
+  longest of its samples (17-19 frames with the same late ack); `PacerCheck.oneLateAck`.
+- A pause: the container held for 0.35 s in the drag gave 10-11 frames and CI's very stats. CPU load alone
+  did not (never under 13 in 69 drags with 2-8 busy loops on the server's two cores).
+
+Which it was in CI is not known: its log had the frames' count only. `serve-check.py` now prints every frame's gap and
+age on a slow link (`print_drag`), and reads the stats before the finger lifts. Read there, with either process held 0.35 s:
+- A long gap before a keyframe (`K`) is the frames the server dropped until it: 90-260 ms in runs that pass.
+- One longer than a round trip before any other frame is a pause: of the instance when it is between frames drawn
+  (409-413 ms), of the server when only the arrivals have it (364-386 ms, the frames drawn at most 159 ms apart).
+- Even gaps over the link's 50 ms are a pace.
+
 A rejoin also clears the round trips and the frame interval (a tab moving from a 20 ms link to a 150 ms one kept the
 20 ms ping for seconds), and a pong whose echoed time is negative or over 60 s is ignored. Still open: on a 3 Mbit/s cap
 at 80-150 ms, a drag that no longer drops lets `BitrateAdaptor` climb to 12000 kbps, and the Shader tab then bursts
@@ -574,7 +600,13 @@ lookahead: more than 648 in the padded frame, or a sound ending on a frame bound
 6.5 ms, which came out ahead of the track's next sound) when the track pauses, stops or is flushed
 (`ShadowSimAudioTrack` → `AudioTap.ended` → `OpusTap.end`; ExoPlayer stops its track after its last write, so the
 test app's clip ends 150-240 ms ahead of its time), and otherwise once the track has written nothing for 25 ms and
-what it wrote has played 40 ms ago (`END_US`; the thread's poll wakes when that is due). Until 2026-12 a partial
+what it wrote has played 40 ms ago (`END_US`; the thread's poll wakes when that is due). A track with a write in the
+queue has not gone quiet (`WAITING`, writes queued per track): while another track's encoder held the thread for 100 ms, a
+stream was ended although its next write was queued, so two 10 ms writes of one packet went out as two half-silent ones.
+Such a write still starts a stream of its own when it was made after the sound had ended (its time over 30 ms past the
+last sample's, and the end due when it was made, `Chunk.at`); a track with nothing queued ends on time however much the
+others have waiting. ART's mixer feeds the same `OpusTap`, so this holds for both
+engines. Until 2026-12 a partial
 frame waited until its first sample was 80 ms past its time: the end of every sound reached the tab 86-109 ms after
 its time (`serve-audio-check.py`, 4 runs on a Mac), so with 40 ms each way (`--link-delay 40`) 2 of 152 packets came
 after the page's 120 ms in each run; now an end waits at most about 67 ms (20 of frame, 40, the lookahead), and
@@ -822,6 +854,20 @@ combined read on the test app.
   `RelaySocket` while the relay is on (the factory's own socket for any other address), `URL.openConnection` a
   `RelayConnection`; the instance's `relaywatch` control connection is the link to `Session`. `scripts/check-tab-relay.sh` (CI).
 
+## Branching in local MCP
+
+On the default engine, `checkpoint` asks for a manual checkpoint, saves a zero-second window and
+checks that the recorder selected the same ID. The server keeps up to eight bundles (64 MiB each).
+It retains activity state, data and the manifest needed by replay. It replaces the HAR with an
+empty one and drops journal input. A restore checks the allowed APK path and compares its
+digest with the one taken at launch. It starts a fresh headless replay under the instance cap.
+The server reuses validated launch settings that the recorder lacks, excluding file and
+Settings seeds. The private replay file and temporary report last through launch.
+The checkpoint remains available after the source quits. `drop_checkpoint` forgets the server copy.
+See [the tool sequence](../mcp.md#branch-from-the-same-screen).
+ART records activity names in state.bin and cannot consume this saved-state replay, so the four
+tools stay out of its tool list.
+
 ## Local MCP with ART
 
 The server owner opts in with `apksim mcp --engine art --apps DIR`. The launcher forces offline
@@ -830,4 +876,49 @@ art_tools filters discovery and the handlers also check requests. Cursor, write 
 history, recordings and Compose internals are unavailable. The server still uses a separate
 control token and a private output directory. ART takes the remainder of a `shot` command
 as its path, so screenshots also work under `Library/Application Support`. The default
-engine still requires a path without whitespace. This does not enable ART in serve or beam.
+engine still requires a path without whitespace.
+
+## `apksim serve --engine art`
+
+A session's instance is the same for `Session` on both engines: one control port, the same commands, the same watch
+connections. What makes them so is shared source, compiled into both jars (`scripts/build-art.sh` lists it), not a copy:
+- `FrameStream` (`stream`) paces, encodes and sends frames. An `Engine` gives it the pictures: `StreamEngine` for the default
+  engine (Host, Android's own encoders), `ScreenStream` for ART. ART's draws the system bars in Java2D over the app's
+  frame, shows a placeholder at Home and on the lock screen, and takes the navigation buttons' touches. H.264 comes from
+  `libh264enc`, JPEG from the JDK's encoder, which takes 15 ms a phone frame where the default engine's takes 4: about 60 fps in a
+  tab without H.264, 120 with it.
+- `AudioTap` and `OpusTap` (`audiowatch`). ART's mixer gives each track's own samples as it takes them, 10 ms at a time.
+  While more samples are queued, `OpusTap` gives the mixer up to the page's 120 ms to catch up (`BUFFERED_US`). The usual
+  40 ms wait put a padded packet in the middle of a playing clip when the mixer woke late. With the mixer held for 80 ms
+  after its first packet, packet three was timed 21 ms after the first instead of 40. `OpusTapCheck` uses a simulated clock
+  to check the wait and the return to 40 ms once the queue drains. A pause, stop or flush still ends the stream at once.
+  One playing of a loaded clip is a track of its own, released at its end.
+- `HostLinks` (`hostwatch`): `Launches` offers a web link that no activity of the app takes. The app stays in front.
+  With nobody watching, ART shows its "no app for this" prompt as before; it cannot open the Mac's browser from its sandbox.
+- `GuestInspector` (`netwatch`) is ART's own, with the default engine's lines and rules. A watcher that stops reading for
+  600 rows is closed. An app that starts again in the process keeps its watchers, rules and exchanges (`adopt`). A forward
+  rule goes through the shared `ForwardSend`, so its target never sees the headers recordings redact and its redirects are
+  the app's to follow. A control line may be 32 MB (a set of rules with bodies); 64 KB until a client has shown its token.
+- `CommandLog`: the instance logs the commands it ran, which a rejoined tab and the log readers go by.
+`SignIn` is ART's `autofill`: it fills what a tab sends (`autofill fill`), not a saved sign-in file.
+An uncaught exception is logged as Android logs it (`FATAL EXCEPTION`, `Process:`), which is how a session knows a crash.
+A shader's colors stay in one buffer from frame to frame: a new one each time (5.8 MB) took the instance to 1.1 GB.
+
+`scripts/art-serve-check.py` (Mac, in `mac-native`) runs the default engine's own serve checks against it: links, skins, the inspector,
+sound, stream. Not done: a warm standby for the next session.
+
+## `apksim beam --engine art`
+
+The running agent alone chooses ART. `Catalog.SERVE_ONLY` still refuses a page's `--engine`, and a catalog entry's
+engine stays on the server. Only loopback pages can ask. The prompt offers one launch because an offline grant must
+not give the site an online launch later. Uploads and cache hits use the same origin and single-use grants as before.
+`/beam/hello` and the session's `i` report `engine: art`. Unsupported starts are refused before asking or taking data.
+
+The launcher skips both engines' standbys and reaches the same beam profile and fail-closed checks as a default launch.
+It also denies all outbound connections and access to slots, build caches and output. The tab's control and stream
+connections come in. ART announces the control port after Application.onCreate, so `Session` verifies its listener
+against the cold child's PID before connecting. It ignores slot and process-restart log markers. ART restarts its
+guest in-process. Its slot images cannot be exchanged with beam's directories, so no slot is opened, saved or moved.
+The app has no window or native libraries. No recorder, shell (ART has no limited shell), device bridge, inspector
+or relay. `scripts/beam-check.py testapks/keyboard-fixture/keyboard-fixture.apk --only art` checks the local protocol,
+input, launch isolation, sandbox refusals and cleanup.

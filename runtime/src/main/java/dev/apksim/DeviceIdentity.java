@@ -47,6 +47,7 @@ final class DeviceIdentity {
   /** `device`: to a headset or from one, whose Build.FINGERPRINT Jetpack XR knows it by. */
   static void deviceChanged(Device was, Device now) {
     if (was.xr() == now.xr() || TestActivities.testRun()) return;
+    if (was.xr() && !TestActivities.HEADSET.equals(Build.FINGERPRINT)) return;  // --build's
     if (now.xr()) fingerprint = Build.FINGERPRINT;
     String to = now.xr() ? TestActivities.HEADSET : fingerprint == null ? "robolectric" : fingerprint;
     ReflectionHelpers.setStaticField(Build.class, "FINGERPRINT", to);

@@ -67,7 +67,7 @@ art_sandbox() {
       -Dapksim.camera=fake=*) files+=("${e#*=fake=}") ;;
       -Dapksim.mic=*)
         case "${e#*=}" in
-          off|synthetic) ;;
+          off|synthetic|live) ;;
           *) files+=("${e#*=}") ;;
         esac ;;
       -Dapksim.deviceProfile.*=*) files+=("${e#*=}") ;;
@@ -77,7 +77,7 @@ art_sandbox() {
       -Dapksim.networkTrust=*) [[ "${e#*=}" == inline:* ]] || files+=("${e#*=}") ;;
       -Dapksim.experimental.gmsLocation=true) files+=("$ROOT/work/experimental/portable-fused.jar") ;;
       -Dapksim.experimental.gmsWearable=true) files+=("$ROOT/work/experimental/portable-wearable.jar") ;;
-      -Dapksim.plugin.*=*|-Dapksim.watchfaceApk=*) files+=("${e#*=}") ;;
+      -Dapksim.peer.*=*|-Dapksim.plugin.*=*|-Dapksim.watchfaceApk=*) files+=("${e#*=}") ;;
       -Dapksim.ble.*=*)
         case "${e#*=}" in
           battery|battery:*|heart-rate|heart-rate:*|'{'*|'['*) ;;
@@ -103,6 +103,8 @@ art_sandbox() {
     mkdir -p "$STATE/tmp" ${control:+"$STATE/screenshots"} ${rec:+"$STATE/screenshots"} || art_sandbox_die "cannot make $STATE/tmp"
   fi
   trap 'rmdir "$STATE/tmp/$$" 2>/dev/null || true' EXIT
+  # The one file for the engine's record of a crash (CrashRecord), below. Without the folder there is no record.
+  [[ -d "$STATE/cache/crashes" ]] || mkdir -p "$STATE/cache/crashes" 2>/dev/null || true
   if [[ -n "$shot" ]]; then
     [[ "$shot" == /* ]] || shot="$PWD/$shot"
     [[ ! -L "$shot" && ( ! -e "$shot" || -f "$shot" ) ]] || art_sandbox_die "--shot: cannot write $shot"
@@ -297,6 +299,7 @@ art_sandbox() {
 (deny file-ioctl (literal \"/dev/tty\") (regex #\"^/dev/ttys[0-9]+\$\"))
 (allow file-read* file-write* (subpath \"$state/tmp/$$\"))
 (allow file-write* (literal \"/dev/null\"))
+(allow file-write* (require-all (literal \"$state/cache/crashes/art.txt\") (vnode-type REGULAR-FILE)))
 (deny signal)
 (allow signal (target same-sandbox))
 (deny lsopen)
@@ -310,8 +313,9 @@ $net"
   cd /
   if [[ "$slots" =~ ^[a-z][a-z0-9]{0,15}$ && "$slots" != instance && -f "$apk" ]]; then
     # An app reads and writes its own package's slots. The package is in the APK, so a JVM in this sandbox, offline, says.
+    # Only the package belongs on stdout. During a rebuild the JVM may warn that the old archive no longer fits.
     pkg="$(art_exec /usr/bin/sandbox-exec -p "$profile
-(deny network*)" "$JAVA" "@$ROOT/art/jvm.options" ${ART_ARCHIVE[@]+"${ART_ARCHIVE[@]}"} "-Djava.io.tmpdir=$state/tmp/$$" "-Duser.dir=$cwd" \
+(deny network*)" "$JAVA" '-Xlog:all=off:stdout' '-Xlog:all=warning:stderr' "@$ROOT/art/jvm.options" ${ART_ARCHIVE[@]+"${ART_ARCHIVE[@]}"} "-Djava.io.tmpdir=$state/tmp/$$" "-Duser.dir=$cwd" \
       -cp "$ROOT/work/art.jar" dev.apksim.art.Apk "$apk")" || art_sandbox_die "--data-slots: cannot read the package of $apk"
     [[ "$pkg" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)*$ ]] || art_sandbox_die "--data-slots: bad package name"
     [[ ! -L "$state/cache" && ! -L "$state/cache/art-data" ]] || art_sandbox_die "--data-slots: linked cache folder"
