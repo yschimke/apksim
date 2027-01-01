@@ -194,7 +194,7 @@ assert {'runtimePermissionsAreWithAGrantingInstall', 't3_theThirdIsRefused'} <= 
   # Target 28
   python3 scripts/instrument.py --apksim "docker run --rm -v $PWD/tests28:/work $IMAGE" app.apk test.apk \
     --xml tests28/junit.xml -e expectTarget 28 \
-    -e class dev.apksim.composeapp.Target28Test,dev.apksim.composeapp.BleTest,dev.apksim.composeapp.BluetoothTest,dev.apksim.composeapp.InstallPermissionsTest
+    -e class dev.apksim.composeapp.Target28Test,dev.apksim.composeapp.BleTest,dev.apksim.composeapp.BluetoothTest,dev.apksim.composeapp.InstallPermissionsTest,dev.apksim.composeapp.SharedLibrariesTest
   python3 -c "
 import xml.etree.ElementTree as ET
 c = [t for t in ET.parse('tests28/junit.xml').iter('testcase') if 'Target28Test' in t.get('classname', '') and t.find('skipped') is None]
@@ -272,10 +272,10 @@ modes_device() {
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-camera-fake.xml -e class dev.apksim.composeapp.CameraTest,dev.apksim.composeapp.CameraLeftOpenTest \
     -e camera fake -- --camera fake
-  python3 scripts/ci-no-skips.py tests/junit-camera-fake.xml 21
+  python3 scripts/ci-no-skips.py tests/junit-camera-fake.xml 22
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-camera-off.xml -e camera off \
-    -e class dev.apksim.composeapp.CameraTest#theCameraFeaturesFollowTheOption,dev.apksim.composeapp.CameraTest#aCameraAppIsThereOnlyWithACamera,dev.apksim.composeapp.CameraTest#cameraManagerListsABackAndAFrontCameraOrNone,dev.apksim.composeapp.CameraTest#theOldCameraApiListsTheSameCameras \
+    -e class dev.apksim.composeapp.CameraTest#theCameraFeaturesFollowTheOption,dev.apksim.composeapp.CameraTest#aCameraAppIsThereOnlyWithACamera,dev.apksim.composeapp.CameraTest#cameraManagerListsABackAndAFrontCameraOrNone,dev.apksim.composeapp.CameraTest#legacyCamerasFollowTheOptionAndNeedPermission \
     -- --camera off
   python3 scripts/ci-no-skips.py tests/junit-camera-off.xml 4
   # Inline mocks with a space in the state folder's path, as in a Mac's "Application Support" (JvmAgent's jar is there)
@@ -289,13 +289,13 @@ modes_device() {
     --xml tests/junit-mic.xml -e mic synthetic \
     -e class dev.apksim.composeapp.MicrophoneTest,dev.apksim.composeapp.AudioRecordProbeTest#syntheticMicrophoneEndToEndAcceptance \
     -- --mic synthetic
-  python3 scripts/ci-no-skips.py tests/junit-mic.xml 10
+  python3 scripts/ci-no-skips.py tests/junit-mic.xml 11
   # Enrolled fingerprint
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-biometrics.xml -e biometrics enrolled \
-    -e class dev.apksim.composeapp.BiometricsTest#anEnrolledFingerprintMeansASecureLock,dev.apksim.composeapp.BiometricsTest#theConfirmCredentialIntentOfASecureLockCanBeStarted \
+    -e class dev.apksim.composeapp.BiometricsTest#anEnrolledFingerprintMeansASecureLock,dev.apksim.composeapp.BiometricsTest#theConfirmCredentialIntentOfASecureLockCanBeStarted,dev.apksim.composeapp.BiometricsTest#identityCheckIsNotActive,dev.apksim.composeapp.BiometricsTest#aPromptForIdentityCheckAloneIsRefused \
     -- --biometrics enrolled
-  python3 scripts/ci-no-skips.py tests/junit-biometrics.xml 2
+  python3 scripts/ci-no-skips.py tests/junit-biometrics.xml 4
   # Device identity & settings
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-identity.xml -e class dev.apksim.composeapp.DeviceIdentityTest,dev.apksim.composeapp.SlotStateTest \
@@ -370,7 +370,7 @@ EOF
   python3 - tests/junit-webview.xml tests/junit-webview-web.xml <<'EOF'
 import sys, xml.etree.ElementTree as ET
 total_ran = total_all = 0
-for f, min_ran in zip(sys.argv[1:], (117, 39)):
+for f, min_ran in zip(sys.argv[1:], (117, 40)):
     cases = list(ET.parse(f).iter("testcase"))
     ran = [c for c in cases if c.find("skipped") is None]
     failed = [c.get("name") for c in cases if c.find("failure") is not None]

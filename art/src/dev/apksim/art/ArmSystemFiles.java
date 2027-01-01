@@ -13,15 +13,20 @@ final class ArmSystemFiles {
 
   ArmSystemFiles(ArmRuntime rt) { this.rt = rt; }
 
-  private static ArmFiles.Source device(boolean zero, boolean random) {
+  private static ArmFiles.Source device(String path) {
+    boolean random = path.equals("/dev/random") || path.equals("/dev/urandom");
     return new ArmFiles.Source() {
       public long length() { return -1; }
+      public int pollMask() {
+        // Once the guest random generator is ready, /dev/random only signals IN and RDNORM.
+        return path.equals("/dev/random") ? 1 | 64 : ArmFiles.DEFAULT_POLLMASK;
+      }
       public int read(long position, byte[] into, int offset, int count) {
         if (random) {
           byte[] bytes = new byte[count];
           ArmLibc.RandomSource.source.nextBytes(bytes);
           System.arraycopy(bytes, 0, into, offset, count);
-        } else if (!zero) return 0;
+        } else if (path.equals("/dev/null")) return 0;
         else java.util.Arrays.fill(into, offset, offset + count, (byte) 0);
         return count;
       }
@@ -62,16 +67,6 @@ final class ArmSystemFiles {
     };
   }
 
-  private static String cpus() { return "0-" + (Runtime.getRuntime().availableProcessors() - 1) + "\n"; }
-
-  private String cpuinfo() {
-    StringBuilder out = new StringBuilder();
-    for (int i = 0; i < Runtime.getRuntime().availableProcessors(); i++)
-      out.append("processor\t: ").append(i).append("\nBogoMIPS\t: 38.40\nFeatures\t: fp asimd aes pmull sha1 sha2 crc32 atomics\n")
-          .append("CPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\nCPU part\t: 0xd0b\nCPU revision\t: 0\n\n");
-    return out.toString();
-  }
-
   private String meminfo() {
     long total = 7600L << 10, free = 3800L << 10;
     return "MemTotal:       %8d kB\nMemFree:        %8d kB\nMemAvailable:   %8d kB\nBuffers:        %8d kB\nCached:         %8d kB\nSwapTotal:      %8d kB\nSwapFree:       %8d kB\n"
@@ -93,24 +88,20 @@ final class ArmSystemFiles {
   }
 
   ArmFiles.Source open(String path) {
-    if (path.startsWith("/sys/")) {
-      String sysfs = ArtSysfs.of(rt.vm).text(path);
-      if (sysfs != null) return text(() -> sysfs);
+    if (path.startsWith("/sys/") || path.equals("/proc/cpuinfo")) {
+      byte[] data = ArtProc.read(rt.vm, path);
+      return data == null ? null : made(() -> data);
     }
     if (path.startsWith("/proc/" + ProcessHandle.current().pid() + "/")) path = "/proc/self" + path.substring(path.indexOf('/', 6));
     return switch (path) {
-      case "/dev/null" -> device(false, false);
-      case "/dev/zero" -> device(true, false);
-      case "/dev/urandom", "/dev/random" -> device(false, true);
-      case "/proc/cpuinfo" -> text(this::cpuinfo);
+      case "/dev/null", "/dev/zero", "/dev/urandom", "/dev/random" -> device(path);
       case "/proc/meminfo" -> text(this::meminfo);
-      case "/proc/self/maps" -> text(rt.elf::maps);
+      case "/proc/self/maps" -> text(() -> ArtProc.maps(rt.vm, false));
+      case "/proc/self/smaps" -> text(() -> ArtProc.maps(rt.vm, true));
       case "/proc/self/cmdline" -> text(() -> rt.packageName() + "\0");
       case "/proc/self/status" -> text(this::status);
       case "/proc/self/auxv" -> auxiliary();
       case "/proc/self/cgroup" -> text(() -> "0::/\n");
-      case "/sys/devices/system/cpu/possible", "/sys/devices/system/cpu/present", "/sys/devices/system/cpu/online" ->
-          text(ArmSystemFiles::cpus);
       default -> path.equals(rt.vm.framework.context.sourceDir()) ? installed() : rt.fonts.open(path);
     };
   }

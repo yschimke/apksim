@@ -907,7 +907,7 @@ __attribute__((noinline)) static const char *check_setjmp_with(long seed) {
 }
 
 // To another stack, at a lower address than the one left, as a coroutine library jumps between those it allocated.
-static struct { jmp_buf env; char *high; const char *seen; } coroutine;
+static struct { jmp_buf env; sigjmp_buf signals; int way; char *high; const char *seen; } coroutine;
 
 __attribute__((noinline)) static void run_on(char *top, void (*fn)(void)) {
 #if defined(__aarch64__)
@@ -921,9 +921,13 @@ __attribute__((noinline)) static void run_on(char *top, void (*fn)(void)) {
                      "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
 #endif
 }
-static void on_high(void) { longjmp(coroutine.env, 5); }
+static void on_high(void) {
+  if (coroutine.way == 0) longjmp(coroutine.env, 5);
+  if (coroutine.way == 1) _longjmp(coroutine.env, 5);
+  siglongjmp(coroutine.signals, 5);
+}
 static void on_low(void) {
-  int r = setjmp(coroutine.env);
+  int r = coroutine.way == 0 ? setjmp(coroutine.env) : coroutine.way == 1 ? _setjmp(coroutine.env) : sigsetjmp(coroutine.signals, 1);
   if (!r) run_on(coroutine.high, on_high);
   coroutine.seen = r == 5 ? "ok" : "the jump to the other stack did not arrive";
 }
@@ -933,8 +937,11 @@ static const char *check_setjmp_stacks(void) {
   char *stacks = mmap(NULL, 2 * SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (stacks == MAP_FAILED) FAIL("mmap failed");
   coroutine.high = stacks + 2 * SIZE;
-  coroutine.seen = "the first stack did not run";
-  run_on(stacks + SIZE, on_low);
+  for (coroutine.way = 0; coroutine.way < 3; coroutine.way++) {  // longjmp, _longjmp, siglongjmp
+    coroutine.seen = "the first stack did not run";
+    run_on(stacks + SIZE, on_low);
+    if (strcmp(coroutine.seen, "ok")) break;
+  }
   munmap(stacks, 2 * SIZE);
   return coroutine.seen;
 }
@@ -2042,7 +2049,7 @@ JNIEXPORT jclass JNICALL Java_dev_apksim_composeapp_LoaderFixture_loadBy(
   }
 }
 
-const char *check_utf(JNIEnv *env), *check_utf_invalid(JNIEnv *env);  // utffixture.c
+const char *check_utf(JNIEnv *env), *check_utf_invalid(JNIEnv *env), *check_utf_throw(JNIEnv *env), *check_utf_throw_invalid(JNIEnv *env);  // utffixture.c
 
 JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv *env, jobject self, jstring jname) {
   (void)self;
@@ -2075,6 +2082,8 @@ JNIEXPORT jstring JNICALL Java_dev_apksim_composeapp_LoaderFixture_check(JNIEnv 
                   : !strcmp(name, "assignable") ? check_assignable(env)
                   : !strcmp(name, "utf")      ? check_utf(env)
                   : !strcmp(name, "utfInvalid") ? check_utf_invalid(env)
+                  : !strcmp(name, "utfThrow") ? check_utf_throw(env)
+                  : !strcmp(name, "utfThrowInvalid") ? check_utf_throw_invalid(env)
                   : !strcmp(name, "looperThread") ? check_looper_thread()
                   : !strcmp(name, "looperLatencyStart") ? looper_latency_start()
                   : !strcmp(name, "looperLatency") ? looper_latency()

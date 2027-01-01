@@ -52,60 +52,113 @@ $LiteralOptions = @(
 )
 
 # The local engine takes Windows paths as typed. Decide before probing Docker or changing any arguments.
-# A literal pattern or an instrumentation extra named --engine must never select a local process.
+# An option's value must not select the local engine or change its native heap.
+$localArt = $native = $noNative = $false
 for ($i = 0; $i + 1 -lt $args.Count; $i++) {
   $a = [string]$args[$i]
-  if ($a -cin '-e','--ez','--network') { $i += 2; continue }
-  if ($a -cin '--instrument','--plugin','--ble','--webview','--location','--font-scale','--data-slots','--data-file','--sdcard-file','--adb','--control','--control-token-file','--timeout' -or $LiteralOptions -ccontains $a -or $OutputOptions -ccontains $a) { $i++; continue }
-  if ($a -cne '--engine' -or $args[$i + 1] -cne 'art') { continue }
+  if ($a -cin '-e','--es','--ez','--network') { $i += 2; continue }
+  if ($a -ceq '--engine') {
+    if ($args[++$i] -ceq 'art') { $localArt = $true }
+    continue
+  }
+  if ($a -cin '--allow-native','--translate-arm64') { $native = $true; continue }
+  if ($a -ceq '--no-native') { $noNative = $true; continue }
+  if ($LiteralOptions -ccontains $a -or $OutputOptions -ccontains $a -or $a -cin @(
+    '--instrument','--plugin','--ble','--webview','--location','--font-scale','--data-slots','--data-file','--sdcard-file',
+    '--adb','--control','--control-token-file','--timeout','--device-profile','--jvm','--network-trust','--network-inspect-rules',
+    '--network-unmatched','--network-replay-mark','--network-replay-timing','--wifi','--cellular','--wifi-signal','--header',
+    '--header-file','--watchface-apk','--bundles','--record-dir','--record-size','--record-fps','--coverage','--test-outputs',
+    '--setting','--health','--network-replay','--network-record','--camera','--camera-sizes','--mic','--audio','--build',
+    '--prop','--sysfs','--fold','--status-bar','--nav-bar','--skin','--device-kind','--window-x','--serial','--clock',
+    '--anim-scale','--broadcast','--peer','--processes','--process','--anr-timeout','--debug','--precise-waits','--max-fps',
+    '--gles','--renderer','--trace','--rec','--rec-window','--rec-checkpoint','--rec-crash-dir','--rec-crash-id','--ui-inspect'
+  )) { $i++ }
+}
+if ($localArt) {
   if ($args[0] -in 'serve','control','instrument','pull','shell') {
     [Console]::Error.WriteLine('--engine art requires a plain launch. Use --control PORT for the control channel.')
     exit 2
   }
-  $jar = Join-Path $PSScriptRoot 'work/art.jar'
-  $options = Join-Path $PSScriptRoot 'art/jvm.options'
-  if (-not (Test-Path -LiteralPath $jar -PathType Leaf) -or -not (Test-Path -LiteralPath $options -PathType Leaf)) {
+  # Avoid loading the PowerShell Management module just to check local files on each launch.
+  $jar = [IO.Path]::Combine($PSScriptRoot, 'work', 'art.jar')
+  $options = [IO.Path]::Combine($PSScriptRoot, 'art', 'jvm.options')
+  if (-not [IO.File]::Exists($jar) -or -not [IO.File]::Exists($options)) {
     [Console]::Error.WriteLine('Missing local engine. Run .\scripts\build-art.ps1 from the source checkout first.')
     exit 2
   }
   $java = if ($env:OS -eq 'Windows_NT') { 'java.exe' } else { 'java' }
-  if ($env:JAVA_HOME) { $java = Join-Path $env:JAVA_HOME "bin/$java" }
+  $jdk = if ($env:APKSIM_JDK) { $env:APKSIM_JDK } else { $env:JAVA_HOME }
+  if ($jdk) { $java = [IO.Path]::Combine($jdk, 'bin', $java) }
   if (-not (Get-Command $java -CommandType Application -ErrorAction SilentlyContinue)) {
     [Console]::Error.WriteLine('--engine art needs a JDK 17 or newer. Set JAVA_HOME or put java on PATH.')
     exit 2
   }
+  # powershell.exe -File treats brackets in its starting directory as wildcards. It can land in a
+  # sibling or in PSHOME. A prompt or a calling script may have deliberately changed location.
+  if ($PSVersionTable.PSEdition -eq 'Desktop' -and -not $MyInvocation.Line -and [Environment]::CurrentDirectory.Contains('[')) {
+    Set-Location -LiteralPath ([Environment]::CurrentDirectory)
+  }
   $ErrorActionPreference = 'Continue'   # Windows PowerShell may report stderr output as an error
   $state = if ($env:APKSIM_HOME) { $env:APKSIM_HOME } elseif ($env:LOCALAPPDATA) {
-    Join-Path $env:LOCALAPPDATA 'apksim'
-  } else { Join-Path $PSScriptRoot 'work' }
+    [IO.Path]::Combine($env:LOCALAPPDATA, 'apksim')
+  } else { [IO.Path]::Combine($PSScriptRoot, 'work') }
   $vm = @("@$options", "-Dapksim.state=$state")
   # The build's class archive (ClassArchive.java). A JVM it was not made by ignores it.
-  $archive = Join-Path $PSScriptRoot 'work/art.options'
-  if (Test-Path -LiteralPath $archive -PathType Leaf) { $vm += "@$archive" }
-  if ($args -ccontains '--allow-native') {
-    $vm += '@' + (Join-Path $PSScriptRoot 'art/jvm-native.options')
-    # The JVM's optimizing compiler pays where native code draws every frame (Flutter), or compiles a bundle of plain
-    # JavaScript (React Native without Hermes bytecode, which starts with c6 1f bc 03).
-    $apk = [string]$args[$args.Count - 1]
-    if (Test-Path -LiteralPath $apk -PathType Leaf) {
+  $archive = [IO.Path]::Combine($PSScriptRoot, 'work', 'art.options')
+  if ([IO.File]::Exists($archive)) { $vm += "@$archive" }
+  # An APK's ARM64 libraries need no option (Main.chooseNative), and a larger heap. The JVM's optimizing compiler pays
+  # where native code draws every frame (Flutter), or compiles a bundle of plain JavaScript (React Native without Hermes
+  # bytecode, which starts with c6 1f bc 03).
+  $heavy = $false
+  $apk = $null
+  if ($args[-1] -and -not $noNative) {
+    # Resolve relative to PowerShell's current folder, which can differ from the process's.
+    try { $apk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath([string]$args[-1]) }
+    catch [System.Management.Automation.SessionStateException] { }  # e.g. a missing drive. Let Java report the bad path.
+  }
+  if ([IO.File]::Exists($apk)) {
+    # On Windows PowerShell, Add-Type would load the Utility module for this one framework assembly.
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+      [void][Reflection.Assembly]::Load('System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
+    } else {
+      Add-Type -AssemblyName System.IO.Compression
       Add-Type -AssemblyName System.IO.Compression.FileSystem
-      $zip = $null
-      try {
-        $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $apk).ProviderPath)
-        $heavy = [bool]$zip.GetEntry('lib/arm64-v8a/libflutter.so')
-        $bundle = $zip.GetEntry('assets/index.android.bundle')
-        if (-not $heavy -and $bundle) {
-          $in = $bundle.Open()
-          try { $heavy = $in.ReadByte() -ne 0xc6 -or $in.ReadByte() -ne 0x1f -or $in.ReadByte() -ne 0xbc -or $in.ReadByte() -ne 0x03 }
-          finally { $in.Dispose() }
+    }
+    $zip = $null
+    try {
+      $zip = [IO.Compression.ZipFile]::OpenRead($apk)
+      foreach ($entry in $zip.Entries) {
+        if ($entry.FullName -clike 'lib/arm64-v8a/*.so') { $native = $true; break }
+      }
+      $heavy = [bool]$zip.GetEntry('lib/arm64-v8a/libflutter.so')
+      $bundle = $zip.GetEntry('assets/index.android.bundle')
+      if ($native -and -not $heavy -and $bundle -and $bundle.Length -gt 0) {
+        $in = $bundle.Open()
+        try { $heavy = $in.ReadByte() -ne 0xc6 -or $in.ReadByte() -ne 0x1f -or $in.ReadByte() -ne 0xbc -or $in.ReadByte() -ne 0x03 }
+        finally { $in.Dispose() }
+      }
+    } catch [IO.InvalidDataException] {
+      # Not an APK. The engine says so.
+    } finally {
+      if ($zip) { $zip.Dispose() }
+    }
+  }
+  # Windows PowerShell's native binder drops empty strings and treats literal quotes as syntax.
+  # Quote these arguments ourselves. java.exe reads doubled quotes as one, and backslashes
+  # immediately before a quote (including the closing one) must also be doubled.
+  if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    foreach ($list in $vm, $args) {
+      for ($i = 0; $i -lt $list.Count; $i++) {
+        $s = [string]$list[$i]
+        if ($s -match '^$|^--%$|"|\s.*\\$') {
+          $list[$i] = '"' + (($s -replace '(\\*)"', '$1$1""') -replace '(\\+)$', '$1$1') + '"'
         }
-        if ($heavy) { $vm += '@' + (Join-Path $PSScriptRoot 'art/jvm-c2.options') }
-      } catch [IO.InvalidDataException] {
-        # Not an APK. The engine says so.
-      } finally {
-        if ($zip) { $zip.Dispose() }
       }
     }
+  }
+  if ($native -and -not $noNative) {
+    $vm += '@' + (Join-Path $PSScriptRoot 'art/jvm-native.options')
+    if ($heavy) { $vm += '@' + (Join-Path $PSScriptRoot 'art/jvm-c2.options') }
     # A loaded DLL stays locked until java.exe exits, past the JVM's deleteOnExit hook.
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('apksim-art-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp -ErrorAction Stop | Out-Null
@@ -230,7 +283,7 @@ function Resolve-ManagedOptions([string]$cmd, [string[]]$list) {
   $keep = New-Object System.Collections.Generic.List[string]
   for ($i = 0; $i -lt $list.Count; $i++) {
     $a = $list[$i]
-    if ($a -cin '-e','--ez') {   # both operands are literal: a key or value is not an option of ours
+    if ($a -cin '-e','--es','--ez') {   # both operands are literal: a key or value is not an option of ours
       $keep.Add($a)
       for ($k = 0; $k -lt 2 -and $i + 1 -lt $list.Count; $k++) { $keep.Add($list[++$i]) }
       continue
@@ -261,7 +314,7 @@ function Convert-Arguments([string[]]$list) {
   $out = New-Object System.Collections.Generic.List[string]
   for ($i = 0; $i -lt $list.Count; $i++) {
     $a = $list[$i]
-    if ($a -cin '-e','--ez') {
+    if ($a -cin '-e','--es','--ez') {
       $out.Add($a)
       for ($k = 0; $k -lt 2 -and $i + 1 -lt $list.Count; $k++) { $out.Add($list[++$i]) }
       continue

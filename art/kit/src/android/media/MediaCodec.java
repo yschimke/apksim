@@ -29,14 +29,16 @@ public final class MediaCodec {
       PARAMETER_KEY_SUSPEND_TIME = "drop-start-time-us", PARAMETER_KEY_TUNNEL_PEEK = "tunnel-peek",
       PARAMETER_KEY_VIDEO_BITRATE = "video-bitrate";
 
-  private static final int UNINITIALIZED = 0, CONFIGURED = 1, EXECUTING = 2, RELEASED = 3;
+  private static final int UNINITIALIZED = 0, CONFIGURED = 1, EXECUTING = 2, RELEASED = 3, FLUSH_FAILED = 4, RESETTING = 5;
   private static final int INPUT_COUNT = 4, OUTPUT_COUNT = 8;
 
   static native int backend(String mime, boolean encoder);
   private static native Surface persistentInputSurface();
   private static native boolean isPersistentSurface(Surface surface);
   private static native int[][] decode(boolean hevc, byte[] bytes, int width, int height, int start, int count);
+  private static native boolean renderFrame(Surface surface, int[] pixels, int width, int height, int rotation, long timestampNs);
   private native void open(MediaFormat format, String mime, boolean encoder, int color);
+  private native boolean hasSession();
   private native void dispose();
   private native boolean room();
   private native void submit(byte[] data, long pts, int flags);
@@ -69,8 +71,10 @@ public final class MediaCodec {
   private final MediaCodecInfo info;
   private final String codecName, mimeType;
   private final boolean encoder, nativeCodec;
-  private int state, width, height, colorFormat, inputBufSize;
-  private boolean usesInputSurface, detachedSurface, asyncFlushed;
+  private volatile int state;
+  private int width, height, colorFormat, inputBufSize;
+  private boolean usesInputSurface, detachedSurface;
+  private volatile boolean asyncFlushed;
   private MediaFormat inputFormat, outputFormat;
   private Surface surface, inputSurf;
   private final ByteBuffer[] inputBuffers = new ByteBuffer[INPUT_COUNT];
@@ -96,12 +100,12 @@ public final class MediaCodec {
   private final ArrayDeque<OutputFrame> pending = new ArrayDeque<>();
   private final java.util.ArrayList<byte[]> queuedConfigs = new java.util.ArrayList<>();
   private OutputFrame end;
-  private int generation;
+  private volatile int generation;
   private final long[] timestamps = new long[512];
   private int samples;
   private ByteArrayOutputStream group;
   private boolean formatChanged, eos, pumpScheduled, pumpAgain;
-  private final Object pumpLock = new Object();
+  private final Object pumpLock = new Object(), teardownLock = new Object();
   private Callback callback;
   private Handler callbackHandler;
   private OnFrameRenderedListener renderedListener;
@@ -119,19 +123,28 @@ public final class MediaCodec {
     return new IllegalArgumentException("Failed to initialize " + name + ", error 0xfffffffe (NAME_NOT_FOUND)");
   }
 
-  public static MediaCodec createDecoderByType(String type) throws IOException {
-    if (type == null) throw new NullPointerException("type is null");
-    MediaCodecInfo found = MediaCodecList.lookup(type, false, false);
-    if (found == null) throw none(type);
-    return new MediaCodec(found);
+  // An app can ask for a standard codec's name even on a host without its backend. Keep such handles
+  // out of MediaCodecList and reject configuration before they can reach a different codec.
+  private MediaCodec(String type, boolean encoder) {
+    this.info = null;
+    this.mimeType = type;
+    this.encoder = encoder;
+    this.nativeCodec = false;
+    this.codecName = "apksim." + type.substring(type.indexOf('/') + 1) + (encoder ? ".encoder" : ".decoder");
   }
 
-  public static MediaCodec createEncoderByType(String type) throws IOException {
+  private static MediaCodec byType(String type, boolean encoder) {
     if (type == null) throw new NullPointerException("type is null");
-    MediaCodecInfo found = MediaCodecList.lookup(type, true, false);
-    if (found == null) throw none(type);
-    return new MediaCodec(found);
+    MediaCodecInfo found = MediaCodecList.lookup(type, encoder, false);
+    if (found != null) return new MediaCodec(found);
+    if (MediaFormat.MIMETYPE_AUDIO_FLAC.equalsIgnoreCase(type)) return new MediaCodec(MediaFormat.MIMETYPE_AUDIO_FLAC, encoder);
+    // A missing video decoder must still fail at creation so players can fall back.
+    if (encoder && MediaFormat.MIMETYPE_VIDEO_VP8.equalsIgnoreCase(type)) return new MediaCodec(MediaFormat.MIMETYPE_VIDEO_VP8, true);
+    throw none(type);
   }
+
+  public static MediaCodec createDecoderByType(String type) throws IOException { return byType(type, false); }
+  public static MediaCodec createEncoderByType(String type) throws IOException { return byType(type, true); }
 
   public static MediaCodec createByCodecName(String name) throws IOException {
     if (name == null) throw new NullPointerException("name is null");
@@ -165,7 +178,7 @@ public final class MediaCodec {
 
   public void setCallback(Callback cb) { setCallback(cb, null); }
   public void setCallback(Callback cb, Handler handler) {
-    if (state == RELEASED || state == EXECUTING) throw new IllegalStateException();
+    if (state == RELEASED || state == EXECUTING || state == FLUSH_FAILED) throw new IllegalStateException();
     callback = cb;
     callbackHandler = cb == null ? null : handler != null ? handler
         : Looper.myLooper() != null ? new Handler(Looper.myLooper())
@@ -191,7 +204,7 @@ public final class MediaCodec {
       throw new IllegalStateException();
     Surface next = Objects.requireNonNull(surface);
     if (!next.isValid()) throw new IllegalArgumentException("Invalid output surface");
-    this.surface = next;
+    this.surface = ImageWriter.producer(next);
     this.detachedSurface = false;
   }
 
@@ -248,6 +261,7 @@ public final class MediaCodec {
 
   public void configure(MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
     requireState(UNINITIALIZED);
+    if (info == null) throw none(mimeType);
     boolean detached = (flags & CONFIGURE_FLAG_DETACHED_SURFACE) != 0;
     if (format == null || crypto != null || (flags & ~(CONFIGURE_FLAG_ENCODE | CONFIGURE_FLAG_DETACHED_SURFACE | CONFIGURE_FLAG_USE_CRYPTO_ASYNC)) != 0)
       throw new IllegalArgumentException("Expected clear format and supported flags");
@@ -337,7 +351,7 @@ public final class MediaCodec {
       inputFormat = copyFormat(format);
       inputBufSize = Math.max(65536, Math.min(2 << 20, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 262144)));
       outputFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_RAW, width, height);
-      this.surface = surface;
+      this.surface = ImageWriter.producer(surface);
       state = CONFIGURED;
       return;
     }
@@ -363,17 +377,21 @@ public final class MediaCodec {
       outputFormat.setInteger(MediaFormat.KEY_STRIDE, w);
       outputFormat.setInteger(MediaFormat.KEY_SLICE_HEIGHT, h);
     }
-    this.surface = surface;
+    this.surface = ImageWriter.producer(surface);
     state = CONFIGURED;
   }
 
   public void start() {
-    if (state == EXECUTING && asyncFlushed) {
-      asyncFlushed = false;
+    boolean restart;
+    synchronized (pumpLock) {
+      restart = state == EXECUTING && asyncFlushed;
+      if (restart) asyncFlushed = false;
+      else requireState(CONFIGURED);
+    }
+    if (restart) {
       schedulePump();
       return;
     }
-    requireState(CONFIGURED);
     state = EXECUTING;
     asyncFlushed = false;
     formatChanged = true;
@@ -389,63 +407,98 @@ public final class MediaCodec {
   }
 
   private void clearBuffers() {
-    generation++;
-    pending.clear();
-    for (int i = 0; i < INPUT_COUNT; i++) owned[i] = false;
-    for (int i = 0; i < OUTPUT_COUNT; i++) leased[i] = null;
-    eos = false;
     synchronized (pumpLock) {
+      generation++;
+      pending.clear();
+      for (int i = 0; i < INPUT_COUNT; i++) owned[i] = false;
+      for (int i = 0; i < OUTPUT_COUNT; i++) leased[i] = null;
+      eos = false;
       pumpScheduled = false;
       pumpAgain = false;
     }
   }
 
   public void flush() {
-    requireState(EXECUTING);
-    clearBuffers();
-    if (nativeCodec) {
-      open(inputFormat, mimeType, encoder, colorFormat);
-      for (int i = 0; i < queuedConfigs.size(); i++) submit(queuedConfigs.get(i), 0L, BUFFER_FLAG_CODEC_CONFIG);
-      if (callback != null) asyncFlushed = true;
-    } else {
-      end = null;
-      groups.clear();
-      group = null;
-      samples = 0;
+    boolean resume = false;
+    try {
+      // Serialize replacement with the pump's nonblocking reads and buffer reservations.
+      // The pump releases this lock before calling the app, which can itself flush or restart.
+      synchronized (pumpLock) {
+        if (state != FLUSH_FAILED) requireState(EXECUTING);
+        boolean paused = asyncFlushed;
+        asyncFlushed = callback != null;
+        if (nativeCodec) {
+          try {
+            open(inputFormat, mimeType, encoder, colorFormat);
+          } catch (RuntimeException failed) {
+            if (hasSession()) {
+              // Validation failed before the old session closed. Keep its leases and callbacks.
+              asyncFlushed = paused;
+              resume = !paused;
+            } else {
+              // Keep the configuration for a retry, but never lend buffers to a dead session.
+              state = FLUSH_FAILED;
+              clearBuffers();
+            }
+            throw failed;
+          }
+        }
+        state = EXECUTING;
+        clearBuffers();
+        if (nativeCodec) {
+          for (int i = 0; i < queuedConfigs.size(); i++) submit(queuedConfigs.get(i), 0L, BUFFER_FLAG_CODEC_CONFIG);
+        } else {
+          end = null;
+          groups.clear();
+          group = null;
+          samples = 0;
+        }
+      }
+    } finally {
+      if (resume) schedulePump();
     }
   }
 
-  public void stop() { requireState(EXECUTING); reset(); }
+  public void stop() { if (state != FLUSH_FAILED) requireState(EXECUTING); reset(); }
 
-  public void reset() {
-    if (state == RELEASED) throw new IllegalStateException();
-    clearBuffers();
-    if (nativeCodec) dispose();
-    else {
-      end = null;
-      groups.clear();
-      group = null;
-      samples = 0;
+  public void reset() { teardown(false); }
+  public void release() { teardown(true); }
+
+  private void teardown(boolean releasing) {
+    // A release racing a reset waits for it. Keep pumpLock free while detaching the surface.
+    synchronized (teardownLock) {
+      synchronized (pumpLock) {
+        if (state == RELEASED && releasing) return;
+        if (state == RELEASED || state == RESETTING) throw new IllegalStateException();
+        state = RESETTING;
+        clearBuffers();
+      }
+      try {
+        if (nativeCodec) dispose();
+        else {
+          end = null;
+          groups.clear();
+          group = null;
+          samples = 0;
+        }
+      } finally {
+        for (int i = 0; i < INPUT_COUNT; i++) inputBuffers[i] = null;
+        queuedConfigs.clear();
+        inputFormat = outputFormat = null;
+        surface = inputSurf = null;
+        usesInputSurface = false;
+        detachedSurface = false;
+        asyncFlushed = false;
+        formatChanged = false;
+        if (releasing) {
+          callback = null;
+          callbackHandler = null;
+          renderedListener = null;
+          renderedHandler = null;
+        }
+        state = releasing ? RELEASED : UNINITIALIZED;
+      }
     }
-    for (int i = 0; i < INPUT_COUNT; i++) inputBuffers[i] = null;
-    queuedConfigs.clear();
-    inputFormat = outputFormat = null;
-    surface = inputSurf = null;
-    usesInputSurface = false;
-    detachedSurface = false;
-    asyncFlushed = false;
-    formatChanged = false;
-    state = UNINITIALIZED;
-  }
-
-  public void release() {
-    if (state == RELEASED) return;
-    reset();
-    callback = null;
-    callbackHandler = null;
-    renderedListener = null;
-    renderedHandler = null;
-    state = RELEASED;
   }
 
   public MediaFormat getInputFormat() {
@@ -540,9 +593,14 @@ public final class MediaCodec {
       boolean audioDecoder = !encoder && mimeType.startsWith("audio/");
       int prevRate = audioDecoder ? sampleRate() : 0;
       int prevChannels = audioDecoder ? channelCount() : 0;
-      if ((flags & BUFFER_FLAG_CODEC_CONFIG) != 0 && size > 0) queuedConfigs.add(data.clone());
       submit(data, presentationTimeUs, flags);
-      if (audioDecoder && (flags & BUFFER_FLAG_CODEC_CONFIG) != 0) {
+      if ((flags & BUFFER_FLAG_CODEC_CONFIG) != 0 && size > 0) {
+        // Each AAC AudioSpecificConfig replaces the previous one, including on flush.
+        if (audioDecoder && MediaFormat.MIMETYPE_AUDIO_AAC.equals(mimeType)) queuedConfigs.clear();
+        queuedConfigs.add(data.clone());
+      }
+      // HE-AAC can first signal SBR or parametric stereo in a media packet.
+      if (audioDecoder) {
         int nextRate = sampleRate(), nextChannels = channelCount();
         if (nextRate != prevRate || nextChannels != prevChannels) {
           outputFormat.setInteger(MediaFormat.KEY_SAMPLE_RATE, nextRate);
@@ -681,7 +739,7 @@ public final class MediaCodec {
     leased[index] = null;
     if (render && frame.pixels != null && surface != null && surface.isValid()) {
       long surfaceTime = timestampNs == null ? frame.ptsUs * 1000L : timestampNs;
-      if (MediaPlayer.postFrame(surface, frame.pixels, width, height, surfaceTime)) {
+      if (renderFrame(surface, frame.pixels, width, height, inputFormat.getInteger(MediaFormat.KEY_ROTATION, 0), surfaceTime)) {
         OnFrameRenderedListener listener = renderedListener;
         if (listener != null) {
           long pts = frame.ptsUs;
@@ -727,59 +785,82 @@ public final class MediaCodec {
     else task.run();
   }
 
+  private boolean pumping(int turn, Callback cb) {
+    // A reservation made just before a failed flush still belongs to this callback.
+    synchronized (pumpLock) {
+      return turn == generation && state == EXECUTING && !asyncFlushed && callback == cb;
+    }
+  }
+
   private void pump(int turn, Callback cb) {
     try {
-      if (turn != generation || state != EXECUTING || asyncFlushed || callback != cb) return;
-      while (nativeCodec && pending.size() < OUTPUT_COUNT) {
-        int before = pending.size();
-        pullNative(0L);
-        if (pending.size() == before) break;
-      }
-      if (!nativeCodec && pending.isEmpty()) {
-        if (!groups.isEmpty()) {
-          Group first = groups.element();
-          first.read();
-          if (first.next == first.times.length) groups.remove();
+      MediaFormat changed = null;
+      synchronized (pumpLock) {
+        if (!pumping(turn, cb)) return;
+        while (nativeCodec && pending.size() < OUTPUT_COUNT) {
+          int before = pending.size();
+          pullNative(0L);
+          if (pending.size() == before) break;
         }
-        if (pending.isEmpty() && end != null) { pending.add(end); end = null; }
+        if (!nativeCodec && pending.isEmpty()) {
+          if (!groups.isEmpty()) {
+            Group first = groups.element();
+            first.read();
+            if (first.next == first.times.length) groups.remove();
+          }
+          if (pending.isEmpty() && end != null) { pending.add(end); end = null; }
+        }
+        if (formatChanged && formatReady()) {
+          syncOutputFormat();
+          changed = getOutputFormat();
+        }
       }
-      if (formatChanged && formatReady()) {
-        syncOutputFormat();
-        formatChanged = false;
-        cb.onOutputFormatChanged(this, getOutputFormat());
-        if (turn != generation || state != EXECUTING || asyncFlushed || callback != cb) return;
+      if (changed != null) {
+        synchronized (pumpLock) {
+          // A flush may have superseded this pump. Leave the event for the restarted decoder.
+          if (!pumping(turn, cb)) return;
+          formatChanged = false;
+        }
+        cb.onOutputFormatChanged(this, changed);
       }
-      for (int i = 0; i < OUTPUT_COUNT && !pending.isEmpty(); i++) {
-        if (leased[i] != null) continue;
-        OutputFrame frame = leased[i] = pending.remove();
-        BufferInfo outInfo = new BufferInfo();
-        int outSize = frame.bytes != null ? frame.bytes.length : (frame.pixels != null ? 1 : 0);
-        outInfo.set(0, outSize, frame.ptsUs, frame.flags);
+      for (int i = 0; i < OUTPUT_COUNT; i++) {
+        BufferInfo outInfo;
+        synchronized (pumpLock) {
+          if (!pumping(turn, cb)) return;
+          if (pending.isEmpty()) break;
+          if (leased[i] != null) continue;
+          OutputFrame frame = leased[i] = pending.remove();
+          outInfo = new BufferInfo();
+          int outSize = frame.bytes != null ? frame.bytes.length : (frame.pixels != null ? 1 : 0);
+          outInfo.set(0, outSize, frame.ptsUs, frame.flags);
+        }
+        if (!pumping(turn, cb)) return;
         cb.onOutputBufferAvailable(this, i, outInfo);
-        if (turn != generation || state != EXECUTING || asyncFlushed || callback != cb) return;
       }
-      for (int i = 0; i < INPUT_COUNT && hasInputRoom(); i++) {
-        if (owned[i]) continue;
-        owned[i] = true;
-        if (inputBuffers[i] != null) inputBuffers[i].clear();
+      for (int i = 0; i < INPUT_COUNT; i++) {
+        synchronized (pumpLock) {
+          if (!pumping(turn, cb) || !hasInputRoom()) return;
+          if (owned[i]) continue;
+          owned[i] = true;
+          if (inputBuffers[i] != null) inputBuffers[i].clear();
+        }
+        if (!pumping(turn, cb)) return;
         cb.onInputBufferAvailable(this, i);
-        if (turn != generation || state != EXECUTING || asyncFlushed || callback != cb) return;
       }
     } catch (RuntimeException e) {
-      if (turn == generation && state == EXECUTING && callback == cb) {
+      if (pumping(turn, cb)) {
         cb.onError(this, e instanceof CodecException ? (CodecException) e : new CodecException(-1, 0, e.getMessage()));
       }
     } finally {
       boolean again = false;
       Handler h = null;
       synchronized (pumpLock) {
-        if (pumpAgain && turn == generation && state == EXECUTING && !asyncFlushed && callback == cb) {
+        // An old callback may return after a new start has already posted its own pump.
+        if (turn == generation) {
+          again = pumpAgain && pumping(turn, cb);
           pumpAgain = false;
-          again = true;
+          pumpScheduled = again;
           h = callbackHandler;
-        } else {
-          pumpAgain = false;
-          pumpScheduled = false;
         }
       }
       if (again) postPump(turn, cb, h);

@@ -2,6 +2,7 @@ package dev.apksim.composeapp
 
 import android.app.Activity
 import android.app.PendingIntent
+import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.BroadcastReceiver
@@ -57,6 +58,11 @@ class CounterWidget : AppWidgetProvider() {
         setTextViewText(R.id.widget_width, "$width dp wide")
         setOnClickPendingIntent(R.id.widget_add,
           PendingIntent.getBroadcast(context, id, add, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+        // A wide one opens it in a task of its own, or with 232 dp the help, which has none.
+        val task = if (width > 200) Intent.FLAG_ACTIVITY_MULTIPLE_TASK else 0
+        setOnClickPendingIntent(R.id.widget_width, PendingIntent.getActivity(context, 2 + task + width,
+          Intent(context, if (width == 232) WidgetHelpActivity::class.java else SecondActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or task).putExtra("from", "widget"),
+          PendingIntent.FLAG_IMMUTABLE))
         setOnClickPendingIntent(R.id.widget_count, PendingIntent.getActivity(context, 0,
           context.packageManager.getLaunchIntentForPackage(context.packageName)!!, PendingIntent.FLAG_IMMUTABLE))
       })
@@ -66,6 +72,13 @@ class CounterWidget : AppWidgetProvider() {
 
 /** The settings of a [CounterWidget]: a launcher opens them before it places one, and again when the user asks. */
 class CounterWidgetSettings : Activity() {
+  private var signInLate = false
+
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    if (signInLate) startActivity(Intent(this, ShortcutsActivity::class.java))
+  }
+
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
@@ -84,7 +97,87 @@ class CounterWidgetSettings : Activity() {
           finish()
         }
       })
+      addView(Button(context).apply {
+        text = "Sign in first"
+        isAllCaps = false
+        setOnClickListener { startActivity(Intent(context, ShortcutsActivity::class.java)) }
+      })
+      addView(Button(context).apply {
+        text = "Open a document"
+        isAllCaps = false
+        setOnClickListener { startActivity(Intent(context, ShortcutsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)) }
+      })
+      addView(Button(context).apply {
+        text = "Read the help"
+        isAllCaps = false
+        setOnClickListener { startActivity(Intent(context, WidgetHelpActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)) }
+      })
+      addView(Button(context).apply {
+        text = "Save and sign in"
+        isAllCaps = false
+        setOnClickListener {
+          setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+          startActivity(Intent(context, ShortcutsActivity::class.java))
+          finish()
+        }
+      })
+      addView(Button(context).apply {
+        text = "Save and close the app's"
+        isAllCaps = false
+        setOnClickListener {
+          setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+          (PinWidgetActivity.pinned?.context as? Activity)?.finish()
+          finish()
+        }
+      })
+      addView(Button(context).apply {
+        text = "Save under the help"
+        isAllCaps = false
+        setOnClickListener {
+          setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+          startActivity(Intent(context, WidgetHelpActivity::class.java))
+          postDelayed({
+            WidgetHelpActivity.shown?.finish()
+            finish()
+          }, 2000)
+        }
+      })
+      addView(Button(context).apply {
+        text = "Sign in on Home"
+        isAllCaps = false
+        setOnClickListener { signInLate = true }
+      })
+      addView(Button(context).apply {
+        text = "Start the app anew"
+        isAllCaps = false
+        setOnClickListener {
+          startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        }
+      })
     })
+  }
+}
+
+/** What a [CounterWidget] of 232 dp opens: it says how many intents it got. */
+class WidgetHelpActivity : Activity() {
+  private var intents = 0
+  private lateinit var said: TextView
+
+  override fun onCreate(state: Bundle?) {
+    super.onCreate(state)
+    said = TextView(this).apply { fitsSystemWindows = true }
+    shown = this
+    setContentView(said)
+    onNewIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    said.text = "Help ${++intents}"
+  }
+
+  companion object {
+    @android.annotation.SuppressLint("StaticFieldLeak") var shown: Activity? = null
   }
 }
 
@@ -92,7 +185,7 @@ class CounterWidgetSettings : Activity() {
 class ListWidget : AppWidgetProvider() {
   override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
     Widgets.EVENTS += "list update ${ids.joinToString(",")}"
-    val open = Intent(context, PinWidgetActivity::class.java)
+    val open = Intent(context, PinWidgetActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val views = RemoteViews(context.packageName, R.layout.widget_list).apply {
       setRemoteAdapter(R.id.widget_rows, Intent(context, ListWidgetRows::class.java))
       setEmptyView(R.id.widget_rows, R.id.widget_empty)
@@ -123,22 +216,93 @@ class ListWidgetRows : RemoteViewsService() {
   }
 }
 
-/** apksim://pin-widget: asks the launcher to pin a [ListWidget], or a [CounterWidget] with its settings, and says what came of it. A list row opens it too. */
+/** apksim://pin-widget (?when=pause, ?when=resume: by itself, as it is paused or comes back): asks the launcher to pin a [ListWidget], or a [CounterWidget] with its settings, and says what came of it. A list row opens it too. */
 class PinWidgetActivity : Activity() {
+  private var resumed = 0
+
+  private fun ask(widget: Class<*>) {
+    val done = PendingIntent.getBroadcast(this, 0, Intent(this, PinnedReceiver::class.java), PendingIntent.FLAG_MUTABLE)
+    AppWidgetManager.getInstance(this).requestPinAppWidget(ComponentName(this, widget), null, done)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    if (++resumed == 2 && intent.data?.getQueryParameter("when") == "resume") ask(ListWidget::class.java)
+  }
+
+  override fun onPause() {
+    if (intent.data?.getQueryParameter("when") == "pause") ask(ListWidget::class.java)
+    super.onPause()
+  }
+
   override fun onCreate(state: Bundle?) {
     super.onCreate(state)
     val manager = AppWidgetManager.getInstance(this)
-    fun ask(widget: Class<*>) {
-      val done = PendingIntent.getBroadcast(this, 0, Intent(this, PinnedReceiver::class.java), PendingIntent.FLAG_MUTABLE)
-      manager.requestPinAppWidget(ComponentName(this, widget), null, done)
-    }
     setContentView(LinearLayout(this).apply {
       orientation = LinearLayout.VERTICAL
       fitsSystemWindows = true
       addView(TextView(context).apply { text = intent.getStringExtra("row")?.let { "Row $it" } ?: "Pinning supported: ${manager.isRequestPinAppWidgetSupported}" })
       addView(TextView(context).apply { text = "Pinned: nothing"; pinned = this })
       addView(Button(context).apply { text = "Pin the list"; isAllCaps = false; setOnClickListener { ask(ListWidget::class.java) } })
+      addView(Button(context).apply {
+        text = "Pin two lists"
+        isAllCaps = false
+        setOnClickListener {
+          ask(ListWidget::class.java)
+          val main = android.os.Handler(mainLooper)
+          main.postDelayed(object : Runnable {  // as soon as the first is answered
+            override fun run() {
+              if (!manager.requestPinAppWidget(ComponentName(context, ListWidget::class.java), null, null)) main.postDelayed(this, 100)
+            }
+          }, 100)
+        }
+      })
+      addView(Button(context).apply {
+        text = "List as wide as the counter"
+        isAllCaps = false
+        setOnClickListener { manager.updateAppWidgetProviderInfo(ComponentName(context, ListWidget::class.java), "dev.apksim.composeapp.WIDER") }
+      })
       addView(Button(context).apply { text = "Pin the counter"; isAllCaps = false; setOnClickListener { ask(CounterWidget::class.java) } })
+      addView(Button(context).apply {
+        text = "Delete all hosts"
+        isAllCaps = false
+        setOnClickListener {
+          android.os.Handler(mainLooper).postDelayed({  // when the home screen is in front
+            AppWidgetHost(applicationContext, 1024).deleteHost()  // the number launchers use
+            AppWidgetHost.deleteAllHosts()
+            val lists = ComponentName(context, ListWidget::class.java)  // the update says that all this is done
+            sendBroadcast(Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE).setComponent(lists)
+              .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, manager.getAppWidgetIds(lists)))
+          }, 3000)
+        }
+      })
+      addView(Button(context).apply {
+        text = "Delete the lists"
+        isAllCaps = false
+        setOnClickListener {
+          val host = AppWidgetHost(applicationContext, 1)
+          android.os.Handler(mainLooper).postDelayed({
+            for (id in manager.getAppWidgetIds(ComponentName(context, ListWidget::class.java))) host.deleteAppWidgetId(id)
+          }, 3000)
+        }
+      })
+      addView(Button(context).apply {
+        text = "Open the app twice"
+        isAllCaps = false
+        setOnClickListener {
+          android.os.Handler(mainLooper).postDelayed({  // when the home screen is in front
+            repeat(2) { applicationContext.startActivity(packageManager.getLaunchIntentForPackage(packageName)!!) }
+          }, 3000)
+        }
+      })
+      addView(Button(context).apply {
+        text = "Start without history"
+        isAllCaps = false
+        setOnClickListener {
+          startActivity(packageManager.getLaunchIntentForPackage(packageName)!!
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY))
+        }
+      })
     })
   }
 

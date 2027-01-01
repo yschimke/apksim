@@ -60,6 +60,8 @@ final class CarHost {
   private final Binder carHost, appHost, constraintHost, navigationHost, hardwareHost;
   private IBinder carApp, appManager, navigationManager;
   private boolean asking, askAgain, stopped;
+  /** The session was made; and what its screen is: on the display, and in front. */
+  private boolean created, shown, resumed;
   int templates;
   /** How many screens the app has on its stack, the one whose template came last included. */
   int screens;
@@ -145,17 +147,26 @@ final class CarHost {
 
   private void create() {
     call(carApp, "onAppCreate", APP_CREATE, ignored -> {}, carHost, new Intent(SERVICE).setComponent(service), app.getResources().getConfiguration());
-    call(carApp, "onAppStart", APP_START, ignored -> {});
-    call(carApp, "onAppResume", APP_RESUME, ignored -> {});
+    created = true;
+    if (shown) call(carApp, "onAppStart", APP_START, ignored -> {});
+    if (resumed) call(carApp, "onAppResume", APP_RESUME, ignored -> {});
     call(carApp, "getManager", GET_MANAGER, manager -> {
       appManager = (IBinder) manager;
       ask();
     }, "app");
   }
 
-  void pause(boolean paused) {
-    if (carApp == null || stopped) return;
-    call(carApp, paused ? "onAppPause" : "onAppResume", paused ? APP_PAUSE : APP_RESUME, ignored -> {});
+  /** The screen is on the display, or behind another: the app's session starts and stops with it. */
+  void shown(boolean now) {
+    if (shown == now) return;
+    shown = now;
+    if (created && !stopped) call(carApp, now ? "onAppStart" : "onAppStop", now ? APP_START : APP_STOP, ignored -> {});
+  }
+
+  void resumed(boolean now) {
+    if (resumed == now) return;
+    resumed = now;
+    if (created && !stopped) call(carApp, now ? "onAppResume" : "onAppPause", now ? APP_RESUME : APP_PAUSE, ignored -> {});
   }
 
   void configurationChanged(android.content.res.Configuration configuration) {
@@ -164,11 +175,9 @@ final class CarHost {
 
   void stop() {
     if (stopped) return;
-    if (carApp != null) {
-      surfaceGone();
-      call(carApp, "onAppPause", APP_PAUSE, ignored -> {});
-      call(carApp, "onAppStop", APP_STOP, ignored -> {});
-    }
+    if (carApp != null) surfaceGone();
+    resumed(false);
+    shown(false);
     stopped = true;
     app.unbindService(connection);
   }
@@ -214,21 +223,29 @@ final class CarHost {
 
   /** The app's answer comes on whichever thread; it is acted on here on the main one. A failure is the session's end. */
   private void call(IBinder to, String what, int method, Consumer<Object> then, Object... args) {
+    if (stopped) return;  // its session is over: not a late alert's time running out, nor a touch still on its way
     Object[] all = java.util.Arrays.copyOf(args, args.length + 1);
     all[args.length] = new CarWire.Done(value -> main.post(() -> {
       if (!stopped) then.accept(value);
-    }), why -> main.post(() -> fail(what, why)));
+    }), why -> {
+      if (!stopped) said(what, why);  // now: a screen that threw is about to end the app
+      main.post(() -> fail(what, why));
+    });
     try {
       CarWire.call(to, method, all);
     } catch (RemoteException e) {
+      said(what, e.toString());
       fail(what, e.toString());
     }
+  }
+
+  private static void said(String what, String why) {
+    System.err.println("[apksim] car: " + what + " failed: " + why);
   }
 
   private void fail(String what, String why) {
     asking = false;
     if (stopped) return;
-    System.err.println("[apksim] car: " + what + " failed: " + why);
     screen.failed(what + ": " + why.lines().findFirst().orElse(""));
   }
 
@@ -285,7 +302,7 @@ final class CarHost {
   }
 
   private void toMap(int method, float x, float y) {
-    if (map == null) return;
+    if (map == null || stopped) return;
     try {
       CarWire.call(map, method, x, y);
     } catch (RemoteException e) {

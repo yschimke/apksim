@@ -60,7 +60,7 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter;
  * <p>{@code --device glasses} is the other way round, the glasses' screen as the only one, for an app of Jetpack Compose
  * Glimmer launched on its own: only {@link GlassesCore}'s services and the touchpad are of use there.
  *
- * <p>Main thread, but for {@link #on} and {@link #asked}.
+ * <p>Main thread, but for {@link Device#glassesConnected} and {@link #asked}.
  */
 final class Glasses {
   /** ProjectionDisplay, as the AI glasses emulator's Glasses Core creates it. */
@@ -75,7 +75,6 @@ final class Glasses {
   /** Input device ids clear of ShadowSimInputManagerGlobal's. */
   private static final int TOUCHPAD_ID = 0x6c00, DPAD_ID = 0x6d00;
 
-  private static volatile boolean on;
   private static volatile int display = -1;
   private static VirtualDeviceManager.VirtualDevice device;
   private static GlassesCore core;
@@ -86,11 +85,6 @@ final class Glasses {
   private static final Map<Intent, java.lang.ref.WeakReference<Activity>> asked = new WeakHashMap<>();
 
   private Glasses() {}
-
-  /** Whether glasses are connected to the phone: false, and nothing else of this class used, unless asked for. */
-  static boolean on() {
-    return on;
-  }
 
   /** Before the Application's onCreate, and before its providers. */
   static void beforeApplicationOnCreate(Application app) {
@@ -111,7 +105,7 @@ final class Glasses {
         .setDisplayCategories(Set.of("xr_projected", "android.hardware.display.category.XR_PROJECTED")).build();
     VirtualDisplay made = device.createVirtualDisplay(config, Runnable::run, null);
     display = made.getDisplay().getDisplayId();
-    on = true;
+    Device.glassesConnected = true;
     System.err.println("[apksim] glasses: connected, display " + display);
   }
 
@@ -123,7 +117,7 @@ final class Glasses {
         if (results != null) c.get().finish();
         Host.moveTo(c, 0);
         Host.destroyActivity(c);
-        if (results != null) results.finished(c);
+        if (results != null) results.finishedAway(c);
       });
     }
   }
@@ -134,7 +128,7 @@ final class Glasses {
     if (screen != null) screen.close();
     screen = null;
     for (int base : new int[] {TOUCHPAD_ID, DPAD_ID}) inputDevices().remove(base + display);
-    on = false;
+    Device.glassesConnected = false;
     display = -1;
     VirtualDeviceManager.VirtualDevice gone = device;
     device = null;
@@ -144,7 +138,7 @@ final class Glasses {
   /** Between the tests of a run: Robolectric's reset leaves the virtual device in its list. */
   static void reset() {
     if (core == null) return;  // none were asked for: a test's own virtual devices are Robolectric's to close
-    on = false;
+    Device.glassesConnected = false;
     strokeEnds = 0;
     display = -1;
     device = null;
@@ -162,12 +156,12 @@ final class Glasses {
 
   /** Whether the activity is on the glasses' display. */
   static boolean has(Activity a) {
-    return on && a.getDisplayId() == display;
+    return Device.glassesConnected && a.getDisplayId() == display;
   }
 
   /** Whether the window is on the glasses' display. */
   static boolean owns(View root) {
-    if (!on) return false;
+    if (!Device.glassesConnected) return false;
     Activity a = TestActivities.activityOf(root);
     return (a != null ? a : root.getContext()).getDisplayId() == display;
   }
@@ -190,7 +184,7 @@ final class Glasses {
 
   /** The windows of the glasses' screen: the connected ones', or the only screen's of {@code --device glasses}. */
   private static List<View> targets() {
-    return on ? windows() : Host.rootViews();
+    return Device.glassesConnected ? windows() : Host.rootViews();
   }
 
   /** Where a window goes on the glasses' display, which has no bars: by its gravity and offsets. */
@@ -213,7 +207,7 @@ final class Glasses {
   static void drawn(View root, HwRenderer hw) {
     ArrayList<Runnable> commits = hw.commits(root);
     root.getViewTreeObserver().dispatchOnDraw();
-    hw.recordNow(root);
+    hw.record(root);
     recorded = true;
     if (commits != null) new Handler(Looper.getMainLooper()).post(() -> commits.forEach(Runnable::run));
   }
@@ -378,7 +372,7 @@ final class Glasses {
       it.remove();
       Host.moveTo(c, 0);
       Host.destroyActivity(c);
-      results.finished(c);
+      results.finishedAway(c);
       removed = true;
     }
     if (removed) arrange();
@@ -392,16 +386,16 @@ final class Glasses {
   /** `glasses ...`: the glasses' state, their touchpad and buttons, and what is on their display. */
   static String command(Application app, HwRenderer hw, ActivityResults results, String[] a) throws Exception {
     String what = a.length > 1 ? a[1] : "";
-    boolean only = !on && Device.current().glasses();
+    boolean only = !Device.glassesConnected && Device.current().glasses();
     if (only && core == null) core = new GlassesCore(app);  // `device glasses` in a running instance
     if (what.equals("connect")) {
       if (only) return Answers.failed("error: --device glasses is the glasses' own screen");
-      if (on) return "ok, connected already";
+      if (Device.glassesConnected) return "ok, connected already";
       if (core == null) core = new GlassesCore(app); else core.connected(true);
       Crashes.app(() -> connect(app));
       return "ok, display " + display;
     }
-    if (!on && !only || core == null) return Answers.failed("error: no glasses are connected: glasses connect, or launch with --glasses");
+    if (!Device.glassesConnected && !only || core == null) return Answers.failed("error: no glasses are connected: glasses connect, or launch with --glasses");
     switch (what) {
       case "" -> {
         List<String> names = new ArrayList<>();
@@ -460,9 +454,11 @@ final class Glasses {
         return key(code);
       }
       case "back" -> {
-        android.window.OnBackInvokedCallback top = Host.topBackCallback(Host.keyTarget(targets()));
-        if (top == null) return key(KeyEvent.KEYCODE_BACK);
-        Crashes.app(top::onBackInvoked);  // as the phone's Back
+        if (Host.keyTarget(targets()) == null) return Answers.failed("error: nothing is on the glasses");
+        afterStrokes(() -> {
+          android.window.OnBackInvokedCallback top = Host.topBackCallback(Host.keyTarget(targets()));
+          if (top == null) press(KeyEvent.KEYCODE_BACK); else Crashes.app(top::onBackInvoked);  // as the phone's Back
+        });
       }
       case "camera" -> {
         String heard = core.camera();
@@ -515,10 +511,11 @@ final class Glasses {
         int[] at = position(v, v.getWidth(), v.getHeight());
         c.save();
         c.translate(at[0], at[1]);
-        c.drawRenderNode(hw.displayList(v));
+        c.drawRenderNode(hw.recording(v));  // as its traversal made it: one that is dirty again has the next
         c.restore();
       }
       content.endRecording();
+      hw.shown(windows);
       drawn = windows;
       hw.finish();  // the phone's frame in flight reads the shaders' pictures
       dev.apksim.gpu.GpuRenderNode.beforeSync();
@@ -616,8 +613,23 @@ final class Glasses {
 
   /** A press of the glasses' D-pad, {@code projection-dpad-N}, or Back. */
   private static String key(int code) {
+    if (Host.keyTarget(targets()) == null) return Answers.failed("error: nothing is on the glasses");
+    afterStrokes(() -> press(code));
+    return "ok";
+  }
+
+  /** Runs {@code press} now, or once the strokes asked for before it are over: they are for the screen it may leave. */
+  private static void afterStrokes(Runnable press) {
+    int to = display;
+    if (SystemClock.uptimeMillis() >= strokeEnds) press.run();
+    else new Handler(Looper.getMainLooper()).postAtTime(() -> {
+      if (to == display) press.run();
+    }, strokeEnds);
+  }
+
+  private static void press(int code) {
     View root = Host.keyTarget(targets());
-    if (root == null) return Answers.failed("error: nothing is on the glasses");
+    if (root == null) return;
     long now = SystemClock.uptimeMillis();
     InputDevice pad = code == KeyEvent.KEYCODE_BACK ? null : inputDevice(DPAD_ID);
     for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
@@ -626,7 +638,6 @@ final class Glasses {
       if (pad != null) ((ShadowInputEvent) Shadow.extract(e)).setDevice(pad);
       Crashes.app(() -> Host.sendKeyEvent(root, e));
     }
-    return "ok";
   }
 
   /** The glasses' touchpad or D-pad, listed with the phone's devices from its first use. */

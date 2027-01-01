@@ -74,6 +74,11 @@ final class BackGesture {
     return "ok";
   }
 
+  void handoff() {
+    if (callback != null && fw.vm.recorder != null) fw.vm.recorder.recordCommand("backgesture", "cancel");
+    cancel();
+  }
+
   private void cancel() {
     Object to = callback;
     callback = null;

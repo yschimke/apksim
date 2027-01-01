@@ -89,8 +89,9 @@ public class ShadowSimWindowManagerImpl extends ShadowWindowManagerImpl {
 
   /** Gives {@code view}'s window the focus, taking it from every other window. */
   private static void focus(View view) {
-    boolean glasses = Glasses.on(), there = glasses && Glasses.owns(view);
-    for (View other : roots()) {
+    // A headset's panels are not among the window manager's own, and one of them may have it.
+    boolean glasses = Device.glassesConnected, there = glasses && Glasses.owns(view);
+    for (View other : Device.headset() ? Host.rootViews() : roots()) {
       if (glasses && Glasses.owns(other) != there) continue;  // each display has a focus of its own
       if (other != view && hasFocus(other)) changed(other, false);
     }
@@ -156,7 +157,7 @@ public class ShadowSimWindowManagerImpl extends ShadowWindowManagerImpl {
 
   /** The focused window {@code gone} went: the topmost focusable window left gets the focus. */
   private static void refocus(View gone) {
-    if (Glasses.on() && Glasses.owns(gone)) {
+    if (Device.glassesConnected && Glasses.owns(gone)) {
       Glasses.focusTop();
       return;
     }

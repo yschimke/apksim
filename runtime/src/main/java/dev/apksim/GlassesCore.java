@@ -138,14 +138,6 @@ final class GlassesCore {
     batteryListeners.forEach(this::sendBattery);
   }
 
-  int battery() {
-    return battery;
-  }
-
-  boolean charging() {
-    return charging;
-  }
-
   void active(boolean on) {
     if (on == active) return;
     active = on;

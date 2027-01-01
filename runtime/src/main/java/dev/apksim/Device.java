@@ -13,7 +13,7 @@ import org.robolectric.android.Bootstrap;
  * an optional "@density" (e.g. 1024x768@1.5). The kind decides what the app is told besides the size: a watch is round (UI_MODE_TYPE_WATCH); a TV has no
  * touchscreen, a D-pad and UI_MODE_TYPE_TELEVISION; desktop and TV have no status or navigation bar.
  */
-record Device(String name, String kind, int widthDp, int heightDp, float density, int exactWidthPx, int exactHeightPx) {
+public record Device(String name, String kind, int widthDp, int heightDp, float density, int exactWidthPx, int exactHeightPx) {
   /** A device whose pixels are the dp times the density (0 = derive them). */
   Device(String name, String kind, int widthDp, int heightDp, float density) {
     this(name, kind, widthDp, heightDp, density, 0, 0);
@@ -117,14 +117,17 @@ record Device(String name, String kind, int widthDp, int heightDp, float density
   }
 
   /** Whether the device in use is a headset, asked without loading anything of one. */
-  static boolean headset() {
+  public static boolean headset() {
     return peek().xr();
   }
 
-  /** AI glasses' own screen, dark and with a D-pad and a touchpad to focus on it, no touch ({@link Glasses}). */
+  /** AI glasses' own screen, dark at launch and with a D-pad and a touchpad to focus on it, no touch ({@link Glasses}). */
   boolean glasses() {
     return kind.equals("glasses");
   }
+
+  /** Whether glasses are connected to the phone (--glasses). Here, so that asking loads nothing of {@link Glasses}. */
+  static volatile boolean glassesConnected;
 
   /** Android Automotive: a landscape head unit, UI_MODE_TYPE_CAR, no phone system bars. */
   boolean auto() {

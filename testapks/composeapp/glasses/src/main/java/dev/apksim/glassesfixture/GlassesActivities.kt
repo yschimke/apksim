@@ -1,8 +1,14 @@
 package dev.apksim.glassesfixture
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.os.Bundle
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -78,7 +84,36 @@ class ListActivity : ComponentActivity() {
 }
 
 class DetailActivity : ComponentActivity() {
+  override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_UP) Log.i("GlassesFixture", "details: a stroke ended")
+    return super.dispatchGenericMotionEvent(event)
+  }
+
   private var made = 0
+  private var steps by mutableStateOf("stepping")
+
+  /** An animation that steps in its draw, which asks for the next: counts the draws that were not a frame's first. */
+  private inner class Stepper(context: Context) : View(context) {
+    private var draws = 0
+    private var twice = 0
+    private var frames = 0
+    private var drawnIn = -1
+
+    init {
+      setWillNotDraw(false)
+    }
+
+    override fun onAttachedToWindow() {
+      super.onAttachedToWindow()
+      viewTreeObserver.addOnPreDrawListener { frames++; true }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      if (drawnIn == frames) twice++
+      drawnIn = frames
+      if (++draws < 30) invalidate() else if (draws == 30) post { steps = "30 steps, $twice twice in a frame" }
+    }
+  }
 
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
@@ -96,8 +131,10 @@ class DetailActivity : ComponentActivity() {
           Text("Details of item ${intent.getIntExtra("item", -1)}")
           Button(onClick = ::recreate) { Text("Again") }
           Button(onClick = ::finish) { Text("Done") }
+          Text(steps)
         }
       }
     }
+    addContentView(Stepper(this), ViewGroup.LayoutParams(20, 20))
   }
 }

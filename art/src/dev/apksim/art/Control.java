@@ -1,5 +1,6 @@
 package dev.apksim.art;
 
+import dev.apksim.WriteLease;
 import java.io.*;
 import java.net.*;
 import java.nio.file.*;
@@ -9,12 +10,27 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Loopback transport. The guest main thread serializes commands from all connected drivers. */
 final class Control implements AutoCloseable {
-  /** A command, and whether it is what the user did in the window. */
-  record Request(String line, CompletableFuture<String> answer, CountDownLatch sent, boolean window) {
+  private final WriteLease leases = new WriteLease();
+
+  /** Only socket commands carry a client. Each connection waits for one answer before its next request. */
+  record Request(String line, CompletableFuture<String> answer, CountDownLatch sent, boolean window, WriteLease.Client client) {
     Request(String line) { this(line, false); }
-    Request(String line, boolean window) { this(line, new CompletableFuture<>(), new CountDownLatch(1), window); }
+    Request(String line, boolean window) { this(line, new CompletableFuture<>(), new CountDownLatch(1), window, null); }
+    Request(String line, WriteLease.Client client) { this(line, new CompletableFuture<>(), new CountDownLatch(1), false, client); }
   }
-  final BlockingQueue<Request> requests = new ArrayBlockingQueue<>(64);
+  // A short Object.wait uses the finer timer on older Windows JDKs. Wake it for input
+  // and guest messages. Never hold this monitor across a put into a full queue.
+  private static final class WindowsQueue extends ArrayBlockingQueue<Request> {
+    WindowsQueue() { super(64); }
+    private synchronized void wake() { notifyAll(); }
+    @Override public void put(Request r) throws InterruptedException { super.put(r); wake(); }
+    @Override public boolean offer(Request r) {
+      if (!super.offer(r)) return false;
+      wake();
+      return true;
+    }
+  }
+  final BlockingQueue<Request> requests = Pacing.COARSE_TIMER ? new WindowsQueue() : new ArrayBlockingQueue<>(64);
   // A restart keeps the socket. End waits already removed from the queue, including settle
   // and late accessibility trees, so a driver can send its next command to the new guest.
   private final java.util.Set<Request> pending = ConcurrentHashMap.newKeySet();
@@ -22,8 +38,12 @@ final class Control implements AutoCloseable {
   private Request take(long until) throws InterruptedException {
     for (;;) {
       long left = until - System.nanoTime();
-      Request request = requests.poll(Pacing.step(left), TimeUnit.NANOSECONDS);
+      long sleep = Pacing.windowsSleepMillis(left);
+      Request request = requests.poll(sleep > 0 ? 0 : Pacing.step(left), TimeUnit.NANOSECONDS);
       if (request != null || left <= 0) return request;
+      if (sleep > 0) synchronized (requests) {
+        if (requests.isEmpty()) requests.wait(sleep);
+      }
     }
   }
 
@@ -35,10 +55,13 @@ final class Control implements AutoCloseable {
     return request;
   }
 
-  volatile AudioFeed audio;
+  /** The running app's: an app that starts again brings another. */
+  volatile GuestInspector inspector;
+  volatile Microphone microphone;  // null without --mic
+  final ScreenStream stream = new ScreenStream(this);
 
   void restarted() {
-    if (audio != null) audio.close();
+    if (microphone != null) microphone.close();
     for (Request request : pending) {
       String prefix = request.line.startsWith("checked ") ? "failed " : "";
       request.answer.complete(prefix + "error: app restarted");
@@ -101,21 +124,47 @@ final class Control implements AutoCloseable {
     t.start();
   }
 
+  /** The longest line: a set of rules with bodies (`inspect rule set`) is megabytes, a client yet to show its token sends little. */
+  private static final int LINE_MAX = 32 << 20, SHORT_LINE_MAX = 65536;
+
+  // micwatch keeps its original line limit even after the client has authenticated.
   static String read(Reader in) throws IOException {
+    return read(in, SHORT_LINE_MAX);
+  }
+
+  private static String read(Reader in, int max) throws IOException {
     StringBuilder b = new StringBuilder();
     for (int c; (c = in.read()) != -1;) {
       if (c == '\n') return b.toString();
       if (c != '\r') b.append((char) c);
-      if (b.length() > 65536) break;
+      if (b.length() > max) break;
     }
     return null;
   }
 
+  /** On the guest thread, before stream input, logging or recording. Only human handoffs queue a claim. */
+  boolean handled(Request r, Framework app) {
+    if (r.client == null) return false;
+    boolean checked = r.line.startsWith("checked ");
+    if (leases.stale(r.client)) {
+      r.answer.complete((checked ? "failed " : "") + "error: dropped by an input handoff");
+      return true;
+    }
+    String line = checked ? r.line.substring(8) : r.line;
+    if (!line.startsWith("claim ")) return false;
+    leases.handoff(r.client, line.equals("claim human"));
+    stream.cancelInput();
+    app.commands.cancelInput();
+    r.answer.complete(checked ? "ok ok" : "ok");
+    return true;
+  }
+
   private void serve(Socket s) {
+    WriteLease.Client client = new WriteLease.Client();
     try (s; var in = new BufferedReader(new InputStreamReader(s.getInputStream(), UTF_8));
          var out = new PrintWriter(s.getOutputStream(), true, UTF_8)) {
       boolean first = true;
-      for (String line; (line = read(in)) != null;) {
+      for (String line; (line = read(in, first && token != null ? SHORT_LINE_MAX : LINE_MAX)) != null;) {
         if (first) {
           first = false;
           if (line.matches("\\s*\\S+\\s+\\S+\\s+HTTP/\\d.*")) return;
@@ -126,11 +175,49 @@ final class Control implements AutoCloseable {
           }
           if (auth) { out.println("ok"); continue; }
         }
-        if (line.equals("audiowatch") && audio != null) {
-          audio.serve(s, in, out);
+        if (line.equals("audiowatch") || line.startsWith("audiowatch ")) { // the app's sound: PCM, or Opus where it is asked for
+          dev.apksim.video.AudioTap.serve(line.split("\\s+"), in, out);
           return;
         }
-        Request r = new Request(line);
+        if (line.equals("surfacewatch") || line.startsWith("surfacewatch ")) {
+          if (dev.apksim.SharedSurface.serve(line.strip().split("\\s+"), s, in, out, stream::redraw)) return;
+          continue;
+        }
+        if (line.equals("stream") || line.startsWith("stream ")) {
+          s.setTcpNoDelay(true);
+          dev.apksim.FrameStream.serve(line.strip().split("\\s+"), s.getInputStream(), s.getOutputStream(), out);
+          return;
+        }
+        if (line.equals("netwatch") && inspector != null) { // the network inspector's events
+          inspector.watch(s, in, out);
+          return;
+        }
+        if (line.equals("hostwatch")) { // hears of the web links the app opens outside itself
+          dev.apksim.HostLinks.serve(in, out);
+          return;
+        }
+        if (line.startsWith("vsync ")) { // a tab's display pace: frames keep to this engine's own
+          out.println("ok");
+          continue;
+        }
+        boolean checked = line.startsWith("checked ");
+        String[] args = (checked ? line.substring(8) : line).strip().split("\\s+", 4);
+        String decision = leases.admit(client, args);
+        if (decision != null) {
+          out.println((checked ? (decision.startsWith("error:") ? "failed " : "ok ") : "") + decision);
+          continue;
+        }
+        if (args[0].equals("claim")) line = (checked ? "checked " : "") + "claim " + args[1];
+        if (line.equals("micwatch")) {
+          Microphone mic = microphone;
+          if (mic == null) {
+            out.println("error: no microphone (launch with --mic synthetic, live or FILE.wav)");
+            continue;
+          }
+          mic.serve(s, in, out);
+          return;
+        }
+        Request r = new Request(line, client);
         requests.put(r);
         try {
           out.println(r.answer.get().replace('\n', ' ').replace('\r', ' '));
@@ -142,12 +229,17 @@ final class Control implements AutoCloseable {
     } catch (IOException | InterruptedException | ExecutionException ignored) {
       // Client disconnected.
     } finally {
+      // A tab owns input only for the lifetime of its socket. Use the normal queue even when full.
+      if (leases.holding(client)) {
+        try { requests.put(new Request("claim release", client)); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+      }
       slots.release();
     }
   }
 
   @Override public void close() throws IOException {
     if (server != null) server.close();
-    if (audio != null) audio.close();
+    if (microphone != null) microphone.close();
   }
 }

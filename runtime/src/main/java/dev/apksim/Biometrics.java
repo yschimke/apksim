@@ -21,8 +21,12 @@ final class Biometrics {
 
   private Biometrics() {}
 
-  static synchronized void request(String title, BiometricPrompt.CryptoObject crypto, CancellationSignal cancel, Executor executor,
-      BiometricPrompt.AuthenticationCallback callback) {
+  static synchronized void request(String title, int authenticators, BiometricPrompt.CryptoObject crypto, CancellationSignal cancel,
+      Executor executor, BiometricPrompt.AuthenticationCallback callback) {
+    if (authenticators == BiometricManager.Authenticators.IDENTITY_CHECK) {
+      executor.execute(() -> callback.onAuthenticationError(BiometricPrompt.BIOMETRIC_ERROR_IDENTITY_CHECK_NOT_ACTIVE, "Identity Check is not active"));
+      return;
+    }
     if (!enrolled) {
       executor.execute(() -> callback.onAuthenticationError(BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS, "No fingerprints enrolled"));
       return;
@@ -107,6 +111,12 @@ final class Biometrics {
         // Cancelled by the app: it asked, so it is not told again.
       }
     }
+  }
+
+  /** Identity Check, which a user turns on for unfamiliar places, is never on here. Beside other authenticators it asks for nothing. */
+  static int canAuthenticate(int authenticators) {
+    return authenticators == BiometricManager.Authenticators.IDENTITY_CHECK
+        ? BiometricManager.BIOMETRIC_ERROR_IDENTITY_CHECK_NOT_ACTIVE : canAuthenticate();
   }
 
   static int canAuthenticate() {

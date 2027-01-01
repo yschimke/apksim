@@ -9,9 +9,11 @@ import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Parcel;
 import android.os.SystemClock;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.view.View;
+import android.widget.EditText;
 import android.widget.TextView;
 import dev.apksim.net.Net;
 import dev.apksim.rec.JsonLine;
@@ -505,8 +507,8 @@ final class FlightRecorder {
   private static final Set<String> COMMANDS = Set.of("appearance", "locale", "fontscale", "device", "skin", "size", "fold", "window",
       "rotate", "animscale", "memory", "home", "resume", "lock", "unlock", "open", "push", "permission", "location",
       "biometrics", "recreate", "process-death", "keyboard", "clock", "timezone", "bluetooth", "notifications", "jobs",
-      "pick", "clipboard", "paste", "bars", "battery", "thermal", "restart", "network", "ambient", "camera", "mic", "sensor", "health", "whs",
-      "screenreader", "tile", "widget", "car", "xr", "glasses", "launcher", "watch", "complication", "watchface", "debug", "cutout");
+      "pick", "clipboard", "paste", "bars", "thermal", "restart", "network", "ambient", "camera", "mic", "sensor", "health", "screenreader",
+      "tile", "whs", "car", "xr", "glasses", "launcher", "watch", "complication", "watchface", "widget", "battery", "debug", "cutout");
 
   /** Where a command has a text that a recording keeps as its length: the clipboard's, or a reply to a notification. 0: none. */
   private static int textAt(String[] a) {
@@ -541,12 +543,13 @@ final class FlightRecorder {
     if (a[0].equals("cutout") && a.length == 1) return;  // the status query
     if (a[0].equals("debug") && (a.length < 3 || !a[1].equals("rtl"))) return;  // the layout bounds are only drawn over the app
     if (a[0].equals("launcher") && (a.length == 1 || List.of("status", "list", "info").contains(a[1]))) return;  // queries
-    if (a[0].equals("xr") && (a.length == 1 || a[1].equals("info"))) return;  // queries
-    if (a[0].equals("glasses") && (a.length == 1 || List.of("info", "nodes", "shot").contains(a[1]))) return;  // queries
     if (a[0].equals("complication") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
     if (a[0].equals("watchface") && (a.length == 1 || a[1].equals("status") || a[1].equals("list") || a[1].equals("style") && a.length == 2)) return;  // queries
     if (a[0].equals("tile") && (a.length == 1 || a[1].equals("status") || a[1].equals("list"))) return;  // queries
-    if ((a[0].equals("widget") || a[0].equals("car")) && (a.length == 1 || List.of("status", "info", "list").contains(a[1]))) return;
+    if (a[0].equals("xr") && (a.length == 1 || a[1].equals("info"))) return;  // queries
+    if (a[0].equals("glasses") && (a.length == 1 || List.of("info", "nodes", "shot").contains(a[1]))) return;  // queries
+    if (a[0].equals("car") && (a.length == 1 || List.of("status", "info", "list").contains(a[1]))) return;  // queries
+    if (a[0].equals("widget") && (a.length == 1 || List.of("status", "info", "list").contains(a[1]))) return;  // queries
     if ((a[0].equals("ambient") || a[0].equals("whs")) && a.length == 1) return;  // the status query
     if (a[0].equals("watch") && (a.length == 1 || a.length == 2 && a[1].equals("weather"))) return;  // the status query
     if ((a[0].equals("jobs") || a[0].equals("notifications")) && a.length == 1) return;  // listings
@@ -640,6 +643,30 @@ final class FlightRecorder {
       pw = unknown;
     }
     return pw;
+  }
+
+  // An onResume that binds the same text again gives EditText a new buffer with
+  // the caret at zero. Keep the range only across this checkpoint's lifecycle
+  // callbacks. On replay Android supplies the starting range from saved state.
+  record EditorSelection(View decor, EditText field, Editable buffer, String text, int start, int end) {
+    static EditorSelection capture(Activity activity) {
+      View decor = activity.getWindow() == null ? null : activity.getWindow().peekDecorView();
+      if (decor == null || !(decor.findFocus() instanceof EditText field) || password(field)) return null;
+      int start = field.getSelectionStart(), end = field.getSelectionEnd();
+      if (start < 0 || end < 0 || (start == 0 && end == 0)) return null;
+      Editable buffer = field.getText();
+      if (start > buffer.length() || end > buffer.length()) return null;
+      return new EditorSelection(decor, field, buffer, buffer.toString(), start, end);
+    }
+
+    void restore() {
+      // Replay can still be waiting for the first layout. Check the focused
+      // view in the original window even before it is attached.
+      if (decor.findFocus() != field || password(field)) return;
+      Editable current = field.getText();
+      if (current != buffer && field.getSelectionStart() == 0 && field.getSelectionEnd() == 0
+          && text.contentEquals(current)) field.setSelection(start, end);
+    }
   }
 
   private static boolean password(TextView tv) {
@@ -957,6 +984,7 @@ final class FlightRecorder {
       int[] before = new int[topFirst.size()];
       for (int i = 0; i < topFirst.size(); i++) before[i] = Host.state(topFirst.get(i).get());
       Crashes.app(() -> {
+        EditorSelection selection = EditorSelection.capture(topFirst.get(0).get());
         try {
           // Down first (top first, as a device pauses and stops), every one saves (bottom first), then back up.
           for (ActivityController<? extends Activity> c : topFirst) Host.moveTo(c, 0);
@@ -966,6 +994,7 @@ final class FlightRecorder {
           // Put the stack as a device has it after coming back (windows shown and touchable again, in order), or
           // touches may not reach the views once a checkpoint has run (issue 320). Backgrounded stays so.
           Host.arrange(topFirst, controls.away());
+          if (selection != null) selection.restore();
         }
       });
       ActivityController<? extends Activity> top = stack.peek();
@@ -1496,11 +1525,13 @@ final class FlightRecorder {
 
   /** `crash`: the stack trace of a crash being saved (synchronously, in this thread), else null (a worker writes). */
   private String save(long seconds, String file, String crash) throws Exception {
-    if (!anyOn() && !anyKept()) {
+    // A manual checkpoint can stand alone, even with no channels on. A zero-length
+    // window selects the newest one, including when two were taken in the same second.
+    if (!anyOn() && !anyKept() && !(seconds == 0 && !checkpoints.isEmpty())) {
       return Answers.failed("error: the flight recorder is off: rec on [CHANNEL...], or launch with --rec all");
     }
     long to = System.currentTimeMillis();
-    long from = to - Math.max(1, seconds) * 1000;
+    long from = to - Math.max(0, seconds) * 1000;
     Path out;
     if (file != null) {
       out = Storage.absolute(file);
@@ -1619,6 +1650,7 @@ final class FlightRecorder {
     if (skinShape != null) device.put("skin", skinShape);
     device.put("timezone", java.util.TimeZone.getDefault().getID());
     if (DeviceControls.launcher()) device.put("launcher", true);
+    if (Device.glassesConnected) device.put("glasses", true);
     // The wall clock the app sees (SimClock: --clock, `clock`), which the checkpoint's own wall time (real) is not.
     device.put("clock", SimClock.currentTimeMillis());
     if (SimClock.frozen() != null) device.put("clockFrozen", true);

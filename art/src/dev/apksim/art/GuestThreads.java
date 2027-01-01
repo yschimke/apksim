@@ -9,13 +9,29 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 
 /** Guest Thread identities never expose a host Thread. Workers are real, daemon host threads and the
- * limit is shared by application threads, loopers and pool workers belonging to this VM. */
+ * limit is shared by application threads, loopers and pool workers belonging to this VM. Only detached,
+ * interpreted pthreads beyond their own budget are virtual. */
 final class GuestThreads implements AutoCloseable {
   private static final String TIMER = "Ljava/util/Timer;";
   private static final String PARK = "Ljava/util/concurrent/locks/LockSupport;";
   static final String THREAD = "Ljava/lang/Thread;";
   // A phone's limit is far higher (tens of thousands). This one stops a runaway app from exhausting the host.
   static final int MAX_WORKERS = 512;
+  // Detached pthreads are real threads up to here, so that a fan-out of them leaves slots for Java threads and loopers.
+  static final int MAX_DETACHED = MAX_WORKERS / 2;
+  // A parked virtual thread gives up its carrier. Bound guest stacks and live identities too.
+  static final int MAX_TOTAL = 2 * MAX_WORKERS;
+  private static final ThreadFactory VIRTUAL = virtualFactory();
+
+  // Compile and run on Java 17 as well as JDKs with Thread.ofVirtual().
+  private static ThreadFactory virtualFactory() {
+    if (Runtime.version().feature() < 21) return null;
+    try {
+      var builder = Thread.class.getMethod("ofVirtual");
+      return (ThreadFactory) builder.getReturnType().getMethod("factory").invoke(builder.invoke(null));
+    } catch (ReflectiveOperationException | SecurityException unavailable) { return null; }
+  }
+
   private final Vm vm;
   private final Obj main = new Obj(THREAD);
   private final Thread primary = Thread.currentThread();
@@ -25,6 +41,7 @@ final class GuestThreads implements AutoCloseable {
   private Obj group;
   private final Map<Thread, Obj> attached = new IdentityHashMap<>();
   private final Set<Thread> live = new HashSet<>();
+  private final Map<Thread, Obj> virtual = new IdentityHashMap<>(); // guarded by live
   // Guarded by live. A Timer starts its own thread outside our thread factory.
   private final Set<Timer> timers = new HashSet<>();
   private final Set<Thread> timerCalls = new HashSet<>();
@@ -40,7 +57,7 @@ final class GuestThreads implements AutoCloseable {
     volatile Object loader;
     Object group;
     final long id;
-    int tid; // Only read and written by the thread itself.
+    volatile int tid;
     volatile String name;
     volatile int priority = Thread.NORM_PRIORITY;
     int nice; // android.os.Process priority is independent of Java's 1..10 scale. Never renice the host.
@@ -82,11 +99,12 @@ final class GuestThreads implements AutoCloseable {
     int pid = (int) ProcessHandle.current().pid();
     if (thread == main) return pid;
     State state = (State) thread.data;
-    if (state.tid == 0) {
-      if (thread == current.get()) state.tid = kernelTid();
+    if (state.tid == 0) synchronized (state) {
+      if (state.tid == 0 && thread == current.get()) state.tid = kernelTid();
       if (state.tid == 0) {
-        // Portable guest IDs outside Linux's kernel PID range, in the 30 bits that a futex word has for one. Skip the process ID.
-        int id = 0x3fffffff - Math.toIntExact(state.id);
+        // Portable guest IDs above Linux's PID range, leaving space for a CPU clock's
+        // low three bits and sign bit. A futex owner has room for these IDs too.
+        int id = 0x0fffffff - Math.toIntExact(state.id);
         state.tid = id <= pid ? id - 1 : id;
       }
     }
@@ -100,6 +118,7 @@ final class GuestThreads implements AutoCloseable {
       for (Thread t : live) {
         if (t instanceof Worker w && w.self.data instanceof State st && !st.ended && t.isAlive()) out.add(w.self);
       }
+      for (var e : virtual.entrySet()) if (e.getKey().isAlive()) out.add(e.getValue());
     }
     synchronized (attached) {
       for (var e : attached.entrySet()) {
@@ -144,7 +163,7 @@ final class GuestThreads implements AutoCloseable {
     }
   }
 
-  boolean active() { synchronized (live) { return !live.isEmpty() || !timerCalls.isEmpty(); } }
+  boolean active() { synchronized (live) { return !live.isEmpty() || !virtual.isEmpty() || !timerCalls.isEmpty(); } }
   void checkFailure() {
     Throwable t = failure.get();
     if (t instanceof RuntimeException r) throw r;
@@ -166,12 +185,17 @@ final class GuestThreads implements AutoCloseable {
     vm.jit.close();
     List<ExecutorService> snapshot;
     synchronized (pools) { snapshot = List.copyOf(pools); }
-    for (var pool : snapshot) pool.shutdownNow();
+    for (var pool : snapshot) {
+      pool.shutdownNow();
+      // The JDK's cleaner has one of a single thread, and by its thread factory this guest, until shutdown() itself is called.
+      pool.shutdown();
+    }
     List<Thread> threads;
     synchronized (live) {
       for (Timer timer : timers) timer.cancel();
       timers.clear();
       threads = new ArrayList<>(live);
+      threads.addAll(virtual.keySet());
       threads.addAll(timerCalls);
     }
     for (Thread thread : threads) thread.interrupt();
@@ -204,6 +228,7 @@ final class GuestThreads implements AutoCloseable {
   /** A worker's host thread knows its guest identity. */
   private static class Worker extends Thread {
     final Obj self;
+    boolean detached; // counts towards MAX_DETACHED, guarded by live
     Worker(Obj self, Runnable body, String name) { super(body, name); this.self = self; }
   }
 
@@ -218,10 +243,22 @@ final class GuestThreads implements AutoCloseable {
   /** The thread's host, once started. */
   Thread running(Obj self) { return ((State) self.data).host; }
 
+  /** Called on the worker itself when allocating its ARM CPU. */
+  boolean virtualWorker() {
+    Thread host = Thread.currentThread();
+    if (host instanceof Worker) return false;
+    synchronized (live) { return virtual.containsKey(host); }
+  }
+
   Obj guest(Thread host) {
     if (host == primary) return main;
     if (host instanceof Worker w) return w.self;
-    return host == Thread.currentThread() ? current() : attach(host);
+    if (host == Thread.currentThread()) return current();
+    synchronized (live) {
+      Obj peer = virtual.get(host);
+      if (peer != null) return peer;
+    }
+    return attach(host);
   }
 
   /** Executors.defaultThreadFactory(): guest threads named and flagged as Android's. */
@@ -311,33 +348,81 @@ final class GuestThreads implements AutoCloseable {
     watch.start();
   }
 
+  private Runnable body(Obj self, State state, Runnable task) {
+    return () -> {
+      current.set(self);
+      try { task.run(); }
+      catch (Throwable t) { report(self, t); }
+      finally {
+        state.target = null;
+        state.locals = null;
+        try { vm.natives.detach(); }
+        finally {
+          // Native thread destructors can still use EGL. Drop both bindings before join returns.
+          vm.framework.graphics.egl.releaseThread();
+          vm.framework.graphics.legacyEgl.releaseThread();
+          current.remove();
+          synchronized (live) {
+            if (Thread.currentThread() instanceof Worker) live.remove(Thread.currentThread());
+            else virtual.remove(Thread.currentThread());
+          }
+          ended(self, state);
+        }
+      }
+    };
+  }
+
+  private boolean full(boolean platform) {
+    int workers = live.size() + timers.size();
+    return (platform && workers >= MAX_WORKERS) || workers + virtual.size() >= MAX_TOTAL;
+  }
+
+  /** Under the lock of live. */
+  private boolean detachedFits() {
+    int detached = 0;
+    for (Thread t : live) if (t instanceof Worker w && w.detached) detached++;
+    return detached < MAX_DETACHED && !full(true);
+  }
+
+  /** Only interpreted, detached pthreads: native execution always needs a stable OS thread. These get one too while there
+   * is room, as a render thread (native_app_glue's, for example) is detached. The rest are virtual. */
+  void startDetached(Obj self, Runnable task) {
+    synchronized (live) {
+      if (VIRTUAL == null || detachedFits()) {
+        Worker thread = (Worker) worker(self, task);
+        thread.detached = true;
+        thread.start();
+        return;
+      }
+    }
+    State state = (State) self.data;
+    // Pick a portable TID before starting. A carrier's kernel TID can change at every park.
+    tidOf(self);
+    Thread thread = VIRTUAL.newThread(body(self, state, task));
+    thread.setName("apksim-art-pthread-" + sequence.incrementAndGet());
+    synchronized (state) {
+      if (state.host != null) throw new IllegalThreadStateException();
+      state.host = thread;
+    }
+    synchronized (live) {
+      if (closed) throw new RejectedExecutionException("guest VM has closed");
+      if (full(false)) throw new RejectedExecutionException("too many guest threads");
+      virtual.put(thread, self);
+      try { thread.start(); }
+      catch (Throwable t) { virtual.remove(thread); throw t; }
+    }
+  }
+
   /** Executor workers go through the same reservation at start, including guest ThreadFactory results. */
   Thread worker(Obj self, Runnable task) {
     State state = (State) self.data;
     synchronized (state) {
       if (state.host != null) throw new IllegalThreadStateException();
-      Thread host = new Worker(self, () -> {
-        current.set(self);
-        try { task.run(); }
-        catch (Throwable t) { report(self, t); }
-        finally {
-          state.target = null;
-          state.locals = null;
-          try { vm.natives.detach(); }
-          finally {
-            // Native thread destructors can still use EGL. Drop both bindings before join returns.
-            vm.framework.graphics.egl.releaseThread();
-            vm.framework.graphics.legacyEgl.releaseThread();
-            current.remove();
-            synchronized (live) { live.remove(Thread.currentThread()); }
-            ended(self, state);
-          }
-        }
-      }, "apksim-art-worker-" + sequence.incrementAndGet()) {
+      Thread host = new Worker(self, body(self, state, task), "apksim-art-worker-" + sequence.incrementAndGet()) {
         @Override public synchronized void start() {
           synchronized (live) {
             if (closed) throw new RejectedExecutionException("guest VM has closed");
-            if (live.size() + timers.size() >= MAX_WORKERS) throw new OutOfMemoryError("pthread_create failed: apksim runs at most " + MAX_WORKERS + " app threads");
+            if (full(true)) throw new OutOfMemoryError("pthread_create failed: apksim runs at most " + MAX_WORKERS + " app threads");
             if (getState() != Thread.State.NEW) throw new IllegalThreadStateException();
             live.add(this);
             try { super.start(); }
@@ -399,7 +484,7 @@ final class GuestThreads implements AutoCloseable {
     if (key.startsWith("<init>")) {
       synchronized (live) {
         if (closed) throw new RejectedExecutionException("guest VM has closed");
-        if (live.size() + timers.size() >= MAX_WORKERS) throw new OutOfMemoryError("too many guest threads");
+        if (full(true)) throw new OutOfMemoryError("too many guest threads");
         String name = key.startsWith("<init>(Ljava/lang/String;") ? (String) args[0]
             : "apksim-art-timer-" + sequence.incrementAndGet();
         Timer timer = new Timer(name, true);
@@ -549,6 +634,7 @@ final class GuestThreads implements AutoCloseable {
     if (wanted == null || groupOf((State) main.data) == wanted) found.add(main);
     synchronized (live) {
       for (Thread t : live) if (t instanceof Worker w && (wanted == null || groupOf((State) w.self.data) == wanted)) found.add(w.self);
+      for (Obj self : virtual.values()) if (wanted == null || groupOf((State) self.data) == wanted) found.add(self);
     }
     return found;
   }
@@ -611,6 +697,12 @@ final class GuestThreads implements AutoCloseable {
         case "interrupted()Z": return Thread.interrupted() ? 1 : 0;
         case "sleep(J)V": Thread.sleep((long) a[0]); return null;
         case "sleep(JI)V": Thread.sleep((long) a[0], (int) a[1]); return null;
+        case "sleep(Ljava/time/Duration;)V":
+          // Thread.sleep(Duration) arrived after the interpreter's minimum JDK.
+          if (a[0] == null) throw new Vm.Thrown(new NullPointerException());
+          long ns = TimeUnit.NANOSECONDS.convert((java.time.Duration) a[0]);
+          if (ns >= 0) Thread.sleep(ns / 1_000_000, (int) (ns % 1_000_000));
+          return null;
         case "yield()V": Thread.yield(); return null;
         case "getDefaultUncaughtExceptionHandler()Ljava/lang/Thread$UncaughtExceptionHandler;": return handler;
         case "setDefaultUncaughtExceptionHandler(Ljava/lang/Thread$UncaughtExceptionHandler;)V": handler = a[0]; return null;

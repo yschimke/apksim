@@ -156,12 +156,15 @@ long tests start early but not together (stacked at the start, a machine's heavi
 test's own timeout); `longest-first`; `suite` keeps the suite's order.
 """
 import argparse, collections, concurrent.futures, functools, glob, hashlib, html, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading
-import contextlib, fcntl, stat, time
+import contextlib, stat, time
 import accounting
 import affected
 import capacity
 import coverage
-import suites
+if os.name == "nt":
+    import _winapi, msvcrt
+else:
+    import fcntl, suites
 import suitetimes
 import workers
 from xml.sax.saxutils import escape, quoteattr
@@ -275,6 +278,11 @@ def spawn(app, test, extra_args, apksim_opts, pooled=False, booted=None):
     cmd = launcher + ["--instrument", test, "--jvm", "-Dapksim.runnerStatusOnly=true"]
     if ENGINE == "art":
         cmd += ["--engine", "art", "--headless"]
+    # Windows Java can replace non-ANSI characters in argv with '?' and CreateProcess limits the whole
+    # command to 32K. Use ART's UTF-8 stdin protocol for these extras even on a cold launch.
+    stdin_args = []
+    if os.name == "nt":
+        stdin_args, extra_args = extra_args, []
     for k, v in extra_args:
         cmd += ["-e", k, v]
     # A guest may write to stdout, even after a footer. Match this ART process's own exit line.
@@ -284,7 +292,8 @@ def spawn(app, test, extra_args, apksim_opts, pooled=False, booted=None):
         cmd += ["--jvm", "-Dapksim.exitTag=" + exit_tag]
     if REAP_EARLY or EXIT_MARKS:  # the process reports its exit status ahead of its teardown, and what the teardown cost
         apksim_opts = ["--jvm", "-Dapksim.exitMarks=true"] + list(apksim_opts)
-    cmd += list(apksim_opts) + ([pooled if isinstance(pooled, str) else "--pooled"] if pooled else []) + [app]
+    pipe = bool(pooled or stdin_args)
+    cmd += list(apksim_opts) + ([pooled if isinstance(pooled, str) else "--pooled"] if pipe else []) + [app]
     # Reentrant: the signal handler runs on the main thread, and its stop() kills this process while the main thread
     # may be in kill_lock itself (the cleanup below). Other locks the handler takes: LIVE_LOCK, also reentrant.
     cid, kill_lock = [], threading.RLock()
@@ -322,7 +331,10 @@ def spawn(app, test, extra_args, apksim_opts, pooled=False, booted=None):
                     pass
             # Then the client, so that it starts no container after the ID is read, then the container.
             try:
-                os.killpg(p.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    p.kill()  # windows_launcher starts Java directly
+                else:
+                    os.killpg(p.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
             if cidfile:
@@ -335,8 +347,9 @@ def spawn(app, test, extra_args, apksim_opts, pooled=False, booted=None):
         MAIN_SPAWNING[0] = main
         try:
             # Its own process group (session), so a kill ends whatever it started too, and nothing but this script's.
-            p = subprocess.Popen(cmd, stdin=subprocess.PIPE if pooled else None, stdout=subprocess.PIPE,
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE if pipe else None, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, start_new_session=True,
+                                 encoding="utf-8" if os.name == "nt" else None,
                                  env=dict(os.environ, APKSIM_NO_DEFAULTS="1") if ENGINE == "art" else None)
             if SPAWN_DELAY:
                 time.sleep(SPAWN_DELAY)
@@ -386,7 +399,11 @@ def spawn(app, test, extra_args, apksim_opts, pooled=False, booted=None):
         if cid_dir and not STOPPING:  # (a stop's kill may still read it; this script ends with it anyway)
             shutil.rmtree(cid_dir, ignore_errors=True)
 
-    return argparse.Namespace(p=p, kill=kill, err=err, reader=reader, ready=ready, after_exit=after_exit, pooled=pooled, exit_tag=exit_tag)
+    proc = argparse.Namespace(p=p, kill=kill, err=err, reader=reader, ready=ready, after_exit=after_exit,
+                              pooled=pooled, exit_tag=exit_tag, stdin_args=stdin_args)
+    if stdin_args and not pooled:
+        hand_over(proc, stdin_args)
+    return proc
 
 
 def hand_over(proc, args):
@@ -523,7 +540,7 @@ def run_apksim(app, test, extra_args, apksim_opts, pool=None, handed=()):
     above is then the hand-over, and .pooled says so."""
     proc = pool.take() if pool else None
     if proc:
-        hand_over(proc, handed)
+        hand_over(proc, [*proc.stdin_args, *handed])
     else:
         proc = spawn(app, test, list(extra_args) + list(handed), apksim_opts)
     p, kill, err, reader = proc.p, proc.kill, proc.err, proc.reader
@@ -541,12 +558,7 @@ def run_apksim(app, test, extra_args, apksim_opts, pool=None, handed=()):
         while not done.wait(min(1.0, TEST_TIMEOUT / 4)):
             if time.monotonic() - progress[0] > TEST_TIMEOUT:
                 timed_out.append(TEST_TIMEOUT)
-                quit_sent.set()
-                try:
-                    p.send_signal(signal.SIGQUIT)  # (with docker, the client passes it on to the container's JVM)
-                except ProcessLookupError:
-                    pass
-                dumped.wait(5)
+                request_dump(p, quit_sent, dumped)
                 kill()
                 return
 
@@ -675,10 +687,23 @@ def note_ahead(marks, t):
         marks[t] = [time.time(), None]
 
 
+def request_dump(p, sent, dumped):
+    if os.name != "nt":  # Windows has no SIGQUIT. Kill at the deadline without waiting for a dump.
+        sent.set()
+        try:
+            p.send_signal(signal.SIGQUIT)
+        except ProcessLookupError:
+            pass
+        dumped.wait(5)
+
+
 def wait_cpu(p, timeout=None):
     """Waits for [p] and reaps it with os.wait4, which gives its CPU time (user + system seconds, or None when something
     else reaped it first (the watchdog's send_signal polls) or [p] is a container's client). ACCOUNT keeps that and the
     memory. Sets p.returncode as Popen.wait would, and raises subprocess.TimeoutExpired past [timeout] seconds."""
+    if os.name == "nt":
+        p.wait(timeout=timeout)
+        return ACCOUNT.reaped(p, None)
     end = None if timeout is None else time.monotonic() + timeout
     while True:
         ACCOUNT.peek(p, end is None)
@@ -902,7 +927,8 @@ def incomplete(r, results, test=None):
     if getattr(r, "timed_out", None):
         return timeout_note(r)
     if ENGINE == "art" and r.returncode and r.stdout.rstrip().endswith("INSTRUMENTATION_CODE: 0"):
-        return "apksim instrumentation cancelled by a runner or listener failure"
+        why = re.search(r"^\[apksim\] ((?:listener|JUnit Result)\b.* failed.*)", r.stderr or "", re.M)
+        return "apksim instrumentation cancelled by a runner or listener failure" + (f": {why[1][:300]}" if why else "")
     if "INSTRUMENTATION_CODE: " not in r.stdout:
         return f"apksim exited ({r.returncode}) before the run finished"
     # A test that started and never ended, whatever the count says (a class-level failure, in @BeforeClass or
@@ -1182,14 +1208,15 @@ def bundle_path(root, c, m):
         if not valid_output_class(c):
             return None
         parent = os.path.join(root, c)
-        if os.path.islink(root) or os.path.islink(parent):
+        if output_link(root) or output_link(parent):
             return None
     path = os.path.join(root, bundle_folder(c, m))
     if ENGINE == "art" and os.path.lexists(path):
-        if os.path.islink(path) or not os.path.isdir(path):
+        if output_link(path) or not os.path.isdir(path):
             return None
         with os.scandir(path) as entries:
-            if any(not entry.is_file(follow_symlinks=False) or entry.stat().st_nlink != 1 for entry in entries):
+            # On Windows DirEntry.stat() reports zero links even for a regular file.
+            if any(not entry.is_file(follow_symlinks=False) or not single_file(os.lstat(entry.path)) for entry in entries):
                 return None
     return path
 
@@ -1200,8 +1227,88 @@ def died(st):
 
 
 OUTPUT_RECEIPT = ".apksim-instrument"
-DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+OUTPUT_LOCK = ".apksim-instrument.lock"
 COVERAGE_FILE = r"(cov-\d+-[0-9a-f]+|universe-[0-9a-f]{16})\.cov"
+
+
+def output_link(path):
+    if os.name != "nt":
+        return os.path.islink(path)
+    try:
+        return bool(os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # cannot verify this path
+
+
+@contextlib.contextmanager
+def output_directory(name, parent=None, lock=False):
+    """Keep an open directory for the whole visit. Windows lacks dir_fd: pin the directory against
+    rename/deletion while using its path. Denying write sharing on the directory would also prevent
+    publication by rename. Instead create a lock file exclusively, deleted on close even after a crash."""
+    if os.name == "nt":
+        path = os.path.join(parent, name) if parent else os.path.abspath(name)
+        # FILE_LIST_DIRECTORY makes the share restrictions apply. Share reads and writes but not delete.
+        flags = 0x02000000 | 0x00200000  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        handle = _winapi.CreateFile(path, 1, 3, 0, _winapi.OPEN_EXISTING, flags, 0)
+        try:
+            if output_link(path) or not os.path.isdir(path):
+                raise ValueError(f"expected an ordinary directory: {path}")
+            if lock:
+                with open(os.path.join(path, OUTPUT_LOCK), "xb",
+                          opener=lambda p, flags: os.open(p, flags | os.O_TEMPORARY)):
+                    yield path
+            else:
+                yield path
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            if lock:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield fd
+        finally:
+            os.close(fd)
+
+
+def output_stat(folder):
+    return os.lstat(folder) if os.name == "nt" else os.fstat(folder)
+
+
+def output_names(folder):
+    return [n for n in os.listdir(folder) if os.name != "nt" or n != OUTPUT_LOCK]
+
+
+def output_op(op, parent, name, *args):
+    if os.name == "nt":
+        path = os.path.join(parent, name)
+        if output_link(path):
+            raise ValueError(f"unexpected reparse point: {path}")
+        return op(path, *args)
+    return op(name, *args, dir_fd=parent)
+
+
+def output_rename(parent, old, new):
+    if os.name == "nt":
+        os.rename(os.path.join(parent, old), os.path.join(parent, new))
+    else:
+        os.rename(old, new, src_dir_fd=parent, dst_dir_fd=parent)
+
+
+def output_reader(parent, name):
+    if os.name == "nt":
+        handle = _winapi.CreateFile(os.path.join(parent, name), _winapi.GENERIC_READ, 1, 0,
+                                    _winapi.OPEN_EXISTING, 0x00200000, 0)  # FILE_FLAG_OPEN_REPARSE_POINT
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except OSError:
+            _winapi.CloseHandle(handle)
+            raise
+    else:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    return os.fdopen(fd, "rb")
 
 
 def output_entry(kinds, path, name, info, tests):
@@ -1238,11 +1345,11 @@ def output_tree(fd, kinds, tests=None, previous=None, retained=None):
 
     def visit(parent, path):
         keep = False
-        for name in sorted(os.listdir(parent)):
+        for name in sorted(os.listdir(parent) if path else output_names(parent)):
             if not path and name == OUTPUT_RECEIPT:
                 continue
             key = path + (name,)
-            s = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            s = output_op(os.lstat, parent, name)
             if name == ".DS_Store":
                 # Bundles.capture empties the test folder itself, even if we leave a file there.
                 if len(path) >= 2 or not stat.S_ISREG(s.st_mode) or s.st_nlink != 1:
@@ -1263,19 +1370,16 @@ def output_tree(fd, kinds, tests=None, previous=None, retained=None):
             if previous is None:
                 entries[key] = identity
             if directory:
-                child = os.open(name, DIRECTORY, dir_fd=parent)
-                try:
+                with output_directory(name, parent) as child:
                     if visit(child, key) and previous is not None:
                         retained[key] = identity
                         continue
-                finally:
-                    os.close(child)
             if previous is not None:
-                (os.rmdir if directory else os.unlink)(name, dir_fd=parent)
+                output_op(os.rmdir if directory else os.unlink, parent, name)
         return keep
 
     visit(fd, ())
-    root = os.fstat(fd)
+    root = output_stat(fd)
     # Compare identities and timestamps without rereading every movie or storing any paths in the receipt.
     fingerprint = (root.st_dev, root.st_ino, sorted(kinds), entries)
     return entries, hashlib.sha256(repr(fingerprint).encode()).digest()
@@ -1287,42 +1391,46 @@ def prepare_outputs(a, stack, error):
     for kind, remote, local in (("bundles", a.bundles, a.bundles_local), ("recordings", a.record_dir, a.record_local),
                                 ("coverage", a.coverage, a.coverage_local)):
         if remote:
-            folder = (local or remote).rstrip("/") or "/"
-            if os.path.islink(folder) or os.path.islink(os.path.normpath(folder)):
+            folder = os.path.abspath(remote) if os.name == "nt" else (local or remote).rstrip("/") or "/"
+            if output_link(folder) or output_link(os.path.normpath(folder)):
                 error(f"{folder}: use an empty output directory, not a symlink")
             folders.setdefault(os.path.realpath(folder), set()).add(kind)
 
+    if os.name == "nt":
+        # The XML and bundle index link to movies and bundles by relative path.
+        linked = [os.path.abspath(p) for p in (a.xml, a.bundles, a.record_dir) if p]
+        if len({os.path.normcase(os.path.splitdrive(p)[0]) for p in linked}) > 1:
+            error("--xml, --bundles and --record-dir must be on the same drive")
     for folder, kinds in folders.items():
         if "coverage" in kinds and len(kinds) > 1:
             error("--coverage needs its own directory")
-        if any(folder != other and os.path.commonpath([folder, other]) == folder for other in folders):
+        if any(folder != other and os.path.normcase(os.path.splitdrive(folder)[0]) == os.path.normcase(os.path.splitdrive(other)[0])
+               and os.path.commonpath([folder, other]) == folder for other in folders):
             error("output directories cannot be nested")
 
     outputs, stale = {}, {}
     try:
         for folder, kinds in folders.items():
             os.makedirs(folder, exist_ok=True)
-            fd = os.open(folder, DIRECTORY)
-            stack.callback(os.close, fd)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fd = stack.enter_context(output_directory(folder, lock=True))
             outputs[folder] = fd, kinds, {}
-            names = os.listdir(fd)
+            names = output_names(fd)
             if names == [".DS_Store"]:
                 output_tree(fd, kinds)
             elif names:
                 if OUTPUT_RECEIPT not in names:
                     raise ValueError("no record of a completed run")
-                receipt = os.stat(OUTPUT_RECEIPT, dir_fd=fd, follow_symlinks=False)
+                receipt = output_op(os.lstat, fd, OUTPUT_RECEIPT)
                 if not stat.S_ISREG(receipt.st_mode) or receipt.st_nlink != 1 or receipt.st_size != 32:
                     raise ValueError("invalid output receipt")
                 stale[folder], digest = output_tree(fd, kinds)
-                with os.fdopen(os.open(OUTPUT_RECEIPT, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), "rb") as f:
+                with output_reader(fd, OUTPUT_RECEIPT) as f:
                     if f.read(33) != digest:
                         raise ValueError("output changed since the previous run")
 
         for folder, entries in stale.items():
             fd, kinds, retained = outputs[folder]
-            os.unlink(OUTPUT_RECEIPT, dir_fd=fd)
+            output_op(os.unlink, fd, OUTPUT_RECEIPT)
             output_tree(fd, kinds, previous=entries, retained=retained)
     except (OSError, ValueError) as e:
         error(f"cannot reuse {folder}: {e}. Choose a new, empty output directory")
@@ -1340,37 +1448,31 @@ def finish_outputs(outputs, results):
     for folder, (fd, kinds, retained) in outputs.items():
         try:
             entries, digest = output_tree(fd, kinds, tests, retained=retained)
-            if entries or os.listdir(fd):  # even if all that remains is an unfinished coverage write
-                with os.fdopen(os.open(OUTPUT_RECEIPT, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd), "wb") as f:
+            if entries or output_names(fd):  # even if all that remains is an unfinished coverage write
+                flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+                with os.fdopen(output_op(os.open, fd, OUTPUT_RECEIPT, flags, 0o600), "wb") as f:
                     f.write(digest)
         except (OSError, ValueError) as e:
             print(f"cannot mark {folder} for reuse: {e}. Choose a new directory next time", file=sys.stderr)
 
 
 @contextlib.contextmanager
-def output_directory(name, parent=None):
-    fd = os.open(name, DIRECTORY, dir_fd=parent)
-    try:
-        yield fd
-    finally:
-        os.close(fd)
-
-
-@contextlib.contextmanager
 def output_class(root, c):
     if not valid_output_class(c):
         raise ValueError("invalid output class")
-    with output_directory(os.fspath(root).rstrip("/") or "/") as fd, output_directory(c, fd) as child:
+    root = os.path.abspath(root) if os.name == "nt" else os.fspath(root).rstrip("/") or "/"
+    with output_directory(root) as fd, output_directory(c, fd) as child:
         yield child
 
 
 def single_file(info):
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and not (os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT))
 
 
 def owned_file(parent, name):
     try:
-        return single_file(os.stat(name, dir_fd=parent, follow_symlinks=False))
+        return single_file(output_op(os.lstat, parent, name))
     except FileNotFoundError:
         return False
 
@@ -1388,7 +1490,7 @@ def captured(bundle, names):
     if "failure.txt" not in names:
         return False
     marker = b"\n  capture complete\n"
-    with os.fdopen(os.open("failure.txt", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=bundle), "rb") as f:
+    with output_reader(bundle, "failure.txt") as f:
         size = os.fstat(f.fileno()).st_size
         f.seek(max(0, size - len(marker)))
         return f.read(len(marker)) == marker
@@ -1400,8 +1502,9 @@ def finish_art_bundle(parent, stem, test, failed):
     if previous is None:
         return False
     saved, identity = previous
+    restore = False
     with output_directory(saved, parent) as bundle:
-        if not os.path.samestat(os.fstat(bundle), identity):
+        if not os.path.samestat(output_stat(bundle), identity):
             raise ValueError("retry bundle changed")
         names = retry_files(bundle)
         if failed:
@@ -1411,19 +1514,20 @@ def finish_art_bundle(parent, stem, test, failed):
                     restore = not captured(current, files)
                     if restore:
                         for name in files:
-                            os.unlink(name, dir_fd=current)
-                        os.rmdir(stem, dir_fd=parent)
+                            output_op(os.unlink, current, name)
+                if restore:
+                    output_op(os.rmdir, parent, stem)
             except FileNotFoundError:
                 restore = True
-            if restore:
-                os.rename(saved, stem, src_dir_fd=parent, dst_dir_fd=parent)
-                del RETRY_BUNDLES[test]
-                return True
-        for name in names:
-            os.unlink(name, dir_fd=bundle)
-    os.rmdir(saved, dir_fd=parent)
+        if not restore:
+            for name in names:
+                output_op(os.unlink, bundle, name)
+    if restore:
+        output_rename(parent, saved, stem)
+    else:
+        output_op(os.rmdir, parent, saved)
     del RETRY_BUNDLES[test]
-    return False
+    return restore
 
 
 def prepare_art_retry(a, c, m):
@@ -1438,10 +1542,10 @@ def prepare_art_retry(a, c, m):
             with output_class(a.record_local or a.record_dir, c) as parent:
                 for name in (stem + ".avi", stem + ".json"):
                     if owned_file(parent, name):
-                        os.unlink(name, dir_fd=parent)
+                        output_op(os.unlink, parent, name)
         except FileNotFoundError:
             pass
-        except OSError as e:
+        except (OSError, ValueError) as e:
             STALE_RECORDINGS.add((c, m))
             warn(f"could not clear recording for {c}#{m}: {e}")
     if a.bundles:
@@ -1451,8 +1555,9 @@ def prepare_art_retry(a, c, m):
                 with output_directory(stem, parent) as bundle:
                     retry_files(bundle)
                     saved = stem + ".retry-" + os.urandom(8).hex()
-                    os.rename(stem, saved, src_dir_fd=parent, dst_dir_fd=parent)
-                    RETRY_BUNDLES[c, m] = saved, os.fstat(bundle)
+                    identity = output_stat(bundle)
+                output_rename(parent, stem, saved)
+                RETRY_BUNDLES[c, m] = saved, identity
         except FileNotFoundError:
             pass
         except (OSError, ValueError) as e:
@@ -1487,7 +1592,7 @@ def recording_start(movie):
         with output_class(root, c) as parent:
             if not owned_file(parent, name):
                 return None
-            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)) as fh:
+            with output_reader(parent, name) as fh:
                 if single_file(os.fstat(fh.fileno())):
                     return int(json.load(fh)["start_epoch_ms"])
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
@@ -1541,17 +1646,22 @@ def collect_bundles(local, results, redact=()):
             continue
         if s == "failed" and (restored or died(st or "")):
             os.makedirs(path, exist_ok=True)
-            with open(os.path.join(path, "process.txt"), "w") as f:
+            with open(os.path.join(path, "process.txt"), "w", encoding="utf-8") as f:
                 if restored:
                     f.write(clean("The retry left no complete capture. The saved bundle is from an earlier attempt.\n\n"))
                 f.write(clean(st or ""))
             if not os.path.exists(os.path.join(path, "failure.txt")):
-                with open(os.path.join(path, "failure.txt"), "w") as f:
+                with open(os.path.join(path, "failure.txt"), "w", encoding="utf-8") as f:
                     f.write(clean(f"test: {c}#{m}\nstatus: failed\ncaptured by: instrument.py (the process gave no result "
                                   f"for this test)\n\n{st}\n"))
         if os.path.isdir(path):
             found[(c, m)] = path
     return found
+
+
+def index_path(path, local):
+    # The index can be uploaded and its paths used as URLs by bundle-index.py.
+    return os.path.relpath(path, local).replace(os.sep, "/")
 
 
 def write_index(local, results, bundles, redact=()):
@@ -1562,11 +1672,11 @@ def write_index(local, results, bundles, redact=()):
         path = bundles.get((c, m))
         if not path:
             continue
-        rel = os.path.relpath(path, local)
+        rel = index_path(path, local)
         files = sorted(os.listdir(path))
         captured = ""
         try:
-            with open(os.path.join(path, "failure.txt")) as f:
+            with open(os.path.join(path, "failure.txt"), encoding="utf-8") as f:
                 captured = next((line[len("captured by: "):].strip() for line in f if line.startswith("captured by: ")), "")
         except OSError:
             pass
@@ -1597,7 +1707,7 @@ article>div{{min-width:0}} h2{{font-size:16px;margin:0}} h2 span{{color:var(--di
 <p class="sum">{len(results)} tests, {failed} failed, {len(cards)} with a bundle</p>
 {"".join(cards) or "<p>No bundles.</p>"}</main></body></html>
 """
-    with open(os.path.join(local, "index.html"), "w") as f:
+    with open(os.path.join(local, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
 
 
@@ -1633,17 +1743,17 @@ def write_index_json(local, results, bundles, recordings, shard, redact=()):
         if path:
             for n in sorted(os.listdir(path)):
                 if n in INDEX_KEYS:
-                    files[INDEX_KEYS[n]] = os.path.relpath(os.path.join(path, n), local)
+                    files[INDEX_KEYS[n]] = index_path(os.path.join(path, n), local)
         movie = recordings.get((c, m))
         if movie:
-            files["recording"] = os.path.relpath(movie, local)
+            files["recording"] = index_path(movie, local)
         tried = RETRIED.get((c, m))
         missing = [k for k in INDEX_WANTED if k not in files] if s == "failed" else []
         first = next((line for line in (st or "").splitlines() if line.strip()), "")
         tests.append({"test": f"{c}#{m}" if m else c, "class": c, "method": m, "shard": shard,
                       "attempt": tried[0] + 1 if tried else 1, "status": s, "kind": failure_kind(s, st),
                       "message": redact_text(first, redact)[:300],
-                      "bundle": os.path.relpath(path, local) if path else None, "files": files,
+                      "bundle": index_path(path, local) if path else None, "files": files,
                       "partial": bool(missing), "missing": missing})
     doc = {"schema": "apksim.bundle-index/1", "shard": shard, "tests": tests,
            "totals": {"tests": len(results), "failed": sum(1 for r in results if r[2] == "failed"), "indexed": len(tests)}}
@@ -2298,9 +2408,22 @@ def run(stack):
     global TEST_TIMEOUT, REAP_EARLY, EXIT_MARKS, ENGINE
     argv, passthrough = split_arguments(sys.argv[1:])
     if any(x.split("=")[0] == "--suites" for x in argv):
+        if os.name == "nt":
+            sys.exit("--suites needs Unix file locks and signals. Run one suite at a time on Windows.")
         sys.exit(suites.main(sys.modules[__name__], argv, passthrough, stack))
     p = options()
     a = p.parse_args(argv)
+    if os.name == "nt":
+        if a.engine != "art" or a.apksim:
+            p.error("on Windows use --engine art without --apksim to run the local interpreter")
+        if any(not k.strip() for k, v in a.e):
+            p.error("expected -e KEY VALUE")
+        if a.suite_report:
+            p.error("--suite-report needs --suites, which is unavailable on Windows")
+        if a.bundles_local or a.record_local or a.coverage_local:
+            p.error("on Windows give local directories directly with --bundles, --record-dir and --coverage")
+        import art_jdk
+        LAUNCHER[:] = art_jdk.windows_launcher(art_jdk.native_heap(a.app, passthrough), a.app)
     remembers = timings_given(a, p.error)
     size_run(a, p.error)  # (first: workers.check and prepares(a) read the numbers)
     check_options(p, a, argv, passthrough)
@@ -2317,9 +2440,11 @@ def run(stack):
     alone = [re.compile(rx) for rx in a.isolate_classes]
     TEST_TIMEOUT = a.test_timeout
     REAP_EARLY, EXIT_MARKS = (a.reap_early if a.isolate else 0), a.exit_marks
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, interrupted)
-    repeat_signals()
+    signal.signal(signal.SIGINT, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+    if os.name != "nt":
+        signal.signal(signal.SIGHUP, interrupted)
+        repeat_signals()
     outputs = prepare_outputs(a, stack, p.error)
     redact = []
     if a.bundles:
@@ -2601,7 +2726,7 @@ def run(stack):
                          a.shard_label or (f"shard-{a.shard}" if a.shard is not None else "all"), redact)
     if a.xml:
         xml_dir = os.path.dirname(os.path.abspath(a.xml))
-        with open(a.xml, "w") as f:
+        with open(a.xml, "w", encoding="utf-8") as f:
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n')
             f.write(f'<testsuite name="apksim" tests="{len(results)}" failures="{len(failed)}" '
                     f'skipped="{sum(1 for r in results if r[2] in ("ignored", "skipped"))}">\n')

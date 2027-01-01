@@ -111,6 +111,36 @@ public final class TextTest {
     expect((int) vm.call(layout(vm, paint, text, 1000, 1, null), "getHeight", "()I") > plain * 2, "a size span does not grow its line");
   }
 
+  private static void spanFields(Vm vm) {
+    String url = "Landroid/text/style/URLSpan;", clickable = "Landroid/text/style/ClickableSpan;";
+    String field = "(Ljava/lang/String;)Ljava/lang/reflect/Field;";
+    Object id = vm.call(vm.classObject(clickable), "getDeclaredField", field, "mId");
+    Object counter = vm.call(vm.classObject(clickable), "getDeclaredField", field, "sIdCounter");
+    Object address = vm.call(vm.classObject(url), "getDeclaredField", field, "mURL");
+    for (Object f : List.of(id, counter, address)) vm.call(f, "setAccessible", "(Z)V", 1);
+    String getInt = "(Ljava/lang/Object;)I";
+    int next = (int) vm.call(counter, "getInt", getInt, (Object) null);
+    Obj span = vm.construct(url, "(Ljava/lang/String;)V", "before");
+    expect(next, vm.call(id, "getInt", getInt, span));
+    expect(next + 1, vm.call(counter, "getInt", getInt, (Object) null));
+    expect("before", vm.call(address, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", span));
+    vm.call(address, "set", "(Ljava/lang/Object;Ljava/lang/Object;)V", span, "after");
+    expect("after", vm.call(span, "getURL", "()Ljava/lang/String;"));
+    Object parcel = vm.callStatic(Parcels.TYPE, "obtain", "()" + Parcels.TYPE);
+    vm.call(parcel, "writeString", "(Ljava/lang/String;)V", "parcelled");
+    vm.call(parcel, "setDataPosition", "(I)V", 0);
+    Obj copy = vm.construct(url, "(" + Parcels.TYPE + ")V", parcel);
+    vm.call(parcel, "setDataPosition", "(I)V", 0);
+    vm.call(span, "writeToParcel", "(" + Parcels.TYPE + "I)V", parcel, 0);
+    vm.call(parcel, "setDataPosition", "(I)V", 0);
+    expect("after", vm.call(parcel, "readString", "()Ljava/lang/String;"));
+    vm.call(parcel, "recycle", "()V");
+    expect("parcelled", vm.call(address, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", copy));
+    expect(next + 1, vm.call(copy, "getId", "()I"));
+    for (Object f : (Object[]) vm.call(vm.classObject(url), "getFields", "()[Ljava/lang/reflect/Field;"))
+      expect(!List.of(id, counter, address).contains(f), "a private span field in getFields()");
+  }
+
   private static void locales(Vm vm) {
     String type = "Landroid/os/LocaleList;";
     Obj list = (Obj) vm.callStatic(type, "forLanguageTags", "(Ljava/lang/String;)" + type, "pl-PL,en-GB");
@@ -152,6 +182,51 @@ public final class TextTest {
     expect("two,  42", field.getText().toString());
     press(field, 279, 0, 10, 10);
     expect("two,  two 42", field.getText().toString());
+
+    field.setText("");
+    press(field, 29, 0x100000, 1, 1); // Caps Lock
+    press(field, 29, 0x100040, 2, 2); // Caps Lock and left Shift
+    press(field, 157, 0, 3, 3);
+    expect(!field.onKeyDown(151, Keys.make(vm, 0, 151, 0)), "numpad digit without Num Lock");
+    press(field, 151, 0x200000, 4, 4);
+    expect("Aa+7", field.getText().toString());
+    field.setText("a\ud83c\udde6\ud83c\udde7\ud83c\udde8b"); // pair, then an unpaired regional indicator
+    field.setSelection(7);
+    press(field, 67, 0, 5, 5);
+    press(field, 67, 0, 1, 1);
+    expect("ab", field.getText().toString());
+
+    field.setText("a\ud83d\udc4d\ud83c\udffd");
+    field.setSelection(5);
+    Obj connection = (Obj) field.onCreateInputConnection(vm.construct(InputConnections.INFO));
+    expect(2, InputConnections.backspaceCount(connection));
+    vm.call(connection, "deleteSurroundingTextInCodePoints", "(II)Z", 1, 0);
+    expect("a\ud83d\udc4d", field.getText().toString());
+  }
+
+  private static void editorInfo(Vm vm) {
+    Obj peer = vm.construct("Landroid/widget/EditText;", "(Landroid/content/Context;)V", vm.framework.stack.element().activity);
+    Text.Edit field = (Text.Edit) peer.data;
+    Obj info = vm.construct(InputConnections.INFO);
+    String selected = "(I)Ljava/lang/CharSequence;", adjacent = "(II)Ljava/lang/CharSequence;";
+    field.setText("before sample after");
+    field.setSelection(13, 7);
+    field.onCreateInputConnection(info);
+    field.setText("replacement");
+    expect("sample", vm.call(info, "getInitialSelectedText", selected, 0));
+    expect(!info.toString().contains("sample"), "surrounding text in diagnostics");
+    field.setInputType(0x81);
+    field.setSelection(0, 3);
+    field.onCreateInputConnection(info);
+    expect(null, vm.call(info, "getInitialSelectedText", selected, 0));
+    expect(null, vm.call(info, "getInitialTextAfterCursor", adjacent, 5, 0));
+    field.setInputType(1);
+    field.setText("a".repeat(2000) + "b".repeat(1100) + "c".repeat(500));
+    field.setSelection(2000, 3100);
+    field.onCreateInputConnection(info);
+    expect(null, vm.call(info, "getInitialSelectedText", selected, 0));
+    expect("a".repeat(1638), vm.call(info, "getInitialTextBeforeCursor", adjacent, 3000, 0));
+    expect("c".repeat(410), vm.call(info, "getInitialTextAfterCursor", adjacent, 3000, 0));
   }
 
   /** What a keyboard does to the text behind a BaseInputConnection. */
@@ -213,10 +288,12 @@ public final class TextTest {
     scrolling(vm);
     layouts(vm);
     spans(vm);
+    spanFields(vm);
     locales(vm);
     iterator(vm);
     editing(vm);
     keyboard(vm);
+    editorInfo(vm);
     String utils = "Landroid/text/TextUtils;", cs = "Ljava/lang/CharSequence;", text = "Ljava/lang/String;";
     Object[] checks = {
         "a, b", vm.callStatic(utils, "join", "(" + cs + "Ljava/lang/Iterable;)" + text, ", ", new java.util.ArrayList<>(java.util.List.of("a", "b"))),

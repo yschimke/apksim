@@ -34,6 +34,11 @@ public final class PermissionGuards {
     return app.checkPermission(permission, Process.myPid(), Process.myUid()) == PackageManager.PERMISSION_GRANTED;
   }
 
+  /** Whether [pkg] holds it, one of a desktop's apps. Without a desktop there is only the one app. */
+  public static boolean granted(String permission, String pkg) {
+    return DesktopIpc.hasPackage(pkg) ? DesktopIpc.holdsPermission(pkg, permission) : granted(permission);
+  }
+
   static boolean grantedAny(String... permissions) {
     for (String p : permissions) if (granted(p)) return true;
     return false;

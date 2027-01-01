@@ -26,12 +26,22 @@ work as on any screen. It draws the List, Grid, Pane, Message, LongMessage, Sear
 PlaceListMap, PlaceListNavigation, RoutePreviewNavigation, MapWithContent, Map and Navigation templates, with their
 actions, toggles, spans (distance, duration, colour, icon, click), alerts and toasts.
 - **The map** is the app's own (`AppManager.setSurfaceCallback`): it draws on a `SurfaceView` behind the template. It is
-  told the size, the area the template leaves uncovered, taps, and drags once the app's pan button is pressed.
+  told the size, the area the template leaves uncovered, taps, and drags once the app's pan button is pressed. Pan mode ends with a template that has no such button, as the library has it, and with one whose button is off, which could not end it.
 - **The search field** stays while its own screen sends templates, with what was typed and the cursor, also when the app sends the
-  text back as the template's first one. Another search screen, deeper in the app's stack or less deep, gets a field of its own.
+  text back as the template's first one. Another search screen, deeper in the app's stack or less deep, gets a field of its own. So does another
+  tab's: a search in a tab works in the same way. A screen put in the place of the last one, as deep and with the same hint, is
+  told from it by a first text that was never in the field, and by nothing without one: each template has a new id, a refresh too.
+- **The session** starts, resumes, pauses and stops with the car's screen (`home`, `lock`, another activity over it).
+- **A turn, or its lanes, without a picture of the app's** is said in words, such as `Roundabout, exit 2`. A car draws its own.
+- **A list** stays where it was scrolled to while its own screen sends templates. A screen pushed or popped starts at its top, the one below too, and so does another tab, or a pane in the place of a list. The tabs themselves stay, and scroll sideways where they are wider than the screen.
+- **An alert** ends by its button, `dismissAlert`, its time or an alert with another id, and the app hears of it; one with the same id is the
+  alert updated. One that is there when the session ends goes with it: no call reaches the app after that.
+- A sign-in's field stays too, while its screen sends templates with the same hint.
+- `car show` over a car screen that is behind something else, or that failed, starts a new session.
 - The service's name is in the screen's Intent, so a checkpoint, a replay and `kill-restore` bring the screen back; the car app starts anew.
 - A template it does not know is a line of text that names it.
 
+`car show`, `car back` and `car finish` wait for the input sent before them, as `open` does.
 `car` says the service, template, title, alert and number of templates; `car info` is one line of JSON for programs.
 An app without a launcher activity needs `--no-activity`; `--device auto` is a car's screen, though any device will do.
 
@@ -45,15 +55,15 @@ jar has (`largeparcelablejni`, for a list too large for a binder call): `Framewo
 
 ## What was checked
 `scripts/car-check.sh APK OUT [IMAGE]`, part `app` of `ci-smoke.sh`, on `testapks/composeapp/car`: lists, a map beside a
-list, navigation, search and a second search screen over it, tabs with a pane, sign-in, sections, alerts, the map's pixels,
+list, navigation, search and a second search screen over it, tabs with a long pane, a long list and a search, a pan button that is on, off and gone, a pane in the place of a scrolled list, tabs at a phone's width, a choice of rows with icons, two long lists of one title, `home` and `resume`, sign-in with a field and with a code, sections, alerts, the map's pixels,
 `startCarApp`, `kill-restore` and a screen that throws. The other templates were looked at once with an app's samples or not at all: Grid, LongMessage and the older map
 templates have no check. The debug and the `minified` build both pass. The look is this host's own, not compared with
 Android Auto's.
 
 ## Not done
-The microphone (`CarAudioRecord`), car hardware (no property has a value; on another device than `auto` `CarHardwareManager`'s
-requests are taken and never answered), `CarConnection` (the app is not told that it runs in a car),
-`MediaPlaybackTemplate`, a QR code sign-in's picture (its address is shown), limits while driving (every list is shown
-whole, and no template count is enforced), the trip on a cluster, zoom by pinch, a host map in PlaceListMap (a plain
-ground with the places' markers). Car apps in `--instrument` runs have the library's own test host, which needs none of
+The microphone (`CarAudioRecord`), car hardware (no property has a value; on another device than `auto` `CarHardwareManager`'s requests are taken and never answered), `CarConnection` (the app is not told that it runs in a car),
+`MediaPlaybackTemplate`, a QR code sign-in's picture (its address is shown), limits while driving (no template count is enforced, and a list
+is shown whole, but for the 6 rows of a place list and the 3 of a route preview), the trip on a cluster, zoom by pinch, a host map in PlaceListMap (a plain
+ground with the places' markers), what an app hears of the rows in view and of a refresh button, a choice inside a
+SectionedItemTemplate's section, badges, and a conversation's messages. Car apps in `--instrument` runs have the library's own test host, which needs none of
 this.

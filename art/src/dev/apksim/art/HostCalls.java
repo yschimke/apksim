@@ -350,7 +350,7 @@ final class HostCalls {
     PlatformCall call = PlatformCall.find(link.known, o);
     if (call == null && (call = link.learn(o)) == null || !call.reaches(link.reached, o, link.key)) return null;
     // An object with resources of its own has them in force during the call.
-    return link.vm.resources.scoped && Contexts.scope(link.vm, o) != null ? null : o.data;
+    return link.vm.resources.scoped && Contexts.scope(link.vm, o, link.key.name) != null ? null : o.data;
   }
 
   static Object argument(Object o, Class<?> want) {
@@ -421,7 +421,7 @@ final class HostCalls {
     Interpreter.arrayCopy(((MethodLink) link).vm, from, start, to, offset, length);
   }
 
-  static int identityHashCode(Object o, CallTarget link) { return System.identityHashCode(Interpreter.identity(o)); }
+  static int identityHashCode(Object o, CallTarget link) { return Header.hash(Interpreter.identity(o)); }
 
   /** An app class that inherits a method from java.lang.Object, with no platform class between. */
   private static boolean plain(Object self) {
@@ -450,7 +450,7 @@ final class HostCalls {
   }
 
   static int hash(Object self, CallTarget link) {
-    if (self instanceof Vm.Type || plain(self)) return System.identityHashCode(self);
+    if (self instanceof Vm.Type || plain(self)) return Header.hash(self);
     Object d = simple(self);
     return d != null ? d.hashCode() : (int) core(link, self);
   }

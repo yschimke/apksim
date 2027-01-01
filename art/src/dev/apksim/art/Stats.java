@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 /** The same units as Host's stats. Count the entire process, including the interpreter and renderer. */
@@ -23,7 +24,7 @@ final class Stats {
         + " cpuMs=" + cpu + " pid=" + self.pid() + " engine=art classes=" + classes + " instructions=" + instructions;
   }
 
-  // No platform libraries in the standalone jar. Query the OS only on an explicit stats request.
+  // Query the OS only on an explicit stats request.
   private static long footprintMb(long pid) {
     String os = System.getProperty("os.name");
     try {
@@ -34,18 +35,22 @@ final class Stats {
           }
         }
       } else if (os.startsWith("Windows")) {
+        long workingSet = Windows.WORKING_SET_MB.getAsLong();
+        if (workingSet > 0) return workingSet;
         Path system = Path.of(System.getenv("SystemRoot"), "System32");
-        Path shell = system.resolve("WindowsPowerShell/v1.0/powershell.exe");
         try {
-          String bytes = query(shell.toString(), "-NoProfile", "-NonInteractive", "-Command",
-              "[System.Diagnostics.Process]::GetProcessById(" + pid + ").WorkingSet64");
-          long size = Long.parseLong(bytes.trim()) >> 20;
+          long size = tasklistMb(query(system.resolve("tasklist.exe").toString(),
+              "/FI", "PID eq " + pid, "/FO", "CSV", "/NH"), pid);
           if (size > 0) return size;
-        } catch (IOException | NumberFormatException ignored) {
-          // Cold PowerShell startup can exceed the helper deadline. Ask Windows directly below.
+        } catch (IOException | SecurityException ignored) {
+          // tasklist may be unavailable.
         }
-        return tasklistMb(query(system.resolve("tasklist.exe").toString(),
-            "/FI", "PID eq " + pid, "/FO", "CSV", "/NH"), pid);
+        // Starting PowerShell is slower, but WorkingSet64 needs no localized number or unit.
+        Path shell = system.resolve("WindowsPowerShell/v1.0/powershell.exe");
+        String bytes = query(shell.toString(), "-NoProfile", "-NonInteractive", "-Command",
+            "[System.Diagnostics.Process]::GetProcessById(" + pid + ").WorkingSet64");
+        long size = Long.parseLong(bytes.trim()) >> 20;
+        if (size > 0) return size;
       } else if (os.equals("Mac OS X")) {
         String output = query("/usr/bin/footprint", Long.toString(pid));
         var m = Pattern.compile("Footprint: ([\\d.]+) (KB|MB|GB)").matcher(output);
@@ -66,12 +71,30 @@ final class Stats {
     return -1;
   }
 
+  // Even cpuMillis() at startup must not load the foreign API. Cache the binding, never the reading.
+  static final class Windows {
+    static final LongSupplier WORKING_SET_MB = load();
+
+    private static LongSupplier load() {
+      try {
+        return (LongSupplier) Class.forName("dev.apksim.art.WindowsStats").getDeclaredConstructor().newInstance();
+      } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
+        return () -> -1; // Built or running on JDK 17-21, or native access is unavailable.
+      }
+    }
+  }
+
   // tasklist's last CSV field is the working set in KiB, with localized separators and unit.
   static long tasklistMb(String output, long pid) {
     for (String row : output.lines().toList()) {
       String[] fields = row.split("\",\"", -1);
-      if (fields.length != 5 || !fields[1].equals(Long.toString(pid))) continue;
-      String digits = fields[4].replaceAll("[^0-9]", "");
+      if (fields.length != 5 || !row.startsWith("\"") || !fields[1].equals(Long.toString(pid))) continue;
+      // A non-breaking space in the console code page can decode as U+FFFD in UTF-8.
+      // Only discard separators between groups of digits in a recognized KiB field.
+      var memory = Pattern.compile("([0-9]+(?:[,.'\\p{Zs}\ufffd][0-9]{3})*)[\\p{Zs}\ufffd]+(?i:K[Bo]?)\"")
+          .matcher(fields[4]);
+      if (!memory.matches()) continue;
+      String digits = memory.group(1).replaceAll("[^0-9]", "");
       try {
         long size = Long.parseLong(digits) >> 10;
         if (size > 0) return size;

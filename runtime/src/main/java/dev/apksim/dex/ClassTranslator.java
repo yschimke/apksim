@@ -228,7 +228,7 @@ public final class ClassTranslator implements Opcodes {
       Object[] statics = readStaticValues(staticValues);
       readFields(cur, sf, statics);
       readFields(cur, inf, null);
-      hiddenApis = dex.namesArtMembers() && HiddenApis.isLibrary(dex, cur.p, dm);
+      hiddenApis = dex.namesArtMembers() && HiddenApiShape.isLibrary(dex, cur.p, dm);
       readMethods(cur, dm);
       readMethods(cur, vm);
     }
@@ -382,12 +382,12 @@ public final class ClassTranslator implements Opcodes {
       int rawAccess = cur.uleb();
       int code = cur.uleb();
       int access = rawAccess & 0xffff;
-      // Jetpack XR's natives, whose libraries need a headset: answered in Java.
-      boolean xr = (access & ACC_NATIVE) != 0 && xrNatives(name);
-      if (xr) access &= ~ACC_NATIVE;
       DexFile.MethodRef m = dex.method(idx);
+      // Jetpack XR's natives, whose libraries need a headset: answered in Java.
+      boolean xr = (access & ACC_NATIVE) != 0 && xrNatives(name) && "ZIJFVL[".indexOf(m.ret().charAt(0)) >= 0;
+      if (xr) access &= ~ACC_NATIVE;
       boolean init = hiddenApis && m.name().equals("<clinit>");
-      String hidden = hiddenApis ? HiddenApis.answer(m, (access & ACC_STATIC) != 0) : null;
+      String hidden = hiddenApis ? HiddenApiShape.answer(m, (access & ACC_STATIC) != 0) : null;
       if (hidden != null) code = 0;
       String sig = null;
       String[] exceptions = null;

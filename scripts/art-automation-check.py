@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise both public test runners and ART's offline MCP server. Run from the source root."""
+"""Exercise both public test runners and ART's offline MCP server. On Windows check the local ART runner only."""
 import argparse
 import base64
 import gzip
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
@@ -20,7 +21,8 @@ def suite(engine, folder, *options, app=APP, test=TEST, count=5, launch=("--no-n
         options = (*options, "-e", "fixture", "given")
     xml = folder / "results.xml"
     xml.unlink(missing_ok=True)
-    cmd = ["./apksim", "instrument", "--engine", engine, "--timings", "off", "--xml", xml,
+    runner = [sys.executable, "scripts/instrument.py"] if os.name == "nt" else ["./apksim", "instrument"]
+    cmd = [*runner, "--engine", engine, "--timings", "off", "--xml", xml,
            *options, app, test, "--", *launch, "--headless", "--timeout", "90"]
     env = os.environ.copy()
     if engine == "art":
@@ -166,9 +168,14 @@ def mcp(folder):
     # The installed Mac state folder is under Library/Application Support.
     state = folder / "Application Support" / "apksim"
     state.mkdir(parents=True, exist_ok=True)
-    run = subprocess.run(["./apksim", "mcp", "--engine", "art", "--apps", KEYBOARD.parent],
-                         env=dict(os.environ, APKSIM_HOME=str(state)), text=True, input=data, stdout=subprocess.PIPE,
-                         timeout=90, check=True)
+    # Both the request batch (with long checkout paths) and the first reply can exceed a
+    # pipe's capacity. Feed the requests from a file so the parent only has to drain stdout.
+    with tempfile.TemporaryFile(dir=folder, mode="w+", encoding="utf-8") as requests_file:
+        requests_file.write(data)
+        requests_file.seek(0)
+        run = subprocess.run(["./apksim", "mcp", "--engine", "art", "--apps", KEYBOARD.parent],
+                             env=dict(os.environ, APKSIM_HOME=str(state)), text=True, stdin=requests_file,
+                             stdout=subprocess.PIPE, timeout=90, check=True)
     replies = [json.loads(row) for row in run.stdout.splitlines()]
     if len(replies) != len(requests):
         raise AssertionError("missing MCP replies")
@@ -176,7 +183,8 @@ def mcp(folder):
         if reply["id"] != i or reply.get("error") or bool(reply["result"].get("isError")) != (i in (2, len(requests))):
             raise AssertionError((i, str(reply)[:300]))
     tools = {tool["name"] for tool in replies[0]["result"]["tools"]}
-    if not {"launch", "inspect", "device"} <= tools or tools & {"claim", "events", "cursor", "record"}:
+    if not {"launch", "inspect", "device"} <= tools or tools & {
+            "claim", "events", "cursor", "record", "checkpoint", "checkpoints", "restore", "drop_checkpoint"}:
         raise AssertionError(tools)
     for i, expected in [(2, "not allowed"), (3, "not checked"), (5, "tést 入"), (6, "EditText"), (7, "path:"),
                         (len(requests), "bad value for --locale")]:
@@ -198,9 +206,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.allow_native and not args.compose_apks:
         parser.error("--allow-native requires --compose-apks")
+    if os.name == "nt" and args.compose_apks:
+        parser.error("--compose-apks compares both engines and requires Unix")
     with tempfile.TemporaryDirectory(dir=Path("work").resolve()) as tmp:
         folder = Path(tmp)
-        expected = suite("apksim", folder)
+        expected = suite("art" if os.name == "nt" else "apksim", folder)
         dependencies(folder, expected)
         for opts in ((), ("--isolate", "-j", "1"), ("--shards", "2", "-j", "1")):
             if expected != suite("art", folder, *opts):
@@ -211,5 +221,6 @@ if __name__ == "__main__":
                   "--clock", "2024-01-01T00:00:00Z", "--anim-scale", "0.5", "--broadcast", "dev.apksim.TEST"))
         if args.compose_apks:
             compose(folder, args.compose_apks, args.allow_native)
-        mcp(folder)
-    print("Android test identities, isolated runs, sharding and offline MCP passed")
+        if os.name != "nt":
+            mcp(folder)
+    print("Android test identities, isolated runs, sharding and " + ("workers" if os.name == "nt" else "offline MCP") + " passed")

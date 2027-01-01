@@ -2,9 +2,11 @@
 // of a library's would break it. So nothing here installs a handler, changes a mask of the host's or waits for one of its
 // signals (but watch, which blocks all for the moment it starts a thread of apksim's, so that the thread has them
 // blocked). What an app sets is only remembered, but for Go's handler of a fault in its own code (rawsyscalls.c,
-// raw_handler); its masks are kept here, for each thread, and a signal it sends to itself while it is blocked is pending
-// here, until it is unblocked or taken (sigtimedwait and its kin, signalfd). docs/internals/native.md "Signals".
+// raw_handler) and SA_ONSTACK on HotSpot's SIGPIPE or SIGXFSZ handler when a library sets SA_ONSTACK or SIG_IGN; its
+// masks are kept here, for each thread, and a signal it sends to itself while it is blocked is pending here, until it
+// is unblocked or taken (sigtimedwait and its kin, signalfd). docs/internals/native.md "Signals".
 // Bionic's sigset_t is 8 bytes (glibc's 128, macOS's 4), and the signals' numbers in this file are Linux's.
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -33,24 +35,32 @@ static int fail(int host_errno) {
 }
 static int result(int r) { return r < 0 ? fail(errno) : r; }
 
-enum { QUIT = 3, USR1 = 10, PIPE = 13 };
+enum { QUIT = 3, USR1 = 10, PIPE = 13, XFSZ = 25, A_SA_ONSTACK = 0x08000000 };
 static int valid(int s) { return s > 0 && s <= 64; }
 #define BIT(s) (1ull << ((s) - 1))
 
 static _Atomic char handled[65];  // has a handler of the app's (or is ignored)
+static void use_alt_stack(int s);
 static int s_sigaction(int s, const void *a, void *o) {
   if (o) memset(o, 0, 32);
   if (a && valid(s)) {
+    uint32_t flags = *(const uint32_t *)a;
     void *handler = *(void *const *)((const char *)a + 8);  // after the flags
     handled[s] = handler != NULL;
 #ifdef __APPLE__
     if (s == 7 || s == 11) raw_handler(s, handler, __builtin_return_address(0));
 #endif
+    if (handler == (void *)1 || ((uintptr_t)handler > 1 && handler != (void *)-1 && (flags & A_SA_ONSTACK))) {
+      use_alt_stack(s);
+    }
   }
   return 0;
 }
 static void *s_signal(int s, void *h) {
-  if (valid(s)) handled[s] = h != NULL;
+  if (valid(s)) {
+    handled[s] = h != NULL;
+    if (h == (void *)1) use_alt_stack(s);
+  }
   return NULL;
 }
 static int s_sigemptyset(uint64_t *m) { *m = 0; return 0; }
@@ -141,6 +151,26 @@ static void enter(void) {
   pthread_once(&once, init);
   grab();
 }
+// HotSpot catches SIGPIPE and SIGXFSZ in user space without SA_ONSTACK, solely to ignore them and return. When a
+// library asks for SA_ONSTACK or SIG_IGN on one of those two and runs on small goroutine or coroutine stacks with an
+// alternate signal stack, keep the host's handler and run it on that alternate stack when the thread has one. Other
+// signals (SIGSEGV, SIGBUS, SIGFPE, SIGILL, ...) are left alone so HotSpot's own fault handlers never move onto a
+// library's small alternate stack.
+static void use_alt_stack(int s) {
+  if (s != PIPE && s != XFSZ) return;
+  int h = signal_a2d(s);
+  if (h <= 0) return;
+  enter();
+  struct sigaction host;
+  if (!sigaction(h, NULL, &host)) {
+    uintptr_t fn = host.sa_flags & SA_SIGINFO ? (uintptr_t)host.sa_sigaction : (uintptr_t)host.sa_handler;
+    if (fn != (uintptr_t)SIG_DFL && fn != (uintptr_t)SIG_IGN && !(host.sa_flags & SA_ONSTACK)) {
+      host.sa_flags |= SA_ONSTACK;
+      sigaction(h, &host, NULL);
+    }
+  }
+  release();
+}
 
 static Thread *new_thread(uint64_t mask) {
   static unsigned made;
@@ -220,10 +250,82 @@ typedef struct SignalFd {
 } SignalFd;
 static SignalFd *signal_fds;
 
-// Nothing is pending in a child, and what its parent queued must not go into the descriptor they share a second time.
+// The two ends of a descriptor's pipe, the one that is written to with its flags and its room.
+static int two_ends(int p[2]) {
+  if (pipe(p)) return -1;
+  if (fcntl(p[1], F_SETFD, FD_CLOEXEC) || fcntl(p[1], F_SETFL, O_NONBLOCK)) {
+    int e = errno;
+    close(p[0]), close(p[1]);
+    errno = e;
+    return -1;
+  }
+#ifdef __APPLE__
+  fcntl(p[1], F_SETNOSIGPIPE, 1);  // the JVM ignores it on both, once it is up
+#else
+  fcntl(p[1], F_SETPIPE_SZ, (int)(sizeof ((SignalFd *)0)->sent / sizeof ((SignalFd *)0)->sent[0] * sizeof(ARecord)));  // more with large pages, and refill would not wait
+#endif
+  return 0;
+}
+// Puts `by` in the place of every number of the pipe `of`, but for two, and leaves each its close-on-exec. The number that
+// could not be replaced, where it stops, or -1. flags: of the pipe, untouched if it has no number.
+static int put(int by, DIR *numbers, const struct stat *of, int but, int or, int *flags) {
+  struct stat s;
+  rewinddir(numbers);
+  for (struct dirent *e; (e = readdir(numbers));) {
+    int n = atoi(e->d_name), status, close_on_exec;
+    if (e->d_name[0] == '.' || n == but || n == or || fstat(n, &s) || !S_ISFIFO(s.st_mode) || s.st_ino != of->st_ino || s.st_dev != of->st_dev) continue;
+    status = fcntl(n, F_GETFL), close_on_exec = fcntl(n, F_GETFD);
+#ifdef O_PATH
+    if (status & O_PATH) continue;  // has the pipe's inode, but only names it: nothing is read by it
+#endif
+    *flags = status;
+    if (dup2(by, n) < 0) return n;  // above a limit that was lowered since
+    fcntl(n, F_SETFD, close_on_exec);
+  }
+  return -1;
+}
+// A descriptor from before a fork reads the signals of whoever reads it, so the child gets a pipe of its own, empty, by
+// the same numbers: by all of them or none. With no descriptor left for one, or a number that cannot be replaced, it goes
+// on sharing its parent's.
+static void own_pipe(SignalFd *f) {
+#ifdef __APPLE__
+  DIR *numbers = opendir("/dev/fd");
+#else
+  DIR *numbers = opendir("/proc/self/fd");
+#endif
+  int p[2], flags = -1, ignored;
+  if (!numbers) return;
+  if (two_ends(p)) {
+    closedir(numbers);
+    return;
+  }
+  struct stat old = {.st_dev = f->dev, .st_ino = f->ino}, mine;
+  fstat(p[0], &mine);
+  int left = put(p[0], numbers, &old, f->end, -1, &flags);
+  if (left >= 0) {
+    put(left, numbers, &mine, p[0], p[1], &ignored);  // back, from the one that still is the parent's
+  } else if (flags != -1) {
+    fcntl(p[0], F_SETFL, flags & O_NONBLOCK);  // of all its numbers
+    f->ino = mine.st_ino, f->dev = mine.st_dev;
+    if (dup2(p[1], f->end) >= 0) {
+      fcntl(f->end, F_SETFD, FD_CLOEXEC);
+    } else {  // its number is nobody's business but ours
+      close(f->end);
+      f->end = p[1], p[1] = -1;
+    }
+  }
+  closedir(numbers);
+  close(p[0]);
+  if (p[1] >= 0) close(p[1]);
+}
+
+// Nothing is pending in a child.
 static void in_child(void) {
   for (Thread *t = threads; t; t = t->next) t->pending = NULL, t->waiting = 0;  // the waiting ones are the parent's
-  for (SignalFd *f = signal_fds; f; f = f->next) f->watched = 0, f->count = 0;  // its thread is the parent's, and so are the records not read yet
+  for (SignalFd *f = signal_fds; f; f = f->next) {
+    f->watched = 0, f->count = 0;  // its thread is the parent's, and so are the records not read yet
+    own_pipe(f);
+  }
   to_process = NULL, queued = 0;
   Thread *t = pthread_getspecific(key);
   if (t) t->tid = own_tid();  // another number than in the parent, by which tgkill finds it
@@ -524,19 +626,13 @@ static int s_signalfd(int fd, const uint64_t *set, int flags) {
   } else {
     int p[2];
     if (!(f = calloc(1, sizeof *f))) return fail(ENOMEM);
-    if (pipe(p)) return free(f), fail(errno);
+    if (two_ends(p)) return free(f), fail(errno);
     fd = p[0], f->end = p[1];
-    if (fstat(fd, &s) || (flags & 02000000 && fcntl(fd, F_SETFD, FD_CLOEXEC)) || (flags & 04000 && fcntl(fd, F_SETFL, O_NONBLOCK))
-        || fcntl(f->end, F_SETFD, FD_CLOEXEC) || fcntl(f->end, F_SETFL, O_NONBLOCK)) {
+    if (fstat(fd, &s) || (flags & 02000000 && fcntl(fd, F_SETFD, FD_CLOEXEC)) || (flags & 04000 && fcntl(fd, F_SETFL, O_NONBLOCK))) {
       int e = errno;
       close(fd), close(f->end), free(f);
       return fail(e);
     }
-#ifdef __APPLE__
-    fcntl(f->end, F_SETNOSIGPIPE, 1);  // the JVM ignores it on both, once it is up
-#else
-    fcntl(f->end, F_SETPIPE_SZ, (int)(sizeof f->sent / sizeof f->sent[0] * sizeof(ARecord)));  // more with large pages, and refill would not wait
-#endif
     f->dev = s.st_dev, f->ino = s.st_ino, f->set = *set & ~NEVER;
     enter();
     f->next = signal_fds, signal_fds = f;

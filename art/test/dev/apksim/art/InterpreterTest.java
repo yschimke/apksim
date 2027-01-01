@@ -39,12 +39,43 @@ public final class InterpreterTest {
     expect(false, table.key("wait", "(I)V").intrinsic || table.key("name0", "()V").intrinsic);
   }
 
+  private static boolean thrown(Runnable r) {
+    try { r.run(); return false; } catch (RuntimeException e) { return true; }
+  }
+
+  private static void finalFields() throws Exception {
+    Vm vm = new Vm(List.of(fixture("fixture-d8-debug.dex")), "fixture");
+    // The fixture exercises per-Field flags, caller visibility and primitive writes for target 36.
+    vm.framework.manifest = Apk.read(Path.of("testapks/platform-fixture/platform-fixture.apk")).manifest();
+    expect(36, vm.framework.targetSdk());
+    StringBuilder errors = new StringBuilder();
+    vm.callStatic("Lfixture/FinalFields;", "run", "(Ljava/lang/StringBuilder;)V", errors);
+    expect("", errors.toString());
+
+    // At target 37 a copy of the flags cannot make a static final writable.
+    Vm current = new Vm(List.of(fixture("fixture-d8-debug.dex")), "fixture");
+    String field = "(Ljava/lang/String;)Ljava/lang/reflect/Field;";
+    Object value = current.call(current.classObject("Lfixture/hidden/Finals;"), "getDeclaredField", field, "I");
+    Object flags = current.call(current.classObject("Ljava/lang/reflect/Field;"), "getDeclaredField", field, "accessFlags");
+    current.call(value, "setAccessible", "(Z)V", 1);
+    current.call(flags, "setAccessible", "(Z)V", 1);
+    String set = "(Ljava/lang/Object;I)V";
+    current.call(flags, "setInt", set, value, java.lang.reflect.Modifier.PRIVATE | java.lang.reflect.Modifier.STATIC);
+    try {
+      current.call(value, "setInt", set, null, 42);
+      throw new AssertionError("wrote a static final field at target 37");
+    } catch (Vm.Thrown t) { if (!(t.value instanceof IllegalAccessException)) throw t; }
+    expect(1, current.call(value, "getInt", "(Ljava/lang/Object;)I", (Object) null));
+  }
+
   public static void main(String[] args) throws Exception {
+    finalFields();
     // 6,000 calls with array updates, then 40-parameter range invokes inside <clinit> and two overloads.
     for (String file : List.of("long-block.dex", "wide-calls.dex")) {
       Vm vm = new Vm(List.of(fixture(file)), "fixture");
       expect("", vm.callStatic("Lfixture/Checks;", "run", "()Ljava/lang/String;"));
       if (vm.instructions() < 6000) throw new AssertionError("missing instruction counts");
+      expect(true, vm.stack.current().clean()); // the words of its calls
       vm.trim();
       expect("", vm.callStatic("Lfixture/Checks;", "run", "()Ljava/lang/String;"));
     }
@@ -53,6 +84,9 @@ public final class InterpreterTest {
     expect("", elided.callStatic("Lfixture/Checks;", "run", "()Ljava/lang/String;"));
     Vm primitive = new Vm(List.of(fixture("primitive-class.dex")), "fixture");
     expect("", primitive.callStatic("Lfixture/Checks;", "run", "()Ljava/lang/String;"));
+    // Including hot interface calls, iterator edits, forEachRemaining, overrides and super calls.
+    Vm lists = new Vm(List.of(fixture("list-iterators.dex")), "fixture");
+    for (int i = 0; i < 60; i++) expect("", lists.callStatic("Lfixture/Checks;", "run", "()Ljava/lang/String;"));
     Vm enums = new Vm(List.of(fixture("enum-name.dex")), "fixture");
     String mode = "Lfixture/Checks$Mode;";
     Object[] modes = (Object[]) enums.callStatic(mode, "values", "()[" + mode);
@@ -82,6 +116,11 @@ public final class InterpreterTest {
     expect(true, vm.bridgeMethods("Lfixture/Shapes;").containsKey(times.text()));
     Object impl = vm.construct("Lfixture/SuperCall3$Impl;");
     expect("impl+k", vm.call(impl, "who", "()Ljava/lang/String;"));
+    expect("impl+k", vm.call(impl, "who", "()Ljava/lang/String;"));
+    for (int i = 0; i < 2; i++) { // the second answer comes from the table of names, which has misses too
+      expect(null, thrown(() -> vm.call(impl, "nobody", "()V")) ? null : "a method that is not there");
+      expect(true, vm.stack.current().clean());
+    }
     Object klass = vm.classObject(vm.type(impl));
     Object who = vm.call(klass, "getDeclaredMethod", "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
         "who", new Object[0]);

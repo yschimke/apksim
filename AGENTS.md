@@ -22,6 +22,9 @@ read an area's file before changing or debugging it. The short rules that apply 
 - Run the checks for what you changed, once, and the wider suite once at the end. Benchmark when the change touches the
   launch path, the frame loop or memory, or when asked. A bug that is hard to reproduce, a translator change or a
   native loader change deserves as much checking as it needs.
+- **Both engines:** a feature or fix of app or device behaviour covers the default runtime (Robolectric, `runtime/`) and
+  ART (`--engine art`, `art/`) in the same pull request, checked on both. Where one does not need it, the PR says why;
+  where it cannot have it yet, the PR links an issue for it. An issue says which engines it is about.
 - Think for yourself about what other agents and reviewers report: check a finding against the code before acting on it.
 - When a test passes on the emulator and fails here, find the mechanism with a trace before changing behaviour: two
   guesses broke hundreds of tests, and every fix in docs/ci-testbed.md came from a trace. `scripts/jdi/Trace.java` and
@@ -95,9 +98,9 @@ The repo is public (https://github.com/aglose/apksim, Apache 2.0). `main` takes 
 required checks pass (`linux-smoke`, `startup-gate`, `release-checks`, and `outside-approval`: a pull request by
 somebody who is not a collaborator needs a collaborator's approval). Do not approve one, or bypass the rule, unless the
 owner asks.
-- Work on a branch, push it, `gh pr create`, wait for the required checks, then make it one commit on `main`:
-  `gh pr merge N --squash --author-email 7216340+aglose@users.noreply.github.com` (`--rebase` when a PR's commits are
-  worth keeping apart).
+- Work on a branch, have it reviewed and fixed (below), push it, `gh pr create`, wait for the required checks, then make
+  it one commit on `main`: `gh pr merge N --squash --author-email 7216340+aglose@users.noreply.github.com` (`--rebase` when a PR's
+  commits are worth keeping apart).
 - Once review is complete and all four required checks have passed or CI has skipped them, merge without waiting
   for unrelated advisory jobs. Check each name on the current commit because some jobs appear late. Respect explicit
   holds and investigate relevant failures. If an advisory job is the only test of the change, wait for it or verify it
@@ -129,15 +132,18 @@ owner asks.
 - **No AI attribution:** no `Co-Authored-By` trailer for Claude (or any other assistant) in commit messages, and no
   "Generated with" line in PR bodies; GitHub lists co-authors as contributors. `.claude/settings.json` turns Claude
   Code's own trailers off.
-- **Every pull request gets a code review on Sonnet 5.6** before it is merged, however it was opened: run the
-  `pr-reviewer` agent (`.claude/agents/pr-reviewer.md`, which names `claude-sonnet-5-6` by its exact id, as the
-  `sonnet` alias can mean an older one), fix the findings that hold up on the branch and push, and report what it found
-  and what was fixed or left. One round is enough unless a fix was large; a second looks only at what changed since. It
-  is read-only and posts nothing to GitHub: the session that ran it posts the receipt, once the fixes are pushed, with
-  main's copy of `scripts/agent-review.py post` (its header has the options), which the `agent-review` status looks for. Post only a
-  review that ran, for the commit it covers; for somebody else's PR, only when the owner asked for the review. An
-  outside PR whose `agent-review` says "Reviewed" needs no second review, only a look at its scope and fit. Agents without the agent file: the same checklist, on Sonnet 5.6 where you
-  can choose.
+- **Every pull request gets a code review on Sonnet 5.6, before its first push:** each push starts a whole CI round and
+  throws away the one that is running. Commit, run the `pr-reviewer` agent and beside it the checks the change can reach
+  (`scripts/run-quick-checks.py` in a built checkout), fix, then push once; collect later fixes into one push too. A pull
+  request opened without a review gets it before it is merged. The agent (`.claude/agents/pr-reviewer.md`) names
+  `claude-sonnet-5-6` by its exact id, as the `sonnet` alias can mean an older one. Give it the worktree's path and the
+  draft of the PR's title and text, fix the findings that hold up, and report what it found and what was fixed or left.
+  One round is enough unless a fix was large; a second looks only at what changed since. It is read-only and posts
+  nothing to GitHub: the session that ran it posts the receipt, once the PR is open with the fixes in it, with main's copy
+  of `scripts/agent-review.py post` (its header has the options), which the `agent-review` status looks for. Post only a
+  review that ran, for the commit it covers; for somebody else's PR, only when the owner asked for the review. An outside
+  PR whose `agent-review` says "Reviewed" needs no second review, only a look at its scope and fit. Agents without the
+  agent file: the same checklist, on Sonnet 5.6 where you can choose.
 - **A fix for a user's report fixes the class, not the call that was reported:** the PR's "Siblings" section gives the
   command that lists the others of the same kind and says what became of each (fixed, or an issue number).
 - `.claude/hooks/guard-command.py` refuses the slips above that cannot be taken back (a squash without an author email,

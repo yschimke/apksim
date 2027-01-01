@@ -2,6 +2,7 @@ package dev.apksim.art;
 
 import dev.apksim.art.Vm.Obj;
 import java.io.PrintWriter;
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -11,27 +12,58 @@ import java.util.concurrent.ConcurrentHashMap;
  * it is interpreting, and an exception a copy of that list. Nothing is worked out until somebody reads the trace.
  */
 final class GuestStack {
-  private static final class Frames {
+  static final class Frames {
+    /** The registers of deeper calls or of larger methods are made for the call. */
+    static final int POOLED = 512, LARGEST = 256;
+    private static final long[] ZERO = new long[LARGEST];
+    private static final Object[] NULL = new Object[LARGEST];
     DexMethod[] methods = new DexMethod[64];
     int depth;
+    /**
+     * Words for what the interpreter calls from each depth, all 0 and null between calls. A call made two arrays
+     * before, a quarter of what a launch allocated. The frame at a depth waits for its callee, so nobody else can want these.
+     */
+    private final long[][] longs = new long[POOLED][];
+    private final Object[][] refs = new Object[POOLED][];
+
+    long[] longs(int at, int size) {
+      long[] have = longs[at];
+      return have != null && have.length >= size ? have : (longs[at] = new long[size + 7 & -8]);
+    }
+    Object[] refs(int at, int size) {
+      Object[] have = refs[at];
+      return have != null && have.length >= size ? have : (refs[at] = new Object[size + 7 & -8]);
+    }
+    /** For tests: nothing of a call is left once it is over. */
+    boolean clean() {
+      for (long[] p : longs) if (p != null) for (long v : p) if (v != 0) return false;
+      for (Object[] r : refs) if (r != null) for (Object v : r) if (v != null) return false;
+      return depth == 0;
+    }
+    /** After the call. References would keep what they name in memory. */
+    static void clear(long[] p, Object[] r, int size) {
+      System.arraycopy(ZERO, 0, p, 0, size);
+      System.arraycopy(NULL, 0, r, 0, size);
+    }
   }
 
   private static final DexMethod[] NONE = {};
   private static final String INTERPRETER = Interpreter.class.getName(), HOST_CODE = HostCode.class.getName();
   private static final Set<String> REFLECTION = Set.of("java.lang.reflect.Method", "java.lang.reflect.Constructor");
   private final Map<Thread, Frames> threads = Collections.synchronizedMap(new WeakHashMap<>());
-  private final ThreadLocal<Frames> current = ThreadLocal.withInitial(() -> {
+  // Weak: a thread that outlives this guest, as a test run's main thread does, would keep it by its frames. The map above has them.
+  private final ThreadLocal<WeakReference<Frames>> current = ThreadLocal.withInitial(() -> {
     Frames made = new Frames();
     threads.put(Thread.currentThread(), made);
-    return made;
+    return new WeakReference<>(made);
   });
   /** The frames of the thread that asked last, usually the main one: a thread local is slow in C1's code, for every call. */
   private record Recent(Thread thread, Frames frames) {}
   private Recent recent;
-  private Frames current() {
+  Frames current() {
     Thread now = Thread.currentThread();
     Recent r = recent;
-    if (r == null || r.thread != now) recent = r = new Recent(now, current.get());
+    if (r == null || r.thread != now) recent = r = new Recent(now, current.get().get());
     return r.frames;
   }
 
@@ -57,8 +89,8 @@ final class GuestStack {
   private final Map<Throwable, DexMethod[]> noted = Collections.synchronizedMap(new WeakHashMap<>());
 
   /** Runs interpreted code as a frame of the calling thread. */
-  Object interpret(Vm vm, DexMethod m, long[] p, Object[] r) {
-    Frames f = current();
+  Object interpret(Vm vm, DexMethod m, long[] p, Object[] r) { return interpret(current(), vm, m, p, r); }
+  static Object interpret(Frames f, Vm vm, DexMethod m, long[] p, Object[] r) {
     int depth = f.depth;
     if (depth == f.methods.length) f.methods = Arrays.copyOf(f.methods, depth * 2);
     f.methods[depth] = m;
@@ -89,6 +121,14 @@ final class GuestStack {
     else if (thrown instanceof Throwable t && !(t instanceof Vm.Thrown)) noted.computeIfAbsent(t, k -> now());
   }
 
+  /** Whether guest code was running where it was noted. */
+  boolean inApp(Throwable noted) {
+    DexMethod[] interpreted = this.noted.get(noted);
+    if (interpreted != null && interpreted.length != 0) return true;
+    for (StackTraceElement e : noted.getStackTrace()) if (compiled(e.getClassName()) != null) return true;
+    return false;
+  }
+
   void forget(Object thrown) {
     if (thrown instanceof Obj o) keep(o, NONE);
     else noted.put((Throwable) thrown, NONE);
@@ -99,27 +139,36 @@ final class GuestStack {
   }
   private static String binary(String type) { type = GuestDex.original(type); return type.substring(1, type.length() - 1).replace('/', '.'); }
 
+  /** One frame of a trace, and its method where that is the app's or the kit's. */
+  record Frame(StackTraceElement element, DexMethod method) {
+    Frame(DexMethod m) { this(GuestStack.element(m), m); }
+  }
+
   private StackTraceElement[] merge(StackTraceElement[] host, DexMethod[] interpreted) {
-    List<StackTraceElement> out = new ArrayList<>();
+    return frames(host, interpreted).stream().map(Frame::element).toArray(StackTraceElement[]::new);
+  }
+
+  private List<Frame> frames(StackTraceElement[] host, DexMethod[] interpreted) {
+    List<Frame> out = new ArrayList<>();
     int next = interpreted.length;
     for (StackTraceElement e : host) {
       if (e.getClassName().equals(INTERPRETER)) {
-        if (e.getMethodName().equals("interpret") && next > 0) out.add(element(interpreted[--next]));
+        if (e.getMethodName().equals("interpret") && next > 0) out.add(new Frame(interpreted[--next]));
         continue;
       }
       if (e.getClassName().startsWith("jdk.internal.reflect.")) continue;
       if (e.getClassName().equals(HOST_CODE)) { // the engine's own use of reflection, which called what is above
-        while (!out.isEmpty() && REFLECTION.contains(out.get(out.size() - 1).getClassName())) out.remove(out.size() - 1);
+        while (!out.isEmpty() && REFLECTION.contains(out.get(out.size() - 1).element.getClassName())) out.remove(out.size() - 1);
         continue;
       }
       Compiled m = compiled(e.getClassName());
       if (m != null) {
-        for (int at = e.getLineNumber(); at > 0 && at <= m.inlined.length; at = m.from[at - 1]) out.add(element(m.inlined[at - 1]));
-        if (m.method != null) out.add(element(m.method));
+        for (int at = e.getLineNumber(); at > 0 && at <= m.inlined.length; at = m.from[at - 1]) out.add(new Frame(m.inlined[at - 1]));
+        if (m.method != null) out.add(new Frame(m.method));
       }
-      else if (!e.getClassName().startsWith("dev.apksim.") && !e.getClassName().startsWith("java.lang.invoke.")) out.add(e);
+      else if (!e.getClassName().startsWith("dev.apksim.") && !e.getClassName().startsWith("java.lang.invoke.")) out.add(new Frame(e, null));
     }
-    return out.toArray(StackTraceElement[]::new);
+    return out;
   }
 
   /**
@@ -185,6 +234,16 @@ final class GuestStack {
       out.removeIf(Objects::isNull);
     }
     return out.toArray(StackTraceElement[]::new);
+  }
+
+  /** What a StackWalker shows: the calling thread's frames from the one that asked. */
+  List<Frame> walk() { return frames(new Throwable().getStackTrace(), now()); }
+
+  /** What a test ended with: as the app sees it, or with the engine's frames where the failure is its own. */
+  void report(Vm vm, Vm.Thrown t, PrintWriter out) {
+    Throwable end = vm.uncaught(t);
+    if (end == t) print(vm, t.value, out);
+    else end.printStackTrace(out);
   }
 
   /** Throwable.printStackTrace(). */

@@ -5,13 +5,21 @@ translates Windows paths. It runs an APK headless, takes screenshots, opens the 
 tests, and `apksim serve` gives an interactive session in your browser. To try a local window, use the optional
 interpreter below.
 
+To measure time through the first successful tap, run the [first-use benchmark](https://github.com/aglose/apksim/blob/main/website/docs/installation.md#measure-time-to-the-first-successful-tap)
+twice on Windows. Use `--route windows-art` for the local build and `--route docker` for a Linux
+container on Docker Desktop. Each route starts with fresh app data.
+
 ## Optional local interpreter
 
 The experimental [`--engine art` interpreter](art.md) runs DEX directly in a Windows Java process.
 It has a limited Android API and runs without Docker, WSL, the Android CLI or Robolectric.
 Use trusted APKs only. The process has your Windows account's access to files and the network.
 
-From the source checkout, with a HotSpot JDK 17 or newer on `PATH` or pointed to by `JAVA_HOME`, run
+Use one HotSpot JDK 17 or newer to compile, package and launch ART so Java can reuse the class
+archive. The PowerShell scripts check `$env:APKSIM_JDK` first, then `$env:JAVA_HOME`, then `PATH`.
+If you have several JDKs on `PATH`, set `$env:JAVA_HOME` to the chosen JDK directory for this session
+and make sure `$env:APKSIM_JDK` is unset or points to the same directory. This avoids mixing tools
+such as a newer compiler and an older `jar.exe`. From the source checkout run
 
 ```powershell
 .\scripts\build-art.ps1
@@ -23,11 +31,28 @@ From the source checkout, with a HotSpot JDK 17 or newer on `PATH` or pointed to
 For the Compose sample's home screen, build and run with JDK 22+ so the
 [SQLite adapter](art.md) can use Windows' system SQLite library. The core interpreter needs JDK 17+.
 
-For the full set of tests, use Temurin 25 and set `JAVA_HOME` and `APKSIM_JDK` to the same JDK directory
-before building. This combination passed on Windows 10 x64 with Windows PowerShell 5.1. Oracle JDK 22.0.2
-ran the interpreter but rejected the test app's unsigned cipher provider.
+For the sample tests, set `JAVA_HOME` and `APKSIM_JDK` to the same Temurin 25 directory before building.
+On Windows 10 x64 with Windows PowerShell 5.1 the keystore tests passed with Temurin 25.
+Oracle JDK 22.0.2 ran the interpreter but rejected the test app's unsigned cipher provider.
 
-PowerShell passes local paths directly to the ART launcher. Test APKs, local service plugins
+For video playback and thumbnails, set `$env:APKSIM_ART_FFMPEG` to the full path of a trusted,
+current FFmpeg executable before launch. The H.264 checks need raw H.264 input and rawvideo output.
+Some builds omit these formats. Mono and stereo Opus require FFmpeg with the libopus decoder
+and a successful startup probe. For H.264 encoding, choose a build with libx264, IVF input and FLV
+output. For AAC-LC and HE-AAC playback and AAC-LC recording, the helper needs FLV input, the AAC
+codecs, WAV and ADTS output and the asetrate filter. Each codec is advertised only after its probe
+succeeds. MP3 decoding and the WebKit provider remain unavailable on Windows.
+
+On 64-bit Windows, build and run with JDK 22 or newer to use `PdfRenderer` and `PdfRendererPreV`.
+They use Windows.Data.Pdf, including for password-protected files. A document can be up to 64 MiB.
+Up to 256 documents can be open at once, with 256 MiB of input in total. Large zooms can lose
+detail. Each render rasterizes the whole page even for a small clip, so tiling can be slow.
+Windows chooses which annotations to show, reports no form type here and uses the default
+print scaling. Empty crop boxes and rotations other than quarter turns can differ from Android.
+
+PowerShell passes local paths directly to the ART launcher. Use an APK filename the system code page
+can represent. On Windows with code page 1252, JDKs 17 and 22 replaced Japanese characters in
+an APK argument with question marks. Test APKs, local service plugins
 and the loopback adb device work without starting a container. Use trusted code only.
 
 ```powershell
@@ -35,8 +60,27 @@ and the loopback adb device work without starting a container. Use trusted code 
 .\apksim.ps1 --engine art --no-network --headless --plugin SERVICE.jar --adb auto APP.apk
 ```
 
-These are separate launches. The offline WebKit bridge requires macOS. See the
+These are separate launches. See the
 [interpreter limits](art.md) before relying on an Android test API or a plugin.
+
+For a local suite, Python starts Java directly. Give the app first, then its test APK.
+Run the checked-in fixture, or compare [parallel schedules](parallel.md#measuring-a-machine) with your own pair.
+
+```powershell
+$app = 'testapks/manifest-fixture/manifest-fixture.apk'
+$test = 'testapks/manifest-fixture/manifest-fixture-test.apk'
+python scripts/instrument.py $app $test --engine art -e fixture given --workers 2 --xml results.xml '--' --headless --no-network
+python scripts/throughput.py $app $test --arms 'one shards-2 workers-2' '--' --engine art -e fixture given '--' --headless --no-network
+```
+
+Windows supports one suite at a time with workers, shards or `--isolate -j N`. Use `--xml` for results.
+Use dedicated local folders for `--bundles`, `--record-dir` and `--coverage`. Keep the XML report,
+bundles and recordings on one drive so the report can link to them. Coverage needs its own folder.
+The shared `APKSIM_JOBS` budget and `--suites` still require Unix.
+
+`throughput.py` measures elapsed time and compares test outcomes. When Windows lets it create
+a job for the runner and its children, it also reports CPU time and peak private committed memory.
+These counters include short-lived Java processes. Working-set totals and system load are unavailable.
 
 Run `python scripts/art-check.py` for the headless checks. On Windows it uses Windows PowerShell by default.
 Pass `--windows pwsh` to check the PowerShell 7 launcher instead.
@@ -44,21 +88,22 @@ Pass `--windows pwsh` to check the PowerShell 7 launcher instead.
 Rebuild after changing the interpreter. Use Windows paths, quoting spaces as usual. The first launch opens
 a Swing window on a desktop. Click to tap, type in the focused field and press Esc for Back. For the last command,
 run `python scripts\drive.py 7400 nodes stats quit` in another terminal. The `footprintMb` value is the Java
-process's working set in MiB. An explicit `stats` query starts Windows PowerShell briefly to read that value
-and reports `-1` when it cannot be read. Windows PowerShell 5.1 and PowerShell 7 can both launch the engine.
+process's working set in MiB. On 64-bit Windows with a JDK 22+ build and runtime, the first
+`stats` query loads the Windows memory API. Older JDKs and failed queries use `tasklist`, then PowerShell.
+The value is `-1` if all methods fail. Windows PowerShell 5.1 and PowerShell 7 can both launch the engine.
 Use `--control PORT` directly. The wrapper's `control`, `instrument` and `serve` subcommands belong to Docker.
 A local engine error ends the launch without falling back to the image.
 
-With a trusted ARM64-only APK on Windows x64, run the local interpreter as follows.
+An APK's ARM64 libraries run in the local interpreter.
 
 ```powershell
 .\scripts\build-art.ps1
-.\apksim.ps1 --engine art --allow-native --headless --control 7400 app.apk
+.\apksim.ps1 --engine art --headless --control 7400 app.apk
 ```
 
 The [ARM64 interpreter](art-jni.md) reads Android ELF libraries directly from the APK. It supports a
-subset of ARM64, Android native APIs and JNI. A matching Windows DLL takes priority. Use
-`--translate-arm64` alongside `--allow-native` to force the Android ARM64 path.
+subset of ARM64, Android native APIs and JNI, and gives them no access to the computer. `--no-native` keeps them out. With
+`--allow-native` a matching Windows DLL takes priority, unless you add `--translate-arm64`.
 
 For a trusted app with a Windows JNI build, [`--allow-native`](art-jni.md) enables native methods from
 the DLL in the APK. The DLL runs with full host access. Windows keeps loaded DLLs locked, so the
@@ -71,6 +116,10 @@ checkout with the same JVM settings and arguments, using a different control por
 ```powershell
 java "@art\jvm.options" -jar work\art.jar --engine art --headless --control 7400 app.apk
 ```
+
+Use `frames` twice during an animation to measure [guest frame timing](art.md#frames-per-second).
+On Windows with JDK 17–23 the interpreter uses short, finer-grained waits so the default
+120 Hz pace can fit between Windows timer ticks. Headless figures exclude window painting.
 
 Measure cold starts and the working set five seconds after the first frame with the same direct Java launch.
 
@@ -127,7 +176,7 @@ python scripts\bench.py 5 --engine art --cold --headless --mem .\testapks\focus-
   `%LOCALAPPDATA%\apksim\serve-token` and opens the page with it. Treat it as a password.
 - Translated classes and app data persist in the Docker volume `apksim-cache`
   (`APKSIM_CACHE_VOLUME` to change, `docker volume rm apksim-cache` to reset).
-- `APKSIM_IMAGE` pins an image, e.g. `ghcr.io/aglose/apksim:0.111.0`. Pin one in CI: a release can change how apps
+- `APKSIM_IMAGE` pins an image, e.g. `ghcr.io/aglose/apksim:0.112.0`. Pin one in CI: a release can change how apps
   translate. `APKSIM_DOCKER` names another client than `docker`.
 
 ## Docker checks

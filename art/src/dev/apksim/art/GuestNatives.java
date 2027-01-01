@@ -11,11 +11,11 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * Explicitly enabled JNI for trusted APKs. ArmRuntime handles ARM64 libraries, interpreted or, on a Mac, run natively
+ * JNI. ArmRuntime handles ARM64 libraries, interpreted or, on a Mac, run natively
  * (HostArm). On the host path
  * the JVM owns JNI conversion, JNI_OnLoad, RegisterNatives
  * and symbol mangling. JNI peers and reverse calls belong to a loader private to this VM.
- * Native code has unrestricted host access. The guest cannot give the JVM an arbitrary load path.
+ * Host JNI builds load only with --allow-native, with the simulator's host access. The guest cannot give the JVM an arbitrary load path.
  */
 final class GuestNatives {
   private final Vm vm;
@@ -53,7 +53,7 @@ final class GuestNatives {
   }
 
   synchronized GuestDexNative child(String owner) {
-    if (!childArm || vm.networkAllowed || !translates()) throw failure("child JNI requires --allow-native --translate-arm64 --no-network");
+    if (!childArm || vm.networkAllowed || !translates()) throw failure("child JNI requires --translate-arm64 --no-network");
     Vm.Obj loader = vm.loaders.defining(owner);
     if (loader == vm.loaders.app()) throw failure("unknown child class loader");
     return children.computeIfAbsent(loader, l -> new GuestDexNative(vm, l));
@@ -111,16 +111,14 @@ final class GuestNatives {
 
   GuestNatives(Vm vm) { this.vm = vm; }
 
-  void enable(Path apk) throws IOException {
-    enable(apk, false);
-  }
+  enum Mode { OFF, ARM64, INTERPRET, ALLOW_HOST }
 
-  // Choose a single ABI for the entire VM. Never pass an ARM address to a host native method.
-  void enable(Path apk, boolean forceArm) throws IOException {
+  // Choose a single ABI for the entire VM. Only --allow-native may prefer a host build to Android ARM64.
+  void enable(Path apk, Mode mode) throws IOException {
+    if (mode == Mode.OFF) return;
     String os = System.getProperty("os.name");
-    boolean x64 = abi().equals("x86_64");
-    boolean translate = forceArm;
-    if (!forceArm && (os.equals("Mac OS X") || x64 && (os.equals("Linux") || os.startsWith("Windows")))) {
+    boolean translate = mode != Mode.ALLOW_HOST;
+    if (!translate && (os.equals("Mac OS X") || abi().equals("x86_64") && (os.equals("Linux") || os.startsWith("Windows")))) {
       String host = hostEntry("probe");
       String prefix = host.substring(0, host.lastIndexOf('/') + 1);
       String suffix = host.substring(host.lastIndexOf('.'));
@@ -136,8 +134,8 @@ final class GuestNatives {
       }
     }
     if (translate) {
-      childArm = forceArm && !vm.networkAllowed;
-      forced = forceArm;
+      forced = mode == Mode.INTERPRET;
+      childArm = forced && !vm.networkAllowed;
       translated = apk;
       if (forced || !HostArm.possible()) System.err.println("[apksim] art: interpreting ARM64 Android libraries");
     } else libraries = new Libraries(vm, apk);
@@ -145,7 +143,7 @@ final class GuestNatives {
 
   private Libraries enabled() {
     Libraries l = libraries;
-    if (l == null) throw failure("JNI disabled (trusted APKs only, --allow-native)");
+    if (l == null) throw failure("no ARM64 library to load: the APK has none, or --no-native keeps them out");
     return l;
   }
 
@@ -342,10 +340,10 @@ final class GuestNatives {
           if (!entry.getName().startsWith("lib/")) throw e;
           throw failure(entry.getName() + " needs a compatible host build or scripts/build-art-elf.sh: " + e);
         }
-      } catch (IOException | Vm.Thrown e) {
+      } catch (IOException e) {
         throw e;
       } catch (Throwable t) {
-        throw new Vm.Thrown(t);
+        throw ended(vm, t);
       }
     }
 
@@ -426,6 +424,18 @@ final class GuestNatives {
     }
   }
 
+  /** The engine's own failure in a call that native code made, on its way out through that code. */
+  private static final class Failed extends RuntimeException {
+    Failed(Throwable own) { super(own); }
+  }
+
+  /** All else that native code ends with is the app's, whoever made it: a type or a trace does not tell. */
+  private static RuntimeException ended(Vm vm, Throwable t) {
+    if (!(t instanceof Failed)) return vm.bridge.app(t);
+    if (t.getCause() instanceof Error own) throw own;
+    return (RuntimeException) t.getCause();
+  }
+
   private record Callback(Vm vm, String owner, String name, String descriptor, MethodType type, boolean isStatic) {
     MethodHandle handle() {
       try {
@@ -444,13 +454,15 @@ final class GuestNatives {
         Object result;
         if (isStatic) result = vm.callStatic(owner, name, descriptor, args);
         else if (receiver instanceof Vm.Obj peer) result = vm.call(peer, name, descriptor, args);
-        else throw new UnsatisfiedLinkError("JNI receiver was not created by the interpreter");
+        else throw failure("JNI receiver was not created by the interpreter");
         String ret = type.returnType().descriptorString();
         return Vm.reference(ret) ? Vm.ref(result) : ret.equals("V") ? null : Core.host(result, ret);
       } catch (Vm.Thrown thrown) {
         // Native code sees the actual platform exception and can use ExceptionCheck and clear it.
         if (thrown.value instanceof Throwable error) throw error;
         throw thrown;
+      } catch (RuntimeException | Error own) {
+        throw new Failed(own);
       }
     }
   }
@@ -469,10 +481,8 @@ final class GuestNatives {
       Object result;
       try {
         result = handle.invokeWithArguments(args);
-      } catch (Vm.Thrown thrown) {
-        throw thrown;
       } catch (Throwable t) {
-        throw new Vm.Thrown(t);
+        throw ended(l.vm, t);
       }
       return Core.guest(l.vm, result, signature.returnType().descriptorString());
     }

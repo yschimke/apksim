@@ -435,7 +435,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
       error(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_MALFORMED);
       return;
     }
-    if (!postFrame(target, decoded, cachedW, cachedH, null)) return;
+    if (!postFrame(target, decoded, cachedW, cachedH)) return;
     lastRenderedFrame = frameIdx;
     if (!firstFrameReported) {
       firstFrameReported = true;
@@ -443,9 +443,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     }
   }
 
-  private static native void postCanvas(Surface target, Canvas canvas, long timestampNs);
-
-  static boolean postFrame(Surface target, int[] pixels, int width, int height, Long timestampNs) {
+  private static boolean postFrame(Surface target, int[] pixels, int width, int height) {
     Canvas canvas = target.lockCanvas(null);
     if (canvas == null) return false;
     try {
@@ -456,8 +454,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         bmp.recycle();
       }
     } finally {
-      if (timestampNs == null) target.unlockCanvasAndPost(canvas);
-      else postCanvas(target, canvas, timestampNs);
+      target.unlockCanvasAndPost(canvas);
     }
     return true;
   }
@@ -695,7 +692,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     nextPlayer = next;
   }
   public void setDisplay(SurfaceHolder sh) { alive(); holder = sh; surface = null; lastRenderedFrame = -1; }
-  public void setSurface(Surface surface) { alive(); this.surface = surface; holder = null; lastRenderedFrame = -1; }
+  public void setSurface(Surface surface) { alive(); this.surface = ImageWriter.producer(surface); holder = null; lastRenderedFrame = -1; }
   public void setScreenOnWhilePlaying(boolean screenOn) {}
   public void setWakeMode(Context context, int mode) {}
   public void setVideoScalingMode(int mode) { alive(); if (mode != VIDEO_SCALING_MODE_SCALE_TO_FIT && mode != VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING) throw new IllegalArgumentException("Scaling mode " + mode + " is not supported"); }

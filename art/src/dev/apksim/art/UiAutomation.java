@@ -43,7 +43,7 @@ final class UiAutomation implements Dynamic.Target {
     if (target == null && automation.waits.isEmpty()) return;
     Obj copy = Beans.copy(vm, event, EVENT);
     if (((int) Beans.value(copy, "eventType", "I") & (int) Beans.value(automation.service, "eventTypes", "I")) == 0) return;
-    automation.lastEvent = System.nanoTime();
+    automation.lastEvent = vm.framework.nowNanos();
     if (Beans.value(copy, "source", Framework.VIEW) instanceof Obj obj && obj.data instanceof Widget w) {
       Win win = w.attachedWin();
       if (win != null) Beans.set(copy, "windowId", System.identityHashCode(win));
@@ -179,15 +179,17 @@ final class UiAutomation implements Dynamic.Target {
     if (node.data instanceof Snapshot snapshot) for (Obj child : snapshot.children()) obscure(child, bounds);
   }
 
-  private static void findText(Obj node, String text, List<Obj> hits) {
+  private static boolean hasText(Obj node, String text) {
     for (String field : List.of("text", "contentDescription")) {
       Object value = Beans.value(node, field, "Ljava/lang/CharSequence;");
-      if (value != null && Framework.text(value).toLowerCase(java.util.Locale.ROOT).contains(text)) {
-        hits.add(node);
-        break;
-      }
+      if (value != null && Framework.text(value).toLowerCase(java.util.Locale.ROOT).contains(text)) return true;
     }
-    if (node.data instanceof Snapshot snapshot) for (Obj child : snapshot.children()) findText(child, text, hits);
+    return false;
+  }
+
+  private static void find(Obj node, java.util.function.Predicate<Obj> matches, List<Obj> hits) {
+    if (matches.test(node)) hits.add(node);
+    if (node.data instanceof Snapshot snapshot) for (Obj child : snapshot.children()) find(child, matches, hits);
   }
 
   /** Each service query sees the actual view tree including nodes from virtual providers. */
@@ -197,6 +199,14 @@ final class UiAutomation implements Dynamic.Target {
     Object provider = AccessNodes.provider(vm, view.peer, view.accessibilityDelegate);
     Obj info = provider == null ? Nodes.create(view) : (Obj) vm.call(provider, "createAccessibilityNodeInfo", "(I)" + INFO, id);
     if (info == null) return null;
+    // The service keeps clipped nodes for direct queries. WebView marks elements it can scroll into view.
+    Rectangle bounds = AccessNodes.screenBounds(info);
+    if (!bounds.intersects(0, 0, vm.framework.width, vm.framework.height)) {
+      // A provider may reuse this node when its bounds change on a later frame.
+      if (provider != null) info = Beans.copy(vm, info, INFO);
+      Beans.set(info, "BoundsInScreen", bounds);
+      if (!AccessNodes.offscreen(vm, info)) Beans.set(info, "visibleToUser", 0);
+    }
     var children = new java.util.ArrayList<Obj>();
     if (provider == null) {
       Beans.set(info, "importantForAccessibility", view.isImportantForAccessibility() ? 1 : 0);
@@ -218,14 +228,21 @@ final class UiAutomation implements Dynamic.Target {
       public boolean matches(String key) {
         return key.startsWith("getChild(") || key.startsWith("getParent(") || key.equals("getChildCount()I")
             || key.equals("findAccessibilityNodeInfosByText(Ljava/lang/String;)Ljava/util/List;")
+            || key.equals("findAccessibilityNodeInfosByViewId(Ljava/lang/String;)Ljava/util/List;")
             || key.equals("performAction(I)Z") || key.equals("performAction(ILandroid/os/Bundle;)Z")
             || key.equals("getWindow()" + WINDOW) || key.equals("getWindowId()I") || key.equals("refresh()Z");
       }
       public Object call(Vm guest, String key, Object[] words) {
-        if (key.startsWith("findAccessibilityNodeInfosByText(")) {
+        if (key.startsWith("findAccessibilityNodeInfosBy")) {
           List<Obj> hits = new ArrayList<>();
-          if (words[1] instanceof String text && !text.isEmpty())
-            findText((Obj) words[0], text.toLowerCase(java.util.Locale.ROOT), hits);
+          if (words[1] instanceof String query && !query.isEmpty()) {
+            if (key.startsWith("findAccessibilityNodeInfosByViewId("))
+              find((Obj) words[0], node -> query.equals(Beans.value(node, "viewIdResourceName", "Ljava/lang/String;")), hits);
+            else {
+              String text = query.toLowerCase(java.util.Locale.ROOT);
+              find((Obj) words[0], node -> hasText(node, text), hits);
+            }
+          }
           return hits;
         }
         if (key.startsWith("performAction(")) return InstrumentationApi.main(guest, () -> {
@@ -325,10 +342,13 @@ final class UiAutomation implements Dynamic.Target {
   @Override public Object call(Vm vm, String key, Object[] words) {
     if (key.equals(EXECUTE)) return execute(vm, words[1], words[2], (long) words[3]);
     if (key.equals("waitForIdle(JJ)V")) {
-      long start = System.nanoTime(), quiet = (long) words[1], limit = (long) words[3];
-      while ((System.nanoTime() - lastEvent) / 1_000_000L < quiet) {
-        if ((System.nanoTime() - start) / 1_000_000L >= limit) throw new Vm.Thrown(new java.util.concurrent.TimeoutException());
-        try { Thread.sleep(5); }
+      long start = vm.framework.nowNanos(), quiet = (long) words[1], limit = (long) words[3];
+      // The clock of a test run skips quiet time. The app's workers get some of it for real, after each event again.
+      long seen = lastEvent, real = System.nanoTime();
+      while ((vm.framework.nowNanos() - lastEvent) / 1_000_000L < quiet) {
+        if ((vm.framework.nowNanos() - start) / 1_000_000L >= limit) throw new Vm.Thrown(new java.util.concurrent.TimeoutException());
+        if (lastEvent != seen) { seen = lastEvent; real = System.nanoTime(); }
+        try { if (System.nanoTime() - real < 50_000_000L) Thread.sleep(5); else vm.framework.sleep(5); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new Vm.Thrown(e); }
       }
     }
@@ -393,7 +413,7 @@ final class UiAutomation implements Dynamic.Target {
         // Both overloads dispatch the real event. Sync drains pending input work even if
         // waitForAnimations is false. There is no separate window animation controller.
         boolean delivered = TestInput.inject(vm.framework, (Obj) words[1], false);
-        if (delivered) lastEvent = System.nanoTime();
+        if (delivered) lastEvent = vm.framework.nowNanos();
         if ((int) words[2] != 0) InstrumentationApi.idle(vm);
         return delivered ? 1 : 0;
       }

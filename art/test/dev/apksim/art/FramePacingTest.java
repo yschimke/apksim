@@ -2,6 +2,9 @@ package dev.apksim.art;
 
 import dev.apksim.art.Vm.Obj;
 import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /** One frame per refresh of the display however often the app asks, and none for a value set to what it already is. */
 public final class FramePacingTest {
@@ -118,6 +121,40 @@ public final class FramePacingTest {
     check(app.frames() == before + 2, "lost the pending traversal");
   }
 
+  /** A draw that came after the next vsync leaves that vsync its frame: callbacks, then a draw. */
+  private static void late(Framework app) {
+    Vm vm = app.vm;
+    now = 20_031;
+    app.invalidate();
+    app.tick();
+    Object clock = vm.callStatic(FrameCallbacks.CHOREOGRAPHER, "getInstance", "()" + FrameCallbacks.CHOREOGRAPHER);
+    Obj callback = new Obj("Landroid/view/Choreographer$FrameCallback;");
+    int[] called = {0};
+    callback.data = new Dynamic.Target() {
+      public boolean matches(String key) { return key.equals("doFrame(J)V"); }
+      public Object call(Vm ignored, String key, Object[] words) {
+        if (called[0]++ > 0) {
+          app.invalidate();
+          return null;
+        }
+        vm.call(clock, "postFrameCallback", "(" + callback.type + ")V", callback);
+        app.loopers.postMain(() -> {
+          now = 20_068;
+          app.invalidate();
+        });
+        return null;
+      }
+    };
+    vm.call(clock, "postFrameCallback", "(" + callback.type + ")V", callback);
+    now = 20_034;
+    int before = app.frames();
+    app.turn();
+    check(called[0] == 1 && app.frames() == before + 1, "the late frame was not drawn");
+    app.turn();
+    check(called[0] == 2, "the frame after a late one did not run");
+    check(app.frames() == before + 2, "the frame after a late one was not drawn");
+  }
+
   /** Setting the value a second time must not ask for a frame, and a new value must. */
   private static void once(Framework app, Obj target, String name, String type, Object value, Object other) {
     Vm vm = app.vm;
@@ -163,9 +200,122 @@ public final class FramePacingTest {
     once(app, frame, "setClipToPadding", "(Z)V", 0, 1);
   }
 
+  /** A post at the end of layout requests a second traversal, even on the clock that skips idle time. */
+  private static void postedLayouts(Path file) throws Exception {
+    Apk apk = Apk.read(file);
+    Vm vm = new Vm(apk.files(), apk.manifest().packageName());
+    vm.framework.manifest = apk.manifest();
+    vm.resources.configure(file, "en-US");
+    vm.instrumentation = new InstrumentationApi(vm, file, "en-US", apk.manifest(), java.util.Map.of());
+    vm.framework.skipsIdle = true;
+    vm.framework.launch("Landroid/app/Activity;");
+    Obj activity = vm.framework.stack.element().activity;
+    Obj peer = vm.allocate("Landroid/view/View;");
+    int[] layouts = {0};
+    Widget view = new Widget(vm, peer) {
+      @Override void onLayout(boolean changed, int l, int t, int r, int b) {
+        if (++layouts[0] < 4) vm.framework.loopers.postMain(this::requestLayout);
+      }
+    };
+    peer.data = view;
+    view.init(activity);
+    vm.call(activity, "setContentView", "(Landroid/view/View;)V", peer);
+    vm.call(vm.construct("Landroid/app/Instrumentation;"), "waitForIdleSync", "()V");
+    check(layouts[0] == 4, "idle ended after " + layouts[0] + " layouts");
+  }
+
+  /** A spinner must keep turning without a window, screenshot or movie to draw its pixels. */
+  private static void spinner(Framework app) {
+    Vm vm = app.vm;
+    Obj activity = app.stack.element().activity;
+    Obj context = vm.construct("Landroid/view/ContextThemeWrapper;", "(" + CONTEXT + "I)V", activity, 0x01030237);
+    Obj bar = vm.construct("Landroid/widget/ProgressBar;", "(" + CONTEXT + ")V", context);
+    vm.call(bar, "setIndeterminate", "(Z)V", 1);
+    vm.call(activity, "setContentView", "(Landroid/view/View;)V", bar);
+    spinning(app, bar, 100);
+
+    Obj image = vm.construct("Landroid/widget/ImageView;", "(" + CONTEXT + ")V", context);
+    vm.call(activity, "setContentView", "(Landroid/view/View;)V", image);
+    var layers = new LayerDrawables();
+    Obj group = Drawables.wrap(vm, "LayerDrawable", layers);
+    var inset = new WrapperDrawables.Inset();
+    layers.add(Drawables.wrap(vm, "InsetDrawable", inset));
+    var frame = new Images.Shown(new Bitmaps.Pixels(1, 1), 40);
+    Obj movie = Drawables.movie(vm, new Images.Movie(java.util.List.of(frame, frame), 0, "image/gif"), 1, 1);
+    inset.inner(movie);
+    vm.call(image, "setImageDrawable", "(" + Drawables.BASE + ")V", group);
+    vm.call(movie, "start", "()V");
+    spinning(app, image, 100);
+    vm.call(movie, "stop", "()V");
+    var spin = new WrapperDrawables.Spin();
+    Obj rotate = Drawables.wrap(vm, "RotateDrawable", spin);
+    spin.inner(Drawables.vmColor(vm, -1));
+    vm.call(image, "setImageDrawable", "(" + Drawables.BASE + ")V", rotate);
+    spinning(app, image, 200);
+  }
+
+  private static void spinning(Framework app, Obj bar, int step) {
+    Vm vm = app.vm;
+    for (int visibility : new int[]{0, 8, 0}) {
+      vm.call(bar, "setVisibility", "(I)V", visibility);
+      // Let a final callback after hiding run before testing for quiet.
+      for (int i = 0; i < 3; i++) { now += step; app.turn(); }
+      int before = app.frames();
+      for (int i = 0; i < 5; i++) {
+        Control.Request request = new Control.Request("settle 0 0");
+        Settle wait = new Settle(request, false, request.line(), app.frames());
+        check(wait.done(app) && request.answer().join().startsWith(visibility == 0 ? "error: not settled" : "settled"),
+            "spinner visibility " + visibility + ": " + request.answer().getNow(""));
+        now += step;
+        app.turn();
+      }
+      check(app.frames() - before == (visibility == 0 ? 5 : 0), "spinner frames at visibility " + visibility);
+    }
+  }
+
+  /** Check the notification itself without racing a frame's millisecond deadline. */
+  private static void windowsWake(Control control, boolean put) throws Exception {
+    var ready = new CountDownLatch(1);
+    var waiter = new FutureTask<Void>(() -> {
+      synchronized (control.requests) {
+        ready.countDown();
+        while (control.requests.isEmpty()) control.requests.wait();
+      }
+      return null;
+    });
+    Thread thread = new Thread(waiter, "apksim-frame-wake-test");
+    thread.setDaemon(true);
+    thread.start();
+    check(ready.await(5, TimeUnit.SECONDS), "frame waiter did not start");
+    // Acquiring the monitor after the latch guarantees the waiter has released it in wait().
+    synchronized (control.requests) { }
+    var input = new Control.Request("ping");
+    if (put) control.requests.put(input);
+    else check(control.requests.offer(input), "offer failed");
+    waiter.get(5, TimeUnit.SECONDS);
+    check(control.poll(0) == input, "missing input after wake");
+    input.answer().complete("pong");
+  }
+
   public static void main(String[] args) throws Exception {
     pace();
+    try (Control control = new Control(-1, null)) {
+      if (Pacing.COARSE_TIMER) {
+        windowsWake(control, true);
+        windowsWake(control, false);
+      }
+      long frame = 8_333_333L, start = System.nanoTime();
+      check(control.poll(frame) == null && System.nanoTime() - start >= frame, "early frame");
+      var input = new Control.Request("ping");
+      control.requests.add(input);
+      check(control.poll(frame) == input, "input lost during a frame wait");
+      input.answer().complete("pong");
+      Thread.currentThread().interrupt();
+      Pacing.park(frame);
+      check(Thread.interrupted(), "frame wait swallowed an interrupt");
+    }
     Path file = Path.of("testapks/graphics-fixture/graphics-fixture.apk");
+    postedLayouts(file);
     var apk = Apk.read(file);
     Vm vm = new Vm(apk.files(), apk.manifest().packageName());
     vm.resources.configure(file, "en-US");
@@ -174,7 +324,9 @@ public final class FramePacingTest {
     vm.framework.launch("Landroid/app/Activity;");
     pacing(vm.framework);
     order(vm.framework);
+    late(vm.framework);
     unchanged(vm.framework);
+    spinner(vm.framework);
     System.out.println("frame pacing checks passed");
     // A real-time benchmark is informative locally, but cannot gate CI on host load.
     if (!Boolean.getBoolean("apksim.art.benchFrames")) return;
@@ -182,6 +334,10 @@ public final class FramePacingTest {
     live.resources.configure(file, "en-US");
     live.framework.manifest = apk.manifest();
     live.framework.launch("Landroid/app/Activity;");
+    try (Control control = new Control(-1, null)) { benchmark(live, control); }
+  }
+
+  private static void benchmark(Vm live, Control control) throws InterruptedException {
     int startFrames = live.framework.frames();
     long t0 = System.nanoTime(), tEnd = t0 + 500_000_000L;
     int wakes = 0;
@@ -190,7 +346,7 @@ public final class FramePacingTest {
       live.framework.turn();
       live.framework.invalidate(); // simulates a view requesting the next frame during draw
       long waitNs = live.framework.nextDelayNanos();
-      if (waitNs > 0) java.util.concurrent.locks.LockSupport.parkNanos(waitNs);
+      if (waitNs > 0) control.poll(waitNs);
       wakes++;
     }
     int liveFrames = live.framework.frames() - startFrames;

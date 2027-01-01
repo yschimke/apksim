@@ -126,13 +126,13 @@ def instrumentation(tmp):
     launch = [*CMD, "--processes", "declared", "--instrument", test, "--timeout", "60"]
     offline = [*launch, "--no-network"]
     listing = subprocess.run([*offline, "-e", "log", "true", FIXTURE], capture_output=True, text=True, timeout=70)
-    report("discovery lists both tests without starting a child",
-           listing.returncode == 0 and listing.stdout.count("INSTRUMENTATION_STATUS_CODE: 1") == 2
+    report("discovery lists the tests without starting a child",
+           listing.returncode == 0 and listing.stdout.count("INSTRUMENTATION_STATUS_CODE: 1") == 3
            and not STARTED.search(listing.stderr), listing.stderr[-500:])
     run = subprocess.run([*offline, FIXTURE], capture_output=True, text=True, timeout=70)
     pids = {int(pid) for _, pid in STARTED.findall(run.stderr)}
-    report("two isolated guests each use a remote provider and bound service",
-           run.returncode == 0 and "OK (2 tests)" in run.stdout and len(pids) == 2 and not any(map(alive, pids)),
+    report("isolated guests: two use a remote provider and bound service, one has a command too long for its remote activity",
+           run.returncode == 0 and "OK (3 tests)" in run.stdout and len(pids) == 4 and not any(map(alive, pids)),
            (run.stderr + run.stdout)[-1500:])
 
     # The worker can stay up for hours. Check its children before closing its input or exiting the JVM.
@@ -146,8 +146,8 @@ def instrumentation(tmp):
             until(lambda: marker in log.read_text() or worker.poll() is not None, 65)
             output = log.read_text()
             report(f"worker unit {number} ends with no child alive",
-                   marker in output and output.count("INSTRUMENTATION_STATUS_CODE: 0") == 2 * number
-                   and len(STARTED.findall(output)) == 2 * number and not children(worker.pid), output[-1200:])
+                   marker in output and output.count("INSTRUMENTATION_STATUS_CODE: 0") == 3 * number
+                   and len(STARTED.findall(output)) == 4 * number and not children(worker.pid), output[-1200:])
             if marker not in output:
                 break
         worker.stdin.close()
@@ -178,6 +178,9 @@ def no_activity(tmp):
                               ("tap 5 5", "error: no activity"), ("ping", "pong")):
         got = adb_shell(port, "apksim " + command)
         report("adb without an activity: " + command, got == expected, got)
+    for command in "pick /etc/hosts", "pick /sdcard/../../etc/hosts":
+        got = adb_shell(port, "apksim " + command)
+        report("adb gives the app no file of the Mac: " + command, "only /sdcard paths" in got, got)
     port = int(re.search(r"control port (\d+)", app.log())[1])
     with socket.create_connection(("127.0.0.1", port), timeout=30) as sock, sock.makefile("rb") as f:
         for command, expected in (("back", "error: no activity"), ("ping", "pong")):
@@ -197,11 +200,18 @@ def remote_launcher(tmp):
         return
     port = int(re.search(r"control port (\d+)", app.log())[1])
     with socket.create_connection(("127.0.0.1", port), timeout=30) as sock, sock.makefile("rb") as f:
+        def ask(command):
+            sock.sendall((command + "\n").encode())
+            return f.readline().decode().strip()
+
         for command, expected in (("nodes", "EditText"), ("key HOME", "ok"), ("launcher", "home"),
                                   ("nodes", "clickable"), ("resume", "ok"), ("nodes", "EditText"),
                                   ("back", "ok"), ("launcher", "home"), ("nodes", "clickable")):
-            sock.sendall((command + "\n").encode())
-            got = f.readline().decode().strip()
+            got = ask(command)
+            if command == "launcher" and expected not in got:
+                # Back is answered before the activity's process tells the hub that it ended (ArtProcesses.event).
+                until(lambda: expected in ask(command), 10)
+                got = ask(command)
             report("remote launcher " + command, expected in got and
                    (expected != "clickable" or "EditText" not in got), got)
     app.quit()
@@ -226,6 +236,11 @@ def remote_activity(tmp):
     port = int(re.search(r"control port (\d+)", app.log())[1])
     with socket.create_connection(("127.0.0.1", port), timeout=30) as sock, sock.makefile("rb") as f:
         for command, expected in (("nodes", "EditText"), ("tap 300 900", "ok"), ("type hello", "ok"),
+                                  ("clipboard set here", "ok"), ("paste", "pasted 4 characters"),
+                                  ("type large", "ok"), ("nodes", "x" * (6 << 20)),  # what a frame holds comes over
+                                  ("type long", "ok"), ("nodes", "is too long: "),  # and more does not end the activity
+                                  ("clear-text", "ok"), ("type copy", "ok"), ("clipboard", "from :web"), ("memory low", "ok"),
+                                  ("clear-text", "ok"), ("type much", "ok"), ("clipboard", "from :web"),
                                   ("bars nav off", "nav off"), ("bars", "nav off"), ("rotate right", "ok"),
                                   ("display", "width=1782 height=822"), ("rotate left", "ok"),
                                   ("device galaxy-z-flip7", "ok"), ("fold closed", "ok"),
@@ -233,9 +248,11 @@ def remote_activity(tmp):
                                   ("permission", "CAMERA"), ("home", "ok"), ("resume", "ok"), ("back", "ok")):
             sock.sendall((command + "\n").encode())
             got = f.readline().decode().strip()
-            report("remote activity " + command, expected in got, got)
+            report("remote activity " + command, expected in got, got[:500])
     report("remote activity handles input", "WebActivity touch ACTION_UP 1 at 300,900" in app.log()
            and "WebActivity text hello" in app.log(), app.log()[-1200:])
+    report("the app's processes have one clipboard", "WebActivity starts with nothing copied" in app.log()
+           and "WebActivity hears of copied here" in app.log() and "WebActivity text hellohere" in app.log(), app.log()[-2000:])
     report("Back ends the last remote activity and its children", until(lambda: app.process.poll() is not None, 10)
            and app.process.returncode == 0 and until(lambda: not any(map(alive, app.others())), 10), app.log()[-1200:])
     app.end()

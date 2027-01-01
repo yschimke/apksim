@@ -23,7 +23,7 @@ title: "Android device profiles and launch options"
 | `watch` (also `wear`), `watch-small`, `watch-large` | 227 × 227, 192 × 192, 240 × 240 | Wear OS: a round screen, watch UI mode, no system bars (below) |
 | `auto` | 1920 × 1080 at 160 dpi | Android Automotive's landscape head unit: car UI mode, the `android.hardware.type.automotive` feature, no phone system bars. `android.car.Car` connects to a parked car without driving restrictions and with no vehicle properties; its other managers are null. A Car App Library app's screens are shown with the `car show` command |
 | `xr` | 1024 × 640 at 320 dpi | An Android XR headset's Home Space. Apps built with Jetpack XR can go to Full Space, where their panels stand in a room; the [`xr` command](automation.md) turns the view, moves the head and the panels. No 3D models or environments, hands or eyes |
-| `glasses` | 450 × 394 at 160 dpi | The screen of AI glasses alone, for a Jetpack Compose Glimmer screen: dark, no touchscreen, a D-pad and a touchpad (the [`glasses` command](automation.md)). `--glasses` instead connects glasses to a phone, for an app of Jetpack Projected |
+| `glasses` | 450 × 394 at 160 dpi | The screen of AI glasses alone, for a Jetpack Compose Glimmer screen: no touchscreen, a D-pad and a touchpad (the [`glasses` command](automation.md)). It launches dark, unless `--appearance light`; switching a running app to it keeps the appearance it has. `--glasses` instead connects glasses to a phone, for an app of Jetpack Projected |
 | `WxH[@density]` | custom | For example `1024x768@1.5` |
 
 **Folding phones** (`pixel-10-pro-fold`, `galaxy-z-fold7`, `galaxy-z-flip7`, `galaxy-z-trifold`):
@@ -52,6 +52,11 @@ title: "Android device profiles and launch options"
 
 **Samsung phones** (`galaxy-s25`, `galaxy-s25-plus`, `galaxy-s25-ultra`, `galaxy-a56`) have built-in skins of the
 same names, with each phone's punch-hole camera reported to the app as its display cutout.
+
+**Home screen:** with `--launcher`, `home` and Back on the last screen lead to a home screen with the app's icons, on phones,
+foldables and tablets. A swipe up shows the list of its apps, a long press on an icon its shortcuts, and one
+on the wallpaper its widgets to add. Shortcuts the app pins are beside the icons. `launcher` says what is in front (`app`, `home`, `apps`), `launcher home|apps` goes there, `launcher open 1` starts an
+app, `launcher shortcut ID` a shortcut, and `launcher info` lists both as JSON.
 
 **Watches** (`watch`, `watch-small`, `watch-large`):
 
@@ -116,6 +121,7 @@ If you pinned a release with `apksim use`, that release must include the scanner
 apksim compat app.apk
 apksim compat --json app.apk
 apksim compat --check app.apk   # exit 3 when there is a likely blocker
+apksim compat --cache "$HOME/.cache/apksim-compat" --profile app.apk
 ```
 
 The report lists the package, SDK levels, available native ABIs and the host ABI inferred from Python.
@@ -157,6 +163,23 @@ renamed classes, reflection, dynamically loaded code and imports resolved at run
 matching libraries are loaded together. A successful scan exits 0 even with likely blockers, unless
 you pass `--check`, which makes them exit 3. Invalid input or usage exits 2. The separate `compat` control command reports compatibility gates hit by a running app.
 
+### Timing and reusing a report
+
+`--profile` writes one JSON object to stderr on a successful scan. The report still goes to stdout.
+`manifest_ms`, `dex_ms` and `native_ms` time manifest decoding, DEX analysis and native library
+checks respectively. `total_ms` also includes opening the archive, looking up OpenGL ES and
+processing the cache. It excludes Python startup and printing the report.
+
+`--cache DIR` saves reports for repeated checks. A hit still reads the whole APK to check its
+SHA-256. A changed APK, scanner, loader tables, host ABI or OpenGL ES selection gets a fresh
+scan. The profile's `cache` field is normally `off`, `miss` or `hit`. On a hit, all three analysis
+times are zero. If saving fails, a warning goes to stderr (in the profile with `cache` set to
+`write-error` when profiling). The report and `--check` exit code stay the same in either case.
+
+Use a private directory you trust. Its reports contain app names, library and method details
+and may include local paths. Other writers could change a verdict. Caching is off by default.
+Entries stay until you delete the directory.
+
 ## Launch options
 
 **What to launch:** an `.apk`, or an app delivered as splits: a bundletool `.apks` archive, an APKPure `.xapk`, an
@@ -189,13 +212,14 @@ Finder (opt-in). Details: [saved options](https://github.com/aglose/apksim/blob/
 |---|---|
 | `--activity PKG/.Act\|.Act\|CLASS` | Start this activity instead of the manifest's first launcher one, as `am start -n` would |
 | `--no-activity` | Start the app's process with no activity: what an app of services alone runs as |
-| `--launcher` | Leaving the app shows a home screen with its icons, shortcuts and widgets; on a watch, a watch face and the list of its apps |
+| `--launcher` | Leaving the app shows a home screen with its icons, shortcuts and widgets, or on a watch a watch face and the list of its apps |
 | `--glasses` | Connects AI glasses to the phone, with a display of their own, for an app of Jetpack Projected; the [`glasses` command](automation.md) drives them (not in test runs) |
 | `--processes one\|declared` | `declared` runs the app's `android:process` activities, services, receivers and providers in processes of their own ([limits](limitations.md#processes-of-their-own)); `one`, the default, runs them in the app's |
 | `--peer OTHER.apk` | Another app on this app's device, in its PackageManager from its first line (repeatable) |
 | `--engine apksim\|art\|droidsim` | [`art`](art.md) runs the experimental DEX interpreter for trusted APKs. The Apple Silicon macOS package includes it. Robolectric remains the default. `droidsim` runs the app in the simulator of Google's Android CLI, which you install yourself, with the options and control commands it has an equivalent for ([Google's droidsim as the engine](droidsim-engine.md)) |
-| `--allow-native` | The optional `art` engine may load [JNI libraries](art-jni.md) with full host access, on a Mac inside its sandbox. An Apple silicon Mac runs the APK's ARM64 libraries on its processor. Use only for a trusted APK. With `--no-network`, also pass `--translate-arm64` to keep native code inside the interpreter. |
-| `--translate-arm64` | Interpret the ARM64 libraries with `--engine art --allow-native`, without access to the host. ARM64-only APKs select this automatically on Linux amd64 and Windows x64, and on a Mac when a library cannot run natively. |
+| `--no-native` | Keep the APK's ARM64 [native libraries](art-jni.md) out of the optional `art` engine. Without it they load: on an Apple silicon Mac's processor inside the sandbox, elsewhere interpreted without access to the computer. |
+| `--allow-native` | Let the `art` engine run native code outside the Mac sandbox (`--no-sandbox`), and load JNI builds for the host from the APK, with full host access. Use only for a trusted APK. |
+| `--translate-arm64` | Always interpret the ARM64 libraries with `--engine art`, without access to the computer. This happens by itself on Linux and Windows, and on a Mac when a library cannot run natively. |
 | `--no-relaunch-on-exit` | An app that restarts its own process ends the instance instead of being launched again ([App restarts](restart.md)) |
 
 **`--activity`** takes an activity that is exported or not, named by package and class, as `.Act`, by its full
@@ -383,14 +407,15 @@ simulates: Bluetooth and BLE, Wi-Fi, location, multitouch, a fingerprint sensor 
 and no touchscreen), and no camera or microphone.
 
 **`--camera fake`** declares `android.hardware.camera`, `.any` and `.front`, and lists a back camera (id `0`) and
-a front one (`1`) in `CameraManager`.
+a front one (`1`) in `CameraManager` and the older `android.hardware.Camera` API.
 
 - **Streams:** 16:9 and 4:3 in YUV_420_888, JPEG and PRIVATE: 1920x1080, 1440x1080, 1280x720, 1024x768, 960x720,
     640x480 and 320x240. `--camera-sizes WxH[,WxH...]` lists exactly the sizes named instead.
 - **Frames:** opening a camera needs the `CAMERA` permission. Camera2 sessions and CameraX (`Preview`,
     `ImageAnalysis`, `ImageCapture`) get 30 fps frames of a moving test pattern, or of the still `IMAGE`.
-- **The older API:** `android.hardware.Camera` lists the same two cameras, with previews, preview callbacks, focus and
-    pictures. Zoom and flash are unsupported.
+- **Legacy camera** apps can preview the same scene on a SurfaceTexture or SurfaceView, receive NV21 frames
+    through regular, one-shot or buffered callbacks, and take JPEG photos with EXIF orientation. Autofocus
+    reports success. Raw and postview callbacks receive no image data. Legacy video recording is unsupported.
 - **Taking a photo with another app:** `ACTION_IMAGE_CAPTURE` (`ActivityResultContracts.TakePicture`) shows a
     "Take photo / Cancel" dialog over the app and also accepts the `pick` command: `pick` uses the still image at its
     own size (or the camera's largest size turned to the display), `pick FILE` uses an image and `pick cancel` cancels.
@@ -513,7 +538,7 @@ under `/sdcard` and change or delete Settings values. Neither is backed up or re
 | `--mock-maker auto\|keep\|subclass\|inline\|NAME` | Mockito's mock maker for the tests; `auto` is the default |
 | `--bundles DIR` | In test runs, a [failure bundle](instrumented-tests.md) in DIR for each failing test. `--bundles-on all` for passing tests too, `--bundles-max N` (default 50 a process), `--bundles-redact REGEX` |
 
-**`--mock-maker`** values: `auto` swaps the ART makers a test APK names (mockito-android, dexmaker) for Mockito's
+**`--mock-maker`** (default engine; on `--engine art` mockito-android and mockk-android work as on a device) values: `auto` swaps the ART makers a test APK names (mockito-android, dexmaker) for Mockito's
 subclass maker. `keep` leaves the APK's. `subclass` and `inline` force `mock-maker-subclass` and
 `mock-maker-inline`; `inline` mocks the APK's final classes too, through Byte Buddy's agent, which apksim loads in the
 test process at the first such mock (a Byte Buddy older than the JVM also needs

@@ -19,7 +19,7 @@ final class AndroidContext {
   private static final String DISPLAY = "Landroid/view/Display;";
   private static final String CONFIG = "Landroid/content/res/Configuration;";
   private static final String VM_POLICY = "Landroid/os/StrictMode$VmPolicy;";
-  private volatile Obj vmPolicy;
+  volatile Obj vmPolicy;
   private static final String POLICY = "Landroid/os/StrictMode$ThreadPolicy;";
   private static final String AUTOFILL = "Landroid/view/autofill/AutofillManager;";
   private static final String UI = "Landroid/app/UiModeManager;";
@@ -42,6 +42,7 @@ final class AndroidContext {
   // Guest I/O has no disk penalties. Preserve policy identity across nested allow/restore calls.
   private final ThreadLocal<Obj> threadPolicy = ThreadLocal.withInitial(() -> new Obj(POLICY));
   volatile int nightMode = 1;
+  int nextSpanId; // ClickableSpan.sIdCounter belongs to the guest process
 
   Obj descriptor(int number) {
     Descriptors.Fd fd = Descriptors.of(vm).get(number);
@@ -82,8 +83,13 @@ final class AndroidContext {
     return known;
   }
 
-  static void put(FieldRef f, Object receiver, Object value) {
+  static void put(Vm vm, FieldRef f, Object receiver, Object value) {
     if (receiver instanceof Obj hosted && Hosts.put(hosted, f.name(), value)) return;
+    if (SpanTypes.field(f, receiver)) {
+      if (receiver == null) vm.framework.context.nextSpanId = (int) value;
+      else Beans.set((Obj) receiver, f.name(), value);
+      return;
+    }
     if (Platform.put(f, receiver, value)) return;
     if (receiver instanceof Obj o && DataFields.handles(f.owner())) { DataFields.put(f, o, value); return; }
     if (receiver instanceof Obj o && (Geometry.handles(f.owner()) || f.owner().equals(Themes.VALUE) || f.owner().equals(Loopers.MESSAGE) || f.owner().equals(Processes.MEMORY)
@@ -92,6 +98,7 @@ final class AndroidContext {
       o.fields.put(f.name(), value);
       return;
     }
+    if (receiver instanceof Obj o && vm.framework.gaps.covers(f)) { vm.framework.gaps.put(f, o, value); return; }
     throw new UnsupportedOperationException("Android field write " + f);
   }
 
@@ -111,6 +118,8 @@ final class AndroidContext {
       return vm.framework.graphics.constant(GridBox.ALIGN, f.name());
     if (receiver == null && f.owner().equals("Landroid/text/util/Linkify;") && f.type().startsWith("Landroid/text/util/Linkify$"))
       return vm.callStatic("Lcom/android/internal/LinkFilters;", f.name(), "()" + f.type());
+    if (SpanTypes.field(f, receiver))
+      return receiver == null ? vm.framework.context.nextSpanId : Beans.value((Obj) receiver, f.name(), f.type());
     Object known = Platform.field(vm, f, receiver);
     if (known != Platform.MISSING) return known;
     if ((f.owner().equals(Framework.BASE_STATE) || f.owner().equals(Framework.ABS_STATE)) && f.name().equals("EMPTY_STATE"))
@@ -137,6 +146,8 @@ final class AndroidContext {
     boolean tv = vm.framework.tv;
     if (receiver == null && f.owner().equals(GuestUri.TYPE) && f.name().equals("EMPTY")) return GuestUri.peer(GuestUri.EMPTY);
     return switch (f.owner() + "." + f.name()) {
+      case Packages.PM + ".TRUST_ALL" -> PackageCalls.TRUST_ALL;
+      case Packages.PM + ".TRUST_NONE" -> PackageCalls.TRUST_NONE;
       case "Landroid/os/Environment;.DIRECTORY_DCIM" -> "DCIM";
       case "Landroid/os/Environment;.DIRECTORY_DOWNLOADS" -> "Download";
       case "Landroid/os/Environment;.DIRECTORY_PICTURES" -> "Pictures";
@@ -188,7 +199,10 @@ final class AndroidContext {
       case "Landroid/os/Build$VERSION;.SDK_INT_FULL" -> dev.apksim.ArtManifest.DEVICE_SDK * 100_000;
       case "Landroid/content/pm/ConfigurationInfo;.reqTouchScreen" -> tv ? 1 : 3;
       case "Landroid/content/pm/ConfigurationInfo;.reqNavigation" -> tv ? 2 : 1;
-      default -> throw new UnsupportedOperationException("Android field " + f);
+      default -> {
+        if (receiver instanceof Obj o && vm.framework.gaps.covers(f)) yield vm.framework.gaps.field(f, o);
+        throw new UnsupportedOperationException("Android field " + f);
+      }
     };
   }
 
@@ -380,7 +394,7 @@ final class AndroidContext {
         case "getWindowManager()" + Configs.WINDOW -> { return instance(Configs.WINDOW); }
         case "createPackageContext(Ljava/lang/String;I)Landroid/content/Context;" -> {
           if (!pkg.equals(a[0])) throw new Vm.Thrown(vm.allocate("Landroid/content/pm/PackageManager$NameNotFoundException;"));
-          return vm.allocate("Landroid/content/Context;");
+          return Contexts.derived(vm, self);
         }
         case "getContentResolver()Landroid/content/ContentResolver;" -> { return instance("Landroid/content/ContentResolver;"); }
         case "shouldShowRequestPermissionRationale(Ljava/lang/String;)Z" -> {
@@ -414,7 +428,6 @@ final class AndroidContext {
         threadPolicy.set((Obj) a[0]);
         return null;
       }
-      // The policy only reports what the app does to a developer's log.
       case "Landroid/os/StrictMode;.getVmPolicy()" + VM_POLICY -> { return vmPolicy != null ? vmPolicy : instance(VM_POLICY); }
       case "Landroid/content/Intent$ShortcutIconResource;.fromContext(Landroid/content/Context;I)Landroid/content/Intent$ShortcutIconResource;" ->
           { return Beans.make(vm, "Landroid/content/Intent$ShortcutIconResource;", "packageName", vm.call(a[0], "getPackageName", "()Ljava/lang/String;"), "resourceName", vm.resources.name((int) a[1], "getResourceName")); }
@@ -428,6 +441,7 @@ final class AndroidContext {
       case AUTOFILL + ".isEnabled()Z", AUTOFILL + ".isAutofillSupported()Z",
            AUTOFILL + ".hasEnabledAutofillServices()Z" -> { return 0; }
       case AUTOFILL + ".getAutofillServiceComponentName()Landroid/content/ComponentName;",
+           AUTOFILL + ".setUserData(Landroid/service/autofill/UserData;)V", // only the selected autofill service can supply data
            AUTOFILL + ".commit()V", AUTOFILL + ".cancel()V",
            AUTOFILL + ".registerCallback(Landroid/view/autofill/AutofillManager$AutofillCallback;)V",
            AUTOFILL + ".unregisterCallback(Landroid/view/autofill/AutofillManager$AutofillCallback;)V",

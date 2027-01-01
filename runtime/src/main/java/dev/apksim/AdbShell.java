@@ -1013,7 +1013,7 @@ final class AdbShell {
         print("Broadcasting: " + describe(in) + "\n");
         // One for the watch's system UI, which is not the app's to get.
         if (in.getAction() != null && in.getAction().startsWith(WearDebugSurface.PREFIX) && in.getComponent() == null && in.getPackage() == null
-            && DeviceControls.launcher() && Device.current().watch()) {
+            && DeviceControls.watchLauncher()) {
           String answer = WearDebugSurface.answer(app(), in);
           if (answer != null) {
             print("Broadcast completed: " + answer + "\n");
@@ -1155,6 +1155,7 @@ final class AdbShell {
         || (in.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0);
     boolean front = onMain(() -> {
       app().startActivity(in);
+      AppTasks.requested(in, app());  // the start is of a copy, and the task is found by the object
       return !delivered && !TestActivities.testRun() && AppTasks.bringsToFront(in, cls, ri.activityInfo);
     });
     if (!front) return target;

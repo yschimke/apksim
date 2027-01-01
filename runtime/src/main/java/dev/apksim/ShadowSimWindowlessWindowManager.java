@@ -16,8 +16,8 @@ import org.robolectric.util.reflector.ForType;
 /**
  * The window manager inside a SurfaceControlViewHost, which holds a view in a window of its own for another surface to
  * show. It asks the real one for an input channel, and Robolectric's window session has none to give: the add then
- * failed and took the app with it. The window is added as one that takes no input channel; touches come from
- * {@link Host}, as for every window here.
+ * failed and took the app with it. The window is added as one that takes no input channel, and gets no
+ * touches: {@link Host} sends them to the windows of the window manager alone, and to a headset's panels (xr.XrScene).
  */
 @Implements(value = WindowlessWindowManager.class, isInAndroidSdk = false)
 public class ShadowSimWindowlessWindowManager {

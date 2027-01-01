@@ -74,6 +74,7 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
   private final Map<ComponentName, Entry> entries = new LinkedHashMap<>();
   private final Map<String, Function<String, String>> commands = new HashMap<>();
   private final List<Function<Intent, PluginContext.ActivityReply>> activities = new ArrayList<>();
+  private final Map<String, IBinder> systemServices = new java.util.concurrent.ConcurrentHashMap<>();
   private WearRenderers wear;
 
   @Override public boolean hasRenderer(boolean tile) {
@@ -203,6 +204,7 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
       queued.clear();
       commands.clear();
       activities.clear();
+      systemServices.clear();
       components.clear();
       entries.clear();
       services.clear();
@@ -338,6 +340,14 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
       check();
       if (portable == null) portable = new PortableArtRegistry(host, this);
       return portable;
+    }
+
+    @Override public void addSystemService(String name, IBinder service) {
+      check();
+      // The default engine keeps these two for itself.
+      if (name.equals("healthconnect") || name.equals("webviewupdate")) throw new IllegalArgumentException(name + " is apksim's own");
+      if (systemServices.putIfAbsent(name, Objects.requireNonNull(service)) != null)
+        throw new IllegalArgumentException("duplicate plugin system service " + name);
     }
   }
 
@@ -593,6 +603,11 @@ public final class PluginAdapter implements ServicePlugins.Adapter {
       endpoint = binder == null ? null : new Endpoint(binder);
     }
     return new Binding(name, endpoint, entry.permission);
+  }
+
+  @Override public ServicePlugins.Endpoint systemService(String name) {
+    IBinder binder = systemServices.get(name);
+    return binder == null ? null : new Endpoint(binder);
   }
 
   private record Endpoint(IBinder binder) implements ServicePlugins.Endpoint {

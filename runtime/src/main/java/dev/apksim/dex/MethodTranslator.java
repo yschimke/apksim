@@ -3812,7 +3812,7 @@ final class MethodTranslator implements Opcodes {
     return switch (owner) {
       case "java/lang/System" -> "getenv".equals(name);
       case "java/lang/Runtime" -> "exec".equals(name);
-      case "java/lang/ProcessBuilder" -> "start".equals(name);
+      case "java/lang/ProcessBuilder" -> "environment".equals(name) || "start".equals(name);
       default -> false;
     };
   }

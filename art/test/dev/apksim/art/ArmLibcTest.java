@@ -78,6 +78,21 @@ final class ArmLibcTest {
     check(8, call("__system_property_get", text("ro.build.display.id"), value));
     if (!"TEST.123".equals(mem.string(value, 92))) throw new AssertionError(mem.string(value, 92));
     rt.vm.framework.context.buildProperties = java.util.Map.of();
+    ArtProps props = ArtProps.of(rt.vm);
+    String key = "debug.property";
+    props.set(rt.vm, key, "café", java.util.Map.of());
+    long info = call("__system_property_find", text(key));
+    if (info == 0) throw new AssertionError(key);
+    check(5, call("__system_property_get", text(key), value));
+    check(5, call("__system_property_read", info, 0, value));
+    if (!"café".equals(mem.string(value, 92))) throw new AssertionError(mem.string(value, 92));
+    props.set(rt.vm, key, "", java.util.Map.of());
+    check(info, call("__system_property_find", text(key)));
+    check(0, call("__system_property_read", info, 0, value));
+    check(0, mem.read(value, 1));
+    check(0, call("__android_log_is_loggable", 4, text("Native"), 5));
+    props.set(rt.vm, "log.tag.Native", "D", java.util.Map.of());
+    check(1, call("__android_log_is_loggable", 3, text("Native"), 5));
   }
 
   private void window(long out) {
@@ -149,7 +164,96 @@ final class ArmLibcTest {
     mem.free(out);
   }
 
+  private void limitsAndClocks(long out) {
+    long errno = call("__errno"), pid = call("getpid"), tid = call("gettid");
+    mem.write(out + 16, 8, 123);
+    check(0, call("prlimit", pid, 7, 0, out));
+    check(call("sysconf", 0x0b), mem.read(out, 8));
+    check(FdNumbers.LIMIT, mem.read(out + 8, 8));
+    check(123, mem.read(out + 16, 8));
+    check(0, call("syscall", 261, 0, 7, out, out));
+    mem.write(out, 8, -1);
+    check(-1, call("prlimit64", 0, 7, out, out));
+    check(22, mem.read(errno, 4));
+    check(-1, mem.read(out, 8)); // invalid input and aliased output
+    check(-1, call("getrlimit64", 16, out));
+    check(22, mem.read(errno, 4));
+    check(-1, call("getrlimit", 7, 0));
+    check(14, mem.read(errno, 4));
+    check(0, call("getrlimit", 3, out));
+    check(8L << 20, mem.read(out, 8));
+    check(-1, mem.read(out + 8, 8));
+
+    check(0, call("sched_getparam", tid, out));
+    check(0, mem.read(out, 4));
+    check(0, call("syscall", 119, tid, 0, out));
+    mem.write(out, 4, 1);
+    check(-1, call("sched_setparam", tid, out));
+    check(22, mem.read(errno, 4));
+    check(-1, call("syscall", 120, 0x7fffffff));
+    check(3, mem.read(errno, 4));
+
+    check(0, call("pipe", out));
+    long read = mem.read(out, 4), write = mem.read(out + 4, 4), copy = call("dup", read);
+    mem.write(out, 4, 0); // F_OWNER_TID
+    mem.write(out + 4, 4, tid);
+    check(0, call("fcntl", read, 15, out));
+    check(0, call("fcntl", copy, 10, 23)); // F_SETSIG
+    check(-1, call("fcntl", copy, 10, 65));
+    check(22, mem.read(errno, 4));
+    check(23, call("fcntl", read, 11)); // F_GETSIG is shared
+    check(0, call("fcntl", read, 4, 0x2800));
+    check(0x2800, call("fcntl", copy, 3));
+    check(0, call("fcntl", copy, 4, 0));
+    check(0, call("fcntl", read, 3));
+    mem.write(out + 4, 4, 0x7fffffff);
+    check(-1, call("fcntl", copy, 15, out));
+    check(3, mem.read(errno, 4));
+    check(0, call("syscall", 25, copy, 16, out));
+    check(tid, mem.read(out + 4, 4));
+    for (long fd : new long[]{read, write, copy}) check(0, call("close", fd));
+
+    check(0, call("pthread_getcpuclockid", call("pthread_self"), out));
+    int clock = (int) mem.read(out, 4);
+    check((~(int) tid << 3) | 6, clock);
+    check(0, call("clock_gettime", clock, out));
+    check(0, call("syscall", 114, clock, 0));
+    check(22, call("clock_nanosleep", clock, 0, out, 0));
+    check(-1, call("syscall", 115, clock, 0, out, 0));
+    check(22, mem.read(errno, 4));
+    check(3, call("pthread_getcpuclockid", -1, out));
+
+    // A disarmed timer, then an absolute deadline already past. The kernel writes a 32-bit ID.
+    mem.fill(out, 128, 0);
+    mem.write(out + 12, 4, 1); // SIGEV_NONE
+    mem.write(out + 68, 4, 123);
+    check(0, call("syscall", 107, clock, out, out + 64));
+    long timer = mem.read(out + 64, 4);
+    check(123, mem.read(out + 68, 4));
+    mem.write(out + 8, 8, 1_000_000_000);
+    check(-1, call("syscall", 110, timer, 1, out, 0));
+    check(22, mem.read(errno, 4));
+    mem.write(out + 8, 8, 0);
+    mem.write(out + 24, 8, 1);
+    check(0, call("syscall", 110, timer, 1, out, 0));
+    check(0, call("syscall", 108, timer, out));
+    check(0, mem.read(out + 16, 8));
+    check(0, mem.read(out + 24, 8));
+    check(0, call("syscall", 111, timer));
+    check(-1, call("syscall", 108, timer, out));
+    check(22, mem.read(errno, 4));
+  }
+
   private void process(long out) {
+    check(0, call("syscall", 147, -1, 10000, -1));
+    check(-1, call("syscall", 149, -1, 0, -1));
+    check(1, mem.read(call("__errno"), 4));
+    check(10000, call("syscall", 151, 0));
+    check(10000, call("setfsgid", -1));
+    check(0, call("syscall", 150, out, out + 4, out + 8));
+    for (int i = 0; i < 3; i++) check(10000, mem.read(out + i * 4, 4));
+    check(-1, call("syscall", 148, 0, out, out));
+    check(14, mem.read(call("__errno"), 4));
     int cpus = (int) call("sysconf", 0x61);
     int bytes = 8 * ((cpus + 63) / 64);
     long mask = mem.allocate(bytes + 8);
@@ -192,9 +296,10 @@ final class ArmLibcTest {
   }
 
   private void masksAndLocks(long out) throws Exception {
+    long initial = 1L << 2 | 1L << 9 | 1L << 12; // ART blocks SIGQUIT, SIGUSR1 and SIGPIPE.
     mem.write(out, 8, (1L << 8) | (1L << 18) | 3);
     check(0, call("sigprocmask", 2, out, out + 8));
-    check(0, mem.read(out + 8, 8));
+    check(initial, mem.read(out + 8, 8));
     check(0, call("pthread_sigmask", -1, 0, out + 8)); // query ignores how
     check(3, mem.read(out + 8, 8)); // SIGKILL and SIGSTOP excluded
     mem.write(out, 8, 1);
@@ -219,8 +324,16 @@ final class ArmLibcTest {
     var task = new java.util.concurrent.FutureTask<Void>(() -> {
       ArmLibcTest other = new ArmLibcTest(rt);
       try {
+        check(state.tid, other.call("pthread_gettid_np", state.threadId));
+        check(0, other.call("pthread_getcpuclockid", state.threadId, out));
+        check((~state.tid << 3) | 6, (int) mem.read(out, 4));
+        check(0, other.call("clock_gettime", mem.read(out, 4), out));
+        check(0, other.call("pthread_getcpuclockid", other.state.threadId, out));
+        int ownClock = (int) mem.read(out, 4);
+        if (ownClock >= 0 || (~ownClock >>> 3) != other.state.tid) throw new AssertionError("bad thread clock " + ownClock);
         check(0, other.call("sigprocmask", 0, 0, out));
-        check(0, mem.read(out, 8));
+        check(initial, mem.read(out, 8)); // independently attached, not a pthread of the caller
+        mem.write(out, 8, 0);
         check(0, other.call("pthread_rwlock_tryrdlock", lock));
         check(0, other.call("pthread_rwlock_unlock", lock));
         check(1, other.call("pthread_rwlock_unlock", lock));
@@ -245,6 +358,37 @@ final class ArmLibcTest {
     check(0, call("pthread_rwlock_unlock", lock));
     check(0, call("pthread_rwlock_destroy", lock));
     mem.free(lock);
+  }
+
+  // The device test for glob also starts a shell. Exercise the guest-only part independently.
+  private void glob(long out) {
+    String dir = rt.vm.storage.tempDir() + "/names";
+    check(0, call("mkdir", text(dir), 0700));
+    for (String name : List.of("a", "b", ".hidden")) check(0, call("mkdir", text(dir + "/" + name), 0700));
+    long pattern = text(dir + "/[a-z]"), extra = text(dir + "/.h*"), missing = text(dir + "/no*");
+    int before = mem.used();
+    mem.write(out + 16, 8, 1);
+    check(0, call("glob", pattern, 2 | 8, 0, out)); // DOOFFS | MARK
+    check(2, mem.read(out, 8));
+    check(2, mem.read(out + 8, 8));
+    check(0, call("glob", extra, 1 | 2, 0, out)); // APPEND | DOOFFS
+    long vector = mem.read(out + 32, 8);
+    check(3, mem.read(out, 8));
+    check(1, mem.read(out + 8, 8));
+    check(0, mem.read(vector, 8));
+    int at = 1;
+    for (String suffix : List.of("a/", "b/", ".hidden")) {
+      String name = mem.string(mem.read(vector + 8L * at++, 8));
+      if (!name.equals(dir + "/" + suffix)) throw new AssertionError(name);
+    }
+    check(0, mem.read(vector + 32, 8));
+    call("globfree", out);
+    check(-3, call("glob", missing, 0, 0, out));
+    check(0, call("glob", missing, 16, 0, out)); // NOCHECK
+    check(1, mem.read(out, 8));
+    check(0, mem.read(out + 8, 8));
+    call("globfree", out);
+    check(before, mem.used());
   }
 
   private void nativeFiles(long out) {
@@ -345,6 +489,34 @@ final class ArmLibcTest {
     check(0, call("close", source));
   }
 
+  /** A map keeps its original protection limit after the region loses write access and its descriptors close. */
+  private void sharedMemory() {
+    int before = mem.used();
+    int size = ArmMemory.PAGE + 4096;
+    check(-22, call("ASharedMemory_create", 0, 0));
+    long fd = call("ASharedMemory_create", 0, size);
+    check(-1, call("mmap", 0, Long.MAX_VALUE, 1, 1, fd, 4096));
+    check(22, mem.read(call("__errno"), 4));
+    long first = call("mmap", 0, size, 1, 1, fd, 0);
+    check(0, call("ASharedMemory_setProt", fd, 1));
+    long view = call("mmap", 0, ArmMemory.PAGE, 1, 1, fd, 4096);
+    check(0, call("close", fd));
+    check(-1, call("mprotect", first + size, 4096, 3)); // the unused part of the last 64 KiB
+    check(0, call("mprotect", first + ArmMemory.PAGE, 4096, 3));
+    mem.write(first + ArmMemory.PAGE, 4, 123);
+    check(123, mem.read(view + ArmMemory.PAGE - 4096, 4));
+    check(-1, call("mprotect", view + 4096, 4096, 3));
+    check(13, mem.read(call("__errno"), 4));
+    try {
+      mem.write(view, 4, 1);
+      throw new AssertionError("write through a read-only shared mapping");
+    } catch (ArmMemory.Fault expected) {}
+    check(0, call("munmap", first, size));
+    check(123, mem.read(view + ArmMemory.PAGE - 4096, 4));
+    check(0, call("munmap", view, ArmMemory.PAGE));
+    check(before, mem.used());
+  }
+
   private void events(long out) {
     long fd = call("eventfd", 0, 0x80800);
     long poll = call("epoll_create1", 0);
@@ -415,6 +587,31 @@ final class ArmLibcTest {
     check(Double.doubleToRawLongBits(-0.0), cpu.v[0]);
   }
 
+  /** Moving a private, read-only file view keeps the offset, file identity and access in /proc. */
+  private void movedFileMapping() {
+    long path = text(rt.vm.storage.tempDir() + "/mapped");
+    long fd = call("open", path, 0x242, 0600);
+    check(0, call("ftruncate", fd, 12288));
+    long base = call("mmap", 0, 4096, 1, 2, fd, 4096);
+    check(1L << 32, base);
+    check(0, call("close", fd));
+    long next = call("mmap", base + 4096, 4096, 0, 0x22, -1, 0);
+    check(base + 4096, next);
+    String original = mapping(base);
+    if (!original.startsWith("r--p 00001000 ") || !original.endsWith("/mapped")) throw new AssertionError(original);
+    long moved = call("mremap", base, 4096, 8192, 1);
+    if (moved < 0 || moved == base || !mapping(moved).equals(original)) throw new AssertionError("remap at " + moved);
+    check(ArmMemory.READ, mem.access(moved + 4096));
+    check(0, call("munmap", moved, 8192));
+    check(0, call("munmap", next, 4096));
+  }
+
+  private String mapping(long base) {
+    String prefix = String.format(java.util.Locale.ROOT, "%012x-", base);
+    String line = ArtProc.maps(rt.vm, false).lines().filter(l -> l.startsWith(prefix)).findFirst().orElseThrow();
+    return line.substring(line.indexOf(' ') + 1);
+  }
+
   /** Every kind of descriptor gets the lowest free number, and dup2 works on all of them. */
   private void numbers() {
     long ends = mem.allocate(8), set = mem.allocate(16), path = text(rt.vm.storage.tempDir() + "/numbers");
@@ -427,6 +624,16 @@ final class ArmLibcTest {
     check(0, call("pipe", ends));
     check(first + 1, mem.read(ends, 4)); // the number that was closed
     check(first + 3, mem.read(ends + 4, 4));
+    long saved = call("dup", 2);
+    check(first + 4, saved);
+    check(-1, call("dup2", 2, -1));
+    check(2, call("dup2", first + 3, 2));
+    check(-1, call("dup2", 999, 2)); // a bad source leaves stderr redirected
+    check(3, call("write", 2, path, 3));
+    check(2, call("dup2", saved, 2));
+    check(0, call("close", saved));
+    check(3, call("read", first + 1, set, 16));
+    check(mem.read(path, 2), mem.read(set, 2));
     check(200, call("dup2", first + 1, 200));
     check(201, call("fcntl", first, 0, 200));
     check(3, call("write", first + 3, path, 3));
@@ -481,17 +688,144 @@ final class ArmLibcTest {
     for (long fd : new long[]{a, b, event, poll}) check(0, call("close", fd));
   }
 
+  private void looperCallbacks(long main, long callback, long out) {
+    Loopers loops = rt.vm.framework.loopers;
+    long fd = call("eventfd", 1, 0x800);
+    // A descriptor already ready at addFd must be delivered, unless removed before dispatch.
+    check(1, call("ALooper_addFd", main, fd, -1, 1, callback, 0));
+    check(1, call("ALooper_removeFd", main, fd));
+    if (loops.dispatch(rt.vm.framework.now())) throw new AssertionError("removed callback still queued");
+    check(1, call("ALooper_addFd", main, fd, -1, 1, callback, 0));
+    check(8, call("read", fd, out, 8));
+    loops.dispatch(rt.vm.framework.now());
+    check(1, call("ALooper_removeFd", main, fd)); // the stale event never ran the zero-returning callback
+    check(1, call("ALooper_addFd", main, fd, -1, 1, callback, 0));
+    check(8, call("write", fd, out, 8));
+    check(8, call("write", fd, out, 8));
+    if (!loops.dispatch(rt.vm.framework.now())) throw new AssertionError("eventfd not dispatched");
+    check(0, call("ALooper_removeFd", main, fd));
+    if (loops.dispatch(rt.vm.framework.now())) throw new AssertionError("duplicate eventfd dispatch");
+    check(1, call("ALooper_addFd", main, fd, -1, 1, callback, 0));
+    check(0, call("close", fd));
+    if (loops.dispatch(rt.vm.framework.now())) throw new AssertionError("closed descriptor still queued");
+
+    // The timer outlives its original fd. Its duplicate has an independent registration.
+    long timer = call("timerfd_create", 1, 0x800);
+    long other = call("dup", timer);
+    check(1, call("ALooper_addFd", main, other, -1, 1, callback, 0));
+    long spec = mem.allocate(32);
+    mem.write(spec + 24, 8, 1);
+    check(0, call("timerfd_settime", timer, 1, spec, 0));
+    check(0, call("close", timer));
+    check(-2, call("ALooper_pollOnce", 0, 0, 0, 0));
+    check(0, call("ALooper_removeFd", main, other));
+    check(0, call("close", other));
+    mem.free(spec);
+
+    long clock = call("AChoreographer_getInstance");
+    if (clock == 0) throw new AssertionError("no main choreographer");
+    call("AChoreographer_registerRefreshRateCallback", clock, callback, out);
+    call("AChoreographer_unregisterRefreshRateCallback", clock, callback, out);
+    check(-3, call("ALooper_pollOnce", 25, 0, 0, 0));
+    call("AChoreographer_postFrameCallback", clock, callback, out);
+    check(-2, call("ALooper_pollOnce", 1000, 0, 0, 0));
+    if (loops.dispatch(rt.vm.framework.now())) throw new AssertionError("pollOnce left its frame queued");
+  }
+
+  private void threadAttributes(long out) {
+    long attr = out + 16, time = out + 80;
+    check(0, call("pthread_condattr_init", attr));
+    check(0, call("pthread_condattr_setclock", attr, 1));
+    check(0, call("pthread_condattr_getclock", attr, out));
+    check(1, mem.read(out, 4));
+    check(0, call("pthread_condattr_destroy", attr));
+
+    check(0, call("sem_init", attr, 0, 1));
+    mem.write(time + 8, 8, 1_000_000_000);
+    check(-1, call("sem_clockwait", attr, 3, time));
+    check(22, mem.read(state.tls + 96, 4));
+    check(0, call("sem_clockwait", attr, 1, time)); // take an available permit even with a bad deadline
+    check(-1, call("sem_clockwait", attr, 1, time));
+    check(22, mem.read(state.tls + 96, 4));
+    mem.fill(time, 16, 0);
+    check(-1, call("sem_clockwait", attr, 0, time));
+    check(110, mem.read(state.tls + 96, 4));
+    check(0, call("sem_destroy", attr));
+
+    // Return the initial sp. Joining must free TLS but leave the caller's stack allocated.
+    long sp = mem.executable(new byte[]{(byte) 0xe0, 3, 0, (byte) 0x91, (byte) 0xc0, 3, 0x5f, (byte) 0xd6});
+    int size = 32 << 10, before = mem.used();
+    long stack = mem.allocate(size);
+    check(0, call("pthread_attr_init", attr));
+    check(0, call("pthread_attr_setstack", attr, ArmMemory.SPACE - 16, size));
+    check(22, call("pthread_create", out, attr, sp, 0));
+    check(0, call("pthread_attr_setstack", attr, stack, size));
+    check(0, call("pthread_create", out, attr, sp, 0));
+    check(0, call("pthread_attr_destroy", attr));
+    check(0, call("pthread_join", mem.read(out, 8), out + 8));
+    check(stack + size, mem.read(out + 8, 8));
+    mem.free(stack);
+    check(before, mem.used());
+  }
+
+  private void piFutexes(long word) throws Exception {
+    long past = word + 8, errno = call("__errno");
+    mem.fill(word, 24, 0);
+    check(-1, call("syscall", 98, word + 1, 134, 0, 0));
+    check(22, mem.read(errno, 4));
+    check(-1, call("syscall", 98, 0, 134, 0, 0));
+    check(14, mem.read(errno, 4));
+    check(-1, call("syscall", 98, word, 134, 0, 1));
+    check(14, mem.read(errno, 4));
+    check(0, call("syscall", 98, word, 134, 0, past)); // free even after the deadline
+    check(state.tid, mem.read(word, 4));
+    check(-1, call("syscall", 98, word, 136, 0, 0));
+    check(35, mem.read(errno, 4));
+
+    Thread other = rt.vm.threads.serviceWorker("apksim-pi-test", () -> {
+      int tid = rt.state().tid;
+      check(-1, rt.libc.sync.futex(word, 135, 0, 0, 0, 0, tid)); // not the owner
+      check(-11, rt.libc.sync.futex(word, 136, 0, 0, 0, 0, tid));
+      check(-110, rt.libc.sync.futex(word, 141, 0, past, 0, 0, tid)); // LOCK_PI2
+    });
+    other.start();
+    other.join(5000);
+    if (other.isAlive()) throw new AssertionError("PI lock ignored deadline");
+    rt.vm.threads.checkFailure();
+    check(0x80000000L | state.tid, mem.read(word, 4));
+    check(0, call("syscall", 98, word, 135, 0, 0)); // no handoff to the expired waiter
+    check(0, mem.read(word, 4));
+  }
+
   private void run() throws Exception {
     edges();
     aligned();
     long out = mem.allocate(128);
+    if (rt.host == null) piFutexes(out);
+    limitsAndClocks(out);
     process(out);
     masksAndLocks(out);
+    if (rt.host == null) threadAttributes(out);
     nativeFiles(out);
+    glob(out);
     sharedDescriptors(out);
+    if (mem.host == null) sharedMemory();
     events(out);
     arithmetic();
     numbers();
+    if (rt.host == null) {
+      long link = text("/proc/thread-self");
+      for (long path : new long[]{0, 3}) {
+        check(-1, call("syscall", 56, -100, path, 0, 0)); // openat
+        check(14, mem.read(call("__errno"), 4));
+        check(-1, call("readlinkat", -100, path, out, 64));
+        check(14, mem.read(call("__errno"), 4));
+      }
+      check(-1, call("syscall", 78, -100, link, 0, 64));
+      check(14, mem.read(call("__errno"), 4));
+      check(1, call("readlinkat", -100, link, out, 1));
+      mem.free(link);
+    }
     long exe = text("/proc/self/exe");
     check(0, call("lstat64", exe, out));
     check(0120000, mem.read(out + 16, 4) & 0170000);
@@ -582,6 +916,29 @@ final class ArmLibcTest {
     long time = mem.allocate(32);
     mem.write(time + 24, 8, 1);
     long callback = mem.executable(new byte[]{0, 0, (byte) 0x80, 0x52, (byte) 0xc0, 3, 0x5f, (byte) 0xd6}); // return 0
+    looperCallbacks(main, callback, out);
+    // A worker with a Java queue can still pump a guest datagram socket with pollOnce.
+    var poller = new java.util.concurrent.FutureTask<Void>(() -> {
+      ArmLibcTest worker = new ArmLibcTest(rt);
+      try {
+        rt.vm.framework.loopers.invoke(Loopers.LOOPER, null, "prepare()V", new Object[0]);
+        long loop = worker.call("ALooper_prepare", 1);
+        long socket = worker.call("socket", 2, 2, 0);
+        try {
+          check(-1, worker.call("ALooper_addFd", main, socket, -1, 2, callback, 0));
+          check(1, worker.call("ALooper_addFd", loop, socket, -1, 2, callback, 0));
+          check(-2, worker.call("ALooper_pollOnce", 0, 0, 0, 0));
+          check(0, worker.call("ALooper_removeFd", loop, socket)); // callback returned 0
+          check(1, worker.call("ALooper_addFd", loop, socket, 17, 2, 0, 0));
+          check(17, worker.call("ALooper_pollOnce", 0, 0, 0, 0));
+        } finally { check(0, worker.call("close", socket)); }
+        return null;
+      } finally { rt.detach(); }
+    });
+    Thread worker = new Thread(poller, "apksim-arm-poll-test");
+    worker.setDaemon(true);
+    worker.start();
+    poller.get(5, java.util.concurrent.TimeUnit.SECONDS);
     check(1, call("ALooper_addFd", main, fd, -1, 1, callback, 0));
     check(0, call("timerfd_settime", fd, 1, time, 0));
     if (!rt.vm.framework.loopers.dispatch(rt.vm.framework.now())) throw new AssertionError("timer not dispatched");
@@ -606,6 +963,7 @@ final class ArmLibcTest {
     check(0, call("close", writer));
     check(0, call("close", poll));
 
+    movedFileMapping();
     // Dart reserves nearly 8 GiB to find a 4 GiB aligned region for compressed pointers.
     int idle = mem.used();
     long block = call("mmap", 0, 4096, 3, 0x22, -1, 0);
@@ -621,6 +979,14 @@ final class ArmLibcTest {
     long region = call("mmap", 0, 0x1fffff000L, 0, 0x4022, -1, 0);
     check(1L << 32, region);
     check(idle, mem.used());
+    // Reserving virtual address space must not turn it into resident pages in smaps.
+    String smaps = ArtProc.maps(rt.vm, true);
+    int row = smaps.indexOf("000100000000-0002fffff000 ---p ");
+    if (row < 0) throw new AssertionError("missing reservation: " + smaps);
+    String[] metrics = smaps.substring(row).split("\n", 6);
+    long[] expectedKb = {0x1fffff000L / 1024, 0, 0, 0};
+    for (int i = 0; i < expectedKb.length; i++)
+      check(expectedKb[i], Long.parseLong(metrics[i + 1].split("\\s+")[1]));
     check(0, call("munmap", region + (1L << 32), 0xfffff000L));
     check(region, call("mmap", region, 4096, 3, 0x32, -1, 0));
     check(idle + 4096, mem.used());

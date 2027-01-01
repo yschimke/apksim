@@ -1,6 +1,8 @@
 package dev.apksim;
 
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.PorterDuff;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Binder;
@@ -138,14 +140,21 @@ final class CarWire {
     if (b == null) return null;
     b.setClassLoader(CarWire.class.getClassLoader());
     Object of = b.get("obj");
-    return switch (b.getInt("type")) {
+    Icon icon = switch (b.getInt("type")) {
+      case -1 /* TYPE_UNKNOWN: createFromIcon's, but for a resource or an address */ -> of instanceof Icon framework ? framework : null;
       case 1 /* TYPE_BITMAP */ -> of instanceof Bitmap bitmap ? Icon.createWithBitmap(bitmap) : null;
       case 5 /* TYPE_ADAPTIVE_BITMAP */ -> of instanceof Bitmap bitmap ? Icon.createWithAdaptiveBitmap(bitmap) : null;
-      case 2 /* TYPE_RESOURCE */ -> Icon.createWithResource(b.getString("string1") != null ? b.getString("string1") : String.valueOf(of), b.getInt("int1"));
+      // The package: string1, or before androidx.core 1.5 (the car library's 1.0.0 has 1.3) in the resource's name, "a.b:drawable/c".
+      case 2 /* TYPE_RESOURCE */ -> Icon.createWithResource(b.getString("string1") != null ? b.getString("string1") : String.valueOf(of).split(":", 2)[0], b.getInt("int1"));
       case 3 /* TYPE_DATA */ -> of instanceof byte[] data ? Icon.createWithData(data, b.getInt("int1"), b.getInt("int2")) : null;
       case 4 /* TYPE_URI */ -> of instanceof String uri ? Icon.createWithContentUri(Uri.parse(uri)) : null;
+      case 6 /* TYPE_URI_ADAPTIVE_BITMAP */ -> of instanceof String uri ? Icon.createWithAdaptiveBitmapContentUri(Uri.parse(uri)) : null;
       default -> null;
     };
+    if (icon == null) return null;
+    if (b.get("tint_list") instanceof ColorStateList tint) icon.setTintList(tint);
+    if (b.getString("tint_mode") != null) icon.setTintMode(PorterDuff.Mode.valueOf(b.getString("tint_mode")));
+    return icon;
   }
 
   /** An object of the library's: its class and its fields, `"HandshakeInfo", "mHostPackageName", "a.b", ...`. */

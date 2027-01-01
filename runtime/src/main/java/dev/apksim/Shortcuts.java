@@ -13,6 +13,7 @@ import android.content.res.TypedArray;
 import android.content.res.XmlResourceParser;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
+import android.provider.Settings;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -49,7 +50,7 @@ final class Shortcuts {
     List<ShortcutInfo> out = new ArrayList<>(manifest(app, activity));
     List<ShortcutInfo> dynamic = new ArrayList<>();
     for (ShortcutInfo s : manager(app).getDynamicShortcuts()) if (activity.equals(under(app, s))) dynamic.add(s);
-    dynamic.sort(Comparator.comparingInt(ShortcutInfo::getRank));
+    dynamic.sort(Comparator.comparingInt(ShortcutInfo::getRank).thenComparingInt(ShadowSimShortcutManager::place));
     out.addAll(dynamic);
     return out;
   }
@@ -111,12 +112,41 @@ final class Shortcuts {
     }
   }
 
-  /** As LauncherApps.startShortcut: with all of its intents, the last on top. */
-  static void start(Application app, ShortcutInfo s) {
+  /**
+   * As LauncherApps.startShortcut: ID as the app has it now, which may not be what the screen still shows, with all of its
+   * intents, the last on top. Returns why it did not start, or null.
+   */
+  static String start(Application app, String id) {
+    ShortcutInfo s = find(app, id);
+    if (s == null) return "the shortcut " + id + " is no longer there";
+    if (!enabled(s)) return "the shortcut " + s.getId() + " is disabled";
     Intent[] intents = s.getIntents();
-    if (intents == null || intents.length == 0) return;
+    if (intents == null || intents.length == 0) return "the shortcut " + s.getId() + " has no intent";
+    for (Intent intent : intents) {
+      if (opens(app, intent)) continue;
+      ComponentName named = intent.getComponent();
+      return "the shortcut " + s.getId() + (named != null ? " names no activity there is: " + named.flattenToShortString() : " has an intent nothing opens: " + intent);
+    }
     intents[0].addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     app.startActivities(intents);
+    return null;
+  }
+
+  /** Whether Host has something to do for INTENT: all of them are asked before the first starts, as half a stack helps nobody. */
+  private static boolean opens(Application app, Intent intent) {
+    ComponentName named = intent.getComponent();
+    if (named != null) {
+      return intent.resolveActivityInfo(app.getPackageManager(), 0) != null
+          || !named.getPackageName().equals(app.getPackageName()) && SystemLink.startable(named);
+    }
+    if (app.getPackageManager().resolveActivity(intent, 0) != null || SystemLink.resolve(intent) != null) return true;
+    if (intent.getPackage() != null) return false;
+    String action = intent.getAction();
+    // What Host answers without an activity: the Mac's (DeviceControls.openOnHost) and the note about Settings.
+    if (Intent.ACTION_CHOOSER.equals(action) || Intent.ACTION_SEND.equals(action) || Settings.ACTION_SETTINGS.equals(action)) return true;
+    String scheme = !Intent.ACTION_VIEW.equals(action) || intent.getData() == null ? null : intent.getData().getScheme();
+    // (A web link has no stand-in for a browser when the app's <queries> name none, and opens all the same.)
+    return "mailto".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
   }
 
   /** ACTIVITY's enabled shortcuts in the manifest, as ShortcutParser reads them. */

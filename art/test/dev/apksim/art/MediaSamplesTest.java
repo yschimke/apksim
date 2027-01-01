@@ -44,7 +44,8 @@ public final class MediaSamplesTest {
       expect(all[i], info);
       boolean isEncoder = (int) vm.call(info, "isEncoder", "()Z") != 0;
       String type = ((String[]) vm.call(info, "getSupportedTypes", "()[Ljava/lang/String;"))[0];
-      boolean nativeVideo = type.startsWith("video/") && dev.apksim.video.MacCodecs.supported(type, isEncoder);
+      boolean nativeVideo = type.startsWith("video/") && (isEncoder
+          ? dev.apksim.video.MacCodecs.nativeAvcEncoder() : dev.apksim.video.MacCodecs.supported(type, false));
       expect(nativeVideo ? 1 : 0, vm.call(info, "isHardwareAccelerated", "()Z"));
       expect(nativeVideo ? 0 : 1, vm.call(info, "isSoftwareOnly", "()Z"));
       String name = (String) vm.call(info, "getName", "()Ljava/lang/String;");
@@ -113,6 +114,43 @@ public final class MediaSamplesTest {
     expect(1, egl.call(vm, "eglTerminate", "Z", new Object[]{display}));
   }
 
+  /** Flush invalidates even callbacks already posted. Only a fresh start may return input slots. */
+  private static void asyncRestart(Vm vm, String mime, Object format, Object surface, long now) {
+    Object codec = vm.callStatic(CODEC, "createDecoderByType", "(Ljava/lang/String;)" + CODEC, mime);
+    int[] inputs = {0}, index = {-1};
+    Vm.Obj cb = Guest.callback("Landroid/media/MediaCodec$Callback;", (name, args) -> {
+      if (name.startsWith("onError")) throw new AssertionError("async decoder error for " + mime);
+      if (name.startsWith("onInputBufferAvailable")) {
+        inputs[0]++;
+        index[0] = (int) args[1];
+        vm.call(codec, "getInputBuffer", "(I)Ljava/nio/ByteBuffer;", index[0]);
+      }
+      return null;
+    });
+    Object handler = vm.construct("Landroid/os/Handler;", "(Landroid/os/Looper;)V", vm.framework.loopers.mainLooper());
+    try {
+      vm.call(codec, "setCallback", "(Landroid/media/MediaCodec$Callback;Landroid/os/Handler;)V", cb, handler);
+      vm.call(codec, "configure", "(" + FORMAT + "Landroid/view/Surface;Landroid/media/MediaCrypto;I)V",
+          format, surface, null, 0);
+      vm.call(codec, "start", "()V");
+      for (int cycle = 0; cycle < 2; cycle++) {
+        int before = inputs[0];
+        vm.call(codec, "flush", "()V");
+        while (vm.framework.loopers.dispatch(now)) {}
+        expect(before, inputs[0]);
+        if (index[0] >= 0) fails(IllegalStateException.class,
+            () -> vm.call(codec, "getInputBuffer", "(I)Ljava/nio/ByteBuffer;", index[0]));
+        vm.call(codec, "start", "()V");
+        fails(IllegalStateException.class, () -> vm.call(codec, "start", "()V"));
+        while (vm.framework.loopers.dispatch(now)) {}
+        if (inputs[0] <= before) throw new AssertionError("no input after restart for " + mime);
+      }
+      vm.call(codec, "stop", "()V");
+    } finally {
+      vm.call(codec, "release", "()V");
+    }
+  }
+
   /** Compare actual posted pixels against the retriever, including a seek beyond the first decode batch. */
   private static void playback(Vm vm, String name, Object player, Object retriever, Object extractor) {
     long[] now = {2000};
@@ -169,6 +207,7 @@ public final class MediaSamplesTest {
     while (vm.framework.loopers.dispatch(now[0])) {}
     expect(end, posts[0]);
     if (!name.endsWith(".mp4")) return;
+    asyncRestart(vm, trackMime, trackFormat, surface.surface, now[0]);
     vm.call(extractor, "selectTrack", "(I)V", 0);
     Object format = vm.call(extractor, "getTrackFormat", "(I)" + FORMAT, 0);
     String mime = (String) vm.call(format, "getString", "(Ljava/lang/String;)Ljava/lang/String;", "mime");
@@ -222,6 +261,7 @@ public final class MediaSamplesTest {
     expect(end + outputCount - 3, posts[0]); // Two went to other surfaces, one was dropped, none at EOS.
     expect(-1, vm.call(codec, "dequeueInputBuffer", "(J)I", 0L));
     vm.call(codec, "flush", "()V");
+    fails(IllegalStateException.class, () -> vm.call(codec, "start", "()V"));
     expect(0, vm.call(codec, "dequeueInputBuffer", "(J)I", 0L));
     vm.call(codec, "release", "()V");
     vm.call(extractor, "unselectTrack", "(I)V", 0);
@@ -247,7 +287,7 @@ public final class MediaSamplesTest {
         vm.call(extractor, "setDataSource", "(Ljava/io/FileDescriptor;JJ)V", fd, 41L, (long) bytes.length);
         vm.call(retriever, "setDataSource", "(Ljava/io/FileDescriptor;JJ)V", fd, 41L, (long) bytes.length);
         vm.call(player, "setDataSource", "(Ljava/io/FileDescriptor;JJ)V", fd, 41L, (long) bytes.length);
-        expect(7, original.place[0]);
+        expect(7L, original.place[0]);
       }
       // The caller closed its descriptor. Replacing the input clears the previous file's facts.
       boolean video = name.endsWith(".mp4") || name.startsWith("vp");
@@ -311,14 +351,14 @@ public final class MediaSamplesTest {
           Object muxer = vm.construct("Landroid/media/MediaMuxer;", "(Ljava/io/FileDescriptor;I)V", fd, 0);
           expect(0, vm.call(muxer, "addTrack", "(Landroid/media/MediaFormat;)I", format));
           vm.call(muxer, "start", "()V");
-          expect(77, original.place[0]);
+          expect(77L, original.place[0]);
           Object info = vm.construct("Landroid/media/MediaCodec$BufferInfo;");
           vm.call(info, "set", "(IIJI)V", 11, n, pts, 1);
           vm.call(muxer, "writeSampleData", "(ILjava/nio/ByteBuffer;Landroid/media/MediaCodec$BufferInfo;)V", 0, buf, info);
           vm.call(muxer, "stop", "()V");
           vm.call(muxer, "release", "()V");
           expect(true, original.open());
-          expect(77, original.place[0]);
+          expect(77L, original.place[0]);
           if (original.size() <= n || original.size() >= 4096) throw new AssertionError("wrong MP4 size");
         }
       }

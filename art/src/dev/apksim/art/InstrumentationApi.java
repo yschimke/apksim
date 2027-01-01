@@ -4,6 +4,7 @@ import dev.apksim.ArtManifest;
 import dev.apksim.art.Vm.Obj;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 /** The test APK and the app share one registry, installed before either can initialize a class. */
@@ -15,12 +16,19 @@ final class InstrumentationApi {
   private Obj instrumentation = new Obj(INSTRUMENTATION);
   private static final String MONITOR = "Landroid/app/Instrumentation$ActivityMonitor;";
   private static final String RESULT = "Landroid/app/Instrumentation$ActivityResult;";
+  private static final String ACTIVITY = "Landroid/app/Activity;";
+  private static final String BY_NAME = "(Ljava/lang/String;" + RESULT + "Z)";
+  private static final String BY_FILTER = "(" + IntentFilters.TYPE + RESULT + "Z)";
   private static final String INTENTS = "Landroidx/test/runner/intent/";
   private final List<Obj> monitors = new CopyOnWriteArrayList<>();
   private Obj activityMonitor, applicationMonitor, intentMonitor;
-  private final Obj testContext = new Obj("Landroid/content/Context;");
+  private Obj testContext;
   private Obj arguments;
+  private volatile Thread tester;
+  static boolean isTester(Vm vm) { return vm.instrumentation != null && vm.instrumentation.tester == Thread.currentThread(); }
   private final BlockingQueue<FutureTask<Object>> requests = new LinkedBlockingQueue<>();
+  /** Puts the permissions back that the run started with (Permissions.keep). */
+  Runnable grants;
   private ExecutorService tests;
   final ArtManifest manifest;
   final Resources test;
@@ -39,28 +47,32 @@ final class InstrumentationApi {
     // when both packages use 0x7f. The archive is the launcher's test APK, never a guest path.
     test = new Resources(guest);
     test.configure(apk, locale);
+    test.path = "/data/app/" + testPackage + "/base.apk";
     manifest.resources = id -> {
       var value = test.resolve(id, 0);
       return value == null ? 0 : value.data();
     };
-    Obj resources = new Obj("Landroid/content/res/Resources;");
-    resources.data = test;
     Extras extras = new Extras();
     extras.values.putAll(args);
     arguments = Extras.peer(extras);
-    testContext.data = new Dynamic.Target() {
+  }
+
+  // Install the package after the target and its device configuration are ready. Both APKs
+  // may use the same IDs, including inside the drawable or style returned to app code.
+  private synchronized Obj testContext(Vm guest) {
+    if (testContext != null) return testContext;
+    Obj context = new Obj(Contexts.TYPE);
+    Contexts.keep(context, guest.resources.packageScope(test.path));
+    context.data = new Dynamic.Target() {
       public boolean matches(String key) {
-        return key.equals("getPackageName()Ljava/lang/String;") || key.equals("getResources()Landroid/content/res/Resources;")
-            || test.handles("Landroid/content/Context;", key, testContext, null);
+        return key.equals("getPackageName()Ljava/lang/String;") || key.equals("getPackageCodePath()Ljava/lang/String;")
+            || key.equals("getPackageResourcePath()Ljava/lang/String;");
       }
       public Object call(Vm vm, String key, Object[] words) {
-        return switch (key) {
-          case "getPackageName()Ljava/lang/String;" -> testPackage;
-          case "getResources()Landroid/content/res/Resources;" -> resources;
-          default -> test.lookup(resources, key, java.util.Arrays.copyOfRange(words, 1, words.length));
-        };
+        return key.equals("getPackageName()Ljava/lang/String;") ? manifest.packageName() : test.path;
       }
     };
+    return testContext = context;
   }
 
   // Supply only the runner base. A subclass in the test APK keeps its DEX, including newApplication
@@ -69,9 +81,28 @@ final class InstrumentationApi {
     return owner.equals(RUNNER) || owner.equals("Landroid/support/test/runner/AndroidJUnitRunner;");
   }
 
-  static boolean registry(String owner) {
-    return isRunner(owner) || owner.equals("Landroidx/test/platform/app/InstrumentationRegistry;")
-        || owner.equals("Landroidx/test/InstrumentationRegistry;") || owner.equals("Landroid/support/test/InstrumentationRegistry;");
+  private static final List<String> REGISTRIES = List.of("Landroidx/test/platform/app/InstrumentationRegistry;", "Landroidx/test/InstrumentationRegistry;",
+      "Landroid/support/test/InstrumentationRegistry;");
+  private static final String REGISTER = "(Landroid/app/Instrumentation;Landroid/os/Bundle;)V";
+
+  /** Registries of the test APK that a shrinker took registerInstance from: the engine answers for them, as nothing can fill them in. */
+  private final Set<String> stripped = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  boolean answersFor(String type) { return stripped.contains(type); }
+  /** Whether an APK's class is such a registry. */
+  boolean stripped(Vm vm, DexClass c) {
+    if (!REGISTRIES.contains(c.type) || c.declared(vm.key("registerInstance", REGISTER)) != null) return false;
+    stripped.add(c.type);
+    return true;
+  }
+
+  /** The test APK's own registries, which libraries also ask by reflection, get what the runner's onCreate gives them. */
+  void publish(Vm vm) {
+    for (String registry : REGISTRIES) {
+      DexClass c = vm.definition(registry);
+      if (c != null && c.declared(vm.key("registerInstance", REGISTER)) != null)
+        vm.callStatic(registry, "registerInstance", REGISTER, instrumentation, arguments);
+    }
   }
 
   Obj peer() { return instrumentation; }
@@ -103,17 +134,83 @@ final class InstrumentationApi {
     }
     String type = "L" + runner.replace('.', '/') + ";";
     if (type.equals(RUNNER) || type.equals("Landroid/support/test/runner/AndroidJUnitRunner;")) {
+      publish(vm);
       vm.framework.application(application);
       return;
     }
     if (!vm.assignable(type, RUNNER) && !vm.assignable(type, INSTRUMENTATION))
       throw new UnsupportedOperationException("unsupported instrumentation " + runner);
     instrumentation = vm.construct(type);
+    publish(vm);
     String name = application == null ? "android.app.Application" : vm.binaryName(application);
     Object app = vm.call(instrumentation, "newApplication", NEW_APP, vm.loaders.app(), name, vm.allocate("Landroid/content/Context;"));
     if (app == null || app != vm.framework.app) throw new UnsupportedOperationException("runner must delegate newApplication to Instrumentation");
     vm.call(instrumentation, "onCreate", "(Landroid/os/Bundle;)V", arguments);
   }
+
+  /** A start counts as a hit even when blocked. Only a real creation or resume can wake a waiter. */
+  private static final class Monitor {
+    final boolean custom, block;
+    final Obj filter, result;
+    final String name;
+    final AtomicInteger hits = new AtomicInteger();
+    volatile Obj last;
+
+    Monitor(Object[] args) {
+      custom = args.length == 0;
+      filter = !custom && args[0] instanceof Obj obj ? obj : null;
+      name = !custom && args[0] instanceof String cls ? cls : null;
+      result = custom ? null : (Obj) args[1];
+      block = !custom && (int) args[2] != 0;
+    }
+
+    boolean matches(Vm vm, Obj activity, Obj intent) {
+      if (custom) return false;
+      if (filter != null) {
+        if (intent == null) return false;
+        Intents i = Intents.of(intent);
+        return IntentFilters.of(filter).match(i.action, i.resolveType(vm), i.data == null ? null : i.data.scheme(),
+            Packages.address(i.data), i.categories) >= 0;
+      }
+      if (name == null) return true;
+      if (activity != null) return name.equals(vm.binaryName(activity.type));
+      Component component = Intents.of(intent).component;
+      return component != null && name.equals(component.name());
+    }
+
+    synchronized void report(Obj activity) {
+      last = activity;
+      notifyAll();
+    }
+
+    Obj take(Vm vm, long timeout) {
+      if (timeout < 0) throw new Vm.Thrown(new IllegalArgumentException("negative timeout"));
+      long start = System.nanoTime();
+      // Only small fixtures run the test on the UI thread. Dispatch their pending launches outside the lock.
+      boolean shared = vm.threads.isMain() && vm.instrumentation.tests == null;
+      for (;;) {
+        if (shared && last == null && !Thread.currentThread().isInterrupted()) idle(vm);
+        synchronized (this) {
+          if (last != null) {
+            Obj activity = last;
+            last = null;
+            return activity;
+          }
+          long left = timeout == 0 ? Long.MAX_VALUE : TimeUnit.MILLISECONDS.toNanos(timeout) - (System.nanoTime() - start);
+          if (left <= 0) return null;
+          try {
+            TimeUnit.NANOSECONDS.timedWait(this, shared ? Math.min(left, 1_000_000) : left);
+          } catch (InterruptedException e) {
+            // A JUnit timeout interrupts its worker. Never leave it waiting after the test ends.
+            Thread.currentThread().interrupt();
+            return null;
+          }
+        }
+      }
+    }
+  }
+
+  private static Monitor monitor(Object obj) { return (Monitor) ((Obj) obj).data; }
 
   /** Consult the guest runner and any ActivityMonitors before resolving a start, even for external intents. */
   boolean intercept(Vm vm, Screen from, Obj intent, int request) {
@@ -127,16 +224,26 @@ final class InstrumentationApi {
           return vm.call(stubber, "getActivityResultForIntent", "(Landroid/content/Intent;)" + RESULT, intent);
         });
     }
-    if (result == null) for (Obj monitor : monitors) {
-      result = (Obj) vm.call(monitor, "onStartActivity", "(Landroid/content/Intent;)" + RESULT, intent);
-      if (result != null) break;
+    if (result == null) for (Obj peer : monitors) {
+      Monitor watch = monitor(peer);
+      if (watch.custom) {
+        result = (Obj) vm.call(peer, "onStartActivity", "(Landroid/content/Intent;)" + RESULT, intent);
+        if (result == null) continue;
+      } else {
+        if (!watch.matches(vm, null, intent)) continue;
+        result = watch.result;
+      }
+      watch.hits.incrementAndGet();
+      if (!watch.custom && !watch.block) return false;
+      if (result == null) return true;
+      break;
     }
     if (result == null) return false;
     if (request >= 0 && from != null) {
       int code = (int) vm.call(result, "getResultCode", "()I");
       Obj data = (Obj) vm.call(result, "getResultData", "()Landroid/content/Intent;");
       Framework.Result reply = new Framework.Result(request, code, Intents.copy(data));
-      vm.framework.loopers.postMain(() -> vm.framework.answer(from, reply));
+      vm.framework.postAnswer(from, reply);
     }
     return true;
   }
@@ -151,6 +258,13 @@ final class InstrumentationApi {
   }
 
   void activity(Vm vm, Obj activity, String event) {
+    if (!monitors.isEmpty() && (event.equals("Created") || event.equals("Resumed"))) {
+      Obj intent = Launches.screen(activity).intent;
+      for (Obj peer : monitors) {
+        Monitor watch = monitor(peer);
+        if (watch.matches(vm, activity, intent)) watch.report(activity);
+      }
+    }
     if (activityMonitor == null) return;
     String stage = LIFECYCLE + "Stage;";
     Object value = vm.callField(stage, event.toUpperCase(Locale.ROOT), stage);
@@ -166,8 +280,9 @@ final class InstrumentationApi {
 
   static final String RESOURCE = "Lorg/junit/rules/ExternalResource;";
 
+  /** Asked where no APK has the class: a test APK without a registry is answered here. */
   static boolean handles(String owner) {
-    return registry(owner) || owner.equals(MONITOR) || owner.equals(RESOURCE) || owner.equals(INSTRUMENTATION) || owner.equals("Landroidx/test/core/app/ApplicationProvider;")
+    return isRunner(owner) || REGISTRIES.contains(owner) || owner.equals(MONITOR) || owner.equals(RESOURCE) || owner.equals(INSTRUMENTATION) || owner.equals("Landroidx/test/core/app/ApplicationProvider;")
         || owner.equals("Lorg/junit/Assert;") || owner.equals("Lorg/junit/Assume;");
   }
 
@@ -177,7 +292,37 @@ final class InstrumentationApi {
     if (owner.equals(RESOURCE) && (k.text().equals("before()V") || k.text().equals("after()V"))) return null;
     if (owner.equals("Lorg/junit/Assert;") || owner.equals("Lorg/junit/Assume;")) return assertion(vm, k, args);
     switch (k.text()) {
-      case "<init>()V" -> { return null; }
+      case "<init>()V", "<init>" + BY_NAME + "V", "<init>" + BY_FILTER + "V" -> {
+        if (owner.equals(MONITOR)) ((Obj) receiver).data = new Monitor(args);
+        return null;
+      }
+      case "equals(Ljava/lang/Object;)Z" -> { return receiver == args[0] ? 1 : 0; }
+      case "hashCode()I" -> { return Header.hash(receiver); }
+      case "addMonitor" + BY_NAME + MONITOR, "addMonitor" + BY_FILTER + MONITOR -> {
+        Obj peer = new Obj(MONITOR);
+        peer.data = new Monitor(args);
+        monitors.add(peer);
+        return peer;
+      }
+      case "checkMonitorHit(" + MONITOR + "I)Z" -> {
+        main(vm, () -> { idle(vm); return null; });
+        if (monitor(args[0]).hits.get() < (int) args[1]) return 0;
+        monitors.remove(args[0]);
+        return 1;
+      }
+      case "waitForMonitor(" + MONITOR + ")" + ACTIVITY, "waitForMonitorWithTimeout(" + MONITOR + "J)" + ACTIVITY -> {
+        Obj activity = monitor(args[0]).take(vm, args.length == 1 ? 0 : (long) args[1]);
+        monitors.remove(args[0]);
+        return activity;
+      }
+      case "getFilter()" + IntentFilters.TYPE -> { return monitor(receiver).filter; }
+      case "getResult()" + RESULT -> { return monitor(receiver).result; }
+      case "isBlocking()Z" -> { return monitor(receiver).block ? 1 : 0; }
+      case "getHits()I" -> { return monitor(receiver).hits.get(); }
+      case "getLastActivity()" + ACTIVITY -> { return monitor(receiver).last; }
+      case "waitForActivity()" + ACTIVITY, "waitForActivityWithTimeout(J)" + ACTIVITY -> {
+        return monitor(receiver).take(vm, args.length == 0 ? 0 : (long) args[0]);
+      }
       case "addMonitor(" + MONITOR + ")V" -> { monitors.add((Obj) args[0]); return null; }
       case "removeMonitor(" + MONITOR + ")V" -> { monitors.remove(args[0]); return null; }
       case "onStartActivity(Landroid/content/Intent;)" + RESULT -> { return null; } // no interception by default
@@ -186,12 +331,12 @@ final class InstrumentationApi {
         app.application(name.equals("android.app.Application") ? null : "L" + name.replace('.', '/') + ";");
         return app.app;
       }
-      case "onCreate(Landroid/os/Bundle;)V" -> { arguments = (Obj) args[0]; return null; }
+      case "onCreate(Landroid/os/Bundle;)V" -> { arguments = (Obj) args[0]; publish(vm); return null; }
       case "getInstrumentation()Landroid/app/Instrumentation;" -> { return instrumentation; }
       case "getArguments()Landroid/os/Bundle;" -> { return Extras.peer(Extras.of(arguments).copy()); }
       case "getTargetContext()Landroid/content/Context;", "getApplicationContext()Landroid/content/Context;" -> { return app.app; }
       case "getUiAutomation()Landroid/app/UiAutomation;", "getUiAutomation(I)Landroid/app/UiAutomation;" -> { return UiAutomation.of(vm); }
-      case "getContext()Landroid/content/Context;" -> { return testContext; }
+      case "getContext()Landroid/content/Context;" -> { return testContext(vm); }
       case "acquireLooperManager(Landroid/os/Looper;)Landroid/os/TestLooperManager;" -> {
         return main(vm, () -> app.loopers.acquire((Obj) args[0]));
       }
@@ -202,16 +347,25 @@ final class InstrumentationApi {
            "sendStringSync(Ljava/lang/String;)V", "sendPointerSync(Landroid/view/MotionEvent;)V",
            "sendTrackballEventSync(Landroid/view/MotionEvent;)V" -> { return TestInput.send(vm, k.name, args[0]); }
       case "runOnMainSync(Ljava/lang/Runnable;)V" -> {
-        return main(vm, () -> vm.call(args[0], "run", "()V"));
+        // A message like any other: what was posted before it runs first. Compose's test clock steps in one, and the
+        // state that the test wrote just before is told in the message ahead of it.
+        if (vm.threads.isMain() || app.loopers.held()) return main(vm, () -> vm.call(args[0], "run", "()V"));
+        FutureTask<Object> task = new FutureTask<>(() -> vm.call(args[0], "run", "()V"));
+        app.loopers.postMain(task);
+        return await(task);
       }
       case "waitForIdleSync()V" -> {
-        return main(vm, () -> { idle(vm); return null; });
+        return main(vm, () -> { idle(vm, true); return null; });
       }
       case "startActivitySync(Landroid/content/Intent;)Landroid/app/Activity;",
            "startActivitySync(Landroid/content/Intent;Landroid/os/Bundle;)Landroid/app/Activity;" -> {
         return main(vm, () -> {
+          // This launch has no caller for Launches.start to consult the monitors on behalf of.
+          Obj intent = Intents.copy((Obj) args[0]);
+          if (intercept(vm, null, intent, -1))
+            throw new Vm.Thrown(new IllegalStateException("startActivitySync blocked by instrumentation"));
           app.lastStarted = null;
-          Launches.start(vm, null, (Obj) args[0], -1);
+          Launches.start(vm, null, intent, -1);
           idle(vm);
           if (!app.stack.isEmpty()) return app.stack.element().activity;
           if (app.lastStarted != null) return app.lastStarted.activity;
@@ -231,7 +385,12 @@ final class InstrumentationApi {
 
   /** The app, its lifecycle and its UI queue stay on the VM's primary thread. Unlike the app, the
    * instrumentation thread has no Looper. It may block waiting for an activity, binder or view callback. */
-  static void test(Vm vm, Runnable body) {
+  static void test(Vm vm, Runnable body) { test(vm, body, 0); }
+
+  private static final FutureTask<Object> WAKE = new FutureTask<>(() -> null);
+
+  /** {@code finishSeconds}: how long the body may still run after a failure on the app's thread. */
+  static void test(Vm vm, Runnable body, int finishSeconds) {
     // Standalone fixtures linked against the simulator's small assertion API share the UI thread,
     // as on the default runtime. AndroidX and a packaged JUnit have a separate instrumentation thread.
     if (vm.definition(GuestJUnit.BLOCK) == null) { body.run(); return; }
@@ -240,30 +399,51 @@ final class InstrumentationApi {
       api.tests = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "apksim-art-instrumentation");
         t.setDaemon(true);
+        api.tester = t;
         return t;
       });
       vm.threads.track(api.tests);
     }
+    // What another thread posts to the main queue ends the wait below, as a request does.
+    Runnable before = vm.wakeup;
+    vm.wakeup = () -> {
+      before.run();
+      if (api.requests.isEmpty()) api.requests.add(WAKE);
+    };
     Future<?> completion = api.tests.submit(body);
     try {
       Framework app = vm.framework;
       while (!completion.isDone()) {
         vm.threads.checkFailure();
+        boolean worked = false;
         if (!app.finished()) app.turn();
-        else if (!app.pending.isEmpty()) Launches.run(app, app.pending.remove());
-        else {
+        else if (!app.pending.isEmpty()) {
+          Launches.run(app, app.pending.remove());
+          worked = true;
+        } else {
           // A ValueAnimator belongs to its Looper even before any activity has launched.
-          app.loopers.dispatch(app.now());
+          worked = app.loopers.dispatch(app.now());
           app.animators.animateNanos(app.nowNanos());
         }
-        FutureTask<Object> task = api.requests.poll(app.finished() ? 1 : Math.min(2, app.nextDelay()), TimeUnit.MILLISECONDS);
+        // No wait after a message: a page that posts one each millisecond would fill the queue faster than it empties.
+        long wait = !app.finished() ? Math.min(2, app.nextDelay()) : worked ? 0 : 1;
+        FutureTask<Object> task = api.requests.poll(wait, TimeUnit.MILLISECONDS);
         if (task != null) task.run();
       }
       await(completion);
+      vm.threads.checkFailure(); // of what the test did not wait for
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("interrupted during instrumentation", e);
     } finally {
+      vm.wakeup = before;
+      if (finishSeconds != 0 && !completion.isDone()) try {
+        completion.get(finishSeconds, TimeUnit.SECONDS);
+      } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+        // The failure on the app's thread is the one to tell.
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
       if (!completion.isDone()) completion.cancel(true);
     }
   }
@@ -274,6 +454,47 @@ final class InstrumentationApi {
     vm.instrumentation.requests.add(task);
     return await(task);
   }
+
+  /**
+   * As main, but null when the main thread has not finished it within this time. What it has not begun by then does not run;
+   * what it is in the middle of goes on. An exception from there is the app's failure, and the answer null. An interrupt is kept for afterwards.
+   */
+  static Object main(Vm vm, Supplier<Object> action, long nanos) {
+    var stage = new java.util.concurrent.atomic.AtomicReference<>(Stage.WAITS);
+    FutureTask<Object> task = new FutureTask<>(() -> {
+      if (!stage.compareAndSet(Stage.WAITS, Stage.RUNS)) return null;
+      try {
+        Object result = action.get();
+        stage.compareAndSet(Stage.RUNS, Stage.OVER);
+        return result;
+      } catch (RuntimeException | Error e) {
+        // The app's failure on its own thread, which a test must not catch.
+        vm.threads.fail(e);
+        stage.compareAndSet(Stage.RUNS, Stage.OVER);
+        return null;
+      }
+    });
+    vm.instrumentation.requests.add(task);
+    long end = System.nanoTime() + Math.max(0, nanos);
+    boolean interrupted = false;
+    try {
+      while (true) try {
+        task.get(Math.max(0, end - System.nanoTime()), TimeUnit.NANOSECONDS);
+        break;
+      } catch (InterruptedException e) {
+        interrupted = true;
+      } catch (java.util.concurrent.TimeoutException e) {
+        if (stage.compareAndSet(Stage.WAITS, Stage.LEFT) || stage.compareAndSet(Stage.RUNS, Stage.LEFT)) return null;
+        break; // it has just ended
+      } catch (ExecutionException e) {
+        break;
+      }
+      return await(task);
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
+    }
+  }
+  private enum Stage { WAITS, RUNS, OVER, LEFT }
 
   static Object await(Future<?> task) {
     try { return task.get(); }
@@ -288,7 +509,9 @@ final class InstrumentationApi {
     }
   }
 
-  static void idle(Vm vm) {
+  static void idle(Vm vm) { idle(vm, false); }
+
+  private static void idle(Vm vm, boolean waitForLayouts) {
     Framework app = vm.framework;
     // The ordinary launcher's loop ends with the last activity. A test can start its first one from an empty stack.
     for (int turn = 0; turn < 64 && app.finished(); turn++) {
@@ -297,7 +520,9 @@ final class InstrumentationApi {
     }
     if (!app.finished()) {
       boolean shared = vm.instrumentation == null || vm.instrumentation.tests == null;
-      if (app.realtimeClock) {
+      // A layout can post the request for the next one. waitForIdleSync follows those
+      // requests on either test clock, bounded in case the view never stops.
+      if (app.realtimeClock || waitForLayouts && app.usesWallClock()) {
         long deadline = System.nanoTime() + 5_000_000_000L;
         for (int pass = 0; pass < 64 && !app.finished(); pass++) {
           app.idleTurn(shared);

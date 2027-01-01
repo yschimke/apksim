@@ -39,6 +39,7 @@ import android.view.WindowInsets;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -59,7 +60,7 @@ import org.robolectric.Shadows;
  * app sends. {@link CarHost} has the session. The templates are plain views, so `nodes`, `tap-text` and screenshots
  * treat it as any screen; the layout is this host's, as each car maker's host has its own.
  *
- * <p>An activity on the app's stack, as {@link WidgetScreen}'s home screen is. Nothing here is loaded before the command
+ * <p>An activity on the app's stack, as {@link WearTiles.TileActivity} is. Nothing here is loaded before the command
  * is used. docs/internals/car-apps.md.
  */
 final class CarScreen {
@@ -143,7 +144,10 @@ final class CarScreen {
     }
     if (found == null) throw new IllegalArgumentException("no car app " + asked + "; the app has " + list(app).substring(5));
     if (current != null && current.isResumed() && current.error == null && current.service.equals(found)) return "ok";
-    if (current != null) current.finish();
+    if (current != null) {
+      current.host.stop();  // now, not when the screen goes: the service bound again before that would go on with its old session
+      current.finish();
+    }
     start.accept(new Intent().setComponent(register(app)).putExtra(SERVICE, found).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     return "ok";
   }
@@ -178,6 +182,10 @@ final class CarScreen {
     private int screens;
     private View alertView, toast;
     private EditText search;
+    /** A sign-in's field. */
+    private EditText input;
+    /** What the field of either had in it, its first text included. */
+    private java.util.Set<String> typed = java.util.Set.of();
     private LinearLayout results;
     private boolean panning;
     /** The car's own navigation or phone, over the app's template. */
@@ -185,6 +193,7 @@ final class CarScreen {
 
     @Override
     protected void onCreate(Bundle state) {
+      setTheme(android.R.style.Theme_DeviceDefault_NoActionBar);  // a process that restores the screen makes it before register
       super.onCreate(state);
       service = getIntent().getParcelableExtra(SERVICE, ComponentName.class);
       register(getApplication());
@@ -205,19 +214,32 @@ final class CarScreen {
     }
 
     @Override
+    protected void onStart() {
+      super.onStart();
+      host.shown(true);
+    }
+
+    @Override
     protected void onResume() {
       super.onResume();
-      host.pause(false);
+      host.resumed(true);
     }
 
     @Override
     protected void onPause() {
-      host.pause(true);
+      host.resumed(false);
       super.onPause();
     }
 
     @Override
+    protected void onStop() {
+      host.shown(false);
+      super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
+      closeAlert();
       host.stop();
       if (current == this) current = null;
       super.onDestroy();
@@ -227,7 +249,7 @@ final class CarScreen {
     public void onConfigurationChanged(Configuration configuration) {
       super.onConfigurationChanged(configuration);
       host.configurationChanged(configuration);
-      if (template != null) template(template);
+      if (template != null && error == null) template(template);
     }
 
     @Override
@@ -255,33 +277,93 @@ final class CarScreen {
       Node last = template;
       int lastScreens = screens;
       screens = host.screens;
-      int at = scroll == null ? 0 : scroll.getScrollY();
+      // Pan mode is of the screen that was there, and of a template with a button that can end it.
+      if (panning && (screens != lastScreens || !same || !canPan(t))) {
+        host.send(panDelegate(last), 2, false);
+        panning = false;
+      }
       String before = title;
       error = null;
       template = t;
       kind = t.kind();
-      title = plain(titleOf(t));
+      title = plain(titleOf(card(t)));
       showMap(kind.equals("NavigationTemplate") || kind.startsWith("Map") || kind.endsWith("NavigationTemplate"));
-      if (same && kind.equals("SearchTemplate") && search != null && sameSearch(lastScreens, last, screens, t)) {  // the field stays, with the user's text and focus
+      if (same && search != null && lastScreens == screens && sameSearch(last, t)) {  // the field stays, with the user's text and focus
         ViewGroup page = (ViewGroup) scroll.getParent();
         page.removeViewAt(0);
         page.addView(header(t), 0);
-        found(t);
+        found(searchOf(t));
         return;
       }
-      draw(t);
-      if (same && java.util.Objects.equals(before, title) && scroll != null) {
-        ScrollView now = scroll;
-        now.post(() -> now.scrollTo(0, at));
+      if (same && kind.equals("SignInTemplate") && input != null && lastScreens == screens && sameInput(last.node("mSignInMethod"), t.node("mSignInMethod"))) {
+        ViewGroup page = (ViewGroup) scroll.getParent();
+        page.removeViewAt(0);
+        page.addView(header(t), 0);
+        LinearLayout to = (LinearLayout) input.getParent();
+        int field = to.indexOfChild(input);
+        to.removeViews(field + 1, to.getChildCount() - field - 1);
+        to.removeViews(0, field);
+        LinearLayout above = column();
+        add(above, t.node("mInstructions"), 20, ON_SURFACE);
+        to.addView(above, 0);
+        afterInput(to, t);
+        return;
       }
+      // The same screen's stays where it was scrolled to: one pushed or popped under the same title starts at its top, and so does another tab, or a pane in a list's place.
+      if (same && lastScreens == screens && Objects.equals(before, title)
+          && Objects.equals(last.string("mActiveTabContentId"), t.string("mActiveTabContentId")) && scrolls(last).equals(scrolls(t))) redraw(t);
+      else draw(t);
+    }
+
+    /** What the template's part that scrolls shows: the kind of the one in a map's card or in a tab, and of a MapTemplate its pane or its list. */
+    private static String scrolls(Node t) {
+      Node shown = t.kind().equals("TabTemplate") && tabContents(t) != null ? tabContents(t) : card(t);
+      return shown.kind() + (shown.node("mPane") != null ? " pane" : "");
+    }
+
+    /** Draws a template again, scrolled to where it is. */
+    private void redraw(Node t) {
+      int at = scroll == null ? 0 : scroll.getScrollY();
+      draw(t);
+      ScrollView now = scroll;
+      if (now != null) now.post(() -> now.scrollTo(0, at));
     }
 
     /**
      * Whether a search template updates the one on the screen, whose field then stays. Another screen's is deeper in the app's
-     * stack, or less deep, or asks for something else. Its first text does not tell them apart: an app may send back what was typed.
+     * stack, or less deep, or asks for something else, or starts with a text of its own: not one it sends back as it was typed.
      */
-    private static boolean sameSearch(int screens, Node last, int now, Node t) {
-      return screens == now && Objects.equals(last.string("mSearchHint"), t.string("mSearchHint"));
+    private boolean sameSearch(Node last, Node t) {
+      Node was = searchOf(last), now = searchOf(t);
+      return was != null && now != null && Objects.equals(was.string("mSearchHint"), now.string("mSearchHint"))
+          && Objects.equals(last.string("mActiveTabContentId"), t.string("mActiveTabContentId"))
+          && !another(was.string("mInitialSearchText"), now.string("mInitialSearchText"));
+    }
+
+    /**
+     * Whether a template's first text is that of another field: new, and never in this one. All that tells a screen put in
+     * the place of the last one, as deep in the stack: the library gives each template a new id, a refresh too.
+     */
+    private boolean another(String was, String now) {
+      return now != null && !now.isEmpty() && !now.equals(was) && !typed.contains(now);
+    }
+
+    /** The search of a template: itself, or what its tab shows. */
+    private static Node searchOf(Node t) {
+      Node search = t.kind().equals("TabTemplate") ? tabContents(t) : t;
+      return search != null && search.kind().equals("SearchTemplate") ? search : null;
+    }
+
+    private static Node tabContents(Node t) {
+      Node contents = t.node("mTabContents");
+      return contents == null ? null : contents.node("mTemplate");
+    }
+
+    /** Likewise of a sign-in's field: an error the app adds as the user types leaves the text. */
+    private boolean sameInput(Node last, Node method) {
+      return last != null && method != null && last.kind().equals(method.kind())
+          && Objects.equals(plain(last.node("mHint")), plain(method.node("mHint"))) && last.integer("mInputType", 1) == method.integer("mInputType", 1)
+          && !another(plain(last.node("mDefaultValue")), plain(method.node("mDefaultValue")));
     }
 
     @Override
@@ -341,6 +423,8 @@ final class CarScreen {
 
     @Override
     public void alert(Node a) {
+      // One with the same id is that alert, updated; another takes its place, which the app hears of.
+      if (alert != null && alert.integer("mId", -1) != a.integer("mId", -1)) endAlert(alert, 0);
       closeAlert();
       alert = a;
       LinearLayout card = card();
@@ -435,13 +519,35 @@ final class CarScreen {
 
     private void togglePan() {
       panning = !panning;
-      Node of = template.node("mPanModeDelegate") != null ? template.node("mPanModeDelegate")
-          : template.node("mMapController") == null ? null : template.node("mMapController").node("mPanModeDelegate");
-      host.send(of, 2, panning);
-      draw(template);
+      host.send(panDelegate(template), 2, panning);
+      redraw(template);
+    }
+
+    private static Node mapStrip(Node t) {
+      Node controller = t.node("mMapController");
+      return t.node("mMapActionStrip") != null || controller == null ? t.node("mMapActionStrip") : controller.node("mMapActionStrip");
+    }
+
+    private static boolean canPan(Node t) {
+      Node strip = mapStrip(t);
+      return strip != null && strip.nodes("mActions").stream().anyMatch(a -> a.integer("mType", 1) == PAN && enabled(a));
+    }
+
+    private static boolean enabled(Node item) {
+      return !Boolean.FALSE.equals(item.get("mIsEnabled"));
+    }
+
+    private static Node panDelegate(Node t) {
+      return t.node("mPanModeDelegate") != null ? t.node("mPanModeDelegate")
+          : t.node("mMapController") == null ? null : t.node("mMapController").node("mPanModeDelegate");
     }
 
     // Templates
+
+    /** What a map's card shows, which has the title: a template within the template, or itself. */
+    private static Node card(Node t) {
+      return t.kind().equals("MapWithContentTemplate") && t.node("mContentTemplate") != null ? t.node("mContentTemplate") : t;
+    }
 
     private static Node titleOf(Node t) {
       Node header = t.node("mHeader");
@@ -483,6 +589,7 @@ final class CarScreen {
     }
 
     private void draw(Node t) {
+      input = null;
       switch (kind) {
         case "PlaceListMapTemplate" -> placeList(t);
         case "NavigationTemplate" -> navigation(t);
@@ -509,7 +616,11 @@ final class CarScreen {
       Node strip = t.node("mActionStrip");
       if (strip != null) for (Node a : strip.nodes("mActions")) line.addView(action(a, true, null));
       line.setMinimumHeight(dp(72));
-      return line;
+      if (!t.kind().equals("TabTemplate")) return line;
+      LinearLayout both = column();  // the tabs stay as what they show is scrolled
+      both.addView(line);
+      both.addView(tabBar(t));
+      return both;
     }
 
     /** The template under its header. */
@@ -532,11 +643,12 @@ final class CarScreen {
         case "MessageTemplate", "LongMessageTemplate" -> {
           image(to, t.node("mIcon"), 72, ACCENT);
           add(to, t.node("mMessage"), 22, ON_SURFACE);
-          Object debug = t.get("mDebugMessage");
-          if (debug instanceof String s && !s.isEmpty()) to.addView(text(s, 14, SECONDARY));
+          add(to, t.node("mDebugMessage"), 14, SECONDARY);
           to.addView(buttons(t.nodes(t.nodes("mActionList").isEmpty() ? "mActions" : "mActionList"), null));
         }
-        case "TabTemplate" -> tabs(to, t);
+        case "TabTemplate" -> {
+          if (tabContents(t) != null) content(to, tabContents(t));
+        }
         case "SearchTemplate" -> search(to, t);
         case "SignInTemplate" -> signIn(to, t);
         case "SectionedItemTemplate" -> {
@@ -578,9 +690,9 @@ final class CarScreen {
       to.addView(buttons(pane.nodes("mActionList"), null));
     }
 
-    private void tabs(LinearLayout to, Node t) {
+    private View tabBar(Node t) {
       LinearLayout bar = row();
-      bar.setPadding(0, 0, 0, dp(12));
+      bar.setPadding(dp(32), 0, dp(32), dp(12));
       for (Node tab : t.nodes("mTabs")) {
         String id = tab.string("mContentId");
         boolean active = id != null && id.equals(t.string("mActiveTabContentId"));
@@ -594,14 +706,21 @@ final class CarScreen {
         margin(one, 0, 0, 8, 0);
         bar.addView(one);
       }
-      to.addView(bar);
-      Node inner = t.node("mTabContents") == null ? null : t.node("mTabContents").node("mTemplate");
-      if (inner != null) content(to, inner);
+      HorizontalScrollView across = new HorizontalScrollView(this);  // four tabs are wider than a phone
+      across.setHorizontalScrollBarEnabled(false);
+      across.addView(bar);
+      across.post(() -> {
+        for (int i = 0; i < bar.getChildCount(); i++) {
+          View one = bar.getChildAt(i);
+          if (one.isSelected()) across.scrollTo((one.getLeft() + one.getRight() - across.getWidth()) / 2, 0);
+        }
+      });
+      return across;
     }
 
     private void search(LinearLayout to, Node t) {
       search = field(t.string("mSearchHint") == null ? "Search" : t.string("mSearchHint"), t.string("mInitialSearchText"),
-          () -> template.node("mSearchCallbackDelegate"));  // the template shown now, as the field outlives the one it came with
+          () -> searchOf(template) == null ? null : searchOf(template).node("mSearchCallbackDelegate"));  // the template shown now, as the field outlives the one it came with
       to.addView(search);
       results = column();
       to.addView(results);
@@ -625,6 +744,9 @@ final class CarScreen {
       field.setBackground(rounded(SURFACE, 28));
       field.setHint(hint);
       if (text != null) field.setText(text);
+      typed = new java.util.HashSet<>();
+      typed.add(field.getText().toString());
+      java.util.Set<String> had = typed;
       field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
       field.setOnEditorActionListener((v, id, event) -> {
         if (event == null || event.getAction() == android.view.KeyEvent.ACTION_DOWN) host.send(delegate.get(), 3, field.getText().toString());
@@ -639,6 +761,7 @@ final class CarScreen {
 
         @Override
         public void afterTextChanged(Editable s) {
+          had.add(s.toString());
           host.send(delegate.get(), 2, s.toString());
         }
       });
@@ -658,15 +781,21 @@ final class CarScreen {
         case "QRCodeSignInMethod" -> to.addView(text(String.valueOf(method.get("mUri")), 20, ACCENT));  // a car draws its QR code
         case "ProviderSignInMethod" -> to.addView(buttons(List.of(method.node("mAction")), null));
         case "InputSignInMethod" -> {
-          EditText field = field(String.valueOf(plain(method.node("mHint"))), plain(method.node("mDefaultValue")), () -> method.node("mInputCallbackDelegate"));
+          input = field(plain(method.node("mHint")), plain(method.node("mDefaultValue")),
+              () -> template.node("mSignInMethod").node("mInputCallbackDelegate"));
           if (method.integer("mInputType", 1) == 2) {
-            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
           }
-          to.addView(field);
-          add(to, method.node("mErrorMessage"), 16, ERROR);
+          to.addView(input);
         }
         default -> {}
       }
+      afterInput(to, t);
+    }
+
+    private void afterInput(LinearLayout to, Node t) {
+      Node method = t.node("mSignInMethod");
+      if (method != null && method.kind().equals("InputSignInMethod")) add(to, method.node("mErrorMessage"), 16, ERROR);
       add(to, t.node("mAdditionalText"), 16, SECONDARY);
       to.addView(buttons(t.nodes("mActionList"), null));
     }
@@ -702,7 +831,7 @@ final class CarScreen {
     private void beside(Node t, View behind) {
       clear();
       if (behind != null) stage.addView(behind, new FrameLayout.LayoutParams(-1, -1));
-      Node header = t.kind().equals("MapWithContentTemplate") && t.node("mContentTemplate") != null ? t.node("mContentTemplate") : t;
+      Node header = card(t);
       LinearLayout card = card();
       card.addView(header(header));
       body = column();
@@ -716,8 +845,7 @@ final class CarScreen {
       at.setMargins(dp(12), dp(12), dp(12), dp(12));
       stage.addView(card, at);
       uncovered(card);
-      Node controller = t.node("mMapController");
-      mapButtons(t.node("mMapActionStrip") != null ? t.node("mMapActionStrip") : controller == null ? null : controller.node("mMapActionStrip"));
+      mapButtons(mapStrip(t));
       if (header != t) strip(t.node("mActionStrip"));
       restack();
     }
@@ -841,7 +969,7 @@ final class CarScreen {
         stage.addView(card, low);
       }
       strip(t.node("mActionStrip"));
-      mapButtons(t.node("mMapActionStrip"));
+      mapButtons(mapStrip(t));
       restack();
     }
 
@@ -852,11 +980,67 @@ final class CarScreen {
       if (maneuver != null) image(line, maneuver.node("mIcon"), icon, ON_SURFACE);
       LinearLayout words = column();
       if (distance != null) words.addView(text(distance(distance), size, ON_SURFACE));
+      if (maneuver != null && maneuver.node("mIcon") == null && !maneuver(maneuver).isEmpty()) words.addView(text(maneuver(maneuver), size, ON_SURFACE));
       add(words, step.node("mCue"), distance == null ? size : size - 6, ON_SURFACE);
       add(words, step.node("mRoad"), 16, SECONDARY);
       line.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
       to.addView(line);
-      image(to, step.node("mLanesImage"), 48, ON_SURFACE);
+      if (step.node("mLanesImage") != null) image(to, step.node("mLanesImage"), 48, ON_SURFACE);
+      else if (!step.nodes("mLanes").isEmpty()) to.addView(text(lanes(step.nodes("mLanes")), 16, SECONDARY));
+    }
+
+    /** A Maneuver without an icon of the app's, whose picture is the car's: here its type in words. */
+    private static String maneuver(Node maneuver) {
+      int type = maneuver.integer("mType", 0), exit = maneuver.integer("mRoundaboutExitNumber", 0);
+      return switch (type) {
+        case 1 -> "Depart";
+        case 2 -> "Continue";  // on a road that changes its name
+        case 3, 4 -> "Keep " + side(type == 3);
+        case 5, 6 -> "Slight " + side(type == 5);
+        case 7, 8 -> "Turn " + side(type == 7);
+        case 9, 10 -> "Sharp " + side(type == 9);
+        case 11, 12 -> "U-turn " + side(type == 11);
+        case 13, 14 -> "Ramp, slight " + side(type == 13);
+        case 15, 16 -> "Ramp, " + side(type == 15);
+        case 17, 18 -> "Ramp, sharp " + side(type == 17);
+        case 19, 20 -> "Ramp, U-turn " + side(type == 19);
+        case 21, 22 -> "Exit, slight " + side(type == 21);
+        case 23, 24 -> "Exit " + side(type == 23);
+        case 25, 26 -> "Fork " + side(type == 25);
+        case 27, 28 -> "Merge " + side(type == 27);
+        case 29 -> "Merge";
+        case 32, 33, 34, 35 -> exit > 0 ? "Roundabout, exit " + exit : "Roundabout";
+        case 36 -> "Straight on";
+        case 37 -> "Ferry";
+        case 38 -> "Car train";
+        case 39 -> "Destination";
+        case 40 -> "Destination ahead";
+        case 41, 42 -> "Destination on the " + side(type == 41);
+        case 43, 45 -> "Enter the roundabout";
+        case 44, 46 -> "Leave the roundabout";
+        case 47, 48 -> "Ferry " + side(type == 47);
+        case 49, 50 -> "Car train " + side(type == 49);
+        default -> "";
+      };
+    }
+
+    private static String side(boolean left) {
+      return left ? "left" : "right";
+    }
+
+    /** Lanes without the app's image of them: where each goes, the ways to take marked. */
+    private static String lanes(List<Node> lanes) {
+      String[] shapes = {"", "any", "straight", "slight left", "slight right", "left", "right", "sharp left", "sharp right", "U-turn left", "U-turn right"};
+      List<String> all = new ArrayList<>();
+      for (Node lane : lanes) {
+        List<String> ways = new ArrayList<>();
+        for (Node way : lane.nodes("mDirections")) {
+          int shape = way.integer("mShape", 1);
+          ways.add(shapes[shape > 0 && shape < shapes.length ? shape : 1] + (way.is("mIsRecommended") ? " (take)" : ""));
+        }
+        all.add(String.join(" or ", ways));
+      }
+      return "Lanes: " + String.join(", ", all);
     }
 
     private void strip(Node strip) {
@@ -896,10 +1080,11 @@ final class CarScreen {
           RadioButton radio = new RadioButton(this);
           radio.setButtonTintList(ColorStateList.valueOf(ACCENT));
           radio.setClickable(false);
+          radio.setEnabled(enabled(items.get(i)));
           radio.setChecked(i == list.integer("mSelectedIndex", 0));
           radios.add(radio);
           row.addView(radio);
-          row.setOnClickListener(v -> {
+          if (radio.isEnabled()) row.setOnClickListener(v -> {
             for (RadioButton r : radios) r.setChecked(r == radio);  // the host marks it, whether or not the app sends a new template
             host.send(selected, 2, index);
           });
@@ -910,7 +1095,7 @@ final class CarScreen {
 
     /** A Row: its image, title, texts, and what is at its end. */
     private LinearLayout item(Node item) {
-      boolean enabled = !Boolean.FALSE.equals(item.get("mIsEnabled"));
+      boolean enabled = enabled(item);
       LinearLayout box = row();
       box.setPadding(dp(20), dp(14), dp(20), dp(14));
       box.setMinimumHeight(dp(72));
@@ -929,7 +1114,7 @@ final class CarScreen {
       if (toggle != null) {
         Switch s = new Switch(this);
         s.setChecked(toggle.is("mIsChecked"));
-        s.setEnabled(enabled && !Boolean.FALSE.equals(toggle.get("mIsEnabled")));
+        s.setEnabled(enabled && enabled(toggle));
         s.setOnCheckedChangeListener((CompoundButton b, boolean on) -> host.send(toggle.node("mOnCheckedChangeDelegate"), 2, on));
         box.addView(s);
         if (s.isEnabled()) box.setOnClickListener(v -> s.toggle());
@@ -988,9 +1173,9 @@ final class CarScreen {
     /** An Action as a button: its icon and title, or what its standard type stands for. */
     private View action(Node a, boolean filled, Runnable then) {
       int type = a.integer("mType", 1);
-      boolean enabled = !Boolean.FALSE.equals(a.get("mIsEnabled"));
+      boolean enabled = enabled(a);
       Node delegate = a.node("mOnClickDelegate");
-      if (type == BACK) return icon(back(), 28, ON_SURFACE, v -> onBack(delegate), "Back");
+      if (type == BACK) return icon(back(), 28, enabled ? ON_SURFACE : SECONDARY, enabled ? v -> onBack(delegate) : null, "Back");
       if (type == APP_ICON) return icon(getApplicationInfo().loadIcon(getPackageManager()), 40, 0, null, "App icon");
       LinearLayout box = row();
       box.setPadding(dp(18), dp(10), dp(18), dp(10));
@@ -1004,8 +1189,8 @@ final class CarScreen {
       if (type == PAN && a.node("mIcon") == null) box.addView(text("Pan", 18, on));
       if (type == COMPOSE && a.node("mIcon") == null) box.addView(text("Compose", 18, on));
       if (title != null) box.addView(text(styled(a.node("mTitle")), 18, on));
-      if (type == PAN) box.setOnClickListener(v -> togglePan());
-      else click(box, delegate, enabled, then);
+      if (type != PAN) click(box, delegate, enabled, then);
+      else if (enabled) box.setOnClickListener(v -> togglePan());
       return box;
     }
 

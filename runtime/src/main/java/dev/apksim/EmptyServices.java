@@ -166,8 +166,8 @@ final class EmptyServices {
    * A device on which no credential provider is set up: each request gets the answer AOSP's CredentialManagerService
    * gives when it finds none to ask, which is a different one per call. Robolectric's stand-in never answered, and a
    * sign-in waited for ever (issue 1297). The framework's own client does the rest: the app's executor, and no answer
-   * for a signal cancelled beforehand. The app's own CredentialProviderService is not looked at. A plugin's service
-   * ({@link Plugins}) is one that has something to answer with.
+   * for a signal cancelled beforehand. The app's own CredentialProviderService is not looked at.
+   * A plugin's service is asked instead, if there is one ({@link ServicePlugins}).
    */
   @Implements(CredentialManager.class)
   public static class ShadowSimCredentialManager {
@@ -175,9 +175,10 @@ final class EmptyServices {
 
     @Implementation
     protected void __constructor__(Context context, ICredentialManager service) {
-      boolean plugin = Plugins.systemService("credential") != null;
+      boolean plugins = Plugins.systemService("credential") != null
+          || Main.HAS_PLUGINS && ServicePlugins.systemService(Context.CREDENTIAL_SERVICE) != null;
       Shadow.invokeConstructor(CredentialManager.class, real, ClassParameter.from(Context.class, context),
-          ClassParameter.from(ICredentialManager.class, plugin ? service : new NoCredentialProviders()));
+          ClassParameter.from(ICredentialManager.class, plugins ? service : new NoCredentialProviders()));
     }
   }
 

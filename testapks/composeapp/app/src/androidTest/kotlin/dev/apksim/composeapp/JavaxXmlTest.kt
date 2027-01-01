@@ -1,10 +1,12 @@
 package dev.apksim.composeapp
 
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.StringReader
 import java.io.StringWriter
 import java.net.InetAddress
@@ -20,6 +22,7 @@ import javax.xml.transform.OutputKeys
 import javax.xml.transform.Source
 import javax.xml.transform.TransformerException
 import javax.xml.transform.TransformerFactory
+import javax.xml.transform.URIResolver
 import javax.xml.transform.dom.DOMResult
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.sax.SAXSource
@@ -49,7 +52,9 @@ import org.xml.sax.HandlerBase
 import org.xml.sax.InputSource
 import org.xml.sax.SAXNotRecognizedException
 import org.xml.sax.SAXParseException
+import org.xml.sax.XMLReader
 import org.xml.sax.helpers.DefaultHandler
+import org.xml.sax.helpers.XMLFilterImpl
 
 /**
  * javax.xml's SAX and DOM parsers are Android's (issue 1169: the JDK's Xerces was handed out, which opened a document's
@@ -544,5 +549,113 @@ class JavaxXmlTest {
     assertTrue(xml, xml.contains("<!DOCTYPE properties SYSTEM \"http://java.sun.com/dtd/properties.dtd\">"))
     val read = Properties().apply { loadFromXML(ByteArrayInputStream(xml.toByteArray())) }
     assertEquals(mapOf("k" to "v <\u00e9>"), read.toMap())
+  }
+
+  /** A source, a parser and a result that have only an address read and write the app's file there. */
+  @Test
+  fun addressesAreTheAppsFiles() {
+    val folder = InstrumentationRegistry.getInstrumentation().targetContext.filesDir
+    val document = File(folder, "address.xml").apply { writeText("<a>of the app</a>") }
+    val sheet = File(folder, "address.xsl").apply {
+      writeText("<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output method='text'/>" +
+        "<xsl:template match='/'>[<xsl:value-of select='a'/>]</xsl:template></xsl:stylesheet>")
+    }
+    val written = File(folder, "address.txt")
+    try {
+      val uri = document.toURI().toString()
+      fun addressed(file: File) = StreamSource().apply { systemId = file.toURI().toString() }
+      val factory = TransformerFactory.newInstance()
+      for (transformer in listOf(factory.newTransformer(addressed(sheet)), factory.newTemplates(addressed(sheet)).newTransformer())) {
+        for (source in listOf(addressed(document), SAXSource(InputSource(uri)))) {
+          val out = StringWriter()
+          transformer.transform(source, StreamResult(out))
+          assertEquals("[of the app]", out.toString())
+        }
+        written.delete()
+        transformer.transform(addressed(document), StreamResult().apply { systemId = written.toURI().toString() })
+        assertEquals("[of the app]", written.readText())
+      }
+      val events = Events()
+      XMLFilterImpl(reader())
+        .apply { contentHandler = events }.parse(uri)
+      assertTrue("${events.out}", "of the app" in events.out)
+      written.delete()
+      factory.newTransformer(StreamSource(sheet)).transform(StreamSource(document), StreamResult(written))
+      assertEquals("[of the app]", written.readText())
+      assertEquals("a name with a space", File(folder, "a b.xml").toURI().toString(), StreamSource(File(folder, "a b.xml")).systemId)
+
+      written.delete()
+      (factory as SAXTransformerFactory).newTransformerHandler(addressed(sheet)).run {
+        setResult(StreamResult(written))
+        reader().also { it.contentHandler = this }.parse(uri)
+      }
+      assertEquals("[of the app]", written.readText())
+
+      // An app's resolver may answer with an address.
+      val includes = File(folder, "includes.xsl").apply {
+        writeText("<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:include href='urn:sheet'/></xsl:stylesheet>")
+      }
+      val resolver = URIResolver { href, _ -> if (href == "urn:sheet") addressed(sheet) else null }
+      factory.uriResolver = resolver
+      assertSame(resolver, factory.uriResolver)
+      val out = StringWriter()
+      factory.newTransformer(addressed(includes)).transform(addressed(document), StreamResult(out))
+      includes.delete()
+      assertEquals("[of the app]", out.toString())
+
+      document.delete()
+      assertThrows(TransformerException::class.java) { factory.newTransformer().transform(addressed(document), StreamResult(StringWriter())) }
+    } finally {
+      for (file in listOf(document, sheet, written)) file.delete()
+    }
+  }
+
+  /** Libraries harden a factory with what it may refuse, and go on. */
+  @Test
+  fun aRefusedSettingIsAnExceptionTheAppCatches() {
+    assertThrows(UnsupportedOperationException::class.java) { SAXParserFactory.newInstance().isXIncludeAware = false }
+    assertThrows(UnsupportedOperationException::class.java) { DocumentBuilderFactory.newInstance().isXIncludeAware = false }
+    assertThrows(IllegalArgumentException::class.java) { DocumentBuilderFactory.newInstance().setAttribute("urn:none", "") }
+  }
+
+  private fun reader() = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser().xmlReader
+
+  /** An app's own reader or filter is handed the address as it is, whatever scheme that has. */
+  @Test
+  fun anAppsReaderGetsItsAddress() {
+    val asked = mutableListOf<String>()
+    class Orders : XMLFilterImpl(reader()) {
+      override fun setFeature(name: String, value: Boolean) {}  // the transformer asks for prefixes, which Android's parser refuses
+      override fun parse(input: InputSource) {
+        asked += input.systemId
+        super.parse(InputSource(StringReader("<a>orders</a>")))
+      }
+    }
+    Orders().parse("urn:orders")
+    val out = StringWriter()
+    TransformerFactory.newInstance().newTransformer().apply { setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes") }
+      .transform(SAXSource(Orders(), InputSource("urn:orders")), StreamResult(out))
+    XMLFilterImpl(Orders()).parse(InputSource("urn:orders"))
+    val typed: XMLReader = XMLFilterImpl(Orders())
+    typed.parse(InputSource("urn:orders"))
+    class Pass : XMLFilterImpl(Orders())
+    Pass().parse(InputSource("urn:orders"))
+    Pass().parse("urn:orders")
+    assertEquals(List(6) { "urn:orders" }, asked)
+    assertEquals("<a>orders</a>", out.toString())
+  }
+
+  /** A filter that only listens leaves the reading to the parser, which finds no file of the computer it runs on. */
+  @Test
+  fun aFilterFindsNoFileThatThePhoneLacks() {
+    class Listens : XMLFilterImpl(reader())
+    val typed: XMLReader = Listens()
+    // The default engine's file: URLs still open the computer's own /etc.
+    val computers = if (Build.FINGERPRINT.startsWith("apksim/standalone/")) listOf("file:///etc/shells", "/etc/shells") else listOf()
+    for (address in computers + "file:///no/such.xml") {
+      assertThrows(address, IOException::class.java) { Listens().parse(address) }
+      assertThrows(address, IOException::class.java) { Listens().parse(InputSource(address)) }
+      assertThrows(address, IOException::class.java) { typed.parse(address) }
+    }
   }
 }

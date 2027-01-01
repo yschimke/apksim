@@ -175,7 +175,7 @@ final class HarReplay {
     Reply result = null;
     try {
       long wallStart = System.currentTimeMillis();
-      GuestHttp.LiveResult res = GuestHttp.executeLive(vm, method, url, reqHeaders, body, sslFactory, null, 30_000, 30_000, false, MAX_FETCH_BODY);
+      GuestHttp.LiveResult res = GuestHttp.executeLive(vm, method, url, reqHeaders, body, sslFactory, null, 30_000, 30_000, false, MAX_FETCH_BODY, null);
       String site = siteOf(url);
       Boolean hadSecret = site == null ? null : redactedSites.get(site);
       boolean lostCred = hadSecret != null && (res.status() == 401 || (!hadSecret && res.status() == 403));
@@ -330,14 +330,16 @@ final class HarReplay {
   private static final class Exchange {
     final Vm vm;
     final URL url;
+    final GuestRequest request;
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    boolean output; // the app asked for OUT
     List<Header> reqHeaders = List.of();
     Reply reply;
     Traffic traffic;
     InputStream in;
     volatile boolean closed;
 
-    Exchange(Vm vm, URL url) { this.vm = vm; this.url = url; }
+    Exchange(Vm vm, URL url) { this.vm = vm; this.url = url; request = new GuestRequest(vm, url); }
 
     void check() throws IOException {
       if (closed) throw new IOException("disconnected");
@@ -356,7 +358,7 @@ final class HarReplay {
       check();
     }
 
-    OutputStream upload() { return traffic == null ? out : traffic.output(out); }
+    OutputStream upload() { output = true; return traffic == null ? out : traffic.output(out); }
 
     synchronized Reply answer(HttpURLConnection connection, SSLSocketFactory sf) throws IOException {
       check();
@@ -364,9 +366,11 @@ final class HarReplay {
         connection.connect();
         if (traffic != null) traffic.reply(connection.getReadTimeout());
         check();
-        reply = vm.replay.request(vm, connection.getRequestMethod(), url.toExternalForm(), reqHeaders, out.toByteArray(), sf);
+        List<Header> sent = request.first(connection, reqHeaders, output ? out.toByteArray() : null);
+        reply = vm.replay.request(vm, connection.getRequestMethod(), url.toExternalForm(), sent, out.toByteArray(), sf);
         in = new ByteArrayInputStream(reply.body());
         if (traffic != null) in = traffic.input(in, connection.getReadTimeout());
+        request.answer(reply.headers());
       }
       return reply;
     }
@@ -392,19 +396,18 @@ final class HarReplay {
     }
     Map<String, List<String>> headers(HttpURLConnection connection, SSLSocketFactory sf) {
       try {
-        Map<String, List<String>> all = new LinkedHashMap<>();
         Reply r = answer(connection, sf);
-        all.put(null, List.of("HTTP/1.1 " + r.status() + " " + r.reason()));
-        for (Header h : r.headers()) all.computeIfAbsent(h.name(), k -> new ArrayList<>()).add(h.value());
-        all.replaceAll((k, v) -> List.copyOf(v));
-        return Collections.unmodifiableMap(all);
-      } catch (IOException e) { return Map.of(); }
+        return GuestRequest.multimap(r.headers(), "HTTP/1.1 " + r.status() + " " + r.reason());
+      } catch (IOException e) { return Collections.emptyMap(); }
     }
   }
 
   private static final class Plain extends HttpURLConnection {
     private final Exchange x;
     Plain(Exchange x) { super(x.url); this.x = x; }
+    // A null value is ignored, as on a phone.
+    @Override public void setRequestProperty(String name, String value) { if (value != null) super.setRequestProperty(name, value); }
+    @Override public void addRequestProperty(String name, String value) { if (value != null) super.addRequestProperty(name, value); }
     @Override public void connect() throws IOException {
       if (connected) x.check();
       else { x.connect(this); connected = true; }
@@ -434,6 +437,9 @@ final class HarReplay {
     private final Exchange x;
     private SSLSocketFactory customFactory;
     Secure(Exchange x) { super(x.url); this.x = x; }
+    // A null value is ignored, as on a phone.
+    @Override public void setRequestProperty(String name, String value) { if (value != null) super.setRequestProperty(name, value); }
+    @Override public void addRequestProperty(String name, String value) { if (value != null) super.addRequestProperty(name, value); }
     @Override public void setSSLSocketFactory(SSLSocketFactory sf) { super.setSSLSocketFactory(sf); customFactory = sf; }
     @Override public void connect() throws IOException {
       if (connected) x.check();

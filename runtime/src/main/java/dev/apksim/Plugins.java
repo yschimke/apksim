@@ -463,6 +463,12 @@ public final class Plugins {
       }
 
       @Override
+      public void addSystemService(String name, IBinder service) {
+        if (service == null) throw new IllegalArgumentException("service required");
+        addSystemService(name, () -> service);
+      }
+
+      @Override
       public void addBoundService(Predicate<Intent> matcher, BoundServiceHandler handler) {
         ExternalBinders.register(null, matcher, handler == null ? null : handler::onBind);
       }
@@ -496,6 +502,7 @@ public final class Plugins {
       public void addCommand(String name, CommandHandler handler) {
         if (name == null || handler == null) throw new IllegalArgumentException("name and handler required");
         COMMANDS.put(name, handler);
+        WriteLease.plugins = Plugins::takes;
       }
 
       @Override

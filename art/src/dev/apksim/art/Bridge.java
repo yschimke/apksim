@@ -221,11 +221,16 @@ final class Bridge {
 
   RuntimeException toGuest(Throwable t) {
     if (t instanceof AppRestarts.Restart restart) throw restart;
-    if (t instanceof Vm.Thrown e) return e;
     // The engine's own limits are not app exceptions, wherever they come from.
     if (t instanceof UnsupportedOperationException e && engine(e)) return e;
     if (t instanceof VirtualMachineError e && !(t instanceof OutOfMemoryError || t instanceof StackOverflowError)) throw e;
     if (t instanceof AssertionError && !(t instanceof HostPeer) && engine(t)) throw (AssertionError) t;
+    return app(t);
+  }
+
+  /** An exception that is known to be the app's. */
+  Vm.Thrown app(Throwable t) {
+    if (t instanceof Vm.Thrown e) return e;
     Object guest = t instanceof HostPeer p ? p.apksim$guest() : t;
     vm.stack.note(guest);
     return new Vm.Thrown(guest);
@@ -254,6 +259,9 @@ final class Bridge {
         Object result = vm.call(guest, e.name, e.descriptor, own);
         if (e.returns == void.class) return null;
         if (!Vm.reference(e.ret)) return Core.host(result, e.ret);
+        // The JDK casts a copy to the class it copied: MessageDigest does with its implementation.
+        Object copied = e.key.equals("clone()Ljava/lang/Object;") && result instanceof Obj copy ? peer(copy) : null;
+        if (copied != null) return copied;
         return element(Vm.ref(result), e.returns);
       } catch (Vm.Thrown t) {
         throw thrown(t);
@@ -275,8 +283,8 @@ final class Bridge {
     if (e.declaring == Object.class) {
       switch (e.key) {
         case "equals(Ljava/lang/Object;)Z": return self == args[0] || toGuest(args[0]) == guest;
-        case "hashCode()I": return System.identityHashCode(guest);
-        case "toString()Ljava/lang/String;": return vm.binaryName(guest.type) + "@" + Integer.toHexString(System.identityHashCode(guest));
+        case "hashCode()I": return Header.hash(guest);
+        case "toString()Ljava/lang/String;": return vm.binaryName(guest.type) + "@" + Integer.toHexString(Header.hash(guest));
       }
     }
     Object result = type.callParent(self, e, args);

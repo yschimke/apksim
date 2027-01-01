@@ -18,34 +18,44 @@ public final class XrNatives {
 
   private static long next = 1;
 
-  /** How long after the first of them what a WeakReference is made for is held. */
+  /** What a WeakReference is made for is held for this long at least, and at most twice as long. */
   private static final long HOLD_MS = 5000;
-  private static java.util.List<Object> held = new java.util.ArrayList<>();
+  private static java.util.List<Object> held = new java.util.ArrayList<>(), before = java.util.List.of();
+  /** The turn that is posted; another one after {@link #clear}. */
+  private static Object turning;
 
   private XrNatives() {}
 
   /**
-   * What the app makes a WeakReference for ({@link dev.apksim.TestActivities#weakly}): kept for its first seconds. The library's StubProcessLifecycleOwner is an object that nothing holds after R8, but the
+   * What the app makes a WeakReference for ({@link dev.apksim.TestActivities#weakly}): kept for some seconds. The library's
+   * StubProcessLifecycleOwner is an object that nothing holds after R8, but the
    * WeakReference in its LifecycleRegistry, and a message posted at once moves that registry on. A device collects no
-   * garbage between the two; the JVM does, and every such app ended with "already garbage collected" as it opened.
+   * garbage between the two; the JVM does, and every such app ended with "already garbage collected" as it opened its session.
    */
   public static synchronized Object hold(Object o) {
-    if (held == null) return o;
-    if (held.isEmpty()) {
-      java.util.List<Object> these = held;
-      new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> release(these), HOLD_MS);
-    }
     held.add(o);
+    if (turning == null) turn();
     return o;
   }
 
-  private static synchronized void release(java.util.List<Object> these) {
-    if (held == these) held = null;
+  private static void turn() {
+    Object mine = turning = new Object();
+    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> turned(mine), HOLD_MS);
+  }
+
+  private static synchronized void turned(Object which) {
+    if (turning != which) return;
+    before = held;
+    held = new java.util.ArrayList<>();
+    if (before.isEmpty()) turning = null;
+    else turn();
   }
 
   /** Between tests, whose clock may not have got as far. */
-  static synchronized void clear() {
+  public static synchronized void clear() {
     held = new java.util.ArrayList<>();
+    before = java.util.List.of();
+    turning = null;
   }
 
   /** Whether that library is one whose natives are answered here: on a headset. */

@@ -5,6 +5,7 @@ Run scripts/build-art.sh or scripts/build-art.ps1 first. --compare N needs a wor
 """
 import argparse
 import gzip
+import hashlib
 import http.server
 import json
 import os
@@ -12,6 +13,7 @@ import platform
 from pathlib import Path
 import re
 import runpy
+import shutil
 import socket
 import statistics
 import struct
@@ -21,6 +23,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from unittest import mock
 
 import art_jdk
 from art_plugin_check import check_plugins
@@ -36,6 +39,65 @@ COMPOSE = ROOT / "testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
 def check(condition, detail):
     if not condition:
         raise AssertionError(detail)
+
+
+def native_drivers(tmp):
+    """Check launch arguments without timing the machine or starting the sample's Phoenix helper."""
+    corpus = runpy.run_path(str(ROOT / "scripts/art-corpus.py"))
+    arm = ROOT / "testapks/arm64-fixture/arm64-fixture.apk"
+    with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stderr="")) as run:
+        for trusted in (False, True):
+            corpus["launch"]("java", arm, None, trusted)
+            cmd = run.call_args.args[0]
+            check(("--no-native" in cmd) != trusted and ("--translate-arm64" in cmd) == trusted
+                  and "--no-network" in cmd and "--allow-native" not in cmd, cmd)
+    with mock.patch.object(subprocess, "Popen") as start:
+        start.return_value.poll.return_value = 1
+        corpus["phoenix"]("java")
+        cmd = start.call_args.args[0]
+        check("--no-native" in cmd and "--no-network" in cmd, cmd)
+
+    check(art_jdk.native_heap(arm, []), "Windows runner missed automatic ARM64")
+    check(not art_jdk.native_heap(arm, ["--no-native"]), "disabled ARM64 still selects native heap")
+    check(not art_jdk.native_heap(FOCUS, []), "Java-only fixture selected native heap")
+    for flag in ("--allow-native", "--translate-arm64"):
+        check(art_jdk.native_heap(FOCUS, [flag]), flag)
+    if os.name == "nt":
+        return  # No standby client.
+    heavy = []
+    for entry in ("lib/arm64-v8a/libflutter.so", "assets/index.android.bundle"):
+        apk = tmp / (Path(entry).name + ".apk")
+        with zipfile.ZipFile(apk, "w") as z:
+            z.writestr("lib/arm64-v8a/libsample.so", b"")
+            z.writestr(entry, b"")
+        heavy.append(apk)
+    # The launcher also has to reject an unexpected cold fallback, even when a standby looked ready.
+    result = subprocess.run([ROOT / "apksim", "--engine", "art", "--headless", "--no-network", "--exit-after-first-frame", FOCUS],
+                            env=dict(os.environ, APKSIM_ART_REQUIRE_WARM="1", APKSIM_STANDBY="0", APKSIM_NO_DEFAULTS="1"),
+                            capture_output=True, timeout=30)
+    check(result.returncode == 1 and b"did not reach a standby" in result.stderr, result.stderr)
+    sock = tmp / "standby"
+    sock.touch()
+    (tmp / "standby.log").write_text("standby: ready")
+    flags = []
+
+    def client(cmd, **kwargs):
+        if cmd[1] == "sock":
+            flags.append(cmd[-1])
+            return subprocess.CompletedProcess(cmd, 0, stdout=str(sock))
+        check(kwargs["env"].get("APKSIM_ART_REQUIRE_WARM") == "1", cmd)
+        return subprocess.CompletedProcess(cmd, 0, stderr="first-frame 1 ms")
+
+    # Only the two light APKs can run warm. Explicit --warm must fail for each of the other two.
+    argv = ["bench.py", "--engine", "art", "--headless", "--warm", "1", *map(str, [FOCUS, arm, *heavy])]
+    with mock.patch.object(sys, "argv", argv), mock.patch.object(subprocess, "run", client), \
+            mock.patch.object(time, "sleep"), mock.patch.object(os.path, "exists", return_value=True), mock.patch("builtins.print"):
+        try:
+            runpy.run_path(str(ROOT / "scripts/bench.py"))
+        except SystemExit as exit:
+            check(exit.code == 1 and flags == ["an", "anj"], (exit.code, flags))
+        else:
+            raise AssertionError("bench.py did not report its status")
 
 
 def font_test_env(tmp):
@@ -55,22 +117,34 @@ def font_test_env(tmp):
 
 def test_jar(tmp):
     with zipfile.ZipFile(JAR) as jar:
+        # The standalone build must use the reviewed Google Maven artifact, even without an SDK.
+        apksig = jar.read("dev/apksim/art/apksig.jar")
+        check(hashlib.sha256(apksig).hexdigest() == "562cd0a88890960d2ece48e116c61f12872222f1dcc306890799382bc019b201",
+              "expected com.android.tools.build:apksig:9.1.1")
         sqlite = "dev/apksim/art/Sqlite.class" in jar.namelist()
         angle = sys.platform == "darwin" and "dev/apksim/art/Angle.class" in jar.namelist()
+        # Android exposes these XML implementation names through the public JAXP factories.
+        # Only admit our own classes and their nested classes under org/.
+        xml = "org/apache/harmony/xml/"
+        adapters = {path.relative_to(ROOT / "art/src").with_suffix("").as_posix()
+                    for path in (ROOT / "art/src" / xml).rglob("*.java")}
         for name in jar.namelist():
-            check(name.startswith(("META-INF/", "dev/")), name)
+            adapter = (name.endswith("/") and (xml.startswith(name) or name.startswith(xml))
+                       or name.endswith(".class") and name[:-6].split("$", 1)[0] in adapters)
+            check(name.startswith(("META-INF/", "dev/")) or adapter, name)
             check("Translator" not in name and "robolectric" not in name, name)
     java, javac = art_jdk.tool("java"), art_jdk.tool("javac")
     sources = list((ROOT / "art/test").rglob("*.java"))
     subprocess.run([javac, "--release", "17", "-encoding", "UTF-8", "-cp", JAR, "-d", tmp, *sources], check=True)
-    tests = ["ArmCpuTest", "ArmLoopTest", "ArmHotTest", "ArmCallsTest", "ArmElfTest", "ArmJniTest", "StartupApiTest", "FrameworkCompatibilityTest", "InterpreterTest", "VmTest", "FrameworkTest", "GuestFilesTest", "ResourcesTest", "ThreadTest", "GraphicsTest", "EglMappingTest", "TextTest"]
+    tests = ["ArmCpuTest", "ArmLoopTest", "ArmHotTest", "ArmCallsTest", "ArmElfTest", "ArmJniTest", "StartupApiTest", "FrameworkCompatibilityTest", "InterpreterTest", "RollbackTest", "VmTest", "FrameworkTest", "GuestFilesTest", "JdkZonesTest", "ResourcesTest", "ThreadTest", "ArmDetachedTest", "ArmUnixTest", "ArmSignalFdTest", "GraphicsTest", "EglMappingTest", "TextTest"]
+    tests += ["RecoveryTest", "VerifiedApkTest"]
     tests += ["RegionTest", "IdleTrimTest", "HeapPagesTest", "ClassArchiveTest", "StatsTest"]
     tests += ["ArtMovieTest", "MovieFramesTest", "SurfaceMovieTest"]
     tests.append("FontsTest")
-    tests += ["HostCodeTest", "DexIndexTest"]
+    tests += ["HostCodeTest", "DexIndexTest", "GapsTest"]
     tests += ["AdbTest", "DataSlotTest", "ParcelDescriptorTest", "DescriptorChannelTest", "DescriptorStatusTest", "ArtPipeTransferTest", "ParcelRoundTripTest", "GuestDexTest", "NativeActivityTest", "NativeInputTest", "InstrumentationTest"]
     tests.append("FaultsTest")
-    tests.append("UnsafeTest")
+    tests += ["UnsafeTest", "HeaderTest", "LocalSharingTest"]
     tests.append("SoundTest")
     tests += ["JobsTest", "WifiTest", "TelephonyTest", "DevicePolicyTest", "BiometricsTest", "BluetoothTest", "HarReplayTest", "TrafficProfileTest", "GuestNetworkParityTest"]
     tests += ["BlobsTest", "ContactKeysTest", "SdkSandboxTest", "AdServicesTest", "DeviceServicesTest", "NativeParityTest"]
@@ -78,6 +152,29 @@ def test_jar(tmp):
     tests += ["MediaSessionTest", "MediaSamplesTest", "MediaCodecParityTest", "AudioMediaParityTest"]
     tests.append("LooperTest")
     tests += ["FramePacingTest", "GpuTest"]
+    ffmpeg = os.environ.get("APKSIM_TEST_ART_FFMPEG")
+    if ffmpeg:
+        # A jar without an adjacent runtime directory selects the portable codec even on a Mac.
+        portable = tmp / "portable"
+        portable.mkdir()
+        standalone = portable / JAR.name
+        shutil.copyfile(JAR, standalone)
+        # The Mac job requires libopus. Some distributions omit libx264 or individual AAC codecs.
+        def codecs(kind):
+            result = subprocess.run([ffmpeg, "-hide_banner", kind], capture_output=True, text=True,
+                                    errors="replace", timeout=10, check=True)
+            return set(re.findall(r"^\s*[AV]\S+\s+(\S+)", result.stdout, re.M))
+
+        encoders = codecs("-encoders")
+        required = ["-Dapksim.test.requirePipeOpus=true"]
+        if "aac" in encoders and "aac" in codecs("-decoders"):
+            required.append("-Dapksim.test.requirePipeAac=true")
+        if "libx264" in encoders:
+            required.append("-Dapksim.test.requirePipeAvc=true")
+        for test in ("MediaCodecParityTest", "MediaSamplesTest", "AudioMediaParityTest"):
+            subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", *required,
+                            "-cp", os.pathsep.join(map(str, [standalone, tmp])), "dev.apksim.art." + test],
+                           env=dict(os.environ, APKSIM_ART_FFMPEG=ffmpeg), check=True, timeout=90)
     if angle:
         # Match the launcher's library search and keep the software GraphicsTest as well.
         metal = os.environ.get("APKSIM_TEST_ART_METAL")
@@ -100,6 +197,8 @@ def test_jar(tmp):
             print("No Metal device, testing software GLES fallback only")
         subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-cp", os.pathsep.join(map(str, [JAR, tmp])),
                         "dev.apksim.art.GlesTest", "open"], check=True, timeout=90)
+    if sys.platform == "win32" and sqlite:  # Both foreign function adapters are built on JDK 22+.
+        tests.append("WindowsPdfTest")
     tests += ["WindowsTest", "InputEventTest", "DeviceStateTest", "DeviceSettingsTest", "BuildPropertiesTest", "WindowChromeParityTest", "LauncherTest", "BrowserProviderTest", "WebControllersTest", "WebOnlineTest"]
     if os.environ.get("APKSIM_TEST_ART_WEBVIEW") == "1":
         tests.append("WebViewTest")
@@ -121,7 +220,7 @@ def test_jar(tmp):
                        env=font_env if test in ("FontsTest", "DrawingTest", "MeasuresTest") else None)
     if sys.platform == "darwin" and platform.machine() == "arm64" and (ROOT / "work/runtime/libartelf.dylib").exists():
         # The runs above interpret ARM64 libraries. These run them on the processor, and fail if they do not.
-        native = ["HostArmTest", "InterpreterTest", "GuestFilesTest", "DescriptorStatusTest", "NativeActivityTest", "NativeInputTest"]
+        native = ["HostArmTest", "ArmUnixTest", "InterpreterTest", "GuestFilesTest", "DescriptorStatusTest", "NativeActivityTest", "NativeInputTest"]
         for test in native + (["ComposeTest"] if "ComposeTest" in tests else []):
             extra = [COMPOSE] if test in ("GuestFilesTest", "ComposeTest") and COMPOSE.exists() else []
             subprocess.run([java, "@art/jvm.options", "-Djava.awt.headless=true", "-Dapksim.art.test.native=true",
@@ -158,6 +257,8 @@ def launch(command, apk, tmp, *, idle=0, cycles=0, home=False):
         args += ["--activity", ".Main", "--control-token-file", token]
     env = dict(os.environ, APKSIM_T0=str(int(time.time() * 1000)), APKSIM_STANDBY="0",
                APKSIM_NO_DEFAULTS="1", APKSIM_DEVICE_PROFILE="")
+    if apk == KEYBOARD and "art" in command:
+        env["APKSIM_HOME"] = str(tmp / "keyboard-state")
     with log.open("wb") as out:
         p = subprocess.Popen([*command, *args, apk], stdout=out, stderr=subprocess.STDOUT, env=env)
     try:
@@ -205,12 +306,44 @@ def launch(command, apk, tmp, *, idle=0, cycles=0, home=False):
             if not idle:
                 send("auth " + secret, "ok")
                 send("checked ping", "ok pong")
+                lease = send("claim", "ok ").split()[1]
+                send("touch down 10 10", "ok")
+                with socket.create_connection(endpoint, 10) as tab, tab.makefile("rw", encoding="utf-8") as other:
+                    def ask(line, expected):
+                        other.write(line + "\n")
+                        other.flush()
+                        reply = other.readline().strip()
+                        check(reply == expected, (line, expected, reply))
+
+                    ask("auth " + secret, "ok")
+                    ask("claim source", "busy")
+                    ask("checked claim human", "ok ok")
+                    ask("claim source", "owned")
+                    send("checked tap 10 10", "failed error: write lease")
+                    send("claim --force", "error: write lease")
+                    send("ping", "pong")
+                    ask("touch down 10 10", "ok")  # the old gesture was cancelled
+                end = time.monotonic() + 5
+                while send("claim status", "") != "free":
+                    check(time.monotonic() < end, "disconnected tab still holds input")
+                    time.sleep(0.02)
+                send("claim use " + lease, "error:")
+                send("tap 10 10", "error: lease lost")
+                send("claim", "ok ")
+                send("touch down 10 10", "ok")
+                send("touch cancel 10 10", "ok")
+                send("claim release", "ok")
+                check(lease not in log.read_text(errors="replace"), "control log contains lease ID")
                 if "--network-profile" in command:
                     send("network online", "error: --no-network")
                 send("checked unsupported", "failed ")
                 send("nodes", "ime: not checked")
                 if "art" in command:
                     send("checked settle 500 5 0", "ok settled")
+                    if apk == KEYBOARD:
+                        send("rec checkpoint now", "checkpoint #")
+                        latest = send("rec checkpoint now", "checkpoint #").split()[1]
+                        send("rec save 0", "from checkpoint " + latest + ")")
                     send("checked settle 1 1000", "failed error: not settled")
                     send("checked settle bad", "failed error: usage:")
                     send("config", "mBounds=Rect(0, 0 - 822, 1782)")
@@ -322,6 +455,16 @@ def facts(cmd):
         print(name, len(got), "facts as a device gives them")
 
 
+def legacy_camera(cmd):
+    apk = ROOT / "testapks/legacy-camera-fixture/legacy-camera-fixture.apk"
+    result = subprocess.run([*cmd, "--headless", "--no-network", "--timeout", "40", "--permissions", "grant",
+                             "--camera", "fake", "--camera-sizes", "160x120,64x48", apk],
+                            capture_output=True, timeout=60)
+    check(result.returncode == 0 and b"I/legacycamera: preview and JPEG passed" in result.stderr,
+          result.stderr[-2000:])
+    print("Legacy camera preview callbacks, texture and JPEG capture passed")
+
+
 def platform_facts(cmd):
     """Platform classes as an app uses them. testapks/platform-fixture/expected.txt is what a device gives."""
     folder = ROOT / "testapks/platform-fixture"
@@ -342,6 +485,7 @@ def platform_facts(cmd):
         got = re.findall(r"^I/parts: (.*?)\r?$", text, re.M)
         check(result.returncode == 0 and got == want, (activity, next((pair for pair in zip(got, want) if pair[0] != pair[1]), (len(got), len(want))), text[-2000:]))
         print("platform-fixture", len(got), what)
+    legacy_camera(cmd)
     platform_http(cmd, folder / "platform-fixture.apk")
     credentials(cmd)
     device_probe(cmd)
@@ -407,7 +551,11 @@ def device_probe(cmd):
     dp = probe["dp"]
     # Probe the simulated Wi-Fi profile with host traffic disabled.
     # Match the permission state used to record app and activity on the reference device.
-    app = subprocess.run([*cmd, "--headless", "--no-network", "--fresh", "--permissions", "grant", "--timeout", "110", apk], capture_output=True, timeout=130)
+    # The reference differences describe the stock codec list. Exercise optional codecs separately in test_jar.
+    env = os.environ.copy()
+    env.pop("APKSIM_ART_FFMPEG", None)
+    app = subprocess.run([*cmd, "--headless", "--no-network", "--fresh", "--permissions", "grant", "--timeout", "110", apk],
+                         capture_output=True, timeout=130, env=env)
     got = dp.parse(app.stdout.decode("utf-8", "replace"))
     check(b"probe.done=" in app.stdout, ("device-probe did not end", app.returncode, app.stdout[-500:], app.stderr[-1500:]))
     want = {key: value for key, value in dp.read_table(dp.TABLE).items() if key[1] != "test"}
@@ -577,7 +725,7 @@ def view_drag(cmd):
 
 
 def bad_inputs(cmd, tmp):
-    for flags in (["--translate-arm64"], ["--allow-native", "--no-network"], ["--ez", "flag", "yes"],
+    for flags in (["--no-native", "--allow-native"], ["--no-native", "--translate-arm64"], ["--ez", "flag", "yes"],
                   ["--ez", "flag"], ["--instrument", FOCUS], ["--activity", "Missing"], ["--device", "unsupported"],
                   ["--control-token-file", tmp / "test token"], ["--timeout", "0"], ["--max-fps", "0"], ["--max-fps", "121"], ["--gles", "maybe"], ["-e", "class", "Missing"],
                   ["--bluetooth", "maybe"], ["--biometrics", "maybe"], ["--ble", "invalid-peripheral"], ["--health", "unknown"],
@@ -652,6 +800,7 @@ def main():
                 if args.windows else [str(ROOT / "apksim")])
     with tempfile.TemporaryDirectory(dir=ROOT / "work", prefix="art checks ") as temp:
         tmp = Path(temp)
+        native_drivers(tmp)
         sqlite = test_jar(tmp)
         cmd = [*launcher, "--engine", "art"]
         check_plugins(tmp, [cmd], os.pathsep.join(map(str, [JAR, tmp])))

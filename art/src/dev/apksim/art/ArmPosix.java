@@ -12,7 +12,7 @@ final class ArmPosix {
   private static final Map<String, String> SAME = new HashMap<>();
   static {
     for (String pair : ("__getcwd_chk getcwd __memchr_chk memchr __mempcpy_chk mempcpy __memrchr_chk memrchr __ppoll_chk ppoll __ppoll64_chk ppoll "
-        + "ppoll64 ppoll __pwrite64_chk pwrite64 __readlinkat_chk readlinkat __sendto_chk sendto __umask_chk umask fallocate64 fallocate "
+        + "ppoll64 ppoll __pwrite64_chk pwrite64 __readlinkat_chk readlinkat __umask_chk umask fallocate64 fallocate "
         + "posix_fallocate64 posix_fallocate fstatvfs64 fstatvfs sigaddset64 sigaddset sigemptyset64 sigemptyset sigfillset64 sigfillset "
         + "sigismember64 sigismember sigpending64 sigpending").replaceAll("(\\S+ \\S+) ", "$1\n").split("\n")) {
       String[] names = pair.split(" ");
@@ -24,7 +24,10 @@ final class ArmPosix {
   private final ArmLibc libc;
   private final ArmMemory mem;
   private final Map<Long, ArrayDeque<String>> folders = new HashMap<>();
-  private long passwords;
+  private long passwords, group;
+  private record Table(long base, int slots, Table previous) {}
+  private Table table;
+  private int used; // entries in the newest table only
 
   ArmPosix(ArmRuntime rt, ArmLibc libc) { this.rt = rt; this.libc = libc; mem = rt.mem; }
 
@@ -44,6 +47,15 @@ final class ArmPosix {
     if (same != null) return libc.bind(same);
     return switch (name) {
       case "select", "pselect", "pselect64" -> (cpu, s) -> select(cpu, s, !name.equals("select"));
+      case "process_vm_readv", "process_vm_writev" -> rt.host != null ? null : (cpu, s) -> {
+        long n = processVm(rt, cpu, s, name.equals("process_vm_writev"));
+        return n < 0 ? fail(mem, cpu, (int) -n) : n;
+      };
+      case "__sendto_chk" -> (cpu, s) -> {
+        long[] x = cpu.x;
+        if (Long.compareUnsigned(x[2], x[3]) > 0) throw new IllegalArgumentException("ARM64 transfer exceeds buffer");
+        return library("sendto", cpu, s, x[0], x[1], x[2], x[4], x[5], x[6]);
+      };
       case "__FD_SET_chk", "__FD_CLR_chk", "__FD_ISSET_chk" -> (cpu, s) -> {
         int fd = (int) cpu.x[0];
         if (fd < 0 || fd >= 1024 || cpu.x[2] < 128) throw new IllegalArgumentException(name + ": file descriptor " + fd + " outside the set");
@@ -64,10 +76,10 @@ final class ArmPosix {
       case "fallocate" -> (cpu, s) -> {
         int mode = (int) cpu.x[1];
         if (mode != 0 && mode != 1) return fail(mem, cpu, ENOTSUP);
-        int error = mode == 1 ? checkExtend(cpu, s, cpu.x[0], cpu.x[2], cpu.x[3]) : extend(cpu, s, cpu.x[0], cpu.x[2], cpu.x[3]);
+        int error = libc.files.allocate((int) cpu.x[0], cpu.x[2], cpu.x[3], mode == 1);
         return error == 0 ? 0 : fail(mem, cpu, error);
       };
-      case "posix_fallocate" -> (cpu, s) -> extend(cpu, s, cpu.x[0], cpu.x[1], cpu.x[2]);
+      case "posix_fallocate" -> (cpu, s) -> libc.files.allocate((int) cpu.x[0], cpu.x[1], cpu.x[2], false);
       case "mkdtemp" -> (cpu, s) -> {
         long at = cpu.x[0];
         String template = mem.string(at, 4096);
@@ -79,13 +91,17 @@ final class ArmPosix {
           if (mem.read(cpu.tls + 96, 4) != 17) return 0;
         }
       };
-      // The host's file system need not have them, so there are none, as on a FAT card.
       case "getxattr", "lgetxattr", "fgetxattr", "setxattr", "lsetxattr", "fsetxattr", "listxattr", "llistxattr", "flistxattr",
-          "removexattr", "lremovexattr", "fremovexattr" -> (cpu, s) -> fail(mem, cpu, ENOTSUP);
+          "removexattr", "lremovexattr", "fremovexattr" -> (cpu, s) -> libc.files.attribute(name, cpu);
       case "inotify_init" -> (cpu, s) -> { synchronized (libc.looper) { return libc.looper.inotify.init(0, cpu.tls); } };
       case "inotify_init1" -> (cpu, s) -> { synchronized (libc.looper) { return libc.looper.inotify.init((int) cpu.x[0], cpu.tls); } };
       case "inotify_add_watch" -> (cpu, s) -> libc.looper.inotify.addWatch((int) cpu.x[0], mem.string(cpu.x[1], 4096), (int) cpu.x[2], cpu.tls);
       case "inotify_rm_watch" -> (cpu, s) -> libc.looper.inotify.rmWatch((int) cpu.x[0], (int) cpu.x[1], cpu.tls);
+
+      // Natively run code keeps its signals in the C library, where this queue does not see them.
+      case "signalfd", "signalfd64" -> rt.host != null ? null : (cpu, s) -> {
+        synchronized (libc.looper) { return rt.signals.descriptors.open((int) cpu.x[0], cpu.x[1], (int) cpu.x[2], cpu.tls); }
+      };
 
       case "tcgetattr", "tcsetattr", "tcgetpgrp", "tcsetpgrp", "unlockpt", "grantpt" -> (cpu, s) -> {
         int fd = (int) cpu.x[0];
@@ -98,9 +114,13 @@ final class ArmPosix {
         return 0;
       };
       case "getresuid", "getresgid" -> (cpu, s) -> {
-        for (int i = 0; i < 3; i++) mem.write(cpu.x[i], 4, 10000);
+        try {
+          for (int i = 0; i < 3; i++) mem.write(cpu.x[i], 4, 10000);
+        } catch (ArmMemory.Fault badAddress) { return fail(mem, cpu, 14); }
         return 0;
       };
+      case "getgrgid" -> (cpu, s) -> group((int) cpu.x[0]);
+      case "hcreate", "hsearch", "hdestroy" -> (cpu, s) -> search(name, cpu);
       case "getpwuid" -> (cpu, s) -> {
         synchronized (this) { if (passwords == 0) passwords = mem.allocate(256); }
         return user((int) cpu.x[0], passwords, passwords + 64, 192) == 0 ? passwords : 0;
@@ -200,6 +220,51 @@ final class ArmPosix {
     };
   }
 
+  /** Both vector lists describe this interpreter's own guest arrays. Never use a native address. */
+  static long processVm(ArmRuntime rt, ArmCpu cpu, ArmRuntime.State state, boolean write) {
+    long[] x = cpu.x;
+    if (rt.host != null || x[0] != rt.libc.call("getpid", cpu, state)) return -EPERM;
+    if (x[5] != 0 || x[2] < 0 || x[2] > 1024 || x[4] < 0 || x[4] > 1024) return -EINVAL;
+    if (x[2] == 0 || x[4] == 0) return 0;
+    ArmMemory mem = rt.mem;
+    long done = 0;
+    try {
+      // Snapshot the two LP64 iovec arrays before writing, even if an output covers the descriptors.
+      long[] local = vectors(mem, x[1], (int) x[2]), remote = vectors(mem, x[3], (int) x[4]);
+      if (local == null || remote == null) return -EINVAL;
+      long[] from = write ? local : remote, to = write ? remote : local;
+      byte[] bytes = new byte[4096];
+      for (int i = 0, j = 0; i < from.length && j < to.length;) {
+        if (from[i + 1] == 0) { i += 2; continue; }
+        if (to[j + 1] == 0) { j += 2; continue; }
+        // Report bytes already transferred if either side reaches an inaccessible guest page.
+        long left = Math.min(from[i + 1], to[j + 1]);
+        int n = (int) Math.min(left, 4096 - Math.max(from[i] & 4095, to[j] & 4095));
+        mem.get(from[i], bytes, 0, n);
+        mem.put(to[j], bytes, 0, n);
+        from[i] += n;
+        from[i + 1] -= n;
+        to[j] += n;
+        to[j + 1] -= n;
+        done += n;
+      }
+      return done;
+    } catch (ArmMemory.Fault inaccessible) { return done == 0 ? -14 : done; }
+  }
+
+  private static long[] vectors(ArmMemory mem, long address, int count) {
+    long[] pairs = new long[2 * count];
+    long total = 0;
+    for (int i = 0; i < pairs.length; i += 2, address += 16) {
+      pairs[i] = mem.read(address, 8);
+      long size = mem.read(address + 8, 8);
+      if (size < 0 || size > Long.MAX_VALUE - total) return null;
+      total += size;
+      pairs[i + 1] = size;
+    }
+    return pairs;
+  }
+
   /** As poll sees it. The time left is written back, as Linux does for select. */
   private long select(ArmCpu cpu, ArmRuntime.State s, boolean precise) {
     int count = (int) cpu.x[0];
@@ -240,29 +305,81 @@ final class ArmPosix {
     } finally { mem.free(list); }
   }
 
-  private int checkExtend(ArmCpu cpu, ArmRuntime.State s, long fd, long offset, long length) {
-    if (offset < 0 || length <= 0) return EINVAL;
-    long stat = mem.allocate(128);
-    try {
-      if (library("fstat", cpu, s, fd, stat) != 0) return (int) mem.read(cpu.tls + 96, 4);
-      return 0;
-    } finally { mem.free(stat); }
+  /** Bionic treats nel as a hint. Add a larger guest allocation at half occupancy, keeping
+   * previous ENTRY addresses valid. The guest heap bounds the total across all allocations. */
+  private boolean growTable(ArmCpu cpu) {
+    int slots = table == null ? 16 : table.slots * 2;
+    if (slots > ArmMemory.LIMIT / 32) { libc.errno(cpu, 12); return false; }
+    try { table = new Table(mem.allocate(16L * slots), slots, table); }
+    catch (IllegalArgumentException full) { libc.errno(cpu, 12); return false; }
+    used = 0;
+    return true;
   }
 
-  private int extend(ArmCpu cpu, ArmRuntime.State s, long fd, long offset, long length) {
-    if (offset < 0 || length <= 0) return EINVAL;
-    long stat = mem.allocate(128);
-    try {
-      if (library("fstat", cpu, s, fd, stat) != 0 || mem.read(stat + 48, 8) < offset + length && library("ftruncate", cpu, s, fd, offset + length) != 0)
-        return (int) mem.read(cpu.tls + 96, 4);
+  /** One hash table per guest. Keys and data stay owned by the caller. */
+  private synchronized long search(String name, ArmCpu cpu) {
+    if (name.equals("hdestroy")) {
+      while (table != null) {
+        mem.free(table.base);
+        table = table.previous;
+      }
       return 0;
-    } finally { mem.free(stat); }
+    }
+    if (name.equals("hcreate")) {
+      if (table != null) { libc.errno(cpu, EINVAL); return 0; }
+      return growTable(cpu) ? 1 : 0;
+    }
+    if (table == null) { libc.errno(cpu, EINVAL); return 0; }
+    // AArch64 passes ENTRY by value in x0 and x1. Compare the bytes, including non-UTF-8 keys.
+    long key = cpu.x[0], length = mem.find(key, 0, 8 << 20);
+    if (length == 8 << 20) { libc.errno(cpu, EINVAL); return 0; }
+    int hash = java.util.Arrays.hashCode(mem.get(key, (int) length));
+    long vacant = 0;
+    for (Table t = table; t != null; t = t.previous) {
+      for (int i = 0; i < t.slots; i++) {
+        long entry = t.base + 16L * ((hash + i) & (t.slots - 1)), old = mem.read(entry, 8);
+        if (old == 0) {
+          if (t == table) vacant = entry;
+          break;
+        }
+        if (mem.find(old, 0, length + 1) == length && mem.compare(old, key, length) == 0) return entry;
+      }
+    }
+    if ((int) cpu.x[2] == 0) { libc.errno(cpu, 3); return 0; } // FIND, ESRCH
+    if (used >= table.slots / 2 || vacant == 0) {
+      if (!growTable(cpu)) return 0;
+      vacant = table.base + 16L * (hash & (table.slots - 1));
+    }
+    mem.write(vacant, 8, key);
+    mem.write(vacant + 8, 8, cpu.x[1]);
+    used++;
+    return vacant;
+  }
+
+  private static String account(int id) {
+    int app = id % 100000;
+    return id == 0 ? "root" : id == 1000 ? "system" : id == 2000 ? "shell" : id >= 0 && app >= 10000 && app < 20000 ? "u" + id / 100000 + "_a" + (app - 10000) : null;
+  }
+
+  /** struct group, followed by its null-terminated list of members. */
+  private synchronized long group(int id) {
+    String name = account(id);
+    if (name == null) return 0;
+    if (group == 0) group = mem.allocate(80);
+    long text = group + 48;
+    mem.put(text, (name + "\0").getBytes(StandardCharsets.UTF_8));
+    mem.write(group, 8, text);
+    mem.write(group + 8, 8, text + name.length());
+    mem.write(group + 16, 4, id);
+    mem.write(group + 24, 8, group + 32);
+    mem.write(group + 32, 8, text);
+    mem.write(group + 40, 8, 0);
+    return group;
   }
 
   /** struct passwd. 0, an error number, or -1 for a user that a phone does not have. */
   private int user(int id, long at, long text, long size) {
-    int app = id % 100000;
-    String name = id == 0 ? "root" : id == 1000 ? "system" : id == 2000 ? "shell" : id >= 0 && app >= 10000 && app < 20000 ? "u" + id / 100000 + "_a" + (app - 10000) : null;
+    String name = account(id);
     if (name == null) return -1;
     byte[] all = ("\0" + name + "\0" + (id >= 10000 ? "/data" : "/") + "\0/bin/sh\0").getBytes(StandardCharsets.UTF_8);
     if (all.length > size) return 34;

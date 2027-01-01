@@ -64,13 +64,13 @@ final class GuestCanvas implements AutoCloseable {
     Mat matrix;      // canvas coordinates of this buffer, without the base transform
     Rectangle clip;  // device pixels
     Soft soft;
+    float outerAlpha; // modulation before this save or layer
     // Set on the state that a layer returns to.
     BufferedImage layer;
     Graphics2D outer;
     BufferedImage outerTarget;
     Mat outerBase;
     int layerX, layerY;
-    float outerAlpha;
     Ink layerInk;
     Effects.Effect effect;
     int mark; // the GPU's layers before this one
@@ -121,14 +121,52 @@ final class GuestCanvas implements AutoCloseable {
   MovieFrames.Picture beginChild(Widget w) {
     if (!(log instanceof MovieFrames.Picture parent)) return null;
     MovieFrames frames = movie;
-    parent.add(out -> Drawing.replay(w, out, frames));
+    parent.live = true; // a child has its own display list, outside the parent's onDraw
+    if (frames != null) parent.add(out -> Drawing.replay(w, out, frames));
     log = DISCARD;
     return parent;
   }
 
   void endChild(MovieFrames.Picture parent) { if (parent != null) log = parent; }
 
+  // A movie may still use this frame, but a later window draw needs live content.
+  void liveContent() { if (log instanceof MovieFrames.Picture picture) picture.live = true; }
+
+  private Widget rendering;
+
   void render(Widget w, Animations.Transform moving) {
+    Widget parent = rendering;
+    rendering = w;
+    try { renderView(w, moving); }
+    finally { rendering = parent; }
+  }
+
+  // Retain the app's drawing on a View or ViewGroup. Background, decorations, clips and
+  // properties are outside onDraw. Platform widgets can also draw live surfaces,
+  // selections and drawables that the dry traversal skips.
+  void onDraw(Widget w) {
+    if (w == rendering && (w.getClass() == Widget.class || w instanceof Group) && w.attached) {
+      MovieFrames content = w.vm.framework.windows.content;
+      if (dry) {
+        List<Consumer<GuestCanvas>> outer = log;
+        content.forget(w);
+        MovieFrames.Picture picture = content.new Picture(null);
+        log = picture;
+        try { w.up("onDraw", DRAW, peer); }
+        finally { log = outer; }
+        if (!picture.live) content.keep(w, picture);
+        if (outer instanceof MovieFrames.Picture capture) capture.append(picture);
+        return;
+      }
+      if (!recording() && peer.type.equals(RenderNodes.CANVAS)) {
+        MovieFrames.Picture picture = content.get(w);
+        if (picture != null) { play(picture); return; }
+      }
+    }
+    w.up("onDraw", DRAW, peer);
+  }
+
+  private void renderView(Widget w, Animations.Transform moving) {
     MovieFrames frames = movie;
     if (frames == null) { w.vRender(peer); return; }
     frames.forget(w);
@@ -298,6 +336,7 @@ final class GuestCanvas implements AutoCloseable {
     if (log != null) log.add(GuestCanvas::save);
     saved.push(state);
     state = state.copy();
+    state.outerAlpha = alpha;
     return saved.size();
   }
 
@@ -307,12 +346,12 @@ final class GuestCanvas implements AutoCloseable {
     if (log != null) log.add(GuestCanvas::restore);
     State done = state;
     state = saved.pop();
+    alpha = done.outerAlpha;
     if (done.layer == null) return;
     if (g != null) g.dispose();
     g = done.outer;
     target = done.outerTarget;
     base = done.outerBase;
-    alpha = done.outerAlpha;
     BufferedImage image = done.layer;
     int x = done.layerX, y = done.layerY;
     if (done.effect != null) {
@@ -342,6 +381,7 @@ final class GuestCanvas implements AutoCloseable {
       log.add(c -> c.saveLayer(bounds, copy, effect));
       saved.push(state);
       state = state.copy();
+      state.outerAlpha = alpha;
       if (bounds != null) state.clip = state.clip.intersection(outset(total().bounds(bounds)));
       return saved.size();
     }
@@ -390,17 +430,41 @@ final class GuestCanvas implements AutoCloseable {
     live();
     Mat copy = m == null ? new Mat() : new Mat(m);
     if (log != null) log.add(c -> c.setMatrix(copy));
-    state.matrix = origin == null ? copy : new Mat(origin).pre(copy);
+    state.matrix = origin == null ? new Mat(copy) : new Mat(origin.matrix).pre(copy);
   }
-  private Mat origin;
+
+  // Playing a Picture into another recording flattens its commands. Keep the boundaries
+  // too, so a setMatrix in the inner picture uses the transform where it was placed.
+  private record Origin(Mat matrix, Origin parent) {}
+  private Origin origin;
+
+  private void beginPicture() {
+    if (log != null) log.add(GuestCanvas::beginPicture);
+    origin = new Origin(new Mat(state.matrix), origin);
+  }
+
+  private void endPicture() {
+    if (log != null) log.add(GuestCanvas::endPicture);
+    origin = origin.parent;
+  }
+
+  /** What the matrix is now becomes the canvas's base transform, which getMatrix and setMatrix do not show. */
+  void startHere(int width, int height) {
+    live();
+    base = total();
+    state.matrix = new Mat();
+    this.width = width;
+    this.height = height;
+  }
 
   void play(List<Consumer<GuestCanvas>> ops) {
-    Mat before = origin;
+    Origin before = origin;
     int count = saved.size();
-    origin = new Mat(state.matrix);
+    beginPicture();
     try { for (Consumer<GuestCanvas> op : ops) op.accept(this); }
     finally {
       while (saved.size() > count) restore();
+      endPicture();
       origin = before;
     }
   }
@@ -428,18 +492,26 @@ final class GuestCanvas implements AutoCloseable {
   }
 
   /** Hand this canvas to a view of its own size: it sees no outer saves, and setMatrix starts from here. */
-  void nested(int w, int h, Runnable run) {
+  void nested(Widget view, Animations.Transform moving) {
     live();
     ArrayDeque<State> outer = saved;
-    Mat before = origin;
+    Origin before = origin;
     int ow = width, oh = height;
     save();
     State mine = saved.peek();
     saved = new ArrayDeque<>();
-    origin = new Mat(state.matrix);
-    width = w;
-    height = h;
-    try { run.run(); }
+    width = view.width;
+    height = view.height;
+    if (dry) {
+      // A clean child's list can scroll or move into sight later. Cull in its own
+      // viewport, with its own scroll. Ancestor transforms and clips apply at playback.
+      state.matrix = new Mat();
+      state.matrix.translate(-view.scrollX, -view.scrollY);
+      state.clip = new Rectangle(0, 0, width, height);
+      state.soft = null;
+    }
+    origin = new Origin(new Mat(state.matrix), before);
+    try { render(view, moving); }
     finally {
       if (state != null) {
         while (!saved.isEmpty()) restore();
@@ -537,6 +609,8 @@ final class GuestCanvas implements AutoCloseable {
   static final class Ink {
     static final int FILTER = 2, DITHER = 4, LINEAR = 64, SUBPIXEL = 128;
     int color = 0xff000000, bits = 0x502; // the flag bits that have no field here, with Android's defaults
+    long wide; // Keep a non-sRGB paint until the destination space is known.
+    long packed() { return (wide & 63) != 0 ? wide : Tones.pack(color); }
     boolean aa, underline, strike, fakeBold;
     int style; // FILL, STROKE, FILL_AND_STROKE
     float width, miter = 4, textSize = 12, scaleX = 1, skewX, letterSpacing, wordSpacing;
@@ -551,7 +625,7 @@ final class GuestCanvas implements AutoCloseable {
     Ink() {}
     Ink(int color) { this.color = color; aa = true; }
     Ink(Ink s) {
-      color = s.color; bits = s.bits; aa = s.aa; underline = s.underline; strike = s.strike; fakeBold = s.fakeBold;
+      wide = s.wide; color = s.color; bits = s.bits; aa = s.aa; underline = s.underline; strike = s.strike; fakeBold = s.fakeBold;
       style = s.style; width = s.width; miter = s.miter; textSize = s.textSize; scaleX = s.scaleX; skewX = s.skewX;
       letterSpacing = s.letterSpacing; wordSpacing = s.wordSpacing; cap = s.cap; join = s.join; align = s.align; hinting = s.hinting;
       startHyphen = s.startHyphen; endHyphen = s.endHyphen; edges = s.edges;
@@ -592,7 +666,11 @@ final class GuestCanvas implements AutoCloseable {
     }
     if (state.clip.isEmpty()) return;
     Mat t = total();
-    if (ink.pathEffect != null) shape = Paths.effect(shape, ink);
+    // A stamp turns a stroke into a fill. Keep the recorded paint intact for the next playback.
+    if (ink.pathEffect != null) {
+      ink = new Ink(ink);
+      shape = Paths.effect(shape, ink);
+    }
     if (ink.style == 0) {
       boolean inverse = shape instanceof Paths.Trace trace && trace.inverse;
       Shape device = t.map(shape);
@@ -605,13 +683,13 @@ final class GuestCanvas implements AutoCloseable {
         int l = (int) Math.floor(r.getX() + .5), top = (int) Math.floor(r.getY() + .5);
         device = new Rectangle(l, top, (int) Math.floor(r.getMaxX() + .5) - l, (int) Math.floor(r.getMaxY() + .5) - top);
       }
-      fill(device, ink, t);
+      fill(shape, device, ink, t);
     }
-    else if (ink.style == 1) fill(outline(shape, ink, t), ink, t);
+    else if (ink.style == 1) fill(shape, outline(shape, ink, t), ink, t);
     else {
       Area both = new Area(t.map(shape));
       both.add(new Area(outline(shape, ink, t)));
-      fill(both, ink, t);
+      fill(shape, both, ink, t);
     }
   }
 
@@ -622,12 +700,29 @@ final class GuestCanvas implements AutoCloseable {
     return t.map(ink.stroke(ink.width).createStrokedShape(shape));
   }
 
-  private void fill(Shape device, Ink ink, Mat t) {
+  private void fill(Shape local, Shape device, Ink ink, Mat t) {
     if (ink.shadowRadius > 0 && ink.shadowColor >>> 24 != 0) {
       // The shadow of an opaque paint uses the shadow's alpha, otherwise the paint's.
       int a = ink.shadowColor >>> 24 == 255 ? ink.color >>> 24 : ink.shadowColor >>> 24;
-      Shape moved = AffineTransform.getTranslateInstance(ink.shadowX, ink.shadowY).createTransformedShape(device);
-      mask(moved, ink.shadowRadius * .57735f + .5f, "NORMAL", new Ink(a << 24 | ink.shadowColor & 0xffffff), null, null);
+      double x, y, determinant;
+      if (t.perspective()) {
+        // The projected offset varies across the shape. Sample at its center, including the
+        // perspective divide, so translating a tilted view cannot change its shadow.
+        Rectangle2D bounds = local.getBounds2D();
+        double u = bounds.getCenterX(), v = bounds.getCenterY();
+        double cx = t.mapX(u, v), cy = t.mapY(u, v);
+        x = t.mapX(u + ink.shadowX, v + ink.shadowY) - cx;
+        y = t.mapY(u + ink.shadowX, v + ink.shadowY) - cy;
+        determinant = (t.mapX(u + 1, v) - cx) * (t.mapY(u, v + 1) - cy)
+            - (t.mapX(u, v + 1) - cx) * (t.mapY(u + 1, v) - cy);
+      } else {
+        x = t.getScaleX() * ink.shadowX + t.getShearX() * ink.shadowY;
+        y = t.getShearY() * ink.shadowX + t.getScaleY() * ink.shadowY;
+        determinant = t.getDeterminant();
+      }
+      Shape moved = AffineTransform.getTranslateInstance(x, y).createTransformedShape(device);
+      double scale = Math.sqrt(Math.abs(determinant));
+      mask(moved, (float) (ink.shadowRadius * scale * .57735 + .5), "NORMAL", new Ink(a << 24 | ink.shadowColor & 0xffffff), null, null);
     }
     if (ink.mask != null) {
       Effects.Blur blur = (Effects.Blur) ink.mask.data;
@@ -641,20 +736,49 @@ final class GuestCanvas implements AutoCloseable {
 
   private int faded(int argb) { return alpha == 1 ? argb : Math.round((argb >>> 24) * alpha) << 24 | argb & 0xffffff; }
 
+  private boolean formatted() {
+    return target instanceof Bitmaps.Pixels p && (p.needsFit() || p.drawingSpace() != 0);
+  }
+
+  /** Solid paint through a coverage mask, including a bitmap stencil or a blurred edge. */
+  private void solid(Rectangle area, int[] mask, Ink ink, Blend.Tone tone) {
+    int color = tone == null ? ink.color : tone.color(ink.color);
+    Blend mode = ink.blend();
+    if (target instanceof Bitmaps.Pixels p && p.drawingSpace() != 0) {
+      Tones.Value value = (tone == null ? Tones.value(ink.packed()) : Tones.value(color)).convert(p.drawingSpace());
+      if (p.config.equals("RGBA_F16") && (mode == Blend.SRC || mode == Blend.SRC_OVER)) {
+        int[] cover = clipped(area, mask);
+        p.fillHalf(area, cover, value, alpha, mode);
+        if (cover != mask) Scratch.give(cover);
+        return;
+      }
+      color = value.channels();
+    }
+    blend(area, mask, null, null, color, null, mode);
+  }
+
   private void solid(Shape device, Ink ink, Blend.Tone tone) {
+    if (formatted()) {
+      Rectangle area = outset(device.getBounds2D()).intersection(state.clip);
+      if (area.isEmpty()) return;
+      int[] mask = device instanceof Rectangle r && r.contains(area) ? null : borrowed(device, area, ink.aa);
+      solid(area, mask, ink, tone);
+      Scratch.give(mask);
+      return;
+    }
     int color = tone == null ? ink.color : tone.color(ink.color);
     Blend mode = ink.blend();
     if (mode == Blend.SRC && color >>> 24 == 255 && alpha == 1) mode = Blend.SRC_OVER;
     if (mode == Blend.SRC_OVER && frame == null) {
-      color = faded(color);
-      if (color >>> 24 == 0) return;
+      int argb = faded(color);
+      if (argb >>> 24 == 0) return;
       Rectangle bounds = device.getBounds();
       bounds.grow(1, 1);
       if (state.soft == null || state.soft.surrounds(bounds.intersection(state.clip))) {
         g.setTransform(IDENTITY);
         g.setClip(state.clip);
         g.setComposite(AlphaComposite.SrcOver);
-        g.setColor(new Color(color, true));
+        g.setColor(new Color(argb, true));
         if (device instanceof Rectangle2D r && r.getX() == Math.rint(r.getX()) && r.getY() == Math.rint(r.getY())
             && r.getWidth() == Math.rint(r.getWidth()) && r.getHeight() == Math.rint(r.getHeight())) {
           Rectangle whole = r.getBounds().intersection(state.clip);
@@ -666,7 +790,7 @@ final class GuestCanvas implements AutoCloseable {
         return;
       }
     }
-    composite(device, null, null, tone == null ? ink.color : tone.color(ink.color), null, mode, ink.aa);
+    composite(device, null, null, color, null, mode, ink.aa);
   }
 
   private static final AffineTransform IDENTITY = new AffineTransform();
@@ -768,20 +892,26 @@ final class GuestCanvas implements AutoCloseable {
       to.drawImage(part, area.x, area.y, null);
       return;
     }
-    int[] own = null;
+    int[] cover = clipped(area, mask);
+    lay(area, cover, shading, t, paint, tone, mode);
+    if (target instanceof Bitmaps.Pixels p && p.needsFit()) p.finish(area, cover);
+    if (cover != mask) Scratch.give(cover);
+  }
+
+  /** Apply soft clips in place, borrowing storage if the drawing was a solid rectangle. */
+  private int[] clipped(Rectangle area, int[] mask) {
     for (Soft s = state.soft; s != null; s = s.next) {
       if (s.outside ? !s.shape.intersects(area) : s.shape.contains(area)) continue;
       int[] clip = borrowed(s.shape, area, true);
       int count = area.width * area.height;
       if (s.outside) for (int i = 0; i < count; i++) clip[i] = 255 - clip[i];
-      if (mask == null) mask = own = clip;
+      if (mask == null) mask = clip;
       else {
         for (int i = 0; i < count; i++) mask[i] = Blend.mul(mask[i], clip[i]);
         Scratch.give(clip);
       }
     }
-    lay(area, mask, shading, t, paint, tone, mode);
-    Scratch.give(own);
+    return mask;
   }
 
   /** The pixels of the target under a mask. */
@@ -809,6 +939,8 @@ final class GuestCanvas implements AutoCloseable {
     Gpu gpu = shading != null && area.width * area.height >= 4096 && shading.heavy() ? Gpu.get() : null;
     int[] colors = gpu == null ? null : GpuFrame.colors(gpu, shading, inverse, area);
     double stepX = dx, stepY = dy;
+    int fromSpace = shading instanceof Shading.Image image ? Bitmaps.drawingSpace(image.image) : 0;
+    int toSpace = Bitmaps.drawingSpace(target);
     int plain = solid, faded = fade;
     int[] cover = mask;
     Mat back = inverse;
@@ -823,18 +955,22 @@ final class GuestCanvas implements AutoCloseable {
       return;
     }
     java.util.function.IntConsumer line = y -> {
-      int[] row = new int[n];
+      // The GPU's colors are this frame's own and are changed where they are.
+      int[] row = colors != null ? colors : new int[n];
+      int from = colors != null ? y * n : 0;
       if (shading == null) java.util.Arrays.fill(row, plain);
       else {
         double px = area.x + .5, py = area.y + y + .5;
-        if (colors != null) System.arraycopy(colors, y * n, row, 0, n);
+        if (colors != null) {} // they are there
         else if (!back.perspective()) shading.span(back.mapX(px, py), back.mapY(px, py), stepX, stepY, n, row);
         else for (int x = 0; x < n; x++) row[x] = shading.at(back.mapX(px + x, py), back.mapY(px + x, py));
+        if (fromSpace != toSpace) for (int x = 0; x < n; x++)
+          row[from + x] = Bitmaps.recolor(row[from + x], fromSpace, toSpace);
         if (tone != null || faded != 255) for (int x = 0; x < n; x++) {
-          int c = row[x];
+          int c = row[from + x];
           // The paint's alpha applies to the shader before the color filter sees it.
           if (faded != 255) c = Blend.scale(c, faded);
-          row[x] = tone == null ? c : tone.apply(c);
+          row[from + x] = tone == null ? c : tone.apply(c);
         }
       }
       int at = (area.y + y) * stride + area.x, m = y * n;
@@ -842,7 +978,7 @@ final class GuestCanvas implements AutoCloseable {
         for (int x = 0; x < n; x++) {
           int c = cover == null ? 255 : cover[m + x];
           if (c == 0) continue;
-          int p = c == 255 ? row[x] : Blend.scale(row[x], c);
+          int p = c == 255 ? row[from + x] : Blend.scale(row[from + x], c);
           int rest = 255 - (p >>> 24);
           if (rest == 0) pixels[at + x] = p;
           else if (p != 0) pixels[at + x] = Blend.plus(p, Blend.scale(opaque ? pixels[at + x] | 0xff000000 : pixels[at + x], rest));
@@ -853,11 +989,12 @@ final class GuestCanvas implements AutoCloseable {
         int c = cover == null ? 255 : cover[m + x];
         if (c == 0) continue;
         int d = opaque ? pixels[at + x] | 0xff000000 : pixels[at + x];
-        pixels[at + x] = Blend.lerp(d, mode.mix(row[x], d), c);
+        pixels[at + x] = Blend.lerp(d, mode.mix(row[from + x], d), c);
       }
     };
     if (shading != null && shading.heavy()) Shader.rows(area.height, n, line);
     else for (int y = 0; y < area.height; y++) line.accept(y);
+    Scratch.give(colors);
   }
 
   /** The blurred masks of the last frames: the shadows of a screen are mostly those of the one before. */
@@ -931,7 +1068,7 @@ final class GuestCanvas implements AutoCloseable {
     for (int y = 0, i = 0; y < visible.height; y++)
       for (int x = 0, at = (visible.y - area.y + y) * area.width + visible.x - area.x; x < visible.width; x++) cut[i++] = mask[at++] & 255;
     Blend.Tone tone = Blend.tone(ink.colorFilter);
-    if (shading == null) blend(visible, cut, null, null, tone == null ? ink.color : tone.color(ink.color), null, ink.blend());
+    if (shading == null) solid(visible, cut, ink, tone);
     else blend(visible, cut, shading, t, ink.color >>> 24, tone, ink.blend());
   }
 
@@ -966,7 +1103,8 @@ final class GuestCanvas implements AutoCloseable {
     Rectangle area = outset(t.bounds(dst));
     area.grow(1, 1);
     boolean whole = src.getX() == 0 && src.getY() == 0 && src.getWidth() == image.getWidth() && src.getHeight() == image.getHeight();
-    if (frame == null && !mask && whole && k.blend() == Blend.SRC_OVER && k.colorFilter == null && k.mask == null && k.shadowRadius == 0 && !all.perspective()
+    if (frame == null && !formatted() && Bitmaps.drawingSpace(image) == 0 && !mask && whole && k.blend() == Blend.SRC_OVER
+        && k.colorFilter == null && k.mask == null && k.shadowRadius == 0 && !all.perspective()
         && (state.soft == null || state.soft.surrounds(area.intersection(state.clip)))) {
       float a = (k.color >>> 24) / 255f * alpha;
       if (a <= 0) return;
@@ -995,7 +1133,7 @@ final class GuestCanvas implements AutoCloseable {
         stencil[i] = Blend.mul(stencil[i], source.at(inverse.mapX(x, y), inverse.mapY(x, y)) >>> 24);
       }
       Blend.Tone tone = Blend.tone(k.colorFilter);
-      if (k.shader == null) blend(bounds, stencil, null, null, tone == null ? k.color : tone.color(k.color), null, k.blend());
+      if (k.shader == null) solid(bounds, stencil, k, tone);
       else blend(bounds, stencil, Shading.of(k.shader), t, k.color >>> 24, tone, k.blend());
       Scratch.give(stencil);
       return;
@@ -1133,7 +1271,7 @@ final class GuestCanvas implements AutoCloseable {
       return;
     }
     Blend.Tone tone = Blend.tone(ink.colorFilter);
-    if (ink.shader == null && ink.style == 0 && ink.mask == null && ink.shadowRadius == 0 && ink.pathEffect == null && !ink.fakeBold
+    if (!formatted() && ink.shader == null && ink.style == 0 && ink.mask == null && ink.shadowRadius == 0 && ink.pathEffect == null && !ink.fakeBold
         && ink.blend() == Blend.SRC_OVER && !t.perspective()) {
       Rectangle bounds = outset(t.map(place.createTransformedShape(ink2d)).getBounds2D());
       bounds.grow(2, 2);
@@ -1217,13 +1355,12 @@ final class GuestCanvas implements AutoCloseable {
 
   Rectangle deviceClip() { return state.clip; }
 
-  /** Multiply the alpha of everything drawn from here on, and answer what it was. */
-  float fade(float by) {
-    float before = alpha;
+  /** Modulate each draw until restore. Record the factor so playback inherits the destination's alpha. */
+  void fade(float by) {
+    if (by == 1) return;
+    if (log != null) log.add(c -> c.fade(by));
     alpha *= by;
-    return before;
   }
-  void unfade(float before) { alpha = before; }
 
   // ---- render nodes ----
 
@@ -1232,11 +1369,11 @@ final class GuestCanvas implements AutoCloseable {
     if (log != null) { log.add(c -> c.node(node)); return; }
     if (raised != null && node.z() > 0) {
       State at = state.copy();
-      Mat from = origin;
+      Origin from = origin;
       float faded = alpha;
       raised.add(() -> {
         State now = state;
-        Mat before = origin;
+        Origin before = origin;
         float then = alpha;
         state = at;
         origin = from;
@@ -1421,6 +1558,7 @@ final class GuestCanvas implements AutoCloseable {
               : name.equals("drawRGB") ? 0xff000000 | (int) a[0] << 16 | (int) a[1] << 8 | (int) a[2]
               : (int) a[0] << 24 | (int) a[1] << 16 | (int) a[2] << 8 | (int) a[3];
           ink = new Ink(argb);
+          if (a[0] instanceof Long l) ink.wide = l;
           if (name.equals("drawColor") && a.length == 2) ink.xfer = xfer(Blend.of(a[1]));
         }
         cover(ink);
@@ -1523,7 +1661,7 @@ final class GuestCanvas implements AutoCloseable {
   private void points(float[] p, int from, int count, Ink ink) {
     Ink k = new Ink(ink);
     k.style = 0;
-    float w = ink.width > 0 ? ink.width : (float) (1 / Math.max(1e-6, Math.sqrt(Math.abs(state.matrix.getDeterminant()))));
+    float w = ink.width > 0 ? ink.width : (float) (1 / Math.max(1e-6, Math.sqrt(Math.abs(total().getDeterminant()))));
     for (int i = from; i + 1 < from + count; i += 2) {
       double x = p[i] - w / 2d, y = p[i + 1] - w / 2d;
       draw(ink.cap == BasicStroke.CAP_ROUND ? new Ellipse2D.Double(x, y, w, w) : new Rectangle2D.Double(x, y, w, w), k);

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Rebuild art/res/dev/apksim/art/framework.zip, the platform theme data of the optional art engine, and protected.txt beside it.
+"""Rebuild art/res/dev/apksim/art/framework.zip, the platform theme data of the optional art engine, and protected.txt and permission-table.txt beside it.
 
     python3 scripts/art-framework-table.py ANDROID_SDK/platforms/android-37.0/android.jar
 
 App themes inherit from android:Theme.* and android:Widget.*, whose values live in the device, not in the APK.
 This keeps the public resource values an app can inherit or name: styles, dimensions, colours, integers, booleans,
-fractions, arrays, default-language strings and the public row layouts, with the small XML selectors, shapes and curves they refer to,
-and what art/kit's widgets name (run it again after adding one of those).
-It keeps each bitmap once, in the phone's density where there is one. It drops translations, the wallpaper and mouse pointers, layouts no app can name, code and device-specific variants. Resource IDs are unchanged.
+fractions, arrays, strings (those an app can name in every language) and the public row layouts, with the small XML selectors, shapes and curves they refer to,
+and what art/kit's widgets name (run it again after adding one of those), and the texts and icons of the permissions and their groups.
+It keeps each bitmap once, in the phone's density where there is one. It drops the other translations, the wallpaper and mouse pointers, layouts no app can name, code and device-specific variants. Resource IDs are unchanged.
 The data comes from the Android Open Source Project (Apache License 2.0, see THIRD-PARTY-NOTICES.md).
 """
 import re
@@ -70,6 +70,14 @@ def wanted(cfg):
     return cfg[29] & 15 in (0, 1, 4)
 
 
+def translation(cfg):
+    """Whether a variant is one for a language and nothing else. en-XA and ar-XB are made up, for testing layouts."""
+    size = u32(cfg, 0)
+    cfg = cfg[:size] + bytes(max(0, 64 - size))
+    if not u32(cfg, 8) or cfg[8:12] in (b"enXA", b"arXB"): return False
+    return not (cfg[4:8] + cfg[12:36] + cfg[48:]).strip(b"\0")
+
+
 def public(jar):
     """The integer constants of android.R's nested classes."""
     out = []
@@ -122,8 +130,26 @@ def protected(b):
     return sorted(out)
 
 
-def read(b, p, types, entries):
-    """Add one package's types and wanted entries."""
+def permissions(b):
+    """The permissions and the groups of the platform's own manifest: the lines of permission-table.txt, and the resources they name."""
+    strings, found, named, at = [], {"permission": [], "permission-group": []}, [], 8
+    while at < len(b):
+        if u16(b, at) == 1: strings = pool(b, at)
+        if u16(b, at) == 0x102 and strings[u32(b, at + 20)] in found:
+            q, tag, attrs = at + 16 + u16(b, at + 24), strings[u32(b, at + 20)], {}
+            for p in range(q, q + u16(b, at + 28) * u16(b, at + 26), u16(b, at + 26)):
+                attrs[strings[u32(b, p + 4)]] = strings[u32(b, p + 16)] if b[p + 15] == 3 else u32(b, p + 16)
+            resources = [attrs.get(key, 0) for key in ("label", "icon", "description")]
+            named += resources
+            flags = attrs.get("permissionFlags" if tag == "permission" else "permissionGroupFlags", 0)
+            numbers = [attrs.get("protectionLevel", 0), attrs.get("priority", 0), flags] + resources
+            found[tag].append(" ".join([attrs["name"], attrs.get("permissionGroup", "-")] + [hex(n) if n > 9 else str(n) for n in numbers]))
+        at += u32(b, at + 4)
+    return ["permissions"] + ["  " + line for line in found["permission"]] + ["groups"] + ["  " + line for line in found["permission-group"]], [i for i in named if i]
+
+
+def read(b, p, types, entries, translated):
+    """Add one package's types and wanted entries, and the strings of the other languages."""
     names = pool(b, p + u32(b, p + 268))
     types += names[len(types):]
     keys = pool(b, p + u32(b, p + 276))
@@ -134,7 +160,8 @@ def read(b, p, types, entries):
             types[kind - 1] = names[kind - 1] # in the packages before, one with no name
             head, count, base = u16(b, at + 2), u32(b, at + 12), at + u32(b, at + 16)
             cfg = b[at + 20:at + head]
-            if wanted(cfg):
+            other = names[kind - 1] == "string" and translation(cfg)
+            if other or wanted(cfg):
                 items = {}
                 for i in range(count):
                     if b[at + 9] & 1:
@@ -156,7 +183,7 @@ def read(b, p, types, entries):
                     else:
                         v = e + u16(b, e)
                         items[index] = (keys[u32(b, e + 4)], None, (b[v + 3], u32(b, v + 4)))
-                if items: entries.setdefault(kind, []).append((cfg, items))
+                if items: (translated if other else entries).setdefault(kind, []).append((cfg, items))
         at += u32(b, at + 4)
 
 
@@ -164,13 +191,16 @@ def main():
     jar = zipfile.ZipFile(sys.argv[1])
     listed = Path(__file__).resolve().parent.parent / "art/res/dev/apksim/art/protected.txt"
     listed.write_text("# Broadcasts only the system may send, from the platform's manifest (scripts/art-framework-table.py).\n" + "\n".join(protected(jar.read("AndroidManifest.xml"))) + "\n")
+    lines, asked = permissions(jar.read("AndroidManifest.xml"))
+    listed.with_name("permission-table.txt").write_text("# The platform's permissions and groups, from its manifest (scripts/art-framework-table.py): name, group, level, priority, flags,\n"
+        "# and the resources of the label, the icon and the description.\n" + "\n".join(lines) + "\n")
     b = jar.read("resources.arsc")
     strings = pool(b, 12)
     p = 12 + u32(b, 16)
-    types, entries = [], {}
+    types, entries, translated = [], {}, {}
     # The numbered resources, then a package for each release's staged ones, with type numbers of their own.
     while p < len(b):
-        if u16(b, p) == 0x200: read(b, p, types, entries)
+        if u16(b, p) == 0x200: read(b, p, types, entries, translated)
         p += u32(b, p + 4)
 
     # Follow references from every style and public scalar, and copy the XML files they reach.
@@ -179,7 +209,7 @@ def main():
         for _, items in variants:
             for index, item in items.items():
                 paths.setdefault(1 << 24 | kind << 16 | index, []).append(item)
-    seen, queue = set(), [i for i in paths if types[(i >> 16 & 255) - 1] in ("style", "id", "attr", "^attr-private")] + public(jar) + kit(paths)
+    seen, queue = set(), [i for i in paths if types[(i >> 16 & 255) - 1] in ("style", "id", "attr", "^attr-private")] + public(jar) + kit(paths) + asked
     while queue:
         item = queue.pop()
         if item in seen: continue
@@ -193,6 +223,13 @@ def main():
     for kind, variants in entries.items():
         for _, items in variants:
             for index in [i for i in items if 1 << 24 | kind << 16 | i not in seen]: del items[index]
+
+    # Of the translations, the strings that an app or a widget can name: what stands on a dialog's buttons.
+    named = set(public(jar) + kit(paths))
+    for kind, variants in translated.items():
+        for cfg, items in variants:
+            kept = {i: item for i, item in items.items() if 1 << 24 | kind << 16 | i in named}
+            if kept: entries[kind].append((cfg, kept))
 
     out_strings, index_of, out_keys, key_of, files = [], {}, [], {}, set()
     def intern(value, table, where):
@@ -226,6 +263,7 @@ def main():
         for cfg, items in variants:
             if not items: continue
             body, offsets = bytearray(), [0xffffffff] * size
+            few = translation(cfg)
             for index, (key, parent, payload) in sorted(items.items()):
                 if name in ("attr", "^attr-private"): # names only: attribute formats are a tooling concern
                     parent, payload = None, (16, 0)
@@ -245,9 +283,12 @@ def main():
                         tag, data = value(kind, (tag, data))
                         body += struct.pack("<IHBBI", attr, 8, 0, tag, data)
             head = 20 + len(cfg)
-            start = head + 4 * size
-            out.append(struct.pack("<HHIBBHII", 0x201, head, start + len(body), kind, 0, 0, size, start) + cfg
-                       + b"".join(struct.pack("<I", o) for o in offsets) + bytes(body))
+            # A language has few of the type's entries: list those (the format's "sparse" flag), not a place for each.
+            places = [struct.pack("<HH", i, o // 4) for i, o in enumerate(offsets) if o != 0xffffffff] if few \
+                else [struct.pack("<I", o) for o in offsets]
+            start = head + 4 * len(places)
+            out.append(struct.pack("<HHIBBHII", 0x201, head, start + len(body), kind, few, 0, len(places), start) + cfg
+                       + b"".join(places) + bytes(body))
     type_pool, key_pool = write_pool(types), write_pool(out_keys)
     package = struct.pack("<I", 1) + "android".encode("utf-16-le").ljust(256, b"\0") \
         + struct.pack("<IIIII", 288, 0, 288 + len(type_pool), 0, 0)

@@ -38,7 +38,7 @@ public final class InstrumentationTest {
     try (PrintStream out = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
       System.setOut(out);
       var profile = replay == null ? Connectivity.Profile.BLOCKED : Connectivity.Profile.ONLINE;
-      code = InstrumentationRun.run(app, tests, args, "en-US", "phone", "ask", profile, false, false, List.of(),
+      code = InstrumentationRun.run(app, tests, args, "en-US", "phone", "ask", profile, GuestNatives.Mode.OFF, List.of(),
           new Main.Environment(false, 1, 1, null, List.of(), List.of(), List.of(), true, List.of(), List.of(), replay, null, null, 1, List.of(), 120, DeviceIdentity.DEFAULT, List.of(), false, false), options);
     } finally {
       System.setOut(original);
@@ -68,6 +68,26 @@ public final class InstrumentationTest {
     return tests;
   }
 
+  /** IDs in both APKs start at 0x7f. The test resources and an existing theme follow device changes. */
+  private static void packageResources(Vm vm) {
+    var runner = vm.construct("Landroid/app/Instrumentation;");
+    Object context = vm.call(runner, "getContext", "()" + Contexts.TYPE);
+    Object resources = vm.call(context, "getResources", "()Landroid/content/res/Resources;");
+    Object theme = vm.call(resources, "newTheme", "()" + Themes.THEME);
+    String string = "Ljava/lang/String;";
+    Object id = vm.call(resources, "getIdentifier", "(" + string + string + string + ")I",
+        "upg_rendering_vector", "drawable", vm.call(context, "getPackageName", "()" + string));
+    int original = vm.framework.dpi;
+    for (int dpi : new int[] {original, 160, original}) {
+      vm.framework.dpi = dpi;
+      Configs.of(vm).refresh();
+      Object vector = vm.call(resources, "getDrawable", "(I" + Themes.THEME + ")" + Drawables.BASE, id, theme);
+      if (!vm.isInstance(vector, "Landroid/graphics/drawable/VectorDrawable;")
+          || (int) vm.call(vector, "getIntrinsicWidth", "()I") != Math.round(50 * dpi / 160f))
+        throw new AssertionError("test APK's 50dp vector at density " + dpi);
+    }
+  }
+
   private static void compose(Path app, Path tests) throws Exception {
     // The app and the test APK each contribute one handler. Missing the second prevents
     // kotlinx.coroutines.test from entering a TestScope, before the test gets to its body.
@@ -80,6 +100,7 @@ public final class InstrumentationTest {
       vm.framework.manifest = target.manifest();
       vm.resources.configure(app, "en-US");
       vm.instrumentation = new InstrumentationApi(vm, tests, "en-US", test.manifest(), Map.of());
+      packageResources(vm);
       Object service = vm.findClass("kotlinx.coroutines.CoroutineExceptionHandler", false);
       Object loader = vm.callStatic("Ljava/util/ServiceLoader;", "load",
           "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;", service, vm.loaders.app());
@@ -197,6 +218,20 @@ public final class InstrumentationTest {
         denied(vm, "%2e%2e/escape");
         denied(vm, "nested/%2e%2e/escape");
         denied(vm, "nested%5cescape");
+        denied(vm, "nested/%2e%2e");
+        denied(vm, "started%3A0/%2e%2e/escape");
+        String parameterized = "started/ExampleTest%23adds%5B0%3A%201%2C%202%5D.txt";
+        try (OutputStream out = (OutputStream) Descriptors.hostStream(vm, open(vm, parameterized, "w"), true)) {
+          out.write(42);
+        }
+        String literal = parameterized.replace("%3A", "%253A");
+        ((OutputStream) Descriptors.hostStream(vm, open(vm, literal, "w"), true)).close();
+        try (InputStream in = (InputStream) Descriptors.hostStream(vm, open(vm, parameterized, "r"), false)) {
+          if (in.read() != 42) throw new AssertionError("colon and literal %3A collided");
+        }
+        String colon = java.io.File.separatorChar == '/' ? ":" : "%3A";
+        if (!Files.exists(files.resolve("started/ExampleTest#adds[0" + colon + " 1, 2].txt")))
+          throw new AssertionError("a parameterized test's file");
         try (OutputStream stream = (OutputStream) Descriptors.hostStream(vm, open(vm, "nested/out", "w"), true)) {
           stream.write(65);
         }
@@ -253,6 +288,41 @@ public final class InstrumentationTest {
       try (var all = Files.walk(dir)) {
         for (Path file : all.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
       }
+    }
+  }
+
+  /** A blocked start counts, but has no activity. A reported activity can be consumed exactly once. */
+  private static void monitors() throws Exception {
+    String monitor = "Landroid/app/Instrumentation$ActivityMonitor;", result = "Landroid/app/Instrumentation$ActivityResult;";
+    String activity = "Landroid/app/Activity;", byFilter = "(" + IntentFilters.TYPE + result + "Z)";
+    Vm vm = new Vm(List.of(), "fixture");
+    try (Database databases = vm.framework.database; GuestThreads threads = vm.threads) {
+      InstrumentationApi api = vm.instrumentation = new InstrumentationApi(vm, TEST, "en-US", Apk.read(TEST).manifest(), Map.of());
+      var runner = vm.construct("Landroid/app/Instrumentation;");
+      var filter = vm.construct(IntentFilters.TYPE, "(Ljava/lang/String;Ljava/lang/String;)V", "pick", "image/*");
+      var intent = vm.construct(Intents.TYPE, "(Ljava/lang/String;)V", "pick");
+      var block = vm.call(runner, "addMonitor", byFilter + monitor, filter, null, 1);
+      if (api.intercept(vm, null, intent, -1)) throw new AssertionError("matched without the requested MIME type");
+      Intents.of(intent).mimeType = "image/png";
+      if (!api.intercept(vm, null, intent, -1) || vm.call(block, "getLastActivity", "()" + activity) != null
+          || (int) vm.call(runner, "checkMonitorHit", "(" + monitor + "I)Z", block, 2) != 0
+          || !api.intercept(vm, null, intent, -1) || (int) vm.call(runner, "checkMonitorHit", "(" + monitor + "I)Z", block, 2) != 1
+          || api.intercept(vm, null, intent, -1)) throw new AssertionError("blocking or hit count");
+
+      var watch = vm.construct(monitor, byFilter + "V", filter, null, 0);
+      vm.call(runner, "addMonitor", "(" + monitor + ")V", watch);
+      Screen screen = new Screen(vm.framework, new Vm.Obj(activity), intent);
+      if (api.intercept(vm, null, intent, -1)) throw new AssertionError("blocked a nonblocking launch");
+      api.activity(vm, screen.activity, "Created");
+      if (vm.call(watch, "waitForActivityWithTimeout", "(J)" + activity, 50L) != screen.activity
+          || vm.call(watch, "getLastActivity", "()" + activity) != null) throw new AssertionError("monitor did not consume activity");
+      api.activity(vm, screen.activity, "Resumed");
+      if (vm.call(watch, "waitForActivityWithTimeout", "(J)" + activity, 50L) != screen.activity
+          || (int) vm.call(watch, "getHits", "()I") != 1) throw new AssertionError("lifecycle callback changed launch count");
+      if (vm.call(runner, "waitForMonitorWithTimeout", "(" + monitor + "J)" + activity, watch, 1L) != null)
+        throw new AssertionError("timed-out monitor returned an activity");
+      api.activity(vm, screen.activity, "Resumed");
+      if (vm.call(watch, "getLastActivity", "()" + activity) != null) throw new AssertionError("timed-out monitor still installed");
     }
   }
 
@@ -348,6 +418,19 @@ public final class InstrumentationTest {
         for (Path file : all.sorted(Comparator.reverseOrder()).toList()) java.nio.file.Files.delete(file);
       }
     }
+    // A failure that others or skipped time may have caused is tried again. This one fails then too, and is told once.
+    String twice = run(1, app, tests, Map.of("class", pkg + "LeftBehindTest", "failsOnPurpose", "true"));
+    if (!new HashSet<>(results(twice, -2, 3)).equals(Set.of("failsOnPurpose", "aCrashDuringASleepFailsTheTest", "aCrashDuringASleepIsNotTheTestsToCatch")) || !twice.contains("Tests run: 8,  Failures: 3")) throw new AssertionError(twice);
+
+    // What one test was granted is not the next one's, which would skip itself.
+    results(run(0, app, tests, Map.of("class", pkg + "LeftBehindGrantTest")), 0, 2);
+    // Without a second run there is no skipped time that a worker may have needed.
+    results(run(0, app, tests, Map.of("class", pkg + "LeftBehindFixtureTest")), 0, 1);
+    // A crash that a test leaves behind ends no run, at an ignored test either. The listeners finish what they are doing.
+    String left = run(0, app, tests, Map.of("class", pkg + "LeftBehindIgnoredTest", "listener", pkg + "LeftBehindListener," + pkg + "ReplayListener"));
+    results(left, 0, 2);
+    results(left, -3, 1);
+
     // A listener that cannot be made fails the run, and no test.
     PrintStream err = System.err;
     ByteArrayOutputStream said = new ByteArrayOutputStream();
@@ -442,12 +525,16 @@ public final class InstrumentationTest {
     if (!results(wrong, -2, 1).equals(List.of(ruleTest)) || !wrong.contains("the @ClassRule expected")
         || !wrong.contains("@AfterClass expected") || !wrong.contains("the @ClassRule's end expected")) throw new AssertionError(wrong);
 
+    Path self = apk("manifest", "-self-test");
+    if (!results(run(0, self, self, Map.of()), 0, 1).equals(List.of("theAppIsTheTest"))) throw new AssertionError("an APK that tests itself");
+
     Map<String, String> only = Map.of("class", CLASS + "#" + METHOD);
     String failed = run(1, apk("manifest", "-process"), TEST, only);
     if (!results(failed, -2, 1).equals(List.of(METHOD)) || !failed.contains("stack=java.lang.AssertionError")
         || !failed.contains(CLASS + "." + METHOD)) throw new AssertionError(failed);
     observed(only);
     storage();
+    monitors();
     finishDuringCapture();
     workerListenerFailure();
     // The process variant fails if a listing ever executes the test.

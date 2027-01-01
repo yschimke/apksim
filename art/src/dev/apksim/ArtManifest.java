@@ -24,9 +24,15 @@ public final class ArtManifest implements Axml.Visitor {
       "@0x103012e", "@0x1030132", "@0x1030225", "@0x1030239");
   /** The Android version ART is. */
   public static final int DEVICE_SDK = 37;
-  private final Set<String> permissions = new LinkedHashSet<>();
+  private final Set<String> permissions = new LinkedHashSet<>(), libraries = new LinkedHashSet<>();
   private final Map<String, Integer> permissionFlags = new LinkedHashMap<>();
-  private final Map<String, Integer> definedPermissions = new LinkedHashMap<>();
+  /** The permissions, groups and permission trees the app declares. */
+  public final PermissionTable declared = new PermissionTable(this::integer);
+  private final List<Info> instrumentations = new ArrayList<>();
+  private final Set<String> queriedPackages = new LinkedHashSet<>();
+  public boolean queriesPackage(String name) {
+    return targetSdk < 30 || requests("android.permission.QUERY_ALL_PACKAGES") || queriedPackages.contains(name);
+  }
   private final List<ArtFilter> queries = new ArrayList<>();
   private Info appInfo, current;
   private ArtFilter filter;
@@ -133,6 +139,9 @@ public final class ArtManifest implements Axml.Visitor {
     catch (NumberFormatException ignored) { return 0; }
   }
 
+  /** The version name, which can be a {@link Reference} too. */
+  public Object version() { return resource(versionName) == 0 ? versionName : new Reference(resource(versionName)); }
+
   private static Object literal(String value) {
     if ("true".equals(value) || "false".equals(value)) return Boolean.valueOf(value);
     if (value.startsWith("@0x")) return new Reference(resource(value));
@@ -149,6 +158,15 @@ public final class ArtManifest implements Axml.Visitor {
     return name.contains(".") ? name : pkg + "." + name;
   }
 
+  /** The class that an attribute names, or null. */
+  public String className(String name) { return name == null || name.isBlank() ? null : qualify(name); }
+
+  /** An activity of apksim's own among the app's, from now on. */
+  public void addActivity(String name, int theme) {
+    components.get(Kind.ACTIVITY).putIfAbsent(name, new Info(Kind.ACTIVITY, name,
+        Map.of("android:name", name, "android:theme", "@0x" + Integer.toHexString(theme), "android:exported", "false")));
+  }
+
   private void component(Kind kind, String name, Map<String, String> attrs) {
     if (kind != Kind.APPLICATION) name = qualify(name);
     current = new Info(kind, name, attrs);
@@ -156,6 +174,7 @@ public final class ArtManifest implements Axml.Visitor {
   }
 
   @Override public void startTag(String tag, Map<String, String> attrs) {
+    declared.startTag(tag, attrs);
     String name = attrs.get("android:name");
     switch (tag) {
       case "manifest" -> {
@@ -171,8 +190,10 @@ public final class ArtManifest implements Axml.Visitor {
           instrumentation = qualify(name);
           instrumentationTarget = attrs.get("android:targetPackage");
         }
+        instrumentations.add(current = new Info(null, qualify(name), attrs));
       }
       case "queries" -> inQueries = true;
+      case "package" -> { if (inQueries && name != null) queriedPackages.add(name); }
       case "uses-sdk" -> {
         minSdk = Math.max(1, integer(attrs.get("android:minSdkVersion")));
         targetSdk = attrs.containsKey("android:targetSdkVersion") ? integer(attrs.get("android:targetSdkVersion")) : minSdk;
@@ -185,9 +206,8 @@ public final class ArtManifest implements Axml.Visitor {
           if (flags != 0) permissionFlags.put(name, flags);
         }
       }
-      case "permission" -> { if (name != null) definedPermissions.put(name, integer(attrs.get("android:protectionLevel"))); }
+      case "uses-library" -> { if (name != null) libraries.add(name); }
       case "application" -> {
-        if ("false".equals(attrs.get("android:enabled"))) throw new IllegalArgumentException("application disabled");
         component(Kind.APPLICATION, pkg, attrs);
         appInfo = current;
         if (current.flag("hasCode", true)) appFlags |= 4;
@@ -229,6 +249,7 @@ public final class ArtManifest implements Axml.Visitor {
     String value = attrs.get("android:scheme");
     if (value != null) ArtFilter.add(filter.schemes, value);
     if ((value = attrs.get("android:mimeType")) != null) ArtFilter.add(filter.types, value);
+    if ((value = attrs.get("android:mimeGroup")) != null) ArtFilter.add(filter.groups, value);
     if ((value = attrs.get("android:host")) != null) {
       String port = attrs.get("android:port");
       filter.authorities.add(new ArtFilter.Authority(value, port == null ? -1 : integer(port)));
@@ -260,9 +281,7 @@ public final class ArtManifest implements Axml.Visitor {
         filter = null;
       }
       case "activity", "activity-alias", "service", "receiver", "provider" -> { if (!inQueries) current = appInfo; }
-      case "application" -> {
-        current = null;
-      }
+      case "application", "instrumentation" -> current = null;
     }
   }
 
@@ -302,10 +321,12 @@ public final class ArtManifest implements Axml.Visitor {
   public int permissionFlags(String name) { return permissionFlags.getOrDefault(name, 0); }
   public boolean requests(String permission) { return permissions.contains(permission); }
   public Set<String> permissions() { return Collections.unmodifiableSet(permissions); }
+  /** The names of its {@code <uses-library>} elements, required or not. */
+  public Set<String> libraries() { return Collections.unmodifiableSet(libraries); }
   public String compileSdkName() { return compileSdkName; }
   private String compileSdkName;
-  /** The permissions the app defines, with their protection levels. */
-  public Map<String, Integer> definedPermissions() { return Collections.unmodifiableMap(definedPermissions); }
+  /** Its {@code <instrumentation>} elements. These have no kind. */
+  public List<Info> instrumentations() { return Collections.unmodifiableList(instrumentations); }
   public boolean dialog(String type) {
     Info info = component(Kind.ACTIVITY, type.substring(1, type.length() - 1).replace('/', '.'));
     return info != null && DIALOG_THEMES.contains(Objects.toString(info.attribute("theme"), ""));

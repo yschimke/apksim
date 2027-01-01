@@ -24,6 +24,7 @@ import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.view.PixelCopy
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -383,6 +384,131 @@ class SurfaceProducerTest {
     software(surface, Color.GREEN)
     surface.release()
     texture.release()
+  }
+
+  /** As a Surface a service returns: the framework releases the first as soon as it is written. */
+  @Test fun aSurfaceReturnedThroughAParcelStaysValid() {
+    val texture = SurfaceTexture(false)
+    texture.setDefaultBufferSize(W, H)
+    val frames = AtomicInteger()
+    texture.setOnFrameAvailableListener({ frames.incrementAndGet() }, handler)
+    val surface = Surface(texture)
+    val parcel = Parcel.obtain()
+    val copy = try {
+      surface.writeToParcel(parcel, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE)
+      assertFalse("the first is released", surface.isValid)
+      parcel.setDataPosition(0)
+      Surface.CREATOR.createFromParcel(parcel)
+    } finally {
+      parcel.recycle()
+    }
+    assertTrue("the copy is valid", copy.isValid)
+    software(copy, Color.BLUE)
+    waitFor("the copy's frame") { frames.get() == 1 }
+    copy.release()
+    texture.release()
+  }
+
+  /** Reading a parcel into a Surface that has a texture lets go of that one, as nothing else will. */
+  @Test fun aSurfaceReadIntoAnotherReplacesIt() {
+    val textures = List(2) { SurfaceTexture(false).apply { setDefaultBufferSize(W, H) } }
+    val frames = List(2) { AtomicInteger() }
+    textures.forEachIndexed { i, texture -> texture.setOnFrameAvailableListener({ frames[i].incrementAndGet() }, handler) }
+    val (sent, read) = textures.map { Surface(it) }
+    val parcel = Parcel.obtain()
+    val before = apksimsHandles(read)
+    try {
+      sent.writeToParcel(parcel, 0)
+      repeat(3) {
+        parcel.setDataPosition(0)
+        read.readFromParcel(parcel)
+      }
+    } finally {
+      parcel.recycle()
+    }
+    assertEquals("the handles kept", before, apksimsHandles(read))
+    software(read, Color.BLUE)
+    waitFor("a frame for the texture that was sent") { frames[0].get() == 1 }
+    assertEquals("frames for the texture it had", 0, frames[1].get())
+    read.release()
+    sent.release()
+    textures.forEach { it.release() }
+  }
+
+  /** What a parcel gives back for [surface], written with [flags]. */
+  private fun parceled(surface: Surface, flags: Int): Surface {
+    val parcel = Parcel.obtain()
+    try {
+      surface.writeToParcel(parcel, flags)
+      parcel.setDataPosition(0)
+      return Surface.CREATOR.createFromParcel(parcel)
+    } finally {
+      parcel.recycle()
+    }
+  }
+
+  /** A reader's Surface is no texture's, and its copies have ends of their own too. */
+  @Test fun aReadersSurfaceStaysValidThroughAParcel() = reader(PixelFormat.RGBA_8888, 2) { r, _ ->
+    val copy = parceled(r.surface, 0)
+    software(copy, Color.BLUE)
+    r.acquireNextImage().use { assertCanvasHalves(it, Color.BLUE) }
+    copy.release()
+    assertFalse("the copy is released", copy.isValid)
+    assertThrows(IllegalStateException::class.java) { copy.lockCanvas(null) }
+    val shot = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+    assertThrows(IllegalArgumentException::class.java) { PixelCopy.request(copy, shot, {}, handler) }
+    assertTrue("the first is as it was", r.surface.isValid)
+    software(r.surface, Color.GREEN)
+    r.acquireNextImage().use { assertCanvasHalves(it, Color.GREEN) }
+  }
+
+  /** A copy that lets go with a canvas locked takes the canvas with it. Only checked on apksim: a device may keep its queue connected. */
+  @Test fun aReadersSurfaceIsNotLeftLockedByItsCopy() = reader(PixelFormat.RGBA_8888, 2) { r, _ ->
+    assumeTrue(Build.FINGERPRINT == "robolectric" || Build.FINGERPRINT.startsWith("apksim/standalone/"))
+    val copy = parceled(r.surface, 0)
+    val canvas = copy.lockCanvas(null)
+    copy.release()
+    assertThrows(IllegalStateException::class.java) { copy.unlockCanvasAndPost(canvas) }
+    assertNull("a frame nobody posted", r.acquireNextImage())
+    software(r.surface, Color.GREEN)
+    r.acquireNextImage().use { assertCanvasHalves(it, Color.GREEN) }
+  }
+
+  @Test fun aReadersSurfaceReturnedThroughAParcelStaysValid() = reader(PixelFormat.RGBA_8888, 2) { r, _ ->
+    val copy = parceled(r.surface, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE)
+    assertFalse("the first is released", r.surface.isValid)
+    assertTrue("the copy is valid", copy.isValid)
+    software(copy, Color.BLUE)
+    r.acquireNextImage().use { assertCanvasHalves(it, Color.BLUE) }
+    copy.release()
+  }
+
+  /** Reading into a copy lets go of what the copy had, and of nothing else. */
+  @Test fun aReadersSurfaceReadIntoAnotherReplacesIt() = reader(PixelFormat.RGBA_8888, 2) { first, _ ->
+    reader(PixelFormat.RGBA_8888, 2) { second, _ ->
+      val copy = parceled(first.surface, 0)
+      val parcel = Parcel.obtain()
+      try {
+        second.surface.writeToParcel(parcel, 0)
+        parcel.setDataPosition(0)
+        copy.readFromParcel(parcel)
+      } finally {
+        parcel.recycle()
+      }
+      assertTrue("the one it was a copy of", first.surface.isValid)
+      software(copy, Color.BLUE)
+      second.acquireNextImage().use { assertCanvasHalves(it, Color.BLUE) }
+      assertNull(first.acquireNextImage())
+      copy.release()
+      assertTrue("the one that was sent", second.surface.isValid)
+    }
+  }
+
+  /** How many Surfaces made from a texture apksim's default engine keeps, or 0 elsewhere. */
+  private fun apksimsHandles(surface: Surface): Int {
+    val shadow = runCatching { Surface::class.java.getDeclaredField("__robo_data__") }.getOrNull() ?: return 0
+    val handles = shadow.get(surface).javaClass.getDeclaredField("TEXTURES").apply { isAccessible = true }
+    return (handles.get(null) as Map<*, *>).size
   }
 
   @Test fun aCanvasDrawsIntoASurfaceTexture() {

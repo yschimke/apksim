@@ -42,7 +42,7 @@ STATUS = {
     'telephony-sms': ('missing', '', 'Robolectric TelephonyManager/SmsManager stubs: no radio, SMS or calls'),
     'usb': ('missing', '', 'no USB host or accessory'),
     'camera': ('partial', '--camera fake, camera', 'Camera2 and CameraX see a test pattern or image, not a webcam; MediaRecorder records it, and an encoder\'s Surface takes it with --gles on; CameraX\'s VideoCapture does not work yet'),
-    'camera-legacy': ('partial', '--camera fake, camera', 'android.hardware.Camera (the deprecated API) on the same cameras as Camera2: preview, callbacks, pictures, MediaRecorder.setCamera; no zoom, flash or face detection'),
+    'camera-legacy': ('partial', '--camera fake', 'Both engines support android.hardware.Camera preview and JPEG capture. Legacy recording is unavailable'),
     'microphone': ('partial', '--mic FILE.wav, mic, micwatch', 'AudioRecord and MediaRecorder (AAC) hear a WAV file, a test pattern or what a program sends; SpeechRecognizer has no service'),
     'location-manager': ('simulated', 'location, --permissions', 'LocationManager fed by `location LAT LNG|walk|run|bike|drive|gpx`'),
     'special-access': ('partial', 'Settings intents', 'overlay and accessibility switches for the running APK, no service binding or cross-app windows'),
@@ -50,7 +50,7 @@ STATUS = {
     'keystore': ('partial', '', 'test keystore: keys persist in the clear, no use restrictions enforced'),
     'mediacodec': ('partial', '--video, --audio', 'MediaCodec: H.264, HEVC, VP9, AAC, MP3, Opus decoders, AAC and H.264 encoders, H.264 from a Surface too with --gles on; no AV1/VP8/Vorbis/FLAC'),
     'media-other': ('partial', '', 'MediaExtractor, MediaMuxer and MediaMetadataRetriever on MP4 files, MediaExtractor on Ogg Opus too; MediaPlayer plays sound without a picture; no MediaDrm or MediaCrypto (ExoPlayer is the path that is checked)'),
-    'pdf': ('partial', '', 'PdfRenderer opens and draws PDFs on a Mac only (Linux: its constructor throws); no page text, links or editing, and PdfDocument.startPage throws, so no PDF is written (docs/internals/rendering.md "PDF pages")'),
+    'pdf': ('partial', '', 'PdfRenderer opens and draws PDFs on a Mac only (Linux: its constructor throws); no page text, links or editing, and PdfDocument writes each page as an image, without text to select (docs/internals/rendering.md "PDF pages")'),
     'mediastore': ('partial', '--sdcard-file', 'MediaStore over /sdcard: insert, query, update, delete, pending items, observers; no confirmation dialogs, albums or playlists'),
     'documents': ('partial', 'pick', 'files, folders and new files from the system documents app: a folder or a new file on /sdcard only, opened files read-only; grants are not enforced or kept'),
     'webview': ('partial', '', 'pages from memory and from the web, from assets and files, with cookies, history, downloads and shouldInterceptRequest (WKWebView on Apple Silicon Mac, WebKitGTK in the Linux image); beam and ENABLE_WEBVIEW=0 stay blank'),
@@ -61,6 +61,9 @@ STATUS = {
     'car': ('partial', '--device auto', 'android.car.Car connects to a parked car without driving restrictions; no vehicle properties, which its older managers read too (docs/internals/car-apps.md)'),
     'app-widgets': ('partial', 'widget', 'the system\'s widget service, for an AppWidgetHost of the app\'s own, and a home screen that takes them (docs/internals/app-widgets.md); no picker'),
     'native-activity': ('partial', '', 'NativeActivity lifecycle, ANativeWindow surface callbacks and ANativeActivity_* helpers work: AInputQueue, AConfiguration_* and Vulkan are missing'),
+    'car-apps': ('partial', 'car show', 'a host for Car App Library templates and maps; no microphone, car hardware or CarConnection (docs/internals/car-apps.md)'),
+    'xr-headset': ('partial', '--device xr, xr', 'Home and Full Space panels, planes, anchors and head pose of Jetpack XR; no 3D models, environments, hands or eyes (docs/internals/xr.md)'),
+    'ai-glasses': ('partial', '--glasses, --device glasses, glasses', 'a second display, touchpad, battery and camera button for Jetpack Projected; no microphone, speakers or camera pictures (docs/internals/glasses.md)'),
 }
 
 # Detection rules. Each rule: kind 't' (a type a class refers to: new-instance, const-class, check-cast, the owner
@@ -124,6 +127,9 @@ RULES = {
     'native-gles': [('n', r'^(gl[A-Z]\w+|egl[A-Z]\w+)$')],
     'native-audio': [('n', r'^(slCreateEngine|SL_IID_\w+|AAudio\w+)$')],
     'native-activity': [('t', r'^Landroid/app/NativeActivity$')],
+    'car-apps': [('t', r'^Landroidx/car/app/'), ('a', r'^androidx\.car\.app\.CarAppService$')],
+    'xr-headset': [('t', r'^Landroidx/xr/(runtime|scenecore|compose|arcore)/')],
+    'ai-glasses': [('t', r'^Landroidx/xr/(projected|glimmer)/')],
 }
 RULES_C = {k: [(kind, re.compile(rx)) for kind, rx in v] for k, v in RULES.items()}
 CODE_KINDS = 'tmsn'   # what code, as opposed to the manifest, can refer to
@@ -314,9 +320,13 @@ def parse_axml(d, ends=False):
 
 
 def manifest_info(d):
+    return manifest_tags(parse_axml(d))
+
+
+def manifest_tags(tags):
     info = {'package': None, 'minSdk': None, 'targetSdk': None, 'permissions': [], 'features': [], 'actions': [],
             'activities': []}
-    for el, a in parse_axml(d):
+    for el, a in tags:
         if el == 'manifest':
             info['package'] = a.get('package')
         elif el == 'uses-sdk':

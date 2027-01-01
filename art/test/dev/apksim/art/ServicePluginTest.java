@@ -14,6 +14,7 @@ public final class ServicePluginTest {
 
   public static void main(String[] args) throws Exception {
     try (ServicePlugins plugins = ServicePlugins.open(null, Arrays.stream(args).map(Path::of).toList())) {
+      Object before = null;
       for (int test = 0; test < 4; test++) {
         Vm vm = new Vm(List.of(), "check.client");
         vm.network = false;
@@ -23,10 +24,17 @@ public final class ServicePluginTest {
           exercise(vm);
           typedParcels(vm, plugins);
           location(vm, plugins);
-          if (args.length >= 3) extensions(vm, plugins);
+          if (args.length >= 3) {
+            extensions(vm, plugins);
+            systemService(vm);
+            Object own = service(vm, "check.own");
+            if (own == before) throw new AssertionError("system service of the guest before");
+            before = own;
+          }
         } finally {
           plugins.reset();
         }
+        if (service(vm, "check.own") != null) throw new AssertionError("system service outlived its plugin");
       }
     }
     System.out.println("ServicePluginTest: passed");
@@ -51,6 +59,22 @@ public final class ServicePluginTest {
       throw new AssertionError("activity result " + result);
   }
 
+  private static Object service(Vm vm, String name) {
+    return vm.callStatic("Landroid/os/ServiceManager;", "getService", "(Ljava/lang/String;)Landroid/os/IBinder;", name);
+  }
+
+  private static void systemService(Vm vm) {
+    Object own = service(vm, "check.own");
+    if (own == null || service(vm, "check.own") != own || service(vm, "alarm") != null) throw new AssertionError("system service lookup");
+    Object data = vm.callStatic(Parcels.TYPE, "obtain", "()" + Parcels.TYPE);
+    Object reply = vm.callStatic(Parcels.TYPE, "obtain", "()" + Parcels.TYPE);
+    vm.call(data, "writeInterfaceToken", "(Ljava/lang/String;)V", "check.IOwn");
+    vm.call(data, "writeString", "(Ljava/lang/String;)V", "guest");
+    if ((int) vm.call(own, "transact", "(I" + Parcels.TYPE + Parcels.TYPE + "I)Z", 1, data, reply, 0) == 0) throw new AssertionError("transact");
+    vm.call(reply, "readException", "()V");
+    if (!"hello guest".equals(vm.call(reply, "readString", "()Ljava/lang/String;"))) throw new AssertionError("system service reply");
+  }
+
   private static void location(Vm vm, ServicePlugins plugins) throws Exception {
     if (plugins.currentLocation() != null) throw new AssertionError("fix leaked across guests");
     var fixes = new ArrayList<ServicePlugins.LocationData>();
@@ -70,7 +94,7 @@ public final class ServicePluginTest {
 
   // Cross the boundary in both directions. A plugin reading back its own writes would miss
   // a disagreement with the guest's Parcelable layout, such as a lost Messenger acknowledgement.
-  private static void typedParcels(Vm vm, ServicePlugins plugins) {
+  private static void typedParcels(Vm vm, ServicePlugins plugins) throws Exception {
     var message = new ServicePlugins.MessageWire(2, 42, 7, null, Map.of("ack", true), null);
     var intent = new ServicePlugins.Request(null, "sample", PKG, null, null, Set.of("category"), 123,
         Map.of("payload", "hello"));
@@ -93,6 +117,32 @@ public final class ServicePluginTest {
       if (!message.equals(adapter.readMessageWire())) throw new AssertionError("message fields");
       if (!intent.equals(adapter.readIntentRequest())) throw new AssertionError("intent fields");
       if (data.readInt() != 400) throw new AssertionError("plugin parcel alignment");
+      Obj binder = vm.construct(Binders.BINDER);
+      int start = data.position();
+      data.writeBinder(binder);
+      data.setPosition(start);
+      var handle = adapter.readBinderHandle();
+      if (handle == null || data.position() != start + 28) throw new AssertionError("plugin binder read");
+      adapter.writeBinderHandle(handle);
+      data.setPosition(start + 28);
+      if (data.readBinder(vm) != binder) throw new AssertionError("plugin binder write");
+
+      int before = Descriptors.of(vm).openNumbers().length;
+      int at = data.position();
+      try (var source = plugins.createReadableFd(new byte[]{42})) {
+        adapter.writeFileDescriptorBox(source);
+      }
+      data.setPosition(at);
+      Obj file = (Obj) data.readPlatform(vm, Descriptors.PFD);
+      int reply = data.position();
+      try { Parcels.write(vm, Descriptors.PFD, file, data, 0); }
+      finally { Descriptors.release(vm, file); }
+      data.setPosition(reply);
+      try (var reader = adapter.readFileDescriptorBox()) {
+        vm.call(parcel, "setDataSize", "(I)V", at);
+        if (!Arrays.equals(new byte[]{42}, reader.readAllBytes())) throw new AssertionError("plugin descriptor");
+      }
+      if (Descriptors.of(vm).openNumbers().length != before) throw new AssertionError("leaked plugin descriptor");
     } finally {
       vm.call(parcel, "recycle", "()V");
     }

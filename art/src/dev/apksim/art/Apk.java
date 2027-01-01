@@ -110,6 +110,13 @@ record Apk(ArtManifest manifest, List<DexFile> files, ApkIndex index) {
 
   /** Resolve manifest integers before a device is configured, opening the table only on a reference. */
   static ArtManifest manifest(ApkIndex index) throws IOException {
+    ArtManifest manifest = anyManifest(index);
+    if (manifest.appInfo() != null && "false".equals(manifest.appInfo().attribute("enabled"))) throw new IllegalArgumentException("application disabled");
+    return manifest;
+  }
+
+  /** The same of an app that cannot start too, as it is turned off. */
+  static ArtManifest anyManifest(ApkIndex index) throws IOException {
     ApkIndex.Entry entry = index.entry("AndroidManifest.xml");
     if (entry == null || entry.size() < 8 || entry.size() > (8 << 20)) throw new IOException("missing or oversized manifest");
     byte[] xml = index.read("AndroidManifest.xml");
@@ -124,8 +131,8 @@ record Apk(ArtManifest manifest, List<DexFile> files, ApkIndex index) {
               ApkIndex.Entry arsc = index.entry("resources.arsc");
               if (arsc != null) {
                 if (arsc.size() < 12 || arsc.size() > 256L << 20) throw new IOException("invalid resources.arsc size");
-                table = new Table(index.mapEntry(arsc, arsc.size()), false,
-                    () -> ResConfig.of(Locale.ROOT, 0, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+                table = new Table(index.mapEntry(arsc, arsc.size()), 0,
+                    () -> ResConfig.of(Locale.ROOT, 0, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
               }
             } catch (IOException e) { throw new UncheckedIOException(e); }
           }
@@ -155,7 +162,7 @@ record Apk(ArtManifest manifest, List<DexFile> files, ApkIndex index) {
           if (!read) {
             read = true;
             try {
-              table = Resources.readTable(zip, () -> ResConfig.of(Locale.ROOT, 0, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+              table = Resources.readTable(zip, () -> ResConfig.of(Locale.ROOT, 0, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
             } catch (IOException e) { throw new UncheckedIOException(e); }
           }
           for (int depth = 0; table != null && depth < 16; depth++) {

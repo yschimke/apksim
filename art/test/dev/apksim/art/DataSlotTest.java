@@ -161,6 +161,71 @@ public final class DataSlotTest {
     expect(Files.readAllBytes(image), previous);
   }
 
+  /** One entry as GuestFiles saves it: a file or a folder has a size from -1 up in every image. */
+  private static void entry(java.io.DataOutputStream out, String path, int size) throws IOException {
+    out.writeUTF(path);
+    out.writeInt(0700);
+    out.writeLong(1000);
+    out.writeLong(2000);
+    out.writeInt(size);
+  }
+
+  private static void links() throws Exception {
+    String shared = "/storage/emulated/0/";
+    java.util.Map<String, String> links = new java.util.TreeMap<>(java.util.Map.of(
+        ROOT + "files/current", "releases/v2", ROOT + "files/latest", "current/config",
+        ROOT + "files/up", "../databases", ROOT + "files/gone", "nothing/there",
+        ROOT + "files/loop", "loop", ROOT + "files/hosts", "/etc/hosts", ROOT + "files/host", "/home/user/.bashrc",
+        ROOT + "files/shared", "/sdcard/Download", shared + "Android", ROOT + "files/releases", ROOT + "files/long", "x/".repeat(2000)));
+    Vm vm = guest();
+    try (var db = vm.framework.database; var slot = DataSlot.open(vm, "links", true); var threads = vm.threads) {
+      DataSlot.seed(vm, List.of("files/releases/v2/config=text:two", "databases/note=text:up"), List.of("/sdcard/Download/there=text:shared"));
+      for (String folder : List.of("Android/data/check.client", "Android/data", "Android"))
+        if (vm.storage.info(shared + folder) != null) expect(vm.storage.remove(shared + folder), true);
+      for (var link : links.entrySet()) expect(vm.storage.symlink(link.getValue(), link.getKey()), 0);
+      expect(vm.storage.mkfifo(ROOT + "files/pipe", 0640), 0);
+    }
+    for (int launch = 0; launch < 2; launch++) {
+      Vm next = guest();
+      try (var db = next.framework.database; var slot = DataSlot.open(next, "links", false); var threads = next.threads) {
+        for (var link : links.entrySet()) expect(next.storage.readlink(link.getKey()), link.getValue());
+        expect(new String(next.storage.read(ROOT + "files/latest")), "two");
+        expect(new String(next.storage.read(ROOT + "files/up/note")), "up");
+        expect(new String(next.storage.read(ROOT + "files/shared/there")), "shared");
+        expect(new String(next.storage.read(shared + "Android/v2/config")), "two");
+        // A link out of the app's files still names a guest path: never a file of the host's.
+        expect(new String(next.storage.read(ROOT + "files/hosts")).startsWith("127.0.0.1"), true);
+        for (String dangling : List.of("files/gone", "files/host", "files/loop")) expect(next.storage.present(ROOT + dangling), false);
+        GuestFiles.Info pipe = next.storage.info(ROOT + "files/pipe");
+        expect(List.of(pipe.kind(), pipe.mode() & 0777), List.of(0010000, 0640));
+        expect(next.storage.symlink("x".repeat(4096), ROOT + "files/longer"), -36); // ENAMETOOLONG
+        // A seed goes into the app's own folders, as on the default engine, not where a link leads.
+        for (String path : List.of("files/latest", "files/current/config", "files/hosts"))
+          try { DataSlot.seed(next, List.of(path + "=text:seed"), List.of()); throw new AssertionError("seeded through " + path); }
+          catch (IOException expected) {}
+        expect(new String(next.storage.read(ROOT + "files/latest")), "two");
+      }
+    }
+    // Images from before links were kept have files and folders only.
+    var old = new java.io.ByteArrayOutputStream();
+    var out = new java.io.DataOutputStream(old);
+    entry(out, ROOT + "files", -1);
+    entry(out, ROOT + "files/old", 3);
+    out.writeBytes("oldlater");
+    Vm vm2 = guest();
+    var in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(old.toByteArray(), 0, old.size() - 5));
+    try { vm2.storage.restore(in); throw new AssertionError("no end"); } catch (java.io.EOFException expected) {}
+    expect(new String(vm2.storage.read(ROOT + "files/old")), "old");
+    // Nothing is stored below a link, where a path would mean another file.
+    old.reset();
+    entry(out, ROOT + "link", -2);
+    out.writeUTF("/etc");
+    entry(out, ROOT + "link/hosts", 0);
+    out.writeUTF("");
+    try { guest().storage.restore(new java.io.DataInputStream(new java.io.ByteArrayInputStream(old.toByteArray()))); throw new AssertionError("restored below a link"); }
+    catch (IOException expected) { if (!expected.getMessage().contains("invalid path")) throw expected; }
+  }
+
   private static void reject(Vm vm, String slots) throws IOException {
     try (var slot = DataSlot.open(vm, slots, false)) { throw new AssertionError("accepted " + slots); }
     catch (IOException | IllegalArgumentException expected) {}
@@ -271,6 +336,36 @@ public final class DataSlotTest {
     }
   }
 
+  private static void attributes() throws Exception {
+    String os = "Landroid/system/Os;", file = ROOT + "files/blob", dir = ROOT + "files";
+    String set = "(Ljava/lang/String;Ljava/lang/String;[BI)V", get = "(Ljava/lang/String;Ljava/lang/String;)[B";
+    String key = "user." + "é".repeat(125);
+    byte[] bytes = new byte[65536];
+    bytes[65535] = -1;
+    Vm first = guest();
+    try (var slot = DataSlot.open(first, "attrs", true)) {
+      DataSlot.seed(first, List.of("files/blob=text:content"), List.of("/sdcard/Download/pushed=text:hello"));
+      first.callStatic(os, "setxattr", set, file, key, bytes, 0);
+      first.callStatic(os, "setxattr", set, file, "user.empty", new byte[0], 0);
+      first.callStatic(os, "setxattr", set, dir, "user.folder", new byte[]{1, 0, -1}, 0);
+      DeviceSettings.applySettings(first, List.of("global:attr=ok"), false, false);
+    }
+    Vm second = guest();
+    try (var slot = DataSlot.open(second, "attrs", false)) {
+      expect(second.callStatic(os, "getxattr", get, file, key), bytes);
+      expect(second.callStatic(os, "getxattr", get, file, "user.empty"), new byte[0]);
+      expect(second.callStatic(os, "getxattr", get, dir, "user.folder"), new byte[]{1, 0, -1});
+      expect(second.storage.getAttr("/sdcard/Download/pushed", "apksim.pushed"), new byte[]{1});
+      expect(second.callStatic(os, "listxattr", "(Ljava/lang/String;)[Ljava/lang/String;", "/sdcard/Download/pushed"), new String[0]);
+      expect(DeviceSettings.snapshot(second).get("global.attr"), "ok");
+      second.callStatic(os, "removexattr", "(Ljava/lang/String;Ljava/lang/String;)V", file, key);
+    }
+    Vm third = guest();
+    try (var slot = DataSlot.open(third, "attrs", false)) {
+      expect(third.storage.listAttrs(file), List.of("empty"));
+    }
+  }
+
   private static void settings(Path folder) throws Exception {
     String longValue = "á=".repeat(40000);
     Vm first = guest();
@@ -320,6 +415,8 @@ public final class DataSlotTest {
         vm.system.exit.accept(3); // NEW_TASK alone isn't a restart
         expect(last[0], 3);
         DataSlot.seed(vm, List.of("files/marker=text:kept"), List.of());
+        expect(vm.storage.setAttr(ROOT + "files/marker", "restart", new byte[]{5}), true);
+        expect(vm.storage.symlink("marker", ROOT + "files/link"), 0);
         environment.apply(vm, restarts.restarted());
         expect(DeviceSettings.snapshot(vm).get("secure.after_restart"), "initial");
         DeviceSettings.shell(vm, List.of("settings", "delete", "global", "deleted"));
@@ -330,7 +427,18 @@ public final class DataSlotTest {
         expect(vm.call(edit, "commit", "()Z"), 1);
         vm.framework.pending.clear();
         vm.framework.noActivity = true;
-        var future = new java.util.concurrent.FutureTask<Void>(() -> { requestRestart(vm); return null; });
+        var future = new java.util.concurrent.FutureTask<Void>(() -> {
+          if (slots == null) requestRestart(vm);
+          else {
+            var context = vm.allocate("Landroid/content/Context;");
+            Object alarm = vm.call(context, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", "alarm");
+            Object pending = vm.callStatic(PendingIntents.TYPE, "getActivity",
+                "(Landroid/content/Context;ILandroid/content/Intent;I)" + PendingIntents.TYPE, context, 0, launcher, 0x44000000);
+            vm.call(alarm, "set", "(IJ" + PendingIntents.TYPE + ")V", 2, vm.framework.now() + 500, pending);
+            vm.system.exit.accept(0);
+          }
+          return null;
+        });
         vm.framework.loopers.postMain(future);
         vm.framework.loopers.postMain(() -> { throw new AssertionError("delivered after restart"); });
         vm.framework.turn();
@@ -349,6 +457,8 @@ public final class DataSlotTest {
         vm.system.exit.accept(7); // late callback from the previous generation
         expect(last[0], 3);
         expect(next.storage.present(ROOT + "files/marker"), true);
+        expect(next.storage.getAttr(ROOT + "files/marker", "restart"), new byte[]{5});
+        expect(next.storage.readlink(ROOT + "files/link"), "marker");
         environment.apply(next, restarts.restarted());
         expect(DeviceSettings.snapshot(next).containsKey("global.deleted"), false);
         expect(next.framework.fontScale, 1.25f);
@@ -459,7 +569,9 @@ public final class DataSlotTest {
         expect(wait.answer().getNow(null), "failed error: app restarted");
         expect(control.poll(0), null);
       }
+      attributes();
       settings(tmp.resolve("cache/art-data/pkg-check.client"));
+      links();
       restart(null);
       restart("relaunch");
       try (AppRestarts loop = new AppRestarts()) {

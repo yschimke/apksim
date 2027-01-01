@@ -35,8 +35,11 @@ For a page replacement, pending script callbacks receive JSON null once. Destroy
 discards them. `WebViewTest` exercises reentrant loads and late script replies. It never uses the host browser’s cookie store.
 Use `--no-network` for the rest of the APK. Without opt-in, ART keeps its portable WebText path.
 
-When `runtime/libwebview.dylib` is installed on macOS (or `--webview offline|on` is active), `Packages`
-reports the adapter as `com.android.webview` version `1.0-apksim` and `android.software.webview`.
+`WebView.getCurrentWebViewPackage` and `Packages` expose the built-in provider as `com.android.webview`
+version `1.0-apksim` on every host. WebText exposes only the per-view AndroidX darkening preference.
+The kit checks the adapter directly before advertising proxy support, independently of guest feature
+overrides. The default `android.software.webview` feature requires `runtime/libwebview.dylib` on macOS
+or the `--webview offline|on` launch option. `WebControllersTest` checks package, UID, feature and binding consistency.
 `--webview on` routes `http`/`https` `WKURLSchemeTask` requests and RFC 6455 WebSockets through
 `WebTransport`/`WebRequests`/`WebSockets` while keeping WebKit's direct network proxy closed.
 ART answers a pending WebKit navigation decision with a refusal if the guest view has been
@@ -49,7 +52,7 @@ registration and dispatches fetch events. Worker script requests use the guest's
 client and transport. There is no separate worker thread or interception of HTML resource tags.
 `WebViewTest` and `WebOnlineTest` exercise the adapter and its transport.
 Tracing records at most 1,024 local navigation timestamps, without URLs or page contents.
-There are no Chromium events. The plain markup renderer advertises no browser package.
+There are no Chromium events.
 AndroidX loads the kit's `SupportLibReflectionUtil` in the guest. In offline mode the converter
 shares the algorithmic darkening preference with each view's framework settings.
 For apps targeting API 33 or later, an explicitly dark view theme and opt-in let WebKit
@@ -103,14 +106,17 @@ on the main looper and a supplied Handler, JS `postWebMessage` / `WebMessagePort
 `addWebMessageListener`, and `createPrintDocumentAdapter`. Settle tracks loads,
 first visible paint, evaluations and input through the corresponding picture or unchanged frame.
 Each new document gets its own handle. Queued replies from an older one cannot update it.
-`ArtJsBridge` exposes public non-static annotated DEX methods on the next script-enabled document,
+`ArtJsBridge` exposes public annotated DEX methods, including class statics and inherited defaults, on the next script-enabled document,
 checking the document number and method again on a per-view guest HandlerThread. Its Looper
 dispatches work posted by guest methods and quits on destroy. An override without the
 annotation hides the inherited method. Calls are synchronous from JavaScript. Trust the whole page
-and the app. A bridge method runs as the guest and can exercise the app's permissions. Dialogs
-remain open; `WebViewPageTest`, `WebViewInputTest`, `WebViewNavigationTest`, `WebViewTreeTest`,
-`WebViewFilesTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`, and `WebViewNetworkTest` all
-pass on macOS ART (wired in `scripts/art-guest-check.py` under `--webview` and `--online-webview`).
+and the app. A bridge method runs as the guest and can exercise the app's permissions. Static interface methods are not inherited. Only the selected implementation can expose a method.
+A pending JavaScript dialog holds the page open but does not keep settle busy.
+When the chrome client declines, an activity can show the framework dialog. Without a
+client the request is cancelled. A new document cancels an outstanding reply and closes
+the fallback dialog. An in-page move keeps it. The page behind an error cannot ask again.
+`scripts/art-guest-check.py --webview` checks all eleven WebViewDialogsTest cases and the
+interception group, including a bridge whose class refers to a missing optional dependency.
 
 `BrowserProviderTest` checks frame ownership and bridge filtering without native code. `WebViewTest`
 runs with `APKSIM_TEST_ART_WEBVIEW=1` in scripts/art-check.py. On Mac the guest page, input, script
@@ -506,7 +512,7 @@ cancelled. `answerBridge` takes the answer back, as for a `@JavascriptInterface`
   in the document (`within`: an entry of the same one, or a `#place`, but not one over a text): WebKit runs `popstate` before it tells of the move, so that dialog is the app's, and the move waits for its answer.
 - The page WebKit keeps behind an error page asks nobody: its dialogs are cancelled (`gone`), as they would have the failed address.
 - A tree asked for while one is open comes after the answer, and nothing waits for it before (`looking`).
-- **The address** is the page's (a text's base address). For a frame it is the frame's on a Mac; WebKitGTK does not say which frame asked, so there it is the page's.
+- **The address** is the page's (a text's base address). On a Mac it is, but for a text, the one WebKit gives, which in `popstate` is already where the page has moved to; WebKitGTK gives where the view is going, but tells of the move first. For a frame it is the frame's on a Mac; WebKitGTK does not say which frame asked, so there it is the page's.
 - `WebViewDialogsTest` (11 tests, only with `-e webview true`). Not compared with a device. The interpreter (`--engine art`) asks the client too, and dismisses what it leaves alone.
 
 ## Back and forward
@@ -577,7 +583,7 @@ Each profile has one set of cookies: what it gives `CookieManager` is in its pag
 - Callbacks come later, on the Looper of the thread that asked; without one it is an `IllegalStateException`.
 
 `WebViewNetworkTest` has a script set a cookie and call the app at once, 2,000 times: `getCookie` had it each time, or on a busy Mac all but one or two. In a trial outside apksim 1 in 200 came too late
-(WebKit's page process hands it on by itself), so that may happen.
+(WebKit's page process hands it on by itself), so that may happen on a Mac. On Linux it was far more often, and the setter waits now ("A script's cookie" in the Linux section).
 
 ## Posts, headers and files
 - `postUrl` is a page's form that the app fills in: `nativePost` puts the request among `forms`, by a number no decision has, and the load is the
@@ -623,6 +629,7 @@ Each profile has one set of cookies: what it gives `CookieManager` is in its pag
 A client with a public method that names a class the app lacks counts as having one: the JVM resolves the types of all public methods to answer, and throws
 (`aClientMayNameAClassTheAppLacks`). An object given to `addJavascriptInterface` may be of such a class too: its methods are then read in the DEX file
 (`AnnotatedMethods`, `anObjectMayNameAClassTheAppLacks`). A method that a class (of the framework too) or a lower interface overrides in public without the annotation is not one of them. One that itself takes or gives the missing class is not offered to the page, and the log says so.
+Such a list is made again once the files on the app's path have changed: a dynamic feature may bring the class (`aMethodWhoseClassComesLaterIsThereThen`).
 - **Whose request it is:** all pages share the one proxy, so each view's rule list has one more rule, which puts the header `X-Apksim-View` with the view's random number on every request
   (`modify-headers`, whose patterns `_setActiveContentRuleListActionPatterns:` allows; private). Workers, `srcdoc` frames and synchronous requests have it as well. The proxy takes it out again.
   `PageRequests` checks that the marked view belongs to the connection's profile before calling its client.
@@ -778,13 +785,27 @@ In the Linux Docker image (`docker/Dockerfile`, `ARG ENABLE_WEBVIEW=1`), `SimRun
   `force_frame`, identical pixels were dropped and `settle` kept waiting. `aPageThatChangesItsMindSettles` and
   `aLoadWithoutAPageLeavesTheOneThereIs` wait for the first picture before navigating so a late one cannot hide this.
 - **Isolated world & extension (`webview_ext_linux.c`):** Hosts one persistent `WebKitScriptWorld` (`g_watch_world`), injects `PageScripts.WATCH` and a `__apksimPost` -> `WebKitUserMessage("page")` bridge into every frame via `window-object-cleared`, rewrites subresource `file://` requests to `apksim-file://` while keeping `file://` as `location.href` for main-frame loads, tags HTTP/HTTPS requests with `X-Apksim-View` via a per-process `<rules_dir>/mark-<page_id>`, strips `X-Apksim-Post` on redirects and non-document requests, evaluates scripts via `WebKitUserMessage("eval")` without forcing user activation, and classifies iframes, `<a download>`, and POST forms (only on form submissions, using `getAttribute` and checking form `target` against named frames) via `WebKitUserMessage("is-subframe")`.
+- **A script's cookie** is with the network process when `document.cookie = ` returns (issue 1677), as in Chromium. WebKit only queues it: seen with `strace`, a thread of the page's
+  process sends it to the network process while the main thread sends the next `prompt()` (the bridge) to the app's, sometimes first, and then the app's
+  question for the cookies is there before the cookie. Before, 2 to 13 of 2,000 calls of a @JavascriptInterface came too early (4 busy cores, x86-64), up to 129 with the
+  libraries of the 0.111.0 image, and some `evaluateJavascript` callbacks and alerts. Now none of any, in 10 runs of 2,500 calls, 500 callbacks and 500 alerts.
+  - `COOKIE_SET` in the extension puts a Proxy over the property's setter in each frame's own world, before its scripts run. After the setter it asks for the size of a new `Blob`:
+    WebKit asks the network process that, synchronously and over the same connection, so the answer comes after the cookie is in. Reading `document.cookie` or
+    `navigator.cookieEnabled` is no such question (answered in the page's process; as many came late).
+  - The setter is the place because every way to tell the app something comes after it, and a call of the app costs nothing more. Asked at each call instead, a loop of 20,000 calls
+    went from 0.2 to 3 ms each: WebKit looks at every Blob that is not collected yet whenever a dialog opens.
+  - **Cost:** 0.13 ms for a write (1 to 3 us before). 5,000 writes in one go make a bridge call after them take 0.8 ms instead of 0.05 until they are collected, some seconds later.
+  - **No deadlock:** the network process waits for neither the page nor the app, and the app waits for nobody here. Killed in the middle of 20,000 writes, WebKit starts another and the
+    script goes on; stopped for 2 s, the one write took 2 s.
+  - Not done: the same on a Mac, where 1 or 2 of 2,000 come late (issue 1797). `cookieStore.set` is as it was: its promise is for that. ART has no WebView on Linux.
+  - `WebViewPageTest#aScriptsCookieIsThereForWhatThePageSaysNext` and `#aPageFindsTheCookiePropertyAsItIs` run in CI; the one in `WebViewNetworkTest` needs the fixture's servers.
 - **Network & SOCKS5 (`PageProxy` / `PageReader`):** Before `nativeOpen`, a content filter blocks `^https?:` and `^wss?:` and a dead SOCKS5 proxy (`127.0.0.1:1`) prevents any leak. After `nativeOpen`, `WebKitNetworkProxySettings` routes all HTTP/HTTPS/WS/WSS traffic through `PageProxy` via authenticated RFC 1928/1929 SOCKS5 (`Conn.socks`), preserving HTTP/2 unless `shouldInterceptRequest` or an armed POST requires `PageReader`. Relayed unverified TLS is disabled on `Conn.socks` because WebKitGTK ignores TLS errors and relies on `PageProxy` to verify every upstream certificate. Because SOCKS5 proxies `localhost` directly through `PageProxy`, `SimWebView.handles()` returns `Set.of()` on Linux (`PageHandled` is not needed for `localhost`, and `PageReader` sends `Connection: close` on Linux `localhost` answers to avoid libsoup 3 hanging on a TCP RST of a reused keep-alive TLS socket). `WebView.postUrl` and form resubmissions arm a one-time origin-bound body in `PageProxy` right before `nativeLoad` (closing open H2 SOCKS5 pipes to the POST's target host:port and retiring others with GOAWAY so the load enters `PageReader`) and pass `X-Apksim-Post: <proxy_password>:<form_id>`, which `PageReader` strips, validates, and rewrites into a real HTTP `POST` (stripped on redirects including 307/308, so 307/308 redirects after `postUrl` drop the body). `on_local_scheme` checks the top document's scheme and any `Referer` header for `content://` and `apksim-file://` subresources (`WebKitURISchemeRequest` in WebKitGTK 4.1 does not expose the requesting `WebKitFrame` or `WebKitSecurityOrigin`, so a `referrerpolicy="no-referrer"` web iframe inside a local `file://` page is not distinguishable from its parent local document).
 - **Input & dialogs:** Taps run `PageScripts.PAGE` touch events via `WebKitUserMessage("eval")` followed by a trusted `XTest` mouse click synchronized on `button-release-event` (temporarily growing `wrap_content` windows around the click and restoring `apply_size` before measurement). Native GTK `run-file-chooser`, `run-color-chooser`, and `context-menu` signals are cancelled/suppressed so no modal GTK window ever appears on Xvfb.
 - **Verification (arm64 Linux image, 2026-12):** 199/199 non-video tests pass across all 8 WebView androidTest suites (`WebViewPageTest` 28/28, `WebViewProviderTest` 3/3, `WebViewNavigationTest` 25/25, `WebViewInputTest` 45/45 including `wrap_content` tap, `WebViewNetworkTest` 58/58, `WebViewFilesTest` 8/8 non-video, `WebViewInterceptTest` 15/15 non-video, `WebViewLocalhostTest` 17/17 non-video), plus `PageProxyCheck` on Linux, `known-gaps-check.py`, `apksim://webview` screenshot pixel check (`ci-smoke.sh`), and 7 suites (`WebViewPageTest`, `WebViewProviderTest`, `WebViewNavigationTest`, `WebViewInputTest`, `WebViewFilesTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`) in `ci-tests.sh`. Image delta: ~115 MB compressed (`~680 MB` vs `~565 MB` with `ENABLE_WEBVIEW=0`).
 
 ## Checks and costs
 `scripts/webview-check.py` (a Mac with somebody logged in; `skipped` elsewhere, so CI does not run it), over
-`WebViewPageTest` (28 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
+`WebViewPageTest` (30 tests, only with `-e webview true`), `WebViewInputTest` (44, the same), `WebViewNavigationTest` (25, the same),
 `WebViewInterceptTest` (19, the same), `WebViewLocalhostTest` (18, the same), `WebViewTreeTest` (12, the same), `WebViewNetworkTest` (63, with `-e webviewWeb PORT` and the servers of `scripts/webview-fixture.py`, on this machine) and the
 test app's screen `apksim://webview`. The lines the stand-in and the pages say: `known-gaps-check.py`.
 
@@ -812,6 +833,15 @@ Measured on one Mac (macOS 26.1, 2026-12-22), 822x1782:
   cost about 1% of a core at rest.
 
 ## androidx.javascriptengine
+On ART, `Packages.webView` advertises a compatible version only with the Mac adapter and executable
+helper. Otherwise the provider reports version code 1 and refuses binding.
+`Services` owns a `dev.apksim.art.JsSandbox` per binding. It exposes string evaluation and isolate
+termination. Each isolate queues scripts serially, starts the packaged helper on demand with a cleared
+environment and closes its input on shutdown. Unbinding closes all isolates in that binding.
+A helper exit at the 1 GiB limit disconnects the binding. ART does not deliver the default engine's
+`MEMORY_LIMIT_EXCEEDED` callback to each pending evaluation. The ART
+`WebControllersTest` checks state and teardown. The rest of this section describes the default engine.
+
 `JavaScriptSandbox.isSupported()` looks only at the WebView package's version, which `InstallState.standInWebView` gives, and then binds
 `org.chromium.android_webview.js_sandbox.service.JsSandboxService0` in it. On a Mac `JsSandbox` is that service (issue 1378): scripts, no pages.
 On Linux there is no engine: the bind is refused, with one line that says so, and `isSupported()` stays true, as other apps read the same version.

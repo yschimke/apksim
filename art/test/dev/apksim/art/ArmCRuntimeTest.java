@@ -19,13 +19,18 @@ final class ArmCRuntimeTest {
       NativeWay.enable(vm, apk);
       ArmCRuntimeTest test = new ArmCRuntimeTest(vm.natives.armRuntime());
       test.text();
+      test.wide();
       test.numbers();
+      test.gzip();
       test.time();
       test.environment();
+      test.programs();
       test.streams();
       test.joined();
       test.forwarded();
       test.kernel();
+      if (test.rt.host == null) test.guestVectors();
+      test.temporaryFiles();
       test.less();
       test.mapped();
       test.datagrams();
@@ -106,6 +111,88 @@ final class ArmCRuntimeTest {
     check("hello", mem.string(c, 16));
     check(3, call("strlen", "a\u00e9"));
     check(0, call("strcasecmp", "HeLLo", "hEllO"));
+    check(7, call("regcomp", out, "[abc", 1));
+    check(8, call("regcomp", out, "(abc", 1));
+    check(11, call("regcomp", out, "[z-a]", 1));
+    mem.fill(out, 8, 0x55);
+    check(out, call("__gnu_strerror_r", 99999, out, 4));
+    check("Unk", mem.string(out, 4));
+    check(0x55, mem.read(out + 4, 1));
+    check(4096, call("pathconf", "/", 5));
+
+    // The last byte completes the character. Only the next call returns its low
+    // surrogate, without touching the following character or the rest of the buffer.
+    long rocket = text("\ud83d\ude80x"), state = mem.allocate(8);
+    mem.fill(out, 8, 0x55);
+    check(-2, call("mbrtoc16", out, rocket, 3, state));
+    check(1, call("mbrtoc16", out, rocket + 3, 2, state));
+    check(0, call("mbsinit", state));
+    check(-3, call("mbrtoc16", out + 2, rocket + 4, 1, state));
+    check(0x55555555de80d83dL, mem.read(out, 8));
+    check(1, call("mbsinit", state));
+    check(1, call("mbrtoc16", out, rocket + 4, 1, state));
+    check((int) 'x', mem.read(out, 2));
+    check(0, call("c16rtomb", out, 0xd83d, state));
+    fails(84, call("c16rtomb", out, (int) 'x', state));
+    check(1, call("mbsinit", state));
+    // Each function has its own implicit state on a thread.
+    check(4, call("mbrtoc16", out, rocket, 4, 0));
+    check(1, call("mbrtoc32", out + 4, rocket + 4, 1, 0));
+    check(-3, call("mbrtoc16", out + 2, rocket + 4, 1, 0));
+    check(0x00000078de80d83dL, mem.read(out, 8));
+    check(0, call("c16rtomb", out, 0xd83d, 0));
+    check(4, call("c16rtomb", out, 0xde80, 0));
+    check(mem.read(rocket, 4), mem.read(out, 4));
+  }
+
+  private long wide(String value) {
+    int[] points = value.codePoints().toArray();
+    long ptr = mem.allocate(4 * (points.length + 1));
+    for (int i = 0; i < points.length; i++) mem.write(ptr + 4L * i, 4, points[i]);
+    return ptr;
+  }
+
+  private void wide() {
+    long count = mem.allocate(4), word = wide("é🚀a");
+    check("UTF-8", mem.string(call("nl_langinfo_l", 1, -1)));
+    check("", mem.string(call("nl_langinfo", 999)));
+    check(0, call("wcsncasecmp_l", word, wide("É🚀Z"), 2, -1));
+    check(3, call("wcswidth", wide("e\u0301中a"), 3));
+    check(-1, call("wcswidth", wide("a\n"), 2));
+    check(3, call("wcsxfrm", 0, word, 0));
+    mem.fill(out, 12, 0x55);
+    check(3, call("wcsxfrm_l", out, word, 2, -1));
+    check(0xe9, mem.read(out, 8));
+    check(0x55, mem.read(out + 8, 1));
+    prints("é|é🚀", "%.5ls|%.6ls", word, word); // precision in bytes, no half-character
+    check(8, call("swprintf", out, 9, wide("€%4.2ls|%.1s%n!"), word, "中b", count));
+    check(7, mem.read(count, 4));
+    check(0, call("wcscmp", out, wide("€  é🚀|中!")));
+    check(-1, call("swprintf", out, 3, wide("%ls"), word));
+    check(2, call("swscanf", wide("é🚀 中ab"), wide("%2ls %2s%n"), out, out + 16, count));
+    check(0, call("wcscmp", out, wide("é🚀")));
+    check("中a", mem.string(out + 16));
+    check(5, mem.read(count, 4));
+    check(1, call("sscanf", "é🚀!", "%2ls%n", out, count));
+    check(6, mem.read(count, 4));
+    check(0, call("wcscmp", out, wide("é🚀")));
+    check(1, call("swscanf", wide("é漢字"), wide("%l[é漢]"), out));
+    check(0, call("wcscmp", out, wide("é漢")));
+    mem.write(out + 100, 2, 0xc2); // incomplete UTF-8, terminated
+    fails(84, call("swprintf", out, 4, wide("%s"), out + 100));
+
+    // A character spanning two reads stays available after a scanset stops before it.
+    long path = text(rt.vm.storage.tempDir() + "/wide.txt");
+    long file = call("fopen", path, "w");
+    check(8193, call("fwprintf", file, wide("%ls🚀!"), wide("a".repeat(8191))));
+    check(file, call("freopen", path, "r", file));
+    check(0, call("fwscanf", file, wide("%*l[a]%n"), count));
+    check(8191, mem.read(count, 4));
+    check(0x1f680, call("fgetwc", file));
+    check((int) '!', call("fgetwc", file));
+    check(-1, call("fgetwc", file));
+    check(0, call("fclose", file));
+    check(0, call("unlink", path));
   }
 
   private void numbers() {
@@ -124,6 +211,92 @@ final class ArmCRuntimeTest {
     check(1024.0, Double.longBitsToDouble(cpu.v[0]));
     call("fmod", -7.0, 3.0);
     check(-1.0, Double.longBitsToDouble(cpu.v[0]));
+
+    // One quad ULP below 1/2 must not round via double, where it becomes exactly 1/2.
+    cpu.hi[0] = 0x3ffdffffffffffffL;
+    cpu.v[0] = -1;
+    check(0, call("llroundl"));
+    cpu.hi[0] = 0xc03e000000000000L;
+    cpu.v[0] = 0;
+    check(Long.MIN_VALUE, call("lroundl"));
+    check(0, call("feclearexcept", 31));
+    cpu.hi[0] = 0x7fff000000000000L;
+    cpu.v[0] = 7;
+    call("sqrtl");
+    check(0x7fff800000000000L, cpu.hi[0]);
+    check(7, cpu.v[0]);
+    check(1, call("fetestexcept", 31));
+    check(0, call("feholdexcept", out));
+    check(0, call("fetestexcept", 31));
+    cpu.hi[0] = 0;
+    cpu.v[0] = 1; // least positive subnormal has an exact square root
+    call("sqrtl");
+    check(0x1fc8000000000000L, cpu.hi[0]);
+    check(0, cpu.v[0]);
+    check(0, call("fetestexcept", 31));
+    for (int mode = 0; mode < 4; mode++) {
+      check(0, call("fesetround", mode));
+      cpu.hi[0] = 0x3ffeffffffffffffL;
+      cpu.v[0] = -2;
+      call("sqrtl");
+      check(0x3ffeffffffffffffL, cpu.hi[0]);
+      check(mode < 2 ? -1 : -2, cpu.v[0]);
+      check(16, call("fetestexcept", 31));
+    }
+    check(0, call("fesetenv", out));
+    check(0, call("fegetround"));
+    check(1, call("fetestexcept", 31));
+    check(0, call("fesetenv", rt.libc.dataSymbol("__fe_dfl_env")));
+    check(0, call("fetestexcept", 31));
+  }
+
+  private void gzip() throws Exception {
+    check(HostImports.Kind.ENGINE, HostImports.of("gzopen", rt.libc));
+    String path = rt.vm.storage.tempDir() + "/log.gz";
+    check(0, call("gzopen", path, "rb"));
+    fails(2, call("execl", path, path, 0));
+    long gz = call("gzopen", path, "wb6");
+    check(4, call("gzprintf", gz, "%d:%.0f!", 7, 2.0));
+    byte[] data = new byte[70000];
+    new java.util.Random(49).nextBytes(data);
+    long buffer = mem.allocate(data.length);
+    mem.put(buffer, data);
+    check(data.length, call("gzwrite", gz, buffer, data.length));
+    check(0, call("gzclose", gz));
+    fails(13, call("execv", path, 0));
+    try (var input = new java.util.zip.GZIPInputStream(rt.vm.storage.contents(path))) {
+      check("7:2!", new String(input.readNBytes(4), StandardCharsets.UTF_8));
+      check(true, java.util.Arrays.equals(data, input.readAllBytes()));
+    }
+    gz = call("gzopen64", path, "ab");
+    check(101, call("gzputc", gz, 101));
+    check(2, call("gzwrite", gz, "nd", 2));
+    check(0, call("gzclose_w", gz));
+    gz = call("gzopen", path, "rb");
+    check(0, call("unlink", path));
+    check(4, call("gzread", gz, out, 4));
+    check(4, call("gztell", gz));
+    check(data.length, call("gzread", gz, buffer, data.length));
+    check(true, java.util.Arrays.equals(data, mem.get(buffer, data.length)));
+    check(0, call("gzeof", gz));
+    check(101, call("gzgetc", gz));
+    check(2, call("gzread", gz, out, 4));
+    check(1, call("gzeof", gz));
+    check(0, call("gzclose_r", gz));
+    mem.free(buffer);
+
+    // A plain file is transparent. An invalid gzip header remains a read error on retry.
+    try (var file = rt.vm.storage.create(path)) { file.write(65); }
+    gz = call("gzopen", path, "r");
+    check(65, call("gzgetc", gz));
+    check(-1, call("gzgetc", gz));
+    check(0, call("gzclose", gz));
+    try (var file = rt.vm.storage.create(path)) { file.write(new byte[]{31, (byte) 139, 0, 1, 2, 3}); }
+    gz = call("gzopen", path, "r");
+    check(-1, call("gzread", gz, out, 4));
+    check(-1, call("gzread", gz, out, 4));
+    check(0, call("gzclose", gz));
+    check(0, call("unlink", path));
   }
 
   private void time() {
@@ -136,6 +309,15 @@ final class ArmCRuntimeTest {
     check(951_782_400L, call("timegm", tm));
     check(19, call("strftime", out, 64, "%Y-%m-%d %H:%M:%S", tm));
     check("2000-02-29 00:00:00", mem.string(out, 64));
+    long date = text("Sun 7 MAY 2023!");
+    check(date + 14, call("strptime", date, "%a %d %B %Y", tm));
+    check(4, mem.read(tm + 16, 4));
+    check(123, mem.read(tm + 20, 4));
+    check(0, call("strptime", "13", "%m", tm));
+    long stamp = text("2026-12-31 12:34:56");
+    check(stamp + 19, call("strptime_l", stamp, "%F %T", tm, -1));
+    check(56, mem.read(tm, 4));
+    check(11, mem.read(tm + 16, 4));
   }
 
   private void environment() {
@@ -147,6 +329,62 @@ final class ArmCRuntimeTest {
     call("read", fd, out, 21);
     check("<?xml", mem.string(out, 1024).substring(0, 5));
     check(0, call("close", fd));
+  }
+
+  private void programs() {
+    long pipe = call("popen", "echo 'two words' | cat", "re");
+    long fd = call("fileno", pipe);
+    check(1, call("fcntl", fd, 1)); // FD_CLOEXEC
+    check(out, call("fgets", out, 64, pipe));
+    check("two words\n", mem.string(out, 64));
+    check(-1, (int) call("fgetc", pipe));
+    check(0, call("pclose", pipe));
+    fails(9, call("read", fd, out, 1));
+    fails(10, call("pclose", pipe));
+    pipe = call("popen", "printenv ANDROID_ROOT NO_SUCH_GUEST_VARIABLE", "r");
+    fd = call("fileno", pipe);
+    check(0, call("fcntl", fd, 1));
+    check(8, call("read", fd, out, 64));
+    check(0, call("memcmp", out, "/system\n", 8));
+    check(1 << 8, call("pclose", pipe)); // wait status of printenv
+    for (String script : List.of("echo ok; id", "echo $PATH", "/usr/bin/echo no", "cat /etc/passwd")) {
+      check(0, call("popen", script, "r"));
+      check(13, mem.read(cpu.tls + 96, 4));
+    }
+    check(0, call("popen", "echo ok", "r+"));
+    check(22, mem.read(cpu.tls + 96, 4));
+    check(0, call("popen", "echo " + "x".repeat(4096), "r"));
+    check(7, mem.read(cpu.tls + 96, 4));
+
+    check(1, call("hcreate", 1));
+    long key = text("key"), entry = call("hsearch", key, out, 1);
+    long[] added = new long[128];
+    for (int i = 0; i < added.length; i++) {
+      added[i] = call("hsearch", "key" + i, i + 1, 1);
+      if (added[i] == 0) throw new AssertionError("hsearch stopped at " + (i + 1) + " entries");
+    }
+    for (int i = 0; i < added.length; i++) {
+      check(added[i], call("hsearch", "key" + i, 0, 0));
+      check(i + 1, mem.read(added[i] + 8, 8));
+    }
+    check(entry, call("hsearch", "key", 0, 1));
+    check(entry, call("hsearch", "key", 0, 0));
+    check(key, mem.read(entry, 8));
+    check(out, mem.read(entry + 8, 8));
+    check(0, call("hsearch", "missing", 0, 0));
+    call("hdestroy");
+    check("key", mem.string(key, 4));
+    check(1, call("hcreate", 1));
+    check(0, call("hsearch", key, 0, 0));
+    check(0, call("hsearch", "key127", 0, 0));
+    check(out, mem.read(call("hsearch", key, out, 1) + 8, 8));
+    call("hdestroy");
+    long group = call("getgrgid", 10000), members = mem.read(group + 24, 8);
+    check("u0_a0", mem.string(mem.read(group, 8), 64));
+    check(10000, mem.read(group + 16, 4));
+    check(mem.read(group, 8), mem.read(members, 8));
+    check(0, mem.read(members + 8, 8));
+    check(0, call("getgrgid", 77));
   }
 
   private long address(int port) {
@@ -316,6 +554,44 @@ final class ArmCRuntimeTest {
     return rt.libc.kernel.call(cpu, state, number);
   }
 
+  private void guestVectors() {
+    long pid = call("getpid"), errno = call("__errno");
+    mem.write(errno, 4, 77);
+    // Foreign IDs and malformed counts fail before looking at either array.
+    check(-1, system(270, pid + 1, 1, 1, 1, 1, 0));
+    check(-1, system(271, pid + 1, 1, 1, 1, 1, 0));
+    check(-22, system(270, pid, 1, 1025, 1, 1, 0));
+    check(-22, system(271, pid, 1, 1, 1, 1, 1));
+    check(-14, system(270, pid, 1, 1, 1, 1, 0));
+    check(77, mem.read(errno, 4));
+    fails(1, call("process_vm_writev", pid + 1, 1, 1, 1, 1, 0));
+
+    long local = mem.allocate(32), remote = mem.allocate(16);
+    long pages = call("mmap", 0, 8192, 3, 0x22, -1, 0);
+    check(0, call("mprotect", pages + 4096, 4096, 0));
+    mem.write(local, 8, 1); // a zero-length vector has no data to read
+    mem.write(local + 8, 8, 0);
+    mem.write(local + 16, 8, out);
+    mem.write(local + 24, 8, 8);
+    mem.write(remote, 8, pages + 4093);
+    mem.write(remote + 8, 8, 8);
+    mem.write(out, 4, 0x44332211);
+    check(3, system(271, pid, local, 2, remote, 1, 0));
+    mem.write(out, 4, 0);
+    check(3, call("process_vm_readv", pid, local, 2, remote, 1, 0));
+    check(0x332211, mem.read(out, 4));
+    check(0, call("mprotect", pages, 4096, 1));
+    fails(14, call("process_vm_writev", pid, local, 2, remote, 1, 0));
+    mem.write(local + 24, 8, -1);
+    check(-22, system(270, pid, local, 2, remote, 1, 0));
+    check(-14, system(135, -1, pages + 4096, 0, 8));
+    check(-22, system(135, -1, pages, 0, 8));
+    check(-22, system(135, -1, pages + 4096, 0, 4));
+    check(0, call("munmap", pages, 8192));
+    mem.free(local);
+    mem.free(remote);
+  }
+
   /** Raw system calls answer with the negative error and leave errno alone. */
   private void kernel() {
     long errno = call("__errno");
@@ -328,12 +604,15 @@ final class ArmCRuntimeTest {
     check(0, system(34, -100, dir, 0700)); // mkdirat
     check(0, system(57, system(56, -100, made, 0x41, 0600)));
     long folder = system(56, -100, dir, 0x4000, 0);
-    boolean fonts = false;
-    for (long n; (n = system(61, folder, out, 1024)) != 0; ) { // getdents64
-      if (n < 0) throw new AssertionError("getdents64 " + n);
-      for (long at = out; at < out + n; at += mem.read(at + 16, 2)) fonts |= mem.string(at + 19, 256).equals("fonts.xml");
+    check(-22, system(61, folder, out, 23)); // Too small for the first entry. Nothing consumed.
+    for (String name : List.of(".", "..", "fonts.xml")) {
+      long n = system(61, folder, out, 32); // getdents64, one record at a time
+      check(name.equals("fonts.xml") ? 32 : 24, n);
+      check(n, mem.read(out + 16, 2));
+      check(name.equals("fonts.xml") ? 8 : 4, mem.read(out + 18, 1));
+      check(name, mem.string(out + 19, 13));
     }
-    check(1, fonts ? 1 : 0);
+    check(0, system(61, folder, out, 32));
     check(0, system(57, folder));
     check(0, system(35, -100, made, 0));
     check(0, system(35, -100, dir, 0x200));
@@ -345,6 +624,32 @@ final class ArmCRuntimeTest {
     check(0, system(232, two, 8192, out));
     check(0, call("munmap", two, 8192));
     check(-12, system(232, two, 8192, out)); // ENOMEM: how Go tests that an address is free
+  }
+
+  private void temporaryFiles() {
+    String stem = rt.vm.storage.tempDir() + "/file-XXXXXX";
+    long path = text(stem);
+    long fd = call("mkostemp", path, 0x80400); // O_CLOEXEC | O_APPEND
+    check(1, call("fcntl", fd, 1));
+    check(0x402, call("fcntl", fd, 3));
+    check(1, call("write", fd, "a", 1));
+    check(0, call("lseek", fd, 0, 0));
+    check(1, call("write", fd, "b", 1));
+    check(0, call("lseek", fd, 0, 3)); // SEEK_DATA
+    check(2, call("lseek", fd, 0, 4)); // SEEK_HOLE
+    fails(6, call("lseek", fd, 2, 3)); // ENXIO at EOF
+    fails(6, call("lseek", fd, 3, 4));
+    check(2, call("lseek", fd, 0, 1));
+    check(0, call("close", fd));
+    check(0, call("unlink", path));
+    fails(22, call("mkstemp", stem + ".tmp"));
+    fails(22, call("mkstemps", stem, -1));
+    fails(22, call("mkstemps", stem + ".tmp", 3));
+    path = text(stem + ".é");
+    fd = call("mkstemps", path, 3); // suffix size in bytes
+    check(true, mem.string(path, 4096).endsWith(".é"));
+    check(0, call("close", fd));
+    check(0, call("unlink", path));
   }
 
   /** Functions that few libraries use. */
@@ -367,6 +672,15 @@ final class ArmCRuntimeTest {
     call("__FD_SET_chk", in, sets, 128);
     check(1, call("pselect", in + 1, sets, 0, 0, 0, 0));
     check(1, call("__FD_ISSET_chk", in, sets, 128));
+    // A readable pipe keeps this finite even if a bad timespec is mistaken for a null pointer.
+    mem.write(out, 4, in);
+    mem.write(out + 4, 2, 1);
+    mem.write(time + 8, 8, 1_000_000_000);
+    fails(22, call("ppoll", out, 1, time, 0));
+    mem.write(time + 8, 8, 0);
+    mem.write(time, 8, -1);
+    fails(22, call("__ppoll64_chk", out, 1, time, 0, 8));
+    check(1, call("ppoll", out, 1, 0, 0));
     call("close", in);
     fails(9, call("select", in + 1, sets, 0, 0, 0));
 
@@ -382,10 +696,52 @@ final class ArmCRuntimeTest {
     check(128, call("lseek", fd, 0, 2));
     check(0, call("fallocate", fd, 0, 0, 10));
     check(128, call("lseek", fd, 0, 2));
-    fails(95, call("fgetxattr", fd, "user.x", out, 8));
-    call("close", fd);
-    call("unlink", file);
+    long free = rt.vm.storage.freeBlocks();
+    check(0, system(47, fd, 1, 0, 8320)); // KEEP_SIZE changes the block count, not EOF
+    check(0, call("fstat", fd, out));
+    check(128, mem.read(out + 48, 8));
+    check(17, mem.read(out + 64, 8));
+    check(free - 2, rt.vm.storage.freeBlocks());
+    check(0, call("ftruncate", fd, 128));
+    check(free, rt.vm.storage.freeBlocks());
+    check(0, call("ftruncate", fd, 0));
+    check(512, call("lseek", fd, 512, 0));
+    check(0, call("posix_fallocate", fd, 0, 128));
+    check(512, call("lseek", fd, 0, 1)); // a reservation does not move the file offset
+    mem.write(cpu.tls + 96, 4, 77);
+    check(27, call("posix_fallocate", fd, 10, Long.MAX_VALUE));
+    check(77, mem.read(cpu.tls + 96, 4));
+
+    fails(61, call("fgetxattr", fd, "user.x", out, 8));
+    long key = text("user.x");
+    check(0, system(5, file, key, text("abc"), 3, 1));
+    check(3, system(10, fd, key, out, 8));
+    check(0x636261, mem.read(out, 4) & 0xffffff);
+    check(-34, system(10, fd, key, out, 2));
+    check(61, mem.read(cpu.tls + 96, 4));
+    String path = mem.string(file, 4096);
+    rt.vm.storage.setAttr(path, "apksim.pushed", new byte[]{1});
+    check(7, call("flistxattr", fd, out, 32));
+    check("user.x", mem.string(out, 32));
+    fails(61, call("fgetxattr", fd, "user.apksim.pushed", out, 8));
+    fails(1, call("fsetxattr", fd, "user.apksim.pushed", "x", 1, 0));
+    check(0, call("unlink", file));
+    long replacement = call("open", file, 66, 0600);
+    check(3, call("fgetxattr", fd, key, out, 8));
+    fails(61, call("getxattr", file, key, out, 8));
+    check(0, system(16, fd, key));
+    check(0, call("close", fd));
+    check(0, call("close", replacement));
+    check(0, call("unlink", file));
     check(0, call("rmdir", dir));
+
+    long random = call("open", "/dev/random", 0), copy = call("dup", random);
+    check(0, call("close", random));
+    mem.write(out, 4, copy);
+    mem.write(out + 4, 2, 64 | 256); // POLLRDNORM and POLLWRNORM
+    check(1, call("poll", out, 1, 0));
+    check(64, mem.read(out + 6, 2));
+    check(0, call("close", copy));
 
     long user = call("getpwuid", 10000);
     check("u0_a0", mem.string(mem.read(user, 8), 32));
@@ -440,6 +796,16 @@ final class ArmCRuntimeTest {
     check(40001, Short.toUnsignedInt(Short.reverseBytes((short) mem.read(from + 2, 2))));
     check(0, call("recvfrom", right, out, 16, 0, from, length)); // an empty datagram is one
     fails(11, call("recvfrom", right, out, 16, 0, from, length));
+    // The checked call inserts the buffer size before flags and the destination address.
+    check(3, call("__sendto_chk", left, "two", 3, 4, 0, address(40002), 16));
+    check(3, call("recvfrom", right, out, 16, 0, from, length));
+    check(0, call("memcmp", out, "two", 3));
+    try {
+      call("__sendto_chk", left, "two", 3, 2, 0, address(40002), 16);
+      throw new AssertionError("send past the buffer");
+    } catch (IllegalArgumentException expected) {
+      check("ARM64 transfer exceeds buffer", expected.getMessage());
+    }
     call("close", left);
     call("close", right);
   }

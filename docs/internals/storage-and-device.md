@@ -3,6 +3,32 @@
 Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
 code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
 
+## ART package verification
+
+`VerifiedApk` uses Google's `com.android.tools.build:apksig:9.1.1` in a private class loader.
+The resource in `art/res/dev/apksim/art/apksig.jar` is the unmodified Google Maven artifact.
+`scripts/art-check.py` checks its SHA-256, then runs `VerifiedApkTest` on the sample's fixtures.
+The caller chooses the minimum scheme. A verified v1 signature can satisfy a v1 query even when
+the target SDK would require v2 at install. The adb installer still uses the SDK verifier.
+`Signing` reads installed package metadata and cannot establish whether a file is authentic.
+
+`Recovery` streams the signed part of a guest update through `RecoveryBlock`. Both the first
+certificate and the actual signer must have trusted public keys. The JDK provides the PKCS #7
+parser and signature implementation. `RecoveryTest` checks listener exceptions, cancellation,
+key usage and large packages. The sample's `RecoverySystemTest` exercises the Android entry point.
+
+`HostChannel` opens the backing file shared by a guest file's descriptors. On OpenJDK it disables
+interrupt-driven closure of this internal channel. A cancelled verification must leave other readers
+of the file working, even after unlink. `GuestFilesTest` checks the interrupt flag and later reads.
+
+## ART guest programs
+
+`GuestSystem` gives `GuestProgram` the parent PATH for the initial lookup. A builder inherits the
+guest environment at start until `environment()` takes its snapshot. `which` checks guest files and
+`printenv` prints the child's environment. The small `sh -c` subset accepts a literal command with
+an optional pipe to `cat`. Only the tokenizer is shared with adb. No host shell runs. `JavaCoreTest`
+checks inheritance, guest directories and refused commands. The sample's `OsEnvTest` checks PATH.
+
 ## ART settings
 
 DeviceSettings applies validated launch seeds after slot restoration and before application startup.
@@ -15,6 +41,33 @@ strings with its transient file image. AppRestarts distinguishes a restart from 
 so Main reapplies only live settings to the restored VM. DeviceSettings checks each update
 against the slot row and byte limits before publishing the batch. DeviceSettingsTest checks scale precedence, observers and
 live changes. DataSlotTest covers both restarts, repeated opens, corrupt images and fresh slots.
+
+## ART device and service state
+
+- `GuestFiles.freeBlocks` reports the writable part of a 64 GiB device in whole 4 KiB blocks. The 1 GiB
+  guest quota includes unlinked files still open. `File`, ARM64 statfs/statvfs and `DeviceStorage` use the
+  same figures. A successful `StatFs.restat` replaces the snapshot. A missing path throws and leaves the
+  previous figures intact. `StorageManager` resolves paths before matching /data and emulated storage, and
+  asks `StorageStatsManager` for the calling UID's cache bytes. `GuestFilesTest` exercises a full volume.
+- `Processes` samples the JVM heap once per process memory query. Each occurrence of the current PID
+  gets a separate copy. All other PIDs get zeroes, including processes declared by the same app.
+- `PhoneWindow` keeps an activity's own window manager. `Configs.refresh` compares pixel size, density
+  and rotation to notify display listeners on the selected handler or executor. Removing a listener
+  also invalidates queued deliveries. The device has one permanent display. `ArtProps` takes the current
+  language from the system resources, independent of the language an app chooses for its own UI.
+- `Commands.timezone` also serves `cmd alarm set-timezone` through `AdbShell`, even between activities.
+  Each running process applies the new default before notifying registered receivers of
+  `ACTION_TIMEZONE_CHANGED`. The launch seed sends no broadcast.
+- `Jobs` converts legacy network types to the same `NetworkRequest` that it checks against each radio.
+  `JobsTest` checks the reverse conversion too. The kit's `ProfilingTrigger` holds the event and rate
+  limit. No profiler runs. Autofill classification data can travel in a Parcel but there is no selected
+  service to install it. `MediaSession2` keeps IDs unique until close within one guest, with a fresh
+  binder identity for each token. There are no controller connections or cross-process ID checks.
+  The ART `DeviceStateTest` checks token and classification data round trips.
+- The test app's `DeviceStateTest`, `ServiceAnswersTest`, `SystemServiceManagersTest`,
+  `SystemServicesUpgradeTest` and `ServicesUpgradeTest` exercise these paths. The two system bar cases
+  in `ServicesUpgradeTest` expect a phone with both bars. Run them with `--status-bar on --nav-bar gesture`
+  on ART. `WindowChromeParityTest` checks that instrumentation otherwise starts without bars.
 
 ## Code notes
 - `Storage`: per-PID scratch under `work/tmp` (swept on next launch) and persistent app data under
@@ -169,7 +222,19 @@ live changes. DataSlotTest covers both restarts, repeated opens, corrupt images 
   The Linux image has `tzdata-legacy` for the older names (`US/Pacific`, `Asia/Calcutta`), which Ubuntu keeps apart from its other zones. Go makes its system calls itself:
   on Linux the kernel answers them, so its `time` does not find the file there. On a Mac they come through the shim (`rawsyscalls.c`), where the first on either path
   calls into Java from a stack of 128 KB; no Go library was tried.
-  `TimeZoneFileTest`. Not done: the folders the files are in, `tzlookup.xml`, `/data/misc/zoneinfo` (updates, which newer devices do not have).
+  `ZoneData` reads the version and packs the file for both engines. ART's `GuestFiles` installs both paths on first lookup
+  with the same read-only bytes across guests, outside their data slots. On Windows, `JdkZones` makes both TZif blocks from the JDK's zone rules for 1800–2100.
+  It also checks standard offsets every five days for DST changes with no wall clock change.
+  Two standard changes in that interval can be missed. `JdkZonesTest` checks both blocks and the aliases.
+  `TimeZoneFileTest` checks the index, TZif offsets, aliases and write protection. The default engine does not map the parent
+  folders. Neither engine supplies `tzlookup.xml` or `/data/misc/zoneinfo` updates.
+- In ART the kit's `android.text.format.Time` uses `ZoneRules` for each conversion. An explicit DST flag selects one side of
+  a repeated hour. A skipped time with no flag returns -1. `LegacyTimeTest` checks both transitions, switching zones and
+  unknown ids. The kit's `libcore.icu.TimeZoneNames` caches five locales, sorts rows for binary search and falls back to
+  GMT offsets for missing names. `KitNatives.ZoneLinks` reads aliases from the host's `tzdata.zi` when present.
+  `ZoneStringsTest` compares twelve locales to the kit's ICU API and checks selected CLDR names. The JDK supplies current
+  names only, with different abbreviations from ICU and no historical metazone lookup. For the default engine see
+  `ShadowSimZoneStrings` and `ShadowSimTimeCalculator` in robolectric-overrides.md.
 - `/proc`, the same library (`DevicePaths.processStarts`, "/proc" in `native/devicepaths.c`; issue 1057): the files an app reads about its own process, at
   `/proc/self/...` and `/proc/PID/...`, for the JDK's file calls (RandomAccessFile, FileReader, `File.exists`, `Files`) and native code's.
   A Mac has no /proc, so a startup-metrics library that reads its start from `/proc/self/stat` in Application.onCreate got
@@ -373,6 +438,47 @@ live changes. DataSlotTest covers both restarts, repeated opens, corrupt images 
   Running instances only (seeded in `Host` after `SlotDevice.take`). The test app's `apksim://slot` shows
   `/sys/devices/apksim-test/state` ("sysfs: 1") with a Reread button.
 
+## Resources on ART
+
+`Resources` reads values, `Table` one `resources.arsc`, `Themes` the attributes.
+
+- **Sets.** The app has one APK (`Source`). An `AssetManager` that the app makes has its own list (`Assets`), which
+  `addAssetPath` fills: plug-ins, skins and Compose previews read other APKs this way. Of two that have a resource the first added
+  gives it, of two that have an asset file the last. A string's index names its table too: each table starts at a base of its own.
+- **Archives.** `GuestZip` gives the JDK's `ZipFile` or `JarFile` an installed APK read-only, or a copy from
+  `GuestFiles.archive` with `OPEN_DELETE`. Only an APK kept for `addAssetPath` needs `deleteOnExit`, which keeps
+  each name until the JVM exits even after the file goes. `JarFilesTest` checks the directory, manifest, signers
+  and changed entries. `GuestNet` resolves relative `jar:` URLs inside the archive. A fragment alone keeps the
+  current entry (`JavaResourceTest`).
+- **Scopes.** Resources for another configuration, density or set carry a `Scope`. `Framework.inScope` puts the receiver's in force
+  for the time of a call (`Resources.enter`, `leave`), so code further in asks `vm.resources` and gets the right values. A theme and an
+  array keep theirs (`Contexts.keep`). A call on a view is in no scope: what takes a resource's ID there uses `Contexts.within` or
+  the theme (`Attrs.drawable`).
+- **An app's own `getResources`** (AppCompat, a library's wrapper) is asked only for the calls that Android answers with it
+  (`Contexts.READS`). Asking earlier makes the resources too early, and AppCompat then refuses the night's configuration.
+- **Merged styles** are kept for the last three configurations. The current one is compared, not hashed: hashing the
+  configuration for each lookup cost 3 % of a launch.
+- **A theme copied to resources with other APKs** (`setTo`) keeps the platform's attributes whose values mean something there: no
+  reference to the other APK and none of its strings.
+- **Nine-patches** of a lower density keep their pixels and are enlarged when drawn, from target 28 as on Android, so that the
+  fixed edge's colour does not run into the stretched middle.
+- **The platform's strings** that an app can name are in `framework.zip` in every language (55 KB), its other texts in English only.
+  The languages are written as sparse types, which list the few entries they have.
+- Checked by `ResourcesUpgradeTest` and `ThemesUpgradeTest`, and by 16 apps' first screens against the build before.
+- Not done: overlays, `ResourcesLoader`, the layout as a value's source (`getSourceResourceId` answers the default for an attribute of the tag).
+
+## Guest paths on ART
+
+`ArtSysfs` uses `GuestFiles.real` and `FileOperations` checks the normalized guest NIO path against
+the app's own data directory. Windows host paths rejected colons in LED names, treated backslashes
+as separators and matched package names regardless of case (`WindowChromeParityTest`, `GuestFilesTest`).
+
+On Windows, `Sqlite` gives the system library extended paths for long private filenames, including
+attachments. With Windows SQLite 3.43.2 a 254-character path opened but the first write in WAL
+mode failed with SQLITE_CANTOPEN. The prefix leaves room for journal names, and the optional
+`win32-longpath` VFS allows longer names still.
+`DatabaseTest` writes both databases under a temporary directory longer than 260 characters.
+
 ## Data slots in the standalone DEX interpreter
 
 `--engine art --data-slots NAME` takes the first unlocked `NAME-N` starting at zero. `DataSlot`
@@ -385,13 +491,29 @@ and the engine streams the files to a temporary image with a checksum. It replac
 one atomically before removing temporary SQLite files. A corrupt image fails startup.
 `--fresh` clears only the acquired slot. An abrupt stop loses changes since the last image.
 
+GuestFiles marks nodes that have extended attributes with a bit above the permission bits.
+The count and length-prefixed attributes precede the contents. Unmarked nodes keep the old
+layout. Older readers reject images with the new bit. Values are at most 64 KiB and the guest
+has a 16 MiB budget including keys and entry overhead. DataSlotTest covers files, directories,
+restores after a restart and reopening a slot. For a symbolic link the attributes precede its target.
+
+Symbolic links and FIFOs are in the image too, and in the one an app restart carries (issue 1748: both were
+left out, so a link was gone at the next launch and its target stayed). `GuestFiles.save` writes -2 and the link's
+text, or -3, where a file has its size and a folder -1. Images without them read and write as before; an older build
+refuses one that has them (`--fresh` clears it). The text is kept as the app wrote it. It can point out of the app's
+files, at nothing or at itself: only the guest's resolver follows it, when the app uses it, so it never
+names a file of the host's. An image with an entry below a link is refused. `symlink` has
+Linux's limit of 4095 bytes for a target. `--data-file` and `--sdcard-file` refuse a path that leads through a
+link kept in the slot, as the default engine does. Flight recording checkpoints still omit links on both engines (`SlotPack`).
+
 Without a slot the VM still starts empty. Both modes accept `--data-file` and `--sdcard-file`
 before application attach, with the shared seed validators and limits. Slots and preference
 seeds enable `PreferenceFiles`, which reads and writes Android XML in guest `shared_prefs`
 (up to 16 MiB per file). Instrumentation uses its own isolated guests. Install times, device
 settings and the default runtime's data directories remain separate. `DataSlotTest` covers
 real SQLite, seeded and edited preferences, a spilled file, mode bits, shared storage,
-concurrent slots, fresh, corrupt images and refusal of linked images and locks.
+concurrent slots, fresh, corrupt images, links and FIFOs the app made, images from before those, and refusal of
+linked images and locks.
 
 ## System state an app reads
 
@@ -408,7 +530,9 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
   `/system`...) has the figures of the app's data folder; another that does not exist throws IllegalArgumentException, as `statvfs` failing does on a
   device (Robolectric: zeros). `getBlockCount()` and the other int getters stop at `Integer.MAX_VALUE` (8 TB). A beamed app sees a 128 GB device, half of
   it free, always: a web site's APK must not learn the size of the visitor's disk nor follow its free space (`Os.statvfs` and `Os.fstatvfs` say the same; only in part: `java.io.File`'s getTotalSpace and getFreeSpace, and native `statvfs`, still show the host's).
-  Not done: `StorageStatsManager`.
+- `ShadowSimStorageStatsManager` (and the kit's `StorageStatsManager` on ART): the volume's size is `StatFs("/data")`'s, and the app's own figures are its
+  APK, its data folders and its caches, counted when asked. Another package's or the whole user's throws SecurityException, as without usage access.
+  `ShadowSimTextToSpeech` (and the kit's `TextToSpeech`): no speech engine, so `onInit` gets ERROR, which Robolectric never sent. `PlatformAnswersTest`.
 - `ShadowSimActivityManager`: `getMemoryInfo` is a phone sold with 8 GB (7,600 MB in total, about 4,600 less this process' Java heap available, threshold
   216 MB, never `lowMemory`), on every `--device`, not the host's memory: an app on a 64 GB Mac would size its caches for it. The
   `getProcessMemoryInfo` result has one Debug.MemoryInfo per requested pid. For this process dalvikPss is
@@ -466,6 +590,73 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
   `ParsingPackageUtils.parseMetaData` types them. As in the system's `PackageProperty`, a component's and its application's do not
   answer for each other. They are asked for through the `PackageManager` called, so `Application.attachBaseContext` may ask its base
   context before `super.attachBaseContext`, as it may for `getPackageInfo` and the app's signers, which threw a NullPointerException there too; `checkPermission` still does. Not done: another package's: `getProperty` finds only what is installed here, and a query sees the app's own package only.
+- The `PackageManager` calls with flags of a type of their own (API 33: `ComponentInfoFlags` and the like) answer as the older ones with an int
+  (`ShadowSimPackageManager`, issue 1767). Robolectric has only the int form of `getActivityInfo`, `getProviderInfo`, `resolveContentProvider`,
+  `queryContentProviders`, `queryIntentContentProviders`, `queryIntentActivityOptions`, `getPackageGids` and `getPackagesHoldingPermissions`, and neither form
+  of `getPackageInfo(VersionedPackage, ...)`. The others reached its `IPackageManager`, which throws: an app with WonderPush's SDK crashed in `onResume`. Three of
+  the int forms were stubs: `queryContentProviders` and `queryIntentActivityOptions` gave null, and `getPackageGids` no ids, for a package that is not installed too.
+  `PackageInfo.gids` and `getPackageGids` have 3003 for an app with `INTERNET`, else nothing; Robolectric said 0, root's. ART had all of them but
+  `getPackageGids`, the class `VersionedPackage` and the specific intents of `queryIntentActivityOptions`. `PackageManagerFlagsTest`, on both engines. Not done:
+  `queryIntentActivityOptions` keeps an activity whose filter has an earlier one's action.
+- `getSharedLibraries`, `getDeclaredSharedLibraries` and `getSystemSharedLibraryNames` (`SystemLibraries`, on both engines, issue 1782). The first two threw, and the names were
+  none on the default engine and two on ART. The list is the `<library>` elements in the permission files (`etc/permissions`, `etc/sysconfig`, and those of the modules) of the API 37
+  emulator images, `x86_64-37.0_r06` of AOSP and `google_apis` `x86_64-37.0_r08`, as far as the two agree; `SystemConfig` and `ComputerEngine` of `android-17.0.0_r1` say what becomes of them:
+  | Where | Libraries |
+  | --- | --- |
+  | `/system/framework` | `android.test.base`, `.mock` and `.runner`, `android.hidl.base-V1.0-java`, `android.hidl.manager-V1.0-java`, `org.apache.http.legacy`, `javax.obex`, `com.android.future.usb.accessory`, `com.android.location.provider`, `com.android.media.remotedisplay`, `com.android.mediadrm.signer`, `com.android.nfc_extras` |
+  | `/system_ext/framework` | `androidx.window.extensions`, `androidx.window.sidecar`, `android.telephony.satellite` |
+  | the ipsec module | `android.net.ipsec.ike` |
+
+  Each is `TYPE_BUILTIN`, without a version, declared by `android`, and they come in the order of their names' hashes, as the system's ArrayMap has them. The dependent packages are the app itself, if its
+  `<uses-library>` names the library (`required="false"` counts), by the system's rules for old targets (`SystemLibraries.used`). `getDeclaredSharedLibraries` is system API that
+  reflection finds: without `ACCESS_SHARED_LIBRARIES`, which no app is granted, it is the system's SecurityException. `SharedLibrariesTest`.
+  Left out, because it differs between devices: what only one image has (`android.ext.adservices`, `com.google.android.dialer.support`), a maker's own, and the native libraries of
+  `/vendor/etc/public.libraries.txt`. Also left out: what system packages that are not installed here declare (`android.ext.shared`, the CTS shim's), and the other packages that depend on a library.
+  A watch, TV, car or headset has the phone's list, not its own. Being listed does not put a library's classes on the app's class path
+  (issue 1691), and `ApplicationInfo.sharedLibraryFiles` is still null.
+- The public `PackageManager` calls that were still not answered (issue 1794): `canPackageQuery`, `getTargetSdkVersion`, `isPackageStopped`, `getMimeGroup`, `setMimeGroup`,
+  `requestChecksums`, `setApplicationCategoryHint`, `isAppArchivable`, `getArchivedPackage`, `getLaunchIntentSenderForPackage`, `relinquishUpdateOwnership`,
+  `updateInstantAppCookie`, `clearInstantAppCookie` and `getAppUidForPrivateComputeCoreUid`. On the default engine they reached Robolectric's `IPackageManager`, which throws; ART had none of them.
+  `ShadowSimPackageManager` and ART's `PackageCalls` answer as `android-17.0.0_r1` does for an ordinary app that adb installed, with the system's exceptions and their texts:
+  - `canPackageQuery`: an unknown package is a NameNotFoundException. The app itself sees what it is shown, and another app with a target below 30 sees all. The `<queries>` of another app
+    are not read, so the question whether one with a later target sees a third app still throws.
+  - MIME groups (`MimeGroups`; on ART, `PackageCalls.filter`): what `setMimeGroup` says changes which intents the filters with `<data android:mimeGroup>` take. Robolectric's parser drops the names, so the
+    default engine reads the manifest for them when the app first asks. They and the instant app cookie are in memory only: gone at the next launch, where a device keeps them.
+    On ART all guests of a test run share the parsed manifest, so the types go into the guest's own copies of its filters. `MimeGroupsTest` has two tests that each leave a type behind for the other.
+  - `requestChecksums` (`ApkDigests`, on both engines): the 1 MB chunk digest that the APK's v2 or v3 signature states, and those that are asked for, fs-verity's too. No installer gives any
+    here. ART has no split packages.
+  - Nothing here has an installer that can bring an app back, an update owner or a Private Compute Core uid, so those calls say no or refuse. A test that makes the app its own installer
+    (`setInstallerPackageName`) may set its category on the default engine.
+
+  ART lacked 49 more public methods, and such a call ends a test. 30 of them are in `PackageCalls` now: icons, banners and logos by component, intent or package, `setComponentEnabledSettings`, `getChangedPackages`, `getModuleInfo`, `verifyPendingInstall` and others.
+  `PackageManagerCallsTest` calls every public method by reflection and fails on one that is not answered. Its list is the hidden methods that it leaves out. The other 19 are issue 1813's, below.
+
+  Hidden calls, on the default engine: Android 16's `hiddenapi-flags.csv` lists 60 of the `PackageManager` calls that still threw. An app's reflection finds 26 of them. Seven have no API of their own
+  (`unsupported`) and are answered now: `getSigningKeySet` (a token for the app's own keys), `getKeySetByAlias` (always an unknown alias, as `<key-sets>` is not read), `isSignedBy`, `isSignedByExactly`,
+  `addPreferredActivityAsUser`, `replacePreferredActivityAsUser` and `setInstantAppCookie`. All four forms that set a preferred activity refuse an app without
+  SET_PREFERRED_APPLICATIONS, as the system does; Robolectric's two recorded it. The other 19 are `@SystemApi`. Of those, the three queries for a `UserHandle` that take a flags object
+  are answered as the calls for no user, and so is `resolveContentProviderAsUser` with one, which a phone blocks. Robolectric's `queryBroadcastReceiversAsUser` and `resolveContentProviderAsUser` were always null, and `queryIntentContentProvidersAsUser` always empty.
+  ART shows no hidden call to reflection: NoSuchMethodException.
+  Not done: 16 `@SystemApi` calls that still throw on the default engine (issue 1814), most of which want a permission that an ordinary app cannot have (`getInstantApps`, `setHarmfulAppWarning`, `canUserUninstall` and others).
+- The last 19 public `PackageManager` methods that ART lacked (issue 1813), and the same calls on the default engine, where most gave a stub's answer (null, false, or nothing). Both answer as `android-17.0.0_r1` does for an
+  ordinary app that adb installed, with the system's exceptions and their texts. What both share is in `PermissionTable`.
+  - The platform's 16 permission groups and about 1,100 permissions, from its own manifest. The default engine reads that of its framework jar, as it did for the levels (`InstallState.platformPermissions`). ART has
+    `permission-table.txt` (77 KB), which `scripts/art-framework-table.py` writes from the SDK's, and reads it when an app first asks. Labels, descriptions and group icons are the platform's resources, so the permission prompt of
+    the default engine has the system's words too ("take pictures and videos", before "use the camera"). `getText`, `getDrawable` and `getResourcesForApplication` take their package, "android".
+  - A declaration says `UNDEFINED` as the group of a runtime permission, since Android 10. The groups that a phone shows are PermissionController's `PermissionMapping`, which `getPlatformPermissionsForGroup` and `getGroupOfPlatformPermission`
+    answer from. Health Connect's and Android XR's are not in it.
+  - `addPermission`, `addPermissionAsync` and `removePermission` work in a `<permission-tree>` of the app's manifest, and refuse the rest. They are in memory only: gone at the next launch, where a device keeps them.
+  - The allowlists of restricted permissions and `setAutoRevokeWhitelisted`: adb is no installer on record, so the system refuses them.
+  - `queryInstrumentation` and `getInstrumentationInfo`: the test APK's, the app's own, and on the default engine those of the APKs that adb installed.
+  - `getPackageArchiveInfo` and `parseAndroidManifest` (`ApkFile` on ART): any APK that the app can read, by its path or an open descriptor. A file that is no APK gives null, or the system's IOException. The signature is checked when the flags ask for it, and
+    a changed file then gives null. An item whose `publicSourceDir` is another APK has its label, icon and resources from there. A permission has no such path: its package is not installed, so its label is its name
+    and its description null, as on a phone. On the default engine the framework's own parser does it. For an installed app's own file Robolectric
+    gave the stored PackageInfo, whatever the flags, and the descriptor's form found no manifest.
+  - `setInstallerPackageName` on ART: an app that targets Android 11 or newer gets the system's SecurityException. The default engine still takes any installer, which tests use.
+
+  Checked by `PackageManagerCallsTest`. Not done: a folder of split APKs as an archive on ART (null), the meta-data of permissions and groups, and texts in other languages than English on ART. On ART `ActivityInfo` and `ApplicationInfo` lack some flags that the framework's
+  parser sets (`FLAG_HARDWARE_ACCELERATED`, and the recreate bits of `configChanges`), for an archive as for the installed app.
+  On both engines `getApplicationInfo("android")` and `getPackageInfo("android")` are NameNotFoundException, where a phone knows that package. All of this is issue 1818.
 - `getInstallSourceInfo` (`ShadowSimPackageManager`): as after `adb install`: initiated by `com.android.shell`, no installer, source OTHER; an installer given with
   `setInstallerPackageName` is named. `getInstallerPackageName` is null then, where Robolectric could throw "not installed".
 - `getResourcesForApplication` (`ShadowSimPackageManager`) of another installed package has that APK's resources: Robolectric's were empty (wear-watch-faces.md).
@@ -489,3 +680,44 @@ it; both also pass on an API 37 emulator (but for the shadow-only tests, skipped
   asks the system, and uses that library only for requests such as restore credentials, for which it finds no Play services here. `scripts/credentials-check.py`. Not done: an app's own
   `CredentialProviderService` is not asked, and `isEnabledCredentialProviderService` is false.
 - `ViewConfiguration.hasPermanentMenuKey()` is false (`ShadowSimViewConfiguration`), as on every device with a navigation bar.
+
+## XML on ART
+
+`GuestDocuments` routes the app's factories to `art/src/org/apache/harmony/xml`. Both parsers use the JDK's scanner and
+its XML processing limits. The default engine already has libcore and native Expat (robolectric-overrides.md).
+- **External DTDs and entities** are never fetched. DTD loading and external parameter entities stay off. For an app's
+  SAX resolver the scanner can ask for a general entity, with external access still denied. `ExpatReader` gives it only
+  a stream supplied by the app, or empty text even if the app answers with a system ID. Factory settings cannot enable
+  fetching, validation or XInclude.
+- **SAX** starts namespace-aware unless explicitly told otherwise, even though the factory reports false. Each parse gets
+  a fresh scanner. Attributes expire after the callback. `XmlPositions` tracks a bounded window of the scanner's input
+  to report the start of each tag in zero-based Unicode columns, including the two different positions of an empty
+  element. A lexical handler passed as Object needs its Java peer for callbacks. The kit's `android.sax` and Passpoint
+  OMA-DM tree reader use the same parser as `android.util.Xml`.
+- **DOM** leaves general entity references empty. `DocumentImpl` keeps its association on the underlying JDK document so
+  a child, even one found by XPath, leads back to the same guest document. An empty `DOMResult` gets one too.
+  A caller explicitly naming the built-in JDK provider gets its own DOM with the same restrictions on external input.
+  An implicit reader for a transform accepts namespaces and prefixes together. Android's explicit reader rejects that pair.
+- **A stylesheet cannot call Java** (`FEATURE_SECURE_PROCESSING`; JDK 17 allows it by default). The `javax.xml.accessExternal*`
+  properties in `art/jvm.options` refuse what a document or stylesheet names.
+- **What has only an address** (an `InputSource`, `StreamSource` or `StreamResult`, also from an app's `URIResolver`) keeps it until it is
+  read or written, and is then opened through the app's storage and network (`opened`, `source`, `result`), so network replay
+  sees it. A reader the app wrote gets the address as it is, whatever its scheme. A filter it
+  wrote over one of the JDK's gets an opened stream where the address leads to one. What `TransformerHandler.setResult` opens is not closed.
+- **`SchemaFactory`** finds nothing, as on Android, unless the app brings Xerces. The default engine's works.
+
+Checked headless on both engines with `JavaxXmlTest` and `XmlSaxTest`, including malformed inputs, nested parses and
+entity expansion limits. Also checked on JDK 17 and 24 that a resolver's bare file address is ignored and a lower
+`jdk.xml.entityExpansionLimit` still applies. The scanner is Xerces. Unmapped diagnostics keep its wording, byte streams
+without an explicit encoding keep its encoding detection and tag positions, and positions outside element callbacks can
+differ from Expat's. `LSParser.parseURI` and `LSSerializer.writeToURI` (DOM level 3) still open addresses themselves inside
+the Mac sandbox.
+
+### ART descriptors and file attributes
+
+`GuestOs` shares the guest NIO user attributes, with create/replace checks and the private push marker
+kept out of Android's xattr API. `/etc/hosts` is fixed guest data. Device streams retain their path for
+`fstat`. Reflecting a descriptor number on an empty FileDescriptor opens no file. `ArmStreams` accounts
+for buffered reads and pushback in fgetpos and clears them after a successful fsetpos. Checked with
+`FrameworkNativesTest`, `FileDescriptorFieldTest`, `FposTest` and `GuestFilesTest`. VPN builder methods
+validate numeric addresses and prefixes only. They cannot create a tunnel or change routes.

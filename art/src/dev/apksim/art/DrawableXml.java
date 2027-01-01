@@ -218,7 +218,7 @@ final class DrawableXml {
       return new DrawableXml(vm, theme, tag, id, depth).make();
     }
     Map<String, SoftReference<Obj>> cache = vm.state(Decoded.class, k -> new Decoded()).bitmaps;
-    String key = Resources.units().dpi() + (id >>> 24 == 1 ? "p" : "a") + path; // another configuration may choose another file
+    String key = Resources.units().dpi() + ":" + v.data(); // the string names the APK, and another configuration may choose another file
     SoftReference<Obj> held = cache.get(key);
     Obj bitmap = held == null ? null : held.get();
     if (bitmap == null || bitmap.data instanceof Bitmaps.Gone) {
@@ -235,7 +235,7 @@ final class DrawableXml {
       cache.put(key, new SoftReference<>(bitmap));
     }
     return Bitmaps.image(bitmap) instanceof Bitmaps.Pixels p && p.patch != null
-        ? Drawables.wrap(vm, "NinePatchDrawable", new ImageDrawables.Nine(bitmap, p.patch)) : Drawables.bitmap(vm, bitmap);
+        ? Drawables.wrap(vm, "NinePatchDrawable", new ImageDrawables.Nine(bitmap, p.patch, Resources.units().dpi())) : Drawables.bitmap(vm, bitmap);
   }
 
   private static int density(Vm vm, int id) { return vm.resources.density(id); }
@@ -250,7 +250,7 @@ final class DrawableXml {
   }
 
   static byte[] bytes(Vm vm, int id) {
-    try (InputStream in = vm.resources.file(id, vm.resources.text(id))) {
+    try (InputStream in = vm.resources.file(id)) {
       if (in == null) throw vm.resources.missing(id);
       return in.readAllBytes();
     } catch (IOException e) { throw new UncheckedIOException(e); }

@@ -112,6 +112,68 @@ public final class ParcelRoundTripTest {
     expect(List.of(11, 13), Beans.list(to, ids).stream().map(Interpreter::identity).toList());
   }
 
+  private static void pendingIntents(Vm vm) {
+    String read = "(" + Parcels.TYPE + ")" + PendingIntents.TYPE;
+    Obj token = PendingIntents.of(vm).fromRemote("getBroadcast", 1, new Obj[]{Intents.peer(new Intents())}, 0);
+    try (Parcels full = new Parcels()) {
+      Obj parcel = Parcels.peer(vm, full);
+      for (Obj value : new Obj[]{token, null}) {
+        vm.callStatic(PendingIntents.TYPE, "writePendingIntentOrNullToParcel",
+            "(" + PendingIntents.TYPE + Parcels.TYPE + ")V", value, parcel);
+      }
+      full.setPosition(0);
+      expect(token, vm.callStatic(PendingIntents.TYPE, "readPendingIntentOrNullFromParcel", read, parcel));
+      expect(28, full.position());
+      expect(null, vm.callStatic(PendingIntents.TYPE, "readPendingIntentOrNullFromParcel", read, parcel));
+      expect(56, full.position());
+      for (String tail : List.of("what follows", "x")) {
+        try (Parcels copy = new Parcels()) {
+          full.setPosition(0);
+          copy.writeInt(full.readInt()); // A peer copied only the token's first word.
+          copy.writeString(tail);
+          copy.setPosition(0);
+          expect(null, vm.callStatic(PendingIntents.TYPE, "readPendingIntentOrNullFromParcel", read, Parcels.peer(vm, copy)));
+          expect(4, copy.position());
+          expect(tail, copy.readString());
+          copy.setPosition(0);
+          expect(null, copy.readBinder(vm));
+          expect(copy.rawSize() < 24 ? 0 : 24, copy.position());
+        }
+      }
+      vm.call(parcel, "recycle", "()V");
+      try {
+        vm.callStatic(PendingIntents.TYPE, "readPendingIntentOrNullFromParcel", read, parcel);
+        throw new AssertionError("read a recycled Parcel");
+      } catch (Vm.Thrown error) {
+        if (!(error.value instanceof IllegalStateException)) throw error;
+      }
+    }
+  }
+
+  private static void binders(Vm from, Vm to) throws Exception {
+    Obj binder = from.construct(Binders.BINDER);
+    try (Parcels out = new Parcels(); Parcels in = new Parcels()) {
+      Obj parcel = Parcels.peer(from, out);
+      from.call(parcel, "writeBinderList", "(Ljava/util/List;)V", java.util.Arrays.asList(binder, null));
+      from.call(parcel, "writeValue", "(Ljava/lang/Object;)V", binder);
+      out.writeInt(1234);
+      expect(4 + 2 * 28 + 4 + 28 + 4, out.rawSize());
+      to.processes.binders.decode(from.processes.binders.encode(out), in);
+      Obj copy = Parcels.peer(to, in);
+      Object[] values = (Object[]) to.call(copy, "createBinderArray", "()[" + Binders.IBINDER);
+      expect(2, values.length);
+      if (values[0] == null) throw new AssertionError("lost binder");
+      expect(null, values[1]);
+      expect(values[0], to.call(copy, "readValue", "(Ljava/lang/ClassLoader;)Ljava/lang/Object;", (Object) null));
+      expect(1234, in.readInt());
+      in.setPosition(4 + 24);
+      in.writeInt(0); // The stability word is ordinary data, checked when the binder is read.
+      in.setPosition(4);
+      expect(null, in.readBinder(to));
+      expect(32, in.position());
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     Vm from = new Vm(List.of(), "fixture"), to = new Vm(List.of(), "fixture");
     roundTrip(from, from);
@@ -120,6 +182,8 @@ public final class ParcelRoundTripTest {
       from.processes = local;
       to.processes = remote;
       roundTrip(from, to);
+      binders(from, to);
+      pendingIntents(from);
     }
     System.out.println("ParcelRoundTripTest passed");
   }

@@ -13,7 +13,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * An app's ARM64 libraries run by the Mac's own processor (`--allow-native` on Apple Silicon): the default engine's ELF
+ * An app's ARM64 libraries run by the Mac's own processor (on Apple Silicon): the default engine's ELF
  * loader and C library, under this engine's JNI. ArmRuntime is the same for both ways: a call from native code arrives as
  * a trap with the caller's registers, whether an interpreted branch or a stub of artbridge.c brought it. What differs is
  * here, in ArmMemory (addresses are the process's) and in HostImports (which functions are the native C library's).
@@ -279,13 +279,16 @@ final class HostArm implements ArmHost.Calls {
       String known = host.bridge.where(address);
       return known == null ? "0x" + Long.toHexString(address) : known;
     }
-    @Override String maps() {
+    @Override String maps(GuestFiles storage) {
       StringBuilder out = new StringBuilder();
       for (String line : host.bridge.maps().split("\n")) {
         String[] f = line.split(" ");
-        if (f.length != 4) continue;
-        out.append("%012x-%012x %sp 00000000 fd:00 1 %s\n".formatted(Long.parseUnsignedLong(f[0], 16), Long.parseUnsignedLong(f[1], 16), f[2],
-            install == null ? f[3] : install + "!/" + PREFIX + f[3]));
+        if (f.length != 6 && f.length != 4) continue; // older bridges lack the file offset and end
+        long start = Long.parseUnsignedLong(f[0], 16), end = Long.parseUnsignedLong(f[1], 16);
+        long offset = f.length == 6 ? Long.parseUnsignedLong(f[4], 16) : 0;
+        long backed = f.length == 6 ? Long.parseUnsignedLong(f[5], 16) : end;
+        ArmApkLibraries.segment(out, start, end, f[2], offset, backed, storage.library(f[3]),
+            install == null ? f[3] : install + "!/" + PREFIX + f[3]);
       }
       return out.toString();
     }

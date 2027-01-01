@@ -18,6 +18,11 @@ end() {
   elif [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
     kill "$pid" || true
     wait "$pid" 2>/dev/null || true
+    # The app can hold the port for a moment after the launcher is gone, and the next launch needs it.
+    for _ in {1..50}; do
+      (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break
+      sleep 0.1
+    done
   fi
 }
 trap end EXIT
@@ -66,6 +71,7 @@ $got"
 
 rm -f "$out/control.log"
 launch phone.log --glasses
+expect 'the log' ok 'logcat on'
 shown 'glasses connected: true'
 shown 'battery: 80%'
 expect 'nothing there yet' 'activities: none' glasses
@@ -94,11 +100,12 @@ expect 'both screens' 'activities: DetailActivity, ListActivity' glasses
 picked="$(drive 'glasses nodes' | grep -o 'Details of item [0-9]*' | grep -o '[0-9]*$')"
 shown "picked on the glasses: Item $picked"
 shown 'made 1, 450 on display of the glasses' glasses
+shown '30 steps, 0 twice in a frame' glasses
 expect 'made again' ok 'wait 1000' 'glasses key center'
 shown 'made 2, 450 on display of the glasses' glasses
 expect 'where it was' 'activities: DetailActivity, ListActivity' glasses
 expect 'and the phone as it was' 'Phone presses: 1' nodes
-expect 'back' ok 'glasses back'
+expect 'a swipe, and back at once' ok 'glasses swipe forward' 'glasses back'
 shown 'start 1' glasses
 expect 'the list again' 'activities: ListActivity' glasses
 expect 'the D-pad' ok 'glasses key down' 'wait 500' 'glasses key center'
@@ -121,8 +128,14 @@ shown 'Details of item' glasses
 expect 'a restart' ok restart
 shown 'ended on the glasses: 0'
 expect 'which ends them' 'activities: none' glasses
+expect 'and once more' tapped 'tap-text Show on glasses'
+shown 'visuals on' glasses
+expect 'the process gone' ok process-death
+expect 'their screens with it' 'activities: none' glasses
+shown 'ended on the glasses: 1'  # told to the activity made again
 end
 if grep -q 'the app crashed' "$log"; then fail 'the app crashed'; fi
+grep -q 'details: a stroke ended' "$log" || fail 'Back overtook the swipe before it'
 # The list on black, as the glasses add light only: a corner without any, and the items lit.
 python3 - "$root/scripts" "$out/list.png" <<'PY'
 import sys
@@ -144,5 +157,6 @@ expect 'the only screen' 'this device' glasses
 expect 'a tap there' ok 'wait 1500' 'glasses swipe forward' 'wait 1500' 'glasses tap'
 shown 'Details of item'
 end
+trap - EXIT
 if grep -q 'the app crashed' "$log"; then fail 'the app crashed on --device glasses'; fi
 echo "glasses-check: ok ($out/list.png)"

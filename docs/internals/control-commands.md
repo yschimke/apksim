@@ -5,11 +5,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
 
 ## Control commands
 
-ART `audiowatch` switches an authenticated control connection to PCM after `ok audiowatch`.
-`AudioFeed` sends `u PRESENTED_US TRACK RATE CHANNELS BASE64` for each voice as its samples
-play. Each listener has a separate sender and a bounded queue of 128 pieces. A slow connection
-loses its oldest pieces. Closing it, restarting the guest or quitting releases the subscription.
-`stream off` and `stream on` pause and resume delivery. The JVM client uses `audio()`.
+Both engines use `AudioTap` for `audiowatch`. After `ok audiowatch` the connection gets PCM
+as `u PRESENTED_US TRACK RATE CHANNELS BASE64` by default. `audiowatch opus` requests Opus
+where available. Each listener has a sender thread and a queue of 1,000 chunks. When the queue
+is full it drops the incoming chunk. `stream off` stops adding chunks without discarding queued
+audio and `stream on` resumes. Disconnecting releases the subscription. The JVM client uses `audio()`.
 
 `CommandLog`, `drive.py` and `ctl.py` hide the endpoint of `system bound ID ENDPOINT HANDLE` because it
 includes the key that admits a connection to another app's Binder server. `ControlCheck` and
@@ -60,7 +60,7 @@ description first, wherever it is on the screen, then a whole line of one (a Flu
 is all an empty Flutter field has; never a part of a line: `Nodes.centreOf`, `ui-inspect-check.py` on `apksim://labels`) and
 `autofill [on|off|fill FIELDS]` (`Autofill`: the saved sign-in's state, or a sign-in handed over as URL-encoded
 `Label=value&...&submit=Button`, logged by length only; media.md "Video", at its end): serve and beam tabs may send both.
-`gaps` (`Gaps`, see robolectric-overrides.md): framework natives with no shadow that this process called, outside the baseline of harmless ones; then `known gap: ...` per known gap this run met (`KnownGaps`: the manifest's ignored declarations, what WebView pages lack, SMS, MediaRecorder).
+`gaps` (`Gaps`, see robolectric-overrides.md): framework natives with no shadow that this process called, outside the baseline of harmless ones; then `known gap: ...` per known gap this run met (`KnownGaps`: the manifest's ignored declarations, what WebView pages lack, SMS, MediaRecorder). On ART (`ArtGaps`): the framework methods and fields without an implementation there, each with how often it was called; the call got an empty answer.
 `gaps services [on|off|all|reset]` (`ServiceReport`, robolectric-overrides.md "The service report"): per system service, the calls the app made on its manager and who answered, with the answers that look like a default; `on` starts counting (off by default).
 `profile [save|startup|counts FILE]` (`ProfileRecorder`; with `--record-profile FILE`): the Baseline Profile being recorded, docs/baseline-profile.md "Commands"; one of the commands the ANR watchdog takes for Host's own work.
 `trace [status | start [FILE] [--samples [MS]] | stop [FILE]]` (`trace/PerfettoTracer`; also `--trace FILE [--trace-samples]`): starts/stops in-process Perfetto tracing (`android.os.Trace`, `com.android.internal.dev.perfetto.sdk.PerfettoTrace`, native `ATrace_*`, `Host`/`HwRenderer` spans, optional runnable-thread stack samples) and writes a `.perfetto-trace` protobuf (recording.md); host-owned in `Watchdog`.
@@ -70,7 +70,7 @@ In a shared JVM desktop, `activity` and `stack` report the focused app. On the s
 Each stack lists its top first. `windows` includes stopped activities from all stacks.
 
 Input commands (`tap`, `swipe`, `type`, `key`, `back`...) are answered once queued, and Host's loop dispatches them on its next turns.
-A command that starts an activity (`open`, `system activate`, `system deliver`, `notifications open|action|reply|ongoing`) runs and is answered after the input queued before it, and what that input posted (Back on the root activity only posts the way to the home screen: an `open` read in the turn that dispatched it was started behind that screen), at most 20 s later (then it runs anyway, with a log line). `clear-text` and `replace64` wait behind earlier input in the same queue and fail if it takes more than 20 s. Other clients' reads still run at once. `restart` drops queued input and fails waiting commands and active replacements. Before (issue 1178) an `open` read in the same loop turn as a `back` just answered covered the screen it was for, and Back was lost.
+A command that starts an activity (`open`, `system activate`, `system deliver`, `notifications open|action|reply|ongoing`), `car show|back|finish`, and an `xr` command that changes something, runs and is answered after the input queued before it, and what that input posted (Back on the root activity only posts the way to the home screen: an `open` read in the turn that dispatched it was started behind that screen), at most 20 s later (then it runs anyway, with a log line). `clear-text` and `replace64` wait behind earlier input in the same queue and fail if it takes more than 20 s. Other clients' reads still run at once. `restart` drops queued input and fails waiting commands and active replacements. Before (issue 1178) an `open` read in the same loop turn as a `back` just answered covered the screen it was for, and Back was lost.
 Back, keys and text sent before a new activity's window has its first layout wait for it (`Host.windowTakes`), 5 s at most, as a device's input dispatcher does; with no window to wait for they are dropped, and the log says so (`[apksim] no window takes keys: dropped ...`). Behind the home or lock screen they are dropped silently, and touches do not wait. `scripts/input-order-check.py`.
 For screenshot tests (docs/snapshots.md): `settle [MAX_MS] [QUIET_MS] [HORIZON_MS]` (answers once nothing is queued,
 dirty or wanting a frame (a vsync requested for HORIZON_MS with no frame drawn, as an open Compose Popup's position polling does, is ignored and the answer says so: issue 612, `Host.busy`) and no main-thread message is due within HORIZON_MS (not counting a caret blink or AndroidX ProfileInstaller's delayed startup write), for QUIET_MS of real time with no frame
@@ -137,7 +137,9 @@ data", `RadiosTest`),
 `biometrics [enroll|unenroll|match|nomatch|cancel]` (enrolled, KeyguardManager's `isDeviceSecure` and `isKeyguardSecure` are
 true as well, `ShadowSimKeyguardManager`, `BiometricsTest`: a device takes a fingerprint only with a PIN, pattern or password
 set. Not done: the PIN screen. `createConfirmDeviceCredentialIntent` is the framework's, an intent for Settings, as on any
-secure device, and a running instance answers a start of it for a result RESULT_CANCELED; a test run only records it), `bluetooth [on|off|toggle]` (`Bluetooth`: the adapter, on at
+secure device, and a running instance answers a start of it for a result RESULT_CANCELED; a test run only records it. Identity Check is never on, in either
+engine: `canAuthenticate(IDENTITY_CHECK)`, which androidx.biometric asks, answers BIOMETRIC_ERROR_IDENTITY_CHECK_NOT_ACTIVE, and beside
+other authenticators the bit asks for nothing), `bluetooth [on|off|toggle]` (`Bluetooth`: the adapter, on at
 launch as an emulator boots, `--bluetooth off` otherwise; each switch, the app's own BluetoothAdapter.enable()/disable()
 included (`ShadowSimBluetoothAdapter`, allowed at any targetSdk as Robolectric allowed it), goes TURNING_ON then ON, or
 TURNING_OFF then OFF, with an ACTION_STATE_CHANGED broadcast for each and Settings.Global `bluetooth_on` following
@@ -164,8 +166,9 @@ activity's setResult when it finishes (to the one that asked, also when either w
 headless: `pick`, or with `-Dapksim.picker=screen` a full-screen picker of the matching photos and files, `PickerScreen`:
 a tap picks, Back cancels) and return `content://dev.apksim.files/N/NAME` (`PickedFiles`: name, size, stream); ACTION_OPEN_DOCUMENT_TREE (a folder)
 and ACTION_CREATE_DOCUMENT (saving a file) are chosen on the device's own storage, below; anything else
-leaving the app answers RESULT_CANCELED. With `--camera fake`, ACTION_IMAGE_CAPTURE shows a small "Take photo / Cancel" dialog over the asking activity (so it works in a window, `serve`/`beam` tab, or headless) and still accepts `pick` (the still image at its own size, or the camera's largest size turned to the display), `pick FILE` or `pick cancel`; the JPEG goes to EXTRA_OUTPUT (any `IOException` or `RuntimeException` from the provider answers `RESULT_CANCELED`), or a thumbnail comes back in `data` (`Cameras.standInCapture`). An app that declares `CAMERA` without holding it gets `SecurityException` (`Cameras.checkCapturePermission`). EXIF orientation is dropped for `pick FILE`, and a capture wrapped in `Intent.createChooser` is still cancelled. The pickers resolve to a stand-in for the system's documents app (`InstallState.standInPicker`), as
-libraries ask before they open one (Flutter's file_picker: "Can't find a valid activity to handle the request"; `PickerDiscoveryTest`). A pick from the images or videos resolves with a type or by MediaStore's collection alone (Robolectric's PackageManager does not ask the provider for its type). The stand-in is a system package named Files and comes last (priority -1; a
+leaving the app answers RESULT_CANCELED. With `--camera fake`, ACTION_IMAGE_CAPTURE shows a small "Take photo / Cancel" dialog over the asking activity (so it works in a window, `serve`/`beam` tab, or headless) and still accepts `pick` (the still image at its own size, or the camera's largest size turned to the display), `pick FILE` or `pick cancel`; the JPEG goes to EXTRA_OUTPUT (any `IOException` or `RuntimeException` from the provider answers `RESULT_CANCELED`), or a thumbnail comes back in `data` (`Cameras.standInCapture`). An app that declares `CAMERA` without holding it gets `SecurityException` for a direct capture (`Cameras.checkCapturePermission`). A chooser already started for that capture answers `RESULT_CANCELED` on both engines. EXIF orientation is dropped for `pick FILE`, and a picker or capture wrapped in `Intent.createChooser` is opened without asking which app (`ActivityResults.unwrapped`; ART's `Launches.start`). The pickers resolve to a stand-in for the system's documents app (`InstallState.standInPicker`), as
+libraries ask before they open one (Flutter's file_picker: "Can't find a valid activity to handle the request"; `PickerDiscoveryTest`). A pick from the images or videos resolves with a type or by MediaStore's collection alone (Robolectric's PackageManager does not ask the provider for its type). On both engines `ACTION_PICK_IMAGES` returns at most `EXTRA_PICK_IMAGES_MAX` photos (one by default). The app can keep read permission for each.
+The stand-in is a system package named Files and comes last (priority -1; a
 device's has 100, and offers the others' pickers inside it): the app's own picker for the type opens before it, then another app's under `apksim os`, also
 one its PackageManager does not show (`Host.updateActivityStack`; `crossapp-check.py`), and only then the file panel. The launcher sandbox blocks ~/Documents and ~/Desktop, so pick from
 Downloads. ACTION_SEND (and choosers) go to the Mac share menu and the log, also when started for a result, which is then RESULT_CANCELED as a
@@ -185,6 +188,27 @@ refuses: as a tree /sdcard itself, Download and Android for a targetSdk of 30 or
 answered RESULT_CANCELED, as before. A picker's answer goes to the activity's new instance when it was recreated meanwhile (a rotation; the file kinds too, whose answer was lost),
 and the dialog moves there with its folder and name. One whose activity is gone for good is closed with a line in the log (finished, `restart`; also `process-death`, where a device answers the restored activity: not done).
 Not done: `pick` and the chooser in a test run (a test answers with an ActivityMonitor or Espresso-Intents, as for the other pickers). `DocumentsTest`, `PickerDiscoveryTest`, `apksim://documents` in `ci-smoke.sh`.
+
+On ART, `clipboard`, `memory`, `windows`, `tasks`, `alarms`, `a11y`, `clear-text` and `paste` are answered by `AppCommands` in the same words
+(`scripts/engine-answers-check.py`). Not the same: `paste` types the app's own clipboard, as the sandbox keeps the Mac's from it (a recording has only its length); `a11y` does not report
+text that is cut off and has no `show`; `clear-text` takes no id. ART has no `autofill`, `debug`, `screenreader`, `zoom`, `wshot`, `record`, `video`, `audio`,
+`shaders`, `compat`, `deps`, `selftest` or `webrtclog` yet.
+Over adb, ART's `pick` takes `/sdcard` paths only: any other would lend the app a file of the Mac.
+For a copied `content:` URI, `Providers.text` asks for `text/*` and reads the stream of the returned
+`AssetFileDescriptor`. The file descriptor alone loses the starting offset and length. `SystemServicesUpgradeTest`
+checks an excerpt with text on both sides that must stay out of the paste.
+
+On ART (`Pickers`, `SystemApps`) the same requests are answered by classes of the kit, compiled to DEX: `documentsui.Request` (which kind, what the answer is),
+`FolderDialog` and `FilesDialog` (ports of `DocumentChooser` and `PickerScreen`) and `externalstorage.ExternalStorageProvider`, a real `DocumentsProvider`
+over the guest's /sdcard. The engine keeps which activity asked and hears the answer, `Files` and the storage provider in the package manager, and the
+grants: `takePersistableUriPermission` works for what a chooser granted and throws for the rest. Its sandbox denies the Mac's files, picked by a person or not,
+so a file has to be copied to `pick/` in the launch's own temporary folder (removed at exit; the refusal names it, and the request stays open), and the
+Mac's panel opens only with `--no-sandbox`. A file of the Mac is lent as it is (`GuestFiles.lend`), read-only, in the process that opened the picker. Even when the answer includes a writable device file,
+`Providers.grant` lets the app keep only read access to the Mac's file (`FrameworkCompatibilityTest.mixedPick`). On recreation the picker moves to the new activity, still ahead of
+any permission question. A posted share cancellation or plugin result follows the activity too, even when another thread posts it after replacement.
+The main thread finds it by the same `Screen.resultKey` (`Framework.postAnswer`,
+`FrameworkTest.pickerRecreation` and `shareRecreation`). After `process-death` the chooser comes back over the restored activity. Not done: the share menu, grants kept between launches, a file panel outside the sandbox that hands over the chosen file.
+`scripts/picker-check.py ENGINE APP.apk` answers every kind on either engine (ci.yml runs it on ART).
 
 Permission requests (`Permissions`; `permission`, `--permissions`, the window's sheet) are noticed where they leave the app:
 `Activity.requestPermissions` and a framework `android.app.Fragment`'s (flutter_webrtc and older SDKs ask from one with no
@@ -339,10 +363,18 @@ returns.
 
 `camera [pattern|image PATH|off]` (`Cameras`, see "Camera": what the simulated cameras see; alone, their state: source,
 open and streaming devices, frames, images, drops, outputs, then `manager: idLists N availabilityCallbacks N (registered N) announced N opens N open [...]`: what the app asked CameraManager, also logged as `[apksim] camera: ...` lines on stderr outside test runs).
+The source and counts include the default engine's `android.hardware.Camera` clients. `ShadowSimLegacyCamera`
+uses `FakeCamera`'s sensor thread and scene for surface previews, NV21 buffers and JPEG photos, posting at most
+one pending preview callback on the looper of `open` (the main looper if the caller has none). Capturing stops
+preview until the app restarts it. `ShadowSimCameraManager` tracks both APIs by id. A second legacy open fails,
+and Camera2 can take over with a legacy error callback and no intervening availability announcement.
+`CameraTest` checks buffers, capture, permissions and takeover. `CameraLeftOpenTest` leaves a preview running
+and checks that the next test can open the same camera.
 
 `mic [synthetic|file PATH|off]` (`Microphone`, media.md "Microphone": what the simulated microphone hears; alone, its
 state). An error without `--mic`. In test runs too, until the next test's setup.
-`micwatch` (`MicWatch`): this connection is told when the app records and sends what the microphone hears, `pcm RATE BASE64`.
+`micwatch` (`MicFeed`): this connection is told `mic recording` and `mic idle` and sends what the microphone hears, `pcm RATE BASE64`
+and `end`. An error without `--mic`; ART has it too.
 
 `touch down X Y` starts a contact. While held, `touch second-down X Y [ID]` adds another finger in the same window (ID: its
 pointer id, 1 to 31, 1 when left out; one at a time). `touch move X Y [ID X Y]...` moves the first finger, and those named
@@ -556,17 +588,15 @@ tests). A watch face's controller (`makeWatchFaceOptions`) works the same way. O
 already covers the SDK classes outside `dev/apksim`. `--device watch|watch-small|watch-large`: round
 (qualifier `round`), UI_MODE_TYPE_WATCH, `android.hardware.type.watch`, no bars; `FrameStream.roundMask` clears the corners of
 streamed frames and default `shot` / first-frame `--shot` captures (unless `shot --raw`). Not done: a round mask in the Mac window.
-`xr [info|space home|full|view [YAW] [PITCH] [DISTANCE]|focus PANEL|none|guides on|off|passthrough 0-1|head X Y Z [YAW] [PITCH]|move PANEL X Y Z|resize PANEL W H|anchors [clear]|reset]`
-(`xr.XrScene`): a headset's spaces, panels and room, on `--device xr` alone; see xr.md.
-
-`glasses [info|connect|disconnect|nodes|shot FILE.png|tap|swipe forward|backward|up|down|key up|down|left|right|center|back|camera|battery LEVEL [charging]|active on|off|visuals on|off|audio on|off]`
-(`Glasses`): AI glasses connected to the phone (`--glasses`, or `glasses connect`), or the only screen (`--device glasses`); see glasses.md.
-
 `tile [status|list|show COMPONENT [large|small|tile]|refresh|add COMPONENT|remove [COMPONENT]]` (`WearTiles`): a Wear OS tile or Wear widget of the app's, bound and drawn as a watch does; see wear-tiles.md. `show` takes a
 component as `--activity` does, for a widget also its container, and answers at once; `tile` then says `loading`, `shown requests=N renders=N` or `error: WHY`.
-`widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`): the
-app's home screen widgets, on a home screen that draws them; see app-widgets.md. PROVIDER is as `--activity`'s component, `add` answers the widget's id,
-and `info` is JSON.
+`launcher [status|face|apps|notifications|tiles|faces|list|open WHAT]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications, the tiles or the choice of watch faces, in front of the
+stopped app; `launcher` answers `app` or one of them. `launcher list` numbers the apps in that list, and `launcher open N|COMPONENT|LABEL` starts one as a tap on it does.
+See wear-home.md. On a phone with `--launcher` (`PhoneHome`) it is `launcher [status|home|apps|list|info|open WHAT|shortcut ID]`: the home screen with its icons,
+the list of apps, both as JSON (`info`), and starting one of the app's shortcuts. See phone-home.md.
+`widget [status|info|list|show|add PROVIDER [WxH] [X,Y]|resize ID WxH|move ID X,Y|update [ID]|configure ID|remove ID|pin accept|reject]` (`WidgetScreen`, on both
+engines): the app's home screen widgets, on a home screen that draws them; see app-widgets.md. PROVIDER is as `--activity`'s component, `add` answers the widget's id, and
+`info` is JSON.
 `watch [step-goal N]` (`dev.apksim.wear.WatchState`): on a watch, whether it is worn, the heart rate, the steps of the
 step goal, and ambient or interactive. `sensor` and `ambient` set those; the step goal, which nothing else has, is set here
 (10000 at launch and in each test). `WatchState` is where a watch face or a complication reads them, and its `onChange` tells of a change.
@@ -574,18 +604,18 @@ step goal, and ambient or interactive. `sensor` and `ambient` set those; the ste
 (`dev.apksim.wear.Weather`): the weather a watch gives its watch faces, now or in so many hours or days; see wear-weather.md.
 `night`, `high` and `low` are a day's (`day 0` is today). Degrees are Celsius whatever `unit` the watch shows. Conditions are
 the Watch Face Format's, such as `partly-cloudy`; a wrong one is answered with the list. Alone it says what is set. An error on another device.
-`launcher [status|face|apps|notifications|tiles|faces|list|open WHAT]` (`WearHome`, on a watch started with `--launcher`): the watch face, the list of apps, the notifications, the tiles or the choice of watch faces, in front of the
-stopped app; `launcher` answers `app` or one of them. `launcher list` numbers the apps in that list, and `launcher open N|COMPONENT|LABEL` starts one as a tap on it does.
-See wear-home.md. On a phone with `--launcher` (`PhoneHome`) it is `launcher [status|home|apps|list|info|open WHAT|shortcut ID]`: the home screen with its icons and
-widgets, the list of apps, both as JSON (`info`), and starting one of the app's shortcuts. See phone-home.md.
-`car [status|info|list|show [SERVICE]|back|finish]` (`CarScreen`): the app's car screens (`androidx.car.app`), by a host of apksim's own; see car-apps.md.
-`show` answers at once, `car` then says `starting`, the template on the screen or `error: WHY`, and `info` is JSON.
 `complication [status|list|show COMPONENT [TYPE]|refresh|tap|remove]` (`WearComplications`): a complication of the app's, asked for its data as a
 watch face's slot asks; see wear-complications.md. `show` answers at once too; `complication` then says `loading`, `error: WHY` or
 `shown requests=N answers=N` and the data in words: `text="..." title="..." description="..." value=N min=N max=N target=N icon small-image large-image tap`.
 `watchface [status|list|show COMPONENT|FACE.apk|set SLOT [SOURCE [TYPE]]|style [SETTING=OPTION]|remove]` (`WearWatchFaces`): a watch face of the app's, drawn as a
 watch does; see wear-watch-faces.md. `show` answers at once; `watchface` then says `loading`, `error: WHY`, or `shown` and each slot with where it is, the
 types it takes and what `complication` says of its source. SOURCE is one of the app's or `battery`, `date`, `time`, `day-of-week`, `day-and-date`, `world-clock`, `notifications`, `steps`, `heart-rate`. `set SLOT` alone empties the slot. `show FACE.apk`, a face in the Watch Face Format, needs a runtime for those as the app, or as a package that a plugin adds (wear-watch-faces.md). `style` alone lists the settings, the chosen option starred. With `--launcher`, `show` picks the face for the watch itself (wear-home.md).
+`car [status|info|list|show [SERVICE]|back|finish]` (`CarScreen`): the app's car screens (`androidx.car.app`), by a host of apksim's own; see car-apps.md.
+`show` answers at once, `car` then says `starting`, the template on the screen or `error: WHY`, and `info` is JSON.
+`xr [info|space home|full|view [YAW] [PITCH] [DISTANCE]|focus PANEL|none|guides on|off|passthrough 0-1|head X Y Z [YAW] [PITCH]|move PANEL X Y Z|resize PANEL W H|anchors [clear]|reset]`
+(`xr.XrScene`): a headset's spaces, panels and room, on `--device xr` alone; see xr.md.
+`glasses [info|connect|disconnect|nodes|shot FILE.png|tap|swipe forward|backward|up|down|key up|down|left|right|center|back|camera|battery LEVEL [charging]|active on|off|visuals on|off|audio on|off]`
+(`Glasses`): AI glasses connected to the phone (`--glasses`, or `glasses connect`), or the only screen (`--device glasses`); see glasses.md.
 `bars [status on|off|toggle] [nav gesture|buttons|off|toggle]` (`SystemBars`; `buttons`: three-button navigation, a
 48 dp bar as a Pixel's, which Robolectric's THREE_BUTTON_NAVIGATION would make 56 dp on any display taller than 600 dp,
 so apksim gives SystemUi a behaviour of its own (a proxy: bottom, or the side of a phone turned sideways), and
@@ -624,6 +654,9 @@ keys, which some libraries name in `Cipher.getInstance`), passes each to the fir
 (but see `KeyStoreCiphers` for one asked about itself before it has a key) tries the others anyway, and once went round through this one to a StackOverflowError with a key they all refuse. Without it Flutter's secure storage plugin threw
 NoSuchProviderException at its first read, and an app waiting for it showed a spinner for good
 (`KeyStoreTest.keystoreKeysWorkWithTheWorkaroundProvidersCiphers`, `aKeyNoCipherTakesIsRefusedAndAKeyOneTakesWorks`).
+On Windows, ART's `GuestSecurity` leaves SunMSCAPI ciphers out of this provider. Its exact `RSA/ECB/PKCS1Padding`
+registration would win over SunJCE's `RSA` and refuse the store's Java private key when unwrapping. The first test
+above checks both PKCS#1 and OAEP with the named provider.
 `record` without a Mac window (headless, Linux) writes Motion-JPEG `.avi` (`MjpegRecorder`, 30 fps, Android's JPEG
 encoder); with a window `.mov` H.264, or `.avi` if the file name says so. Configuration changes recreate activities as on a device (state not in
 `rememberSaveable`/`onSaveInstanceState` resets). A command that throws answers `error: ...` instead of ending the app.
@@ -703,6 +736,15 @@ UiAutomation can scroll them into view, webview.md) (`scripts/check-clipped-boun
 `apksim://inspect?scrollClip=1`, `apksim://login?clipped=1`, and `apksim://login?belowFold=1` in `ui-inspect-check.py`,
 `adb-check.py`, and
 `UiAutomatorTest`).
+
+On ART, `AccessNodes.screenBounds` collapses inverted bounds for inspection and `UiAutomation.snapshot`.
+An exact edge contact keeps its empty rectangle. The snapshot marks empty and off-display nodes invisible
+unless WebView set `AccessibilityNodeInfo.offscreen`. Direct searches by text or exact view ID still walk
+these nodes (`UiAutomatorTest.clippedScrolledOutViewsAreInvisibleAndNeverInverted`, `WindowsTest`).
+`nodes`, `ui find`, `tap-text` and `uiautomator dump` also check a virtual node against its host's
+clipping ancestors. `AccessNodes.hostClip` maps explicit clips into window coordinates before intersecting
+them and allows overflow through a non-clipping parent (`apksim://inspect?scrollClip=1`, `LooperTest`).
+
 `ui find SELECTOR [limit=N]` (`Selector`, issue 836): the accessibility nodes of the windows `nodes` reads that meet every
 `KEY=VALUE` word, as `{"count":N,"nodes":[...]}`, the first N (20) in `nodes` order, each with its `ui tree` id (as
 `nodes tree ids`), `bounds`, `text`/`desc`/`hint`/`resId`/`testTag` when set, `role`, `actions`, `clickable`, `enabled`,
@@ -797,15 +839,33 @@ forget it; a damaged file counts as none. `scripts/check-launch-locale.sh` check
 
 ## Shared control and agent feedback
 
-- `claim [status|release|--force|use ID]` (`WriteLease`) runs after authentication, before
+- `claim [status|source|release|--force|use ID|human]` (`WriteLease`) runs after authentication, before
   tabshell, network rules, UI inspection or Host's queue. Streams (including relaywatch and fwdwatch)
   and the immediate reply to an outstanding provider request pass first. Otherwise a lease can block the
   thread waiting in RemoteServices.acquire (`crossapp-check.py` takes a lease while routing that reply).
   Other system commands and input from the shell or a tab count as writes. Use leases on standalone instances.
   Only listed reads pass for another client. Even `settle` and `wait` would
-  replace the writer's pending wait. Existing streams and admitted work continue. A UUID lets a later
+  replace the writer's pending wait. Existing streams and admitted work continue on a normal automation takeover. A UUID lets a later
   `ctl.py --lease ID` resume the lease. The ten-minute idle clock uses nanoTime, including across disconnects.
   `ControlCheck` advances a test clock. No lease on adb, the Mac window or internal Control.submit calls.
+- `claim human` takes control on a persistent socket. Host answers `ok` after retiring the old
+  writer and its input. A human hold has no resumable ID or idle timeout. The same connection
+  can write and send `claim release`. Closing it also queues a release. Other clients can read
+  but cannot take over, even with `claim --force`. The Mac menu can preempt either kind of
+  claim and explicitly return control. A displaced automation writer needs a new claim.
+  Unclaimed connections may write again once the hold ends.
+  `claim source` reports `free`, `owned`, `busy` or `mac` without extending a lease. The older
+  `claim status` reports `busy` for a Mac hold.
+  On each human handoff the main thread advances the write generation. It rejects socket writes
+  admitted under an older generation, interrupts a replacement, fails commands deferred behind
+  input and discards pending script keys, taps and drags. A finger already down gets CANCEL.
+  The queue includes adb input and deferred shell commands. A running adb script can still
+  submit later commands. The gate cannot undo work already dispatched to app code or to another process.
+- ART shares `WriteLease`. Its control socket answers status and automation requests before logging
+  or recording. The guest thread rejects stale writes, applies human handoffs and cancels active
+  gestures before acknowledging them. ART executes typing and swipes synchronously. A handoff
+  waits for that command to return. `art-check.py` exercises two authenticated clients and disconnect
+  with a finger down. The stream leg of `art-serve-check.py` checks release across tab rejoins.
 - `events on|off`, `events [SEQUENCE]` (alias `what-happened`) (`AgentEvents`, docs/mcp.md).
   Host samples its existing roots for a focused application window over the activity, the top activity and
   ShadowToast's count. Weak references keep no previous screen alive. DeviceControls, Permissions, SoftKeyboard
@@ -815,7 +875,7 @@ forget it; a damaged file counts as none. `scripts/check-launch-locale.sh` check
 - `mode cursor [on|off]` overrides the input recording default. MCP enables it for windowed launches and
   Host for replay. SimWindow sends only scripted one-finger events to a layer on the Mac window, separate
   from app pixels. The trace viewer already draws the input track. No overlay on a headless stream.
-- `scripts/agent-controls-check.py PORT` (ci-smoke app) drives two clients on the test app, including
+- `scripts/agent-controls-check.py PORT` (ci-smoke app) tests typing interrupted by a takeover, queued taps, explicit release, a disconnected human and
   `apksim://dialogs?toast=1&open=modal`, a permission request and a failed load. `scripts/mcp-check.py`
   checks the three tools. On Mac, compare `wshot` with a scripted finger down before and after `mode cursor off`.
 

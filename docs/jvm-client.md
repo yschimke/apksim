@@ -4,8 +4,26 @@
 It has no dependencies and runs on Java 17 or later. It starts the `apksim` launcher you point it at as a separate
 process, so your program shares no class path with the app or with apksim's runtime.
 
-Build it with `scripts/build-client.sh`, which writes `work/dist/apksim-launcher.jar`. It is not published to a Maven
-repository yet, and its API can still change.
+## Get the jar
+
+Starting with 0.112.0, each [release](https://github.com/aglose/apksim/releases) includes `apksim-launcher.jar` and its
+checksum in `SHA256SUMS`. For 0.111.0 and older, build the jar from source (below).
+
+```bash
+V=0.112.0   # Match the version printed by `apksim --version`.
+URL=https://github.com/aglose/apksim/releases/download/v$V
+curl -fLO "$URL/apksim-launcher.jar" && curl -fLO "$URL/SHA256SUMS"
+grep ' apksim-launcher.jar$' SHA256SUMS | shasum -a 256 -c -   # sha256sum -c - on Linux
+```
+
+Take the jar of the release you launch. Its file name has no version, so keep the version in your own path or build script.
+
+Or build it from a checkout: `scripts/build-client.sh` writes `work/dist/apksim-launcher.jar`. It needs a JDK 24 on a Mac, and
+the one in `JAVA_HOME` (17 or later) on Linux.
+
+The jar is not published to a Maven repository yet, and its API can still change.
+
+## Use it
 
 ```java
 import dev.apksim.client.*;
@@ -124,14 +142,15 @@ try (ApksimAudio audio = app.audio()) {
 - `next` returns the pieces in order. One stream keeps 4 MB for a slow caller (20 s of stereo at 48 kHz), then drops the oldest; `number()` tells how many.
 - Launch with `--audio mute` to receive sound without playing it on the computer. ART also keeps headless runs silent. With `--audio off` nothing arrives.
 - With no stream open the mixer makes no copy for listeners. A stream ends as one of frames does.
-- The client receives decoded PCM only, and nothing of a file whose format apksim does not decode (FLAC, AMR). Microphone input stays with the app.
+- The client receives decoded PCM only, and nothing of a file whose format apksim does not decode (FLAC, AMR). It has no call for the microphone: a program sends that over a control connection of its own (`micwatch`, docs/internals/media.md).
 
 [`client/examples/LiveView.java`](https://github.com/aglose/apksim/blob/main/client/examples/LiveView.java) is a whole viewer in one file: the app in a Swing window, with
-the mouse and the keyboard.
+the mouse and the keyboard. From a checkout, with the jar's path (`work/dist/apksim-launcher.jar` if you built it):
 
 ```bash
-java -cp work/dist/apksim-launcher.jar client/examples/LiveView.java ./apksim app.apk --device tablet
+java -cp apksim-launcher.jar client/examples/LiveView.java ./apksim app.apk --device tablet
 ```
 
 `scripts/client-check.sh [LAUNCHER [APK]]` compiles a program against the jar alone and runs it against a real launcher
-(`--image IMAGE`: the Linux image's).
+(`--image IMAGE`: the Linux image's). `--jar JAR LAUNCHER APK` does a short version with a release's jar and builds nothing
+from `client/`.

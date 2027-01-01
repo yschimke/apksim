@@ -408,10 +408,11 @@ final class AppWidgets extends IAppWidgetService.Default {
     hosts.remove(hostId);
   }
 
+  /** The calling app's: not the home screen's, which is another app on a device. */
   @Override
   public synchronized void deleteAllHosts() {
-    for (int id : ids(new ArrayList<>(widgets.values()))) deleteAppWidgetId(null, id);
-    hosts.clear();
+    for (Widget w : new ArrayList<>(widgets.values())) if (w.hostId != WidgetScreen.HOST_ID) deleteAppWidgetId(null, w.id);
+    hosts.keySet().removeIf(host -> host != WidgetScreen.HOST_ID);
   }
 
   @Override

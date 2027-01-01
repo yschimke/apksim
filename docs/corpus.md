@@ -63,6 +63,49 @@ everything (per app: counts, every finding with class, method and instruction, u
 symbols; a finding list is capped at 200,000 per app and `linkErrorsTruncated` says when it was). Exit 0 whatever was found, 1 on a tool error (no build, a download or hash failure, the Java tool failing),
 3 when `--fail-on-new` finds something the baseline (or a previous `--json` file of the same OS) lacks.
 
+## Time static compatibility reports
+
+Measure `apksim compat` on the same pinned APKs without installing them. This needs only
+Python 3 and a source checkout. The default is to use the local corpus cache. Add `--fetch` to
+download missing APKs. Use `--only markor,opencalculator` for a smaller run.
+
+```bash
+python3 scripts/compat-bench.py --runs 3 --json work/compat-times.json
+```
+
+For a before-and-after comparison, add `--baseline /path/to/old/checkout/scripts/compat.py`.
+Use a trusted checkout with the same host setup. The script runs the old and new scanners in
+alternating order, each in its own Python process. The new scanner also runs twice per round
+with a fresh report cache. `cold` disables the report cache, `fill` creates the entry and `hit`
+reads it back. No run flushes the operating system's file cache.
+
+The JSON records APK hashes, per-phase timings and wall time including Python startup.
+The script checks every complete report and the exit code for `--check`. Missing inputs,
+changed findings or an unexpected cache status leave an error on that APK, suppress the
+summary and exit 1. Only use a report with `complete` true and no errors.
+
+### Results on macOS arm64, 2026-12-31
+
+In three rounds on all 50 APKs, every report matched the
+[earlier scanner](https://github.com/aglose/apksim/tree/62acb6a783b513c4c82706f0695c781981035e8e)
+including its verdict, fallbacks, library rows and framework defaults. This is a source
+checkout with Python 3.11.6 on a shared machine. Each number is the median of the 50
+per-app medians, in milliseconds.
+
+| Scan | Wall time | Manifest | DEX | Native libraries |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier scanner | 363.3 | — | — | — |
+| Cold | 218.8 | 0.43 | 18.01 | 150.91 |
+| Fill | 221.9 | 0.43 | 17.29 | 147.62 |
+| Hit | 52.7 | 0 | 0 | 0 |
+
+Cold scans were faster on 42 of 50 apps. A hit was faster than a cold scan on 48 of 50.
+Native checks dominated in this checkout. They now derive loader symbols only for the
+selected ABI. Releases already ship the precomputed tables, so expect different times there.
+The scanner also reads each manifest once and shares DEX type names across checks. A cache
+hit still pays for process startup, checking the APK hash and looking up the host configuration.
+Phase medians exclude those costs and need not add up to the wall time.
+
 ## The baseline
 
 `scripts/corpus-baseline.json` has each app's known findings (code findings, the same on every OS, and missing imports
@@ -190,6 +233,35 @@ skipped. Missing or inconsistent JUnit, including startup failures, yields **Blo
 or different failed steps yield **Mixed**. CI uses `--report out/corpus-run.json` to attach both outcomes
 atomically after each task. Journey failures leave the launch comparison unchanged. If collection
 stops early, completed pairs remain in the report and unfinished tasks provide no evidence. See [the dashboard guide](compatibility-plan.md) for publication rules.
+
+### Time the same interactions on both engines
+
+From a built macOS or Linux checkout, select public APKs you trust. The command downloads and verifies the pinned builds
+using the usual corpus cache and runs every reviewed journey for those apps locally. Build the experimental
+interpreter with `scripts/build-art.sh` first, or pass `--engine apksim` to run only the default engine.
+Use `--engine art` for just the interpreter.
+
+```bash
+python3 scripts/interaction-bench.py --only opencalculator,markor --engine both --runs 3 --json work/interactions.json
+```
+
+Each attempt uses a fresh state directory, a new process, a headless phone in en-US and no network, saved
+defaults or autofill. The engine order reverses each round. The app has a 100-second limit and the whole attempt,
+including launch, has 120 seconds. Each target or check gets five seconds by default (`--timeout`).
+A separate negative control adds an impossible text check to the final step in a temporary copy,
+replacing the fourth check if all four slots are taken.
+Only that specific failure counts as detection. A missing target, a crash or a false pass invalidates the timing.
+
+The JSON report records APK and journey hashes, host, available launcher, driver and JAR hashes, outcomes
+and the first failed step. `step_ms` includes target lookup, action, settling and assertions. Skipped steps
+after a failure have zero duration. `wall_ms` includes startup and shutdown. A driver timeout gives
+`driver_exit` 124. The runner sums each regular run’s step times and reports their median in `median_ms`.
+It stays null unless every run passed and the control was detected.
+Check `complete` before comparing reports saved during a run. Exit 1 means at least one result was unverified.
+The report omits app logs and screen text.
+
+This measures the time a script spends completing a particular task. It includes waiting for the UI to settle.
+For a separate Android reference see the [OpenCalc comparison](device-parity.md).
 
 ### Failure kinds
 

@@ -21,8 +21,11 @@ final class ArmNativeLibsTest {
   static void run(Path apk) throws Exception {
     Vm vm = new Vm(List.of(), "test.libs");
     try (var threads = vm.threads) {
+      if (vm.storage.present("/system/lib64/libz.so")) throw new AssertionError("system library before native mode");
       NativeWay.enable(vm, apk);
       ArmNativeLibsTest test = new ArmNativeLibsTest(vm);
+      test.systemLibraries();
+      test.missingImports();
       test.zlib();
       test.bitmaps();
       test.buffers();
@@ -55,6 +58,50 @@ final class ArmNativeLibsTest {
     long at = mem.allocate(bytes.length + 1);
     mem.put(at, bytes);
     return at;
+  }
+
+  private void systemLibraries() throws Exception {
+    String dir = "/system/lib64";
+    if (!Arrays.asList(vm.storage.children("/system")).contains("lib64")) throw new AssertionError("lib64");
+    String[] names = vm.storage.children(dir);
+    if (!java.util.Set.of(names).equals(ArmElf.systemLibraries())) throw new AssertionError(Arrays.toString(names));
+    for (String name : names) {
+      String path = dir + "/" + name;
+      byte[] bytes = vm.storage.read(path);
+      var b = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+      check(0x464c457f, b.getInt(0));
+      check(183, b.getShort(18)); // AArch64
+      int second = Math.toIntExact(b.getLong(32)) + b.getShort(54);
+      check(2, b.getInt(second)); // PT_DYNAMIC
+      int dynamic = Math.toIntExact(b.getLong(second + 8));
+      check(5, b.getLong(dynamic)); // DT_STRTAB
+      check(14, b.getLong(dynamic + 32)); // DT_SONAME
+      int offset = Math.toIntExact(b.getLong(dynamic + 8) + b.getLong(dynamic + 40));
+      String soname = new String(bytes, offset, name.length(), java.nio.charset.StandardCharsets.US_ASCII);
+      if (!name.equals(soname) || bytes[offset + name.length()] != 0) throw new AssertionError(soname);
+      if (vm.storage.remove(path) || vm.storage.mayWrite(path)) throw new AssertionError(path);
+    }
+    if (vm.storage.present(dir + "/unknown.so")) throw new AssertionError("unknown library");
+    try (var out = vm.storage.new Cursor(dir + "/libc.so", true, false, false)) {
+      throw new AssertionError("opened a system library for writing");
+    } catch (java.io.FileNotFoundException expected) {
+      if (!expected.getMessage().contains("EACCES")) throw expected;
+    }
+  }
+
+  private void missingImports() {
+    if (rt.host != null) return; // Only the interpreter calls these import traps.
+    for (String name : List.of("AMEDIAFORMAT_KEY_WIDTH", "SL_IID_ENGINE", "XA_IID_PLAY")) {
+      long cell = rt.resolve(name);
+      check(0, mem.read(cell, 8));
+      check(cell, rt.resolve(name));
+      check(0, rt.system(name));
+    }
+    for (String name : List.of("AMediaFormat_new", "AMediaExtractor_new")) {
+      check(0, rt.function(rt.resolve(name)));
+      check(38, mem.read(state.tls + 96, 4)); // ENOSYS
+      check(0, rt.system(name));
+    }
   }
 
   /** Run a stream over the input, both sides in steps. Returns the output, and the input bytes used in used[0]. */
@@ -178,6 +225,17 @@ final class ArmNativeLibsTest {
     check(0xfc00, mem.read(mem.read(out, 8), 2));
     call("AndroidBitmap_unlockPixels", state.env, ref);
     check(0xffff8200, pixels[0]);
+    image.config = "RGBA_F16";
+    image.space = Tones.space(vm, 3);
+    image.putHalf(1, 0x3c00b40038004100L);
+    check(406913024, call("AndroidBitmap_getDataSpace", state.env, ref));
+    check(0, call("AndroidBitmap_lockPixels", state.env, ref, out));
+    at = mem.read(out, 8);
+    check(0x3c00b40038004100L, mem.read(at + 8, 8));
+    mem.write(at, 8, 0x3c0000003c004000L);
+    check(0, call("AndroidBitmap_unlockPixels", state.env, ref));
+    check(0x3c0000003c004000L, image.halves()[0]);
+    check(0xffffff00, pixels[0]);
     check(-1, call("AndroidBitmap_getInfo", state.env, state.refs.local("text"), out));
   }
 
@@ -377,6 +435,11 @@ final class ArmNativeLibsTest {
     check(0x3008, call("eglGetError"));
     check(0x3000, call("eglGetError"));
     check(0, call("glCreateShader", 0x8b31));
+    long attribute = mem.allocate(24);
+    mem.fill(attribute, 24, 0x55);
+    call("glGetActiveAttrib", 1, 0, 8, attribute, attribute + 4, attribute + 8, attribute + 12);
+    // No current context. Neither the three outputs nor the name or its guard may change.
+    for (int offset = 0; offset < 24; offset += 4) check(0x55555555, mem.read(attribute + offset, 4));
     check(0, call("glGetError"));
     long draw = call("eglGetProcAddress", copy("glDrawArrays\0".getBytes()));
     if (draw == 0 || draw != rt.system("glDrawArrays")) throw new AssertionError("glDrawArrays at " + draw);
@@ -396,6 +459,10 @@ final class ArmNativeLibsTest {
     mem.write(cfgAttrs + 8, 4, 0x3033); mem.write(cfgAttrs + 12, 4, 1); // PBUFFER
     mem.write(cfgAttrs + 16, 4, 0x3038); // EGL_NONE
     long cfgs = mem.allocate(8), numCfg = mem.allocate(4);
+    check(1, call("eglChooseConfig", dpy, cfgAttrs, 0, 0, numCfg));
+    check(1, mem.read(numCfg, 4)); // Only the backing RGBA config is enumerated in native EGL.
+    check(1, call("eglGetConfigs", dpy, 0, 0, numCfg));
+    check(1, mem.read(numCfg, 4));
     check(1, call("eglChooseConfig", dpy, cfgAttrs, cfgs, 1, numCfg));
     check(1, mem.read(numCfg, 4));
     check(1, call("eglGetConfigs", dpy, cfgs, 0, numCfg));
@@ -489,6 +556,19 @@ final class ArmNativeLibsTest {
     call("glAttachShader", prog, vs);
     call("glAttachShader", prog, fs);
     call("glLinkProgram", prog);
+    call("glGetActiveAttrib", prog, 0, 2, attribute, attribute + 4, attribute + 8, attribute + 12);
+    check(1, mem.read(attribute, 4));
+    check(1, mem.read(attribute + 4, 4));
+    check(0x8b50, mem.read(attribute + 8, 4)); // GL_FLOAT_VEC2
+    check('p', mem.read(attribute + 12, 2)); // includes the terminator
+    check(0x55, mem.read(attribute + 14, 1));
+    call("glGetActiveAttrib", prog, 0, 1, attribute, attribute + 4, attribute + 8, attribute + 16);
+    check(0, mem.read(attribute, 4));
+    check(0, mem.read(attribute + 16, 1));
+    check(0x55, mem.read(attribute + 17, 1));
+    check(0, call("glGetError"));
+    call("glGetActiveAttrib", prog, 1, 2, attribute, attribute + 4, attribute + 8, attribute + 12);
+    check(0x501, call("glGetError"));
     call("glUseProgram", prog);
     long vboId = mem.allocate(4);
     call("glGenBuffers", 1, vboId);

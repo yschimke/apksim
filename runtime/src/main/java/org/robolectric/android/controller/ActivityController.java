@@ -1,6 +1,6 @@
 package org.robolectric.android.controller;
 
-// apksim's copy of Robolectric 4.18.1's ActivityController, ahead of it on the class path. Eight changes:
+// apksim's copy of Robolectric 4.18.1's ActivityController, ahead of it on the class path. Nine changes:
 // 1. In configurationChange: no System.gc() after the old activity is destroyed. It is a full stop-the-world collection
 //    inside every rotation, appearance, locale or font-scale change that recreates an activity (any in the stack, shown
 //    or not): ~60 ms on the test app's heap, 180-250 ms with 500 MB live, with every thread stopped, where a device
@@ -17,13 +17,14 @@ package org.robolectric.android.controller;
 //    stopped, then the controller destroyed it again: an NPE in FragmentManager ("this.mHost" is null) from
 //    ActivityScenario.close.
 // 4. pause, stop and destroy do nothing to an activity that is destroyed already: a device destroys an activity once.
-// 5. An activity that finishes in onCreate gets onDestroy next, and one that finishes before it is resumed is not
+// 5. windowFocusChanged leaves the focus with a dialog the activity showed before its own window was there.
+// 6. stop and configurationChange stop the window of an activity that draws it itself (dev.apksim.video.TakenSurface), as
+//    a device does before onStop: the app hears there that its surface goes. Any other window has none and is kept.
+// 7. A headset's activity that is made again is in the space of the one before (dev.apksim.xr.XrScene.madeAgain).
+// 8. An activity that was started on another display is made again there (stayOn): it moved to the default display.
+// 9. An activity that finishes in onCreate gets onDestroy next, and one that finishes before it is resumed is not
 //    resumed or shown, as ActivityThread does (handleStartActivity, performResumeActivity). It got every callback, and
 //    one that returned from onCreate early crashed in onPostCreate on a field it had not set.
-// 6. windowFocusChanged leaves the focus with a dialog the activity showed before its own window was there.
-// 7. An activity that was started on another display is made again there (stayOn): it moved to the default display.
-// 8. stop and configurationChange stop the window of an activity that draws it itself (dev.apksim.video.TakenSurface), as
-//    a device does before onStop: the app hears there that its surface goes. Any other window has none and is kept.
 
 import static android.os.Build.VERSION_CODES.N_MR1;
 import static android.os.Build.VERSION_CODES.O_MR1;
@@ -148,15 +149,15 @@ public class ActivityController<T extends Activity>
     return component.isDestroyed();
   }
 
-  /** apksim: whether onStart was called on this instance, whatever was asked of the controller since (change 5). */
+  /** apksim: whether onStart was called on this instance, whatever was asked of the controller since (change 9). */
   private boolean started;
 
-  /** apksim: whether this activity finished in onCreate, and so is neither started nor stopped (change 5). */
+  /** apksim: whether this activity finished in onCreate, and so is neither started nor stopped (change 9). */
   private boolean finishedInCreate() {
     return !started && component.isFinishing();
   }
 
-  /** apksim: whether this activity finished before it was resumed, and so is not resumed or shown (change 5). */
+  /** apksim: whether this activity finished before it was resumed, and so is not resumed or shown (change 9). */
   private boolean finishedUnresumed() {
     return component.isFinishing() && !component.isResumed();
   }
@@ -180,7 +181,7 @@ public class ActivityController<T extends Activity>
     activityReflector = reflector(org.robolectric.shadows.ActivityReflector.class, component);
   }
 
-  /** apksim, change 7: what names the activity's display when it is made again, and what its context needs there. */
+  /** apksim, change 8: what names the activity's display when it is made again, and what its context needs there. */
   @Nullable private Bundle displayOptions;
   @Nullable private java.util.function.Consumer<Activity> onDisplay;
 
@@ -262,7 +263,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> start() {
-    if (finishedInCreate()) return this;  // apksim, change 5
+    if (finishedInCreate()) return this;  // apksim, change 9
     started = true;
     // Start and stop are tricky cases. Unlike other lifecycle methods such as
     // Instrumentation#callActivityOnPause calls Activity#performPause, Activity#performStop calls
@@ -280,20 +281,20 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> restoreInstanceState(Bundle bundle) {
-    if (finishedInCreate()) return this;  // apksim, change 5
+    if (finishedInCreate()) return this;  // apksim, change 9
     transition(
         () -> getInstrumentation().callActivityOnRestoreInstanceState(component, bundle));
     return this;
   }
 
   public ActivityController<T> postCreate(@Nullable Bundle bundle) {
-    if (finishedInCreate()) return this;  // apksim, change 5
+    if (finishedInCreate()) return this;  // apksim, change 9
     invokeWhilePaused(() -> activityReflector.onPostCreate(bundle));
     return this;
   }
 
   public ActivityController<T> resume() {
-    if (finishedUnresumed()) return this;  // apksim, change 5
+    if (finishedUnresumed()) return this;  // apksim, change 9
     invokeWhilePaused(
         () -> {
           if (RuntimeEnvironment.getApiLevel() <= O_MR1) {
@@ -307,7 +308,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> postResume() {
-    if (finishedUnresumed()) return this;  // apksim, change 5
+    if (finishedUnresumed()) return this;  // apksim, change 9
     invokeWhilePaused(() -> activityReflector.onPostResume());
     return this;
   }
@@ -321,7 +322,7 @@ public class ActivityController<T extends Activity>
     if (RuntimeEnvironment.getApiLevel() < Q) {
       return this;
     }
-    if (isTop && finishedUnresumed()) return this;  // apksim, change 5
+    if (isTop && finishedUnresumed()) return this;  // apksim, change 9
     invokeWhilePaused(
         () ->
             activityReflector.performTopResumedActivityChanged(
@@ -330,7 +331,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> visible() {
-    if (finishedUnresumed()) return this;  // apksim, change 5
+    if (finishedUnresumed()) return this;  // apksim, change 9
     // apksim: its idles are inside the transition (change 3), as handleResumeActivity makes the window visible in the
     // launch's own message: a finish() in onResume waits until the window is shown and focused.
     inTransition(
@@ -364,7 +365,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> windowFocusChanged(boolean hasFocus) {
-    if (finishedUnresumed() && getViewRoot() == null) return this;  // apksim, change 5: visible() showed nothing
+    if (finishedUnresumed() && getViewRoot() == null) return this;  // apksim, change 9: visible() showed nothing
     // apksim: its idles are inside the transition (change 3), as visible()'s.
     inTransition(
         () -> {
@@ -393,7 +394,7 @@ public class ActivityController<T extends Activity>
   }
 
   public ActivityController<T> pause() {
-    if (destroyedAlready() || finishedInCreate()) return this;  // apksim, changes 4 and 5
+    if (destroyedAlready() || finishedInCreate()) return this;  // apksim, changes 4 and 9
     transition(
         () -> {
           getInstrumentation().callActivityOnPause(component);
@@ -412,7 +413,7 @@ public class ActivityController<T extends Activity>
     // Stop and start are tricky cases. Unlike other lifecycle methods such as
     // Instrumentation#callActivityOnPause calls Activity#performPause, Activity#performStop calls
     // Instrumentation#callActivityOnStop internally so the dependency direction is the opposite.
-    if (destroyedAlready() || finishedInCreate()) return this;  // apksim, changes 4 and 5
+    if (destroyedAlready() || finishedInCreate()) return this;  // apksim, changes 4 and 9
     invokeWhilePaused(
         () -> {
           if (RuntimeEnvironment.getApiLevel() <= O_MR1) {
@@ -657,6 +658,7 @@ public class ActivityController<T extends Activity>
           instantiateActivity(
               (Class<T>) component.getClass(),
               component.getIntent() != null ? component.getIntent() : getIntent());
+      if (dev.apksim.Device.headset()) dev.apksim.xr.XrScene.madeAgain(component, recreatedActivity);
       final org.robolectric.shadows.ActivityReflector activityReflector =
           reflector(org.robolectric.shadows.ActivityReflector.class, recreatedActivity);
 
@@ -741,7 +743,7 @@ public class ActivityController<T extends Activity>
 
             // Create lifecycle
             getInstrumentation().callActivityOnCreate(recreatedActivity, outState);
-            if (recreatedActivity.isFinishing()) {  // apksim, change 5
+            if (recreatedActivity.isFinishing()) {  // apksim, change 9
               currentState = LifecycleState.CREATED;
               return;
             }
@@ -757,7 +759,7 @@ public class ActivityController<T extends Activity>
 
             getInstrumentation().callActivityOnRestoreInstanceState(recreatedActivity, outState);
             activityReflector.onPostCreate(outState);
-            if (recreatedActivity.isFinishing()) {  // apksim, change 5
+            if (recreatedActivity.isFinishing()) {  // apksim, change 9
               currentState = LifecycleState.STARTED;
               return;
             }
@@ -836,7 +838,9 @@ public class ActivityController<T extends Activity>
     Intent recreateIntent = component.getIntent() != null ? component.getIntent() : getIntent();
     destroy();
 
+    T was = component;
     component = instantiateActivity((Class<T>) component.getClass(), recreateIntent);
+    if (dev.apksim.Device.headset()) dev.apksim.xr.XrScene.madeAgain(was, component);
     activityReflector = reflector(org.robolectric.shadows.ActivityReflector.class, component);
     attached = false;
     attach(/* activityOptions= */ null, lastNonConfigurationInstances, overrideConfig);

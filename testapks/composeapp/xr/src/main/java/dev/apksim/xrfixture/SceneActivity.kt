@@ -55,6 +55,7 @@ class SceneActivity : ComponentActivity() {
       button("Full Space") { session?.scene?.requestFullSpaceMode() },
       button("Home Space") { session?.scene?.requestHomeSpaceMode() },
       button("Anchor") { anchor() },
+      button("New intent") { intent = Intent(this, SceneActivity::class.java) },
       button("Compose") { startActivity(Intent(this, ComposeActivity::class.java)) }))
     val made = Session.create(this)
     if (made !is SessionCreateSuccess) {
@@ -89,6 +90,7 @@ class SceneActivity : ComponentActivity() {
     controls = PanelEntity.create(session, column(Color.rgb(220, 235, 255), pressed, button("Press") {
       pressed.text = "pressed ${++presses}"
     }, typed, button("Half") { scene.spatialEnvironment.preferredPassthroughOpacity = 0.5f },
+      button("Ask") { android.app.AlertDialog.Builder(this).setMessage("Really?").show() },
       button("Straight to panels") {
         startActivity(Intent(this, ComposeActivity::class.java), createBundleForFullSpaceLaunch(session, Bundle()))
       }, button("Capture and leave") {
@@ -96,7 +98,7 @@ class SceneActivity : ComponentActivity() {
         controls.addComponent(PointerCaptureComponent.create(session, mainExecutor, { Log.i("xrfixture", "capture: $it") }, {}))
         startActivity(Intent(this, ComposeActivity::class.java))
         finish()
-      }), IntSize2d(640, 480), "Controls", Pose(Vector3(-0.95f, 0f, 0.1f)), space)
+      }), IntSize2d(640, 680), "Controls", Pose(Vector3(-0.95f, 0f, 0.1f)), space)
 
     val moved = text("not moved")
     val movable = PanelEntity.create(session, column(Color.rgb(255, 240, 210), text("Movable"), moved),
