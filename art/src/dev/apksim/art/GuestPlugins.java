@@ -80,7 +80,10 @@ final class GuestPlugins {
   }
 
   /** The plugins of one guest. */
-  void attach(Vm vm) { vm.framework.guestPlugins = new Installed(vm); }
+  void attach(Vm vm) {
+    Installed here = vm.framework.guestPlugins = new Installed(vm);
+    for (Spec spec : specs) if (!spec.shares.isEmpty()) here.share(spec); // the app's own code may name them in attachBaseContext
+  }
 
   final class Installed {
     private final Vm vm;
@@ -89,6 +92,7 @@ final class GuestPlugins {
 
     /** What plugins listen to (calls=): by the type and then the method, each plugin's id with the class as it wrote it. */
     private final Map<String, Map<String, List<String[]>>> listeners = new HashMap<>();
+    private final Map<String, Map<String, List<String[]>>> heard = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Calls of those from before the plugins are there, or null when they are, and the thread that installs them. */
     private volatile List<Runnable> early = new ArrayList<>();
@@ -105,9 +109,15 @@ final class GuestPlugins {
       }
     }
 
-    boolean hear(String owner, MethodKey key) {
-      Map<String, List<String[]>> methods = listeners.isEmpty() ? null : listeners.get(owner);
-      return methods != null && methods.containsKey(key.name);
+    boolean hear(String owner, MethodKey key) { return !listeners.isEmpty() && !of(owner, key.name).isEmpty(); }
+
+    /** Who listens to the method NAME of OWNER, which may have it from one of its superclasses. */
+    private List<String[]> of(String owner, String name) {
+      return heard.computeIfAbsent(owner, k -> new java.util.concurrent.ConcurrentHashMap<>()).computeIfAbsent(name, k -> {
+        List<String[]> found = new ArrayList<>();
+        for (String type = owner; type != null; type = vm.superType(type)) found.addAll(listeners.getOrDefault(type, Map.of()).getOrDefault(name, List.of()));
+        return List.copyOf(found);
+      });
     }
 
     /** Tells the plugins that listen to it of a call with the values ARGS, which is about to run. */
@@ -127,7 +137,7 @@ final class GuestPlugins {
     }
 
     private void called(String owner, MethodKey key, Object[] args, Obj at) {
-      for (String[] one : listeners.get(owner).get(key.name)) {
+      for (String[] one : of(owner, key.name)) {
         Object[] own = new Object[args.length];
         for (int i = 0; i < args.length; i++) {
           own[i] = GuestMember.box(args[i], key.params[i]);
@@ -154,7 +164,6 @@ final class GuestPlugins {
 
     private void installAll() {
       Obj loader = vm.construct(IN_MEMORY, "(Ljava/nio/ByteBuffer;" + LOADER + ")V", JarFiles.plugin(), vm.loaders.boot());
-      for (Spec spec : specs) if (!spec.shares.isEmpty()) share(spec);
       plugins = ((Vm.Type) vm.call(loader, "loadClass", "(" + S + ")Ljava/lang/Class;", "dev.apksim.artguest.Plugins")).descriptor();
       for (Spec spec : specs) {
         try {
@@ -176,7 +185,7 @@ final class GuestPlugins {
       if (!vm.threads.isMain()) return "error: command: only on the main thread";
       if (vm.framework.stack.isEmpty() && !vm.framework.launcher.isShown()) return "error: the app is still starting";
       try {
-        return vm.framework.command((String) line);
+        return vm.framework.pluginCommand((String) line);
       } catch (IOException e) {
         return "error: " + e;
       }

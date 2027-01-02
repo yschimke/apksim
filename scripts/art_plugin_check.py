@@ -194,10 +194,17 @@ def check_framework_calls(tmp, launchers):
         want = ["listener: ApplicationPackageManager.getInstalledPackages from onCreate 64, 1",
                 "listener: ApplicationPackageManager.getSystemAvailableFeatures from onCreate, 1",
                 "listener: ClipboardManager.getPrimaryClip from elsewhere, 1",
-                "listener: Settings$Secure.getString from attachBaseContext android_id, 1", "listener: Settings$Secure.getString from read android_id, 200"]
+                "listener: Settings$Secure.getString from attachBaseContext android_id, 1", "listener: Settings$Secure.getString from read android_id, 200",
+                "listener: View.performHapticFeedback from onCreate 0, 100"]
         failed = "service plugin guest.listener failed in onCall for android.app.ApplicationPackageManager.getSystemAvailableFeatures: java.lang.IllegalStateException\n"
         if result.returncode or heard != want or "reader: read" not in log or failed not in log or "trouble" in log:
             raise AssertionError((command, "calls that a plugin listens to", heard, log[-2500:]))
+        app = "testapks/manifest-fixture/manifest-fixture.apk"
+        result = subprocess.run([*command, "--headless", "--no-network", "--timeout", "40", "--plugin", folder / "guest-listener.jar", "--instrument",
+                                 app.replace(".apk", "-test.apk"), "-e", "fixture", "given", app], capture_output=True, text=True, timeout=60)
+        log = result.stdout + result.stderr
+        if result.returncode or "OK (5 tests)" not in log or " closing" in log:
+            raise AssertionError((command, "a call between two tests", log[-2500:]))
         print("calls that a plugin listens to passed", command)
 
 

@@ -12,8 +12,11 @@ import java.util.TreeMap;
 public final class Listener implements ApksimPlugin {
   private final Map<String, Integer> heard = new TreeMap<>();
 
+  private ContentResolver own;
+
   @Override public void onInstall(PluginContext context) {
-    Settings.Secure.getString(context.application().getContentResolver(), "listener"); // told to nobody
+    own = context.application().getContentResolver();
+    Settings.Secure.getString(own, "listener"); // told to nobody
   }
 
   @Override public synchronized void onCall(String className, String method, Object[] args, Throwable at) {
@@ -34,6 +37,7 @@ public final class Listener implements ApksimPlugin {
   }
 
   @Override public synchronized void close() {
+    Settings.Secure.getString(own, "closing"); // not for the next test
     heard.forEach((told, times) -> System.err.println("listener: " + told + ", " + times));
   }
 }

@@ -7,7 +7,8 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.view.View;
+import android.view.HapticFeedbackConstants;
+import android.widget.Button;
 
 /** Reads what guest-listener.jar listens for, often enough for --engine art to compile the calls. */
 public final class Main extends Activity {
@@ -20,7 +21,9 @@ public final class Main extends Activity {
 
   @Override protected void onCreate(Bundle state) {
     super.onCreate(state);
-    setContentView(new View(this));
+    Button button = new Button(this);
+    setContentView(button);
+    for (int i = 0; i < 100; i++) button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); // a View's
     if (read(200).length() != 16) throw new AssertionError("the answer");
     getPackageManager().getInstalledPackages(64);
     if (getPackageManager().getSystemAvailableFeatures() == null) throw new AssertionError("features");

@@ -86,8 +86,8 @@ has a shadow of: `android-all-flat.jar` calls the others directly. A name that m
 
 A descriptor with an `api` line is a service plugin, the smaller kind that upstream has
 (external-binders.md "Local service plugins", `ServicePlugins`): of `PluginContext` it has `application()`,
-`addPackage(info, services)`, `addBoundService(component, matcher, handler)`, `addTileRenderer(renderer)`, `addActivity(matcher, handler)` and `addCommand(handler)`, only during `onInstall`, and
-`testRun()`, `openConnection(url)`, `postOnMain(action)`, `loadApk(file)` and `portable()`; it gets a new instance for each test, closed after it.
+`addPackage(info, services)`, `addBoundService(component, matcher, handler)`, `addTileRenderer(renderer)`, `addActivity(matcher, handler)` `addCommand(handler)`, `addSystemService(name, binder)` and `addWearManager(type, manager)`, only during `onInstall`, and `command(...)`,
+`testRun()`, `openConnection(url)`, `postOnMain(action)`, `loadApk(file)` and `portable()`; it gets a new instance for each test, closed after it. Its descriptor may have `shares=` and `calls=` (`onCall` with a Throwable), which external-binders.md describes.
 The ART engine also has `addControlCommand`, `addActivityResultHandler(function)` and `addWatchFaceRenderer`, and refuses `addActivity`, `addCommand` and `loadApk`. The launcher reads the line and hands the jar to the one loader or the other; the
 interfaces are the same ones, so a service plugin built against either runs on both. Both kinds can be in one launch.
 

@@ -1,6 +1,7 @@
 package example.watch;
 
 import android.app.Activity;
+import android.app.Application;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -9,6 +10,14 @@ import example.vendor.wear.PushManager;
 
 /** Says what the manager answers, or that there is none. */
 public final class Main extends Activity {
+  /** Has the plugin's class from the start, as a device's shared library. */
+  public static final class App extends Application {
+    @Override protected void attachBaseContext(Context base) {
+      super.attachBaseContext(base);
+      if (!PushManager.class.getName().endsWith("PushManager")) throw new AssertionError();
+    }
+  }
+
   @Override protected void onResume() {
     super.onResume();
     setContentView(new View(this));

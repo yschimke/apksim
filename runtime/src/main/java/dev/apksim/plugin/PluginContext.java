@@ -24,10 +24,11 @@ import java.util.function.Supplier;
  * Platform and IPC registration hooks exposed to an {@link ApksimPlugin}.
  *
  * <p>A service plugin ({@code api=1}) has {@link #application}, {@link #addPackage(PackageInfo, List)} and
- * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, {@link #addTileRenderer}, {@link #addActivity} and {@link #addCommand(CommandHandler)}, only during {@code onInstall}, and
- * {@link #testRun}, {@link #openConnection}, {@link #postOnMain} and {@link #loadApk}, and {@link #portable} for one that runs on both engines. The ART engine (docs/art.md) has {@link #addControlCommand},
+ * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, {@link #addTileRenderer}, {@link #addActivity}, {@link #addCommand(CommandHandler)} and {@link #addWearManager}, only during {@code onInstall}, and
+ * {@link #testRun}, {@link #openConnection}, {@link #postOnMain} and {@link #loadApk}, and {@link #portable} for one that runs on both engines. On the ART engine (docs/art.md) a plugin with {@code art=dex} has what
+ * external-binders.md lists. One that runs on the host there has {@link #addControlCommand},
  * {@link #addActivityResultHandler(java.util.function.Function)} and {@link #addWatchFaceRenderer} too, but not {@link #addActivity},
- * {@link #addCommand(CommandHandler)} or {@link #loadApk}. The others throw UnsupportedOperationException there.
+ * {@link #addCommand(CommandHandler)} or {@link #loadApk}. The others throw UnsupportedOperationException for it.
  */
 public interface PluginContext {
   /**

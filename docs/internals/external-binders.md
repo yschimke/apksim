@@ -159,9 +159,9 @@ neither the call nor the answer. In the descriptor, as a launch binds a method's
 handle in front of what `InvokeDynamicSupport` binds, for the named methods only. A launch without `calls` reads one static boolean for each method it binds.
 On ART `GuestPlugins.hear` is asked at each call that the framework answers, and keeps named ones out of the call sites' caches and generated code; without
 an `art=dex` plugin that is a null check.
-- Name the class that has the method's body: `android.app.ApplicationPackageManager`, which ART takes for its `PackageManager`.
+- Name the class that has the method's body, and calls on its subclasses are told too: `android.app.ApplicationPackageManager`, which ART takes for its `PackageManager`.
 - What the app called before `onInstall` (`attachBaseContext`) is kept, and told right after it with the stack it had. What plugins call in `onInstall`
-  and `onCall` is told to nobody. apksim's own calls are told too: no frame of the app is in their stack.
+  and `onCall` is told to nobody, nor what runs between two tests. apksim's own calls are told too: no frame of the app is in their stack.
 - On the default engine only a method that is native, or that Robolectric or apksim has a shadow of: `android-all-flat.jar` calls the others
   directly. On ART only one that the engine answers itself, not one of the kit's classes. A name that matches nothing is not reported.
 - What `onCall` throws is logged by its type, as the message may quote an argument.

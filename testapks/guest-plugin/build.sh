@@ -26,7 +26,7 @@ plugin() {  # FOLDER ID CLASS [LINE]
 plugin service guest.service example.guest.Service
 plugin client guest.client check.GuestClient
 plugin vendor guest.vendor check.Vendor shares=example.vendor.wear
-plugin listener guest.listener check.Listener 'calls=android.provider.Settings$Secure.getString, android.app.ApplicationPackageManager.getInstalledPackages,android.app.ApplicationPackageManager.getSystemAvailableFeatures,android.content.ClipboardManager.getPrimaryClip'
+plugin listener guest.listener check.Listener 'calls=android.provider.Settings$Secure.getString, android.app.ApplicationPackageManager.getInstalledPackages,android.app.ApplicationPackageManager.getSystemAvailableFeatures,android.content.ClipboardManager.getPrimaryClip,android.view.View.performHapticFeedback'
 # The app, unsigned as the other fixtures are.
 mkdir -p "$OUT/app" "$OUT/apk/META-INF/services"
 javac --release 17 -nowarn -cp "$ANDROID_JAR" -d "$OUT/app" $(find "$HERE/app" -name '*.java')

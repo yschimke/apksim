@@ -33,6 +33,8 @@ public final class PluginCalls {
   /** Calls from before the plugins are there, and whether they are. */
   private static final List<Runnable> early = new ArrayList<>();
   private static volatile boolean ready;
+  /** From one test's end to the next one's start: nobody is told of what runs then. */
+  private static volatile boolean closed;
   private static volatile Thread installer;
   /** Set while a thread is in an onCall: what a plugin calls there is told to nobody, or it would not end. */
   private static final ThreadLocal<Boolean> telling = new ThreadLocal<>();
@@ -58,6 +60,11 @@ public final class PluginCalls {
     on = true;
   }
 
+  /** A test starts, before its Application is made. */
+  static void starting() {
+    closed = false;
+  }
+
   /** The plugins' onInstall, on this thread, whose own calls are not told. */
   static void installing() {
     installer = Thread.currentThread();
@@ -81,6 +88,7 @@ public final class PluginCalls {
 
   static void clear() {
     synchronized (early) {
+      closed = true;
       ready = false;
       installer = null;
       early.clear();
@@ -106,11 +114,12 @@ public final class PluginCalls {
   }
 
   private static void tell(List<String> ids, String className, String method, Object[] args) {
-    if (telling.get() != null || Thread.currentThread() == installer) return;
+    if (closed || telling.get() != null || Thread.currentThread() == installer) return;
     Throwable at = new Throwable();
     Runnable told = () -> tell(ids, className, method, args, at);
     if (!ready) {
       synchronized (early) {
+        if (closed) return;
         if (!ready) {
           early.add(told);
           return;
