@@ -253,7 +253,7 @@ public final class ExternalBinders {
    *
    * <p>Multiple callers targeting the same external package (for example {@code com.google.android.gms}
    * or {@code com.android.vending}) are merged safely: signatures and the higher version code are
-   * preserved without clobbering activities or services registered by earlier callers, and providers and granted
+   * preserved without clobbering activities or services registered by earlier callers, and providers and
    * permissions add up.
    */
   public static void registerPackage(
@@ -294,7 +294,15 @@ public final class ExternalBinders {
         if (ri != null && ri.activityInfo != null) {
           ComponentName cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
           spm.addOrUpdateActivity(ri.activityInfo);
-          if (ri.filter != null) spm.addIntentFilterForActivity(cn, ri.filter);
+          if (ri.filter == null) continue;
+          try {
+            spm.addIntentFilterForActivity(cn, ri.filter);
+          } catch (IllegalArgumentException e) {
+            // Named in PackageInfo.activities too: Robolectric then keeps no filters for it, as it does for one added by itself.
+            spm.removeActivity(cn);
+            spm.addOrUpdateActivity(ri.activityInfo);
+            spm.addIntentFilterForActivity(cn, ri.filter);
+          }
         }
       }
     }
@@ -309,7 +317,7 @@ public final class ExternalBinders {
     }
   }
 
-  /** Adds to {@code to} the permissions that {@code from} holds. */
+  /** Adds to {@code to} the permissions that {@code from} asks for, granted where either says so. */
   private static void grant(PackageInfo to, PackageInfo from) {
     List<String> names = new ArrayList<>(to.requestedPermissions == null ? List.of() : List.of(to.requestedPermissions));
     int[] had = to.requestedPermissionsFlags;

@@ -24,10 +24,11 @@ import java.util.function.Supplier;
  * Platform and IPC registration hooks exposed to an {@link ApksimPlugin}.
  *
  * <p>A service plugin ({@code api=1}) has {@link #application}, {@link #addPackage(PackageInfo, List)} and
- * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, {@link #addTileRenderer}, {@link #addActivity} and {@link #addCommand(CommandHandler)}, only during {@code onInstall}, and
- * {@link #testRun}, {@link #openConnection}, {@link #postOnMain} and {@link #loadApk}, and {@link #portable} for one that runs on both engines. The ART engine (docs/art.md) has {@link #addControlCommand},
+ * {@link #addBoundService(ComponentName, Predicate, BoundServiceHandler)}, {@link #addTileRenderer}, {@link #addActivity}, {@link #addCommand(CommandHandler)} and {@link #addWearManager}, only during {@code onInstall}, and
+ * {@link #testRun}, {@link #openConnection}, {@link #postOnMain} and {@link #loadApk}, and {@link #portable} for one that runs on both engines. On the ART engine (docs/art.md) a plugin with {@code art=dex} has what
+ * external-binders.md lists. One that runs on the host there has {@link #addControlCommand},
  * {@link #addActivityResultHandler(java.util.function.Function)} and {@link #addWatchFaceRenderer} too, but not {@link #addActivity},
- * {@link #addCommand(CommandHandler)} or {@link #loadApk}. The others throw UnsupportedOperationException there.
+ * {@link #addCommand(CommandHandler)} or {@link #loadApk}. The others throw UnsupportedOperationException for it.
  */
 public interface PluginContext {
   /**
@@ -83,9 +84,13 @@ public interface PluginContext {
     throw new UnsupportedOperationException("addPackage");
   }
 
-  /** Makes a simulated package and its services visible to {@code PackageManager}. */
-  default void addPackage(PackageInfo info, List<ResolveInfo> services) {
-    addPackage(info, List.of(), services);
+  /**
+   * Make a simulated package and its components visible to PackageManager. {@code components} are its services, and those of its activities
+   * that are to be found by what they answer: each such {@link ResolveInfo} has an activityInfo and, as its filter, an IntentFilter.
+   * Activities in {@link PackageInfo#activities} alone are found by their names.
+   */
+  default void addPackage(PackageInfo info, List<ResolveInfo> components) {
+    addPackage(info, components, components);
   }
 
   /**
@@ -96,16 +101,6 @@ public interface PluginContext {
    */
   default void addCommand(String name, CommandHandler handler) {
     throw new UnsupportedOperationException("addCommand");
-  }
-
-  /**
-   * Runs one of apksim's own control commands, or another plugin's, and returns its answer: {@code command("watchface", "show", file)}. On
-   * the main thread only. One that fails throws IllegalStateException with the answer as its message, and so does each one until the app's first
-   * activity is about to start ("the app is still starting"): in {@link ApksimPlugin#onInstall} and the app's own start there are none. In a test run
-   * there are only the plugins' own. What apksim answers off the main thread, as a command whose {@code background} is true, is not to be had here.
-   */
-  default String command(String... args) throws Exception {
-    throw new UnsupportedOperationException("command");
   }
 
   /**
@@ -215,6 +210,24 @@ public interface PluginContext {
    * With {@code --engine art} only code that asks ServiceManager itself gets it, as the managers there call no service.
    */
   void addSystemService(String name, IBinder service);
+
+  /**
+   * The manager TYPE of the Wear SDK's, one that apksim lacks: {@code Sdk.getWearManager(context, TYPE)} gives the app what MANAGER makes of its
+   * context, each time it asks. On a watch only, and apksim's own managers come first. The app names TYPE, so its package is one that
+   * the descriptor's {@code shares} names. Each type has one plugin.
+   */
+  default <T> void addWearManager(Class<T> type, Function<Context, T> manager) {
+    throw new UnsupportedOperationException("a Wear SDK manager");
+  }
+
+  /**
+   * Runs a control command, {@code command("watchface", "show", path)} say, and returns its answer. On the main thread only, and also after
+   * onInstall. IllegalStateException for a command that fails, for any before the app takes commands, which is some time after onInstall,
+   * and in a test run for one that the test's shell doesn't have.
+   */
+  default String command(String... args) {
+    throw new UnsupportedOperationException("control commands");
+  }
 
   /** Optional ART host for a plugin that renders a Watch Face Format resource package. */
   default void addWatchFaceRenderer(WatchFaceRenderer renderer) {

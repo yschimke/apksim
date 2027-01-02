@@ -535,7 +535,8 @@ sandbox brought a second main thread to a main Looper already bound to the first
 reset between tests asks the JVM's loader which classes are loaded (Robolectric casts its own loader to
 `ClassTracker`, which `FlatLoader` bypasses). That reset puts `android.media.MediaRouter.sStatic` back after Robolectric's
 made it null: androidx's `MediaRouter`, a static of the app's, uses the routes in it from test to test and threw a
-NullPointerException in the second one (`MediaRoutesLastTest`). Every test runs on API 37 whatever the APK targets (`SimRunner.OneSdk`:
+NullPointerException in the second one. An `ActivityManager` that a library keeps the same way still says that the app runs
+(`KeptAcrossTestsTest`). Every test runs on API 37 whatever the APK targets (`SimRunner.OneSdk`:
 Robolectric otherwise picks the manifest's targetSdk, and an app targeting 38 had no tests left to run). Test classes
 are found from their class bytes (ASM), not reflection: that runs before the sandbox exists, and parsing an annotation
 whose default is a framework enum initialized that class without it, breaking it for the run. A library's test APK

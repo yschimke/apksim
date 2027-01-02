@@ -11,6 +11,7 @@ import dev.apksim.Plugins;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import dev.apksim.WearManagers;
 import org.robolectric.RuntimeEnvironment;
 
 /**
@@ -132,7 +133,8 @@ public final class Sdk {
       return (T) TilesManager.INSTANCE;
     }
     // One that a plugin brings, with its class. By name: this has not to load what an app without plugins has not.
-    return Plugins.ACTIVE ? managerClass.cast(Plugins.wearManager(context, managerClass.getName())) : null;
+    T own = WearManagers.get(context, managerClass);
+    return own != null || !Plugins.ACTIVE ? own : managerClass.cast(Plugins.wearManager(context, managerClass.getName()));
   }
 
   public static <T> T getWearManager(Class<T> managerClass) {

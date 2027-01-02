@@ -33,6 +33,14 @@ public interface ApksimPlugin extends AutoCloseable {
    */
   default void onCall(String className, String method, Object[] args) {}
 
+  /**
+   * The app or Android is about to call METHOD of CLASSNAME, one that the descriptor's {@code calls} names, with ARGS, on the caller's thread. AT has
+   * the stack that leads there, some of apksim's own frames on top. A call from before onInstall (attachBaseContext) comes right after it. What
+   * plugins call in onInstall and in here is told to nobody, and what this throws is logged: the call goes on either way, and nothing here
+   * changes it or its answer.
+   */
+  default void onCall(String className, String method, Object[] args, Throwable at) {}
+
   /** Called between {@code --instrument} tests to reset per-test state. */
   default void onReset() {}
 

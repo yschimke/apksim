@@ -427,7 +427,7 @@ class Engine:
             self.ctl("location", "disable")
             self.location_off = True
             return "ok"
-        if a[0] in ("run", "bike", "drive", "gpx"):
+        if a[0] in ("walk", "run", "bike", "drive", "gpx"):
             raise Refused(UNSUPPORTED)
         at = [v for v in re.split(r"[,\s]+", " ".join(a)) if v]
         try:
