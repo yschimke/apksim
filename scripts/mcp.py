@@ -42,7 +42,7 @@ IOS_LAUNCH_OPTIONS = {"--ios-backend", "--ios-profile", "--ios-keep", "--ios-dev
 # Device controls: setting -> allowed first words/values. Values are checked against SAFE (no spaces, no paths).
 DEVICE = {"appearance": r"dark|light|toggle", "locale": r"[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*",
           "fontscale": r"[0-9.]+|\+|-", "rotate": r"left|right|portrait|landscape",
-          "location": r"none|run|bike|drive|-?[0-9]+(?:[.][0-9]+)?[ ,]-?[0-9]+(?:[.][0-9]+)?",
+          "location": r"none|walk|run|bike|drive|-?[0-9]+(?:[.][0-9]+)?[ ,]-?[0-9]+(?:[.][0-9]+)?",
           "network": r"online|offline|3g|lossy|wifi (on|off|toggle|signal -[0-9]{1,3}|signal level [0-4])|cellular (on|off|toggle)", "permission": r"(allow|deny|reset)|(grant|revoke) [A-Za-z0-9_.]+",
           "timezone": r"[A-Za-z0-9_/+:-]+", "animscale": r"[0-9.]+|toggle", "bluetooth": r"on|off|toggle",
           "biometrics": r"enroll|unenroll|match|nomatch|cancel",

@@ -91,7 +91,7 @@ public final class FrameworkFlattener {
   private static final String FOR_TYPE_DESC = "Lorg/robolectric/util/reflector/ForType;";
   private static final String DIRECT_DESC = "Lorg/robolectric/util/reflector/Direct;";
   private static final String WITH_NAME_DESC = "Lorg/robolectric/util/reflector/WithType;";
-  private static final String VERSION = "b2-v21";
+  private static final String VERSION = "b2-v22";
   /** Classes whose static fields live in {@code X$ApksimStatics} (see the class comment). */
   private static final Set<String> STATICS_APART = Set.of("org/ccil/cowan/tagsoup/HTMLScanner");
   private static final String STATICS_SUFFIX = "$ApksimStatics";

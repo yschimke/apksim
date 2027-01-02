@@ -44,7 +44,7 @@ STATUS = {
     'camera': ('partial', '--camera fake, camera, camerawatch', 'Camera2 and CameraX see a test pattern, an image or what a program sends, as scripts/webcam.py does with a webcam; MediaRecorder records it, and an encoder\'s Surface takes it with --gles on; CameraX\'s VideoCapture does not work yet'),
     'camera-legacy': ('partial', '--camera fake', 'Both engines support android.hardware.Camera preview and JPEG capture. Legacy recording is unavailable'),
     'microphone': ('partial', '--mic FILE.wav, mic, micwatch', 'AudioRecord and MediaRecorder (AAC) hear a WAV file, a test pattern or what a program sends; SpeechRecognizer has no service'),
-    'location-manager': ('simulated', 'location, --permissions', 'LocationManager fed by `location LAT LNG|run|bike|drive|gpx`'),
+    'location-manager': ('simulated', 'location, --permissions', 'LocationManager fed by `location LAT LNG|walk|run|bike|drive|gpx`'),
     'special-access': ('partial', 'Settings intents', 'overlay and accessibility switches for the running APK, no service binding or cross-app windows'),
     'biometrics': ('simulated', 'biometrics, --biometrics', 'BiometricPrompt and FingerprintManager answered by `biometrics`'),
     'keystore': ('partial', '', 'test keystore: keys persist in the clear, no use restrictions enforced'),

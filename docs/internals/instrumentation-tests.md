@@ -590,7 +590,10 @@ for the host's `instrument.py`. `scripts/bundle-check.py` (CI) checks it with th
 classes, which fail only with `-e failOnPurpose true` (`watchdog` for the one that ends the process). `scripts/observer-gate.py` (CI) runs a suite plain and with every observer on (bundles of all tests, movies, `--rec net,db`, coverage) and fails when a test's outcome or the set of tests differs: an observer must never change what it observes. Two things this needed in `SimRunner`: one shared injector (so one sandbox: a second
 sandbox brought a second main thread to a main Looper already bound to the first), and `SimTestEnvironment`, whose
 reset between tests asks the JVM's loader which classes are loaded (Robolectric casts its own loader to
-`ClassTracker`, which `FlatLoader` bypasses). Every test runs on API 37 whatever the APK targets (`SimRunner.OneSdk`:
+`ClassTracker`, which `FlatLoader` bypasses). That reset puts `android.media.MediaRouter.sStatic` back after Robolectric's
+made it null: androidx's `MediaRouter`, a static of the app's, uses the routes in it from test to test and threw a
+NullPointerException in the second one. An `ActivityManager` that a library keeps the same way still says that the app runs
+(`KeptAcrossTestsTest`). Every test runs on API 37 whatever the APK targets (`SimRunner.OneSdk`:
 Robolectric otherwise picks the manifest's targetSdk, and an app targeting 38 had no tests left to run). Test classes
 are found from their class bytes (ASM), not reflection: that runs before the sandbox exists, and parsing an annotation
 whose default is a framework enum initialized that class without it, breaking it for the run. A library's test APK
@@ -743,7 +746,7 @@ singleTask/singleTop activity is delivered to its onNewIntent. More of a device'
   and returns what it printed: `getprop`, `settings put global animator_duration_scale 0` (as `animscale`: Views and
   Compose both follow it), `touch`/`ls`/`rm` in /sdcard, `logcat -c`/`-d` (the log is kept from the first `logcat` a
   test asks for), `am`, `pm`. On the main thread a command runs at once, not through the Host loop, and in a test run
-  the control commands it reaches are animscale, fontscale, network, bars, timezone, bluetooth, thermal, compat, camera and gaps
+  the control commands it reaches are animscale, fontscale, network, bars, timezone, bluetooth, thermal, compat, camera, location and gaps
   (`ShellCommandTest`, `ThermalTest`), and `pm grant|revoke PKG PERMISSION` (Robolectric's granted set, reset at the next
   test's setup; `CameraTest`).
 - The framework's wall clock is the real one (`SimRunner.WallClock`): Robolectric pointed System.currentTimeMillis

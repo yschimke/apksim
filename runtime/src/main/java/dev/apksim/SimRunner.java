@@ -612,6 +612,7 @@ public class SimRunner extends RobolectricTestRunner {
       if (isLoaded(loader, "dev.apksim.ShadowSimParcel")) ShadowSimParcel.resetSim();
       if (isLoaded(loader, "dev.apksim.OsEnv")) OsEnv.reset();
       if (isLoaded(loader, "dev.apksim.Sensors")) Sensors.reset();
+      if (isLoaded(loader, "dev.apksim.LocationSim")) LocationSim.reset();
       if (isLoaded(loader, "dev.apksim.Fold")) Fold.set(null);
       if (isLoaded(loader, "dev.apksim.FoldExtensions")) FoldExtensions.reset();
       if (isLoaded(loader, "dev.apksim.CompatTable")) CompatTable.resetCounts();
@@ -650,6 +651,10 @@ public class SimRunner extends RobolectricTestRunner {
       // Only check whether the shadow class itself was actually loaded: checking target classes (e.g. Canvas)
       // causes Robolectric's Shadows.reset() to load unused shadows that have zero static state to reset.
       ClassTracker loaded = name -> name.contains("Shadow") && isLoaded(loader, name);
+      // Robolectric takes the framework's list of media routes away, which androidx's MediaRouter, a static of the app's,
+      // goes on using in the next test, and which on a device lasts as long as the process.
+      Object routes = isLoaded(loader, "org.robolectric.shadows.ShadowMediaRouter")
+          ? ReflectionHelpers.getStaticField(android.media.MediaRouter.class, "sStatic") : null;
       RuntimeException failed = null;
       for (ShadowProvider p : providers) {
         try {
@@ -658,6 +663,7 @@ public class SimRunner extends RobolectricTestRunner {
           if (failed == null) failed = e; else failed.addSuppressed(e);
         }
       }
+      if (routes != null) ReflectionHelpers.setStaticField(android.media.MediaRouter.class, "sStatic", routes);
       if (failed != null) throw failed;
     }
   }
@@ -866,6 +872,7 @@ public class SimRunner extends RobolectricTestRunner {
       {"android.system.Os", "dev.apksim.LocalSockets$ShadowSimOs", "0"},
       {"android.os.SharedMemory", "dev.apksim.ShadowSimSharedMemory", "0"},
       {"android.os.Parcel", "dev.apksim.ShadowSimParcel", "0"},
+      {"android.content.IntentSender", "dev.apksim.ShadowSimIntentSender", "0"},
       {"android.content.ContentResolver", "dev.apksim.ShadowSimContentResolver", "0"},
       {"android.database.CursorWindow", "dev.apksim.ShadowSimCursorWindow", "1"},
       {"android.os.ParcelFileDescriptor", "dev.apksim.LocalSockets$ShadowSimParcelFileDescriptor", "0"},
