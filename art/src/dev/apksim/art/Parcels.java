@@ -574,9 +574,30 @@ final class Parcels implements AutoCloseable {
     vm.call(value, "writeToParcel", "(" + TYPE + "I)V", peer(vm, this), flags);
   }
 
+  /** The app and a plugin may each have a class of this name: the reader gets its own, and the writer's where LOADER has none. */
+  private static String known(Vm vm, Object loader, String name) {
+    String own = loader == null ? null : vm.loaders.inherited(Vm.ref(loader), GuestDex.original("L" + name.replace('.', '/') + ";"));
+    return own == null ? name : own.substring(1, own.length() - 1).replace('/', '.');
+  }
+
+  static boolean foreign(Vm vm, Object loader, Obj value) {
+    String own = vm.isInstance(value, PARCELABLE) ? vm.loaders.inherited(Vm.ref(loader), GuestDex.original(value.type)) : null;
+    return own != null && !own.equals(value.type);
+  }
+
+  /** VALUE written and read again, by LOADER. */
+  static Object again(Vm vm, Object value, Object loader) {
+    try (Parcels p = new Parcels()) {
+      p.writeValue(vm, value, 0);
+      p.position = 0;
+      return p.readValue(vm, loader);
+    }
+  }
+
   Object readParcelable(Vm vm, Object loader, String wanted) {
     String name = readString();
-    return name == null ? null : make(vm, required(vm, name, wanted), loader);
+    if (name == null) return null;
+    return make(vm, required(vm, vm.framework.guestPlugins == null ? name : known(vm, loader, name), wanted), loader);
   }
 
   private void writeTyped(Vm vm, Object value, int flags) {
@@ -605,7 +626,6 @@ final class Parcels implements AutoCloseable {
         GuestSurface surface = (GuestSurface) self.data;
         Obj texture = surface == null ? null : surface.texture();
         p.writeObject(texture != null ? texture : own(vm, owner, self));
-        if (surface != null && texture == null) surface.share();
         if (surface != null && (flags & 1) != 0) surface.release(self); // PARCELABLE_WRITE_RETURN_VALUE
       }
       case Descriptors.PFD, Descriptors.ASSET -> {

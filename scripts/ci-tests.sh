@@ -194,7 +194,7 @@ assert {'runtimePermissionsAreWithAGrantingInstall', 't3_theThirdIsRefused'} <= 
   # Target 28
   python3 scripts/instrument.py --apksim "docker run --rm -v $PWD/tests28:/work $IMAGE" app.apk test.apk \
     --xml tests28/junit.xml -e expectTarget 28 \
-    -e class dev.apksim.composeapp.Target28Test,dev.apksim.composeapp.BleTest,dev.apksim.composeapp.BluetoothTest,dev.apksim.composeapp.InstallPermissionsTest,dev.apksim.composeapp.SharedLibrariesTest
+    -e class dev.apksim.composeapp.Target28Test,dev.apksim.composeapp.BleTest,dev.apksim.composeapp.BluetoothTest,dev.apksim.composeapp.ClassicBluetoothTest,dev.apksim.composeapp.InstallPermissionsTest,dev.apksim.composeapp.SharedLibrariesTest
   python3 -c "
 import xml.etree.ElementTree as ET
 c = [t for t in ET.parse('tests28/junit.xml').iter('testcase') if 'Target28Test' in t.get('classname', '') and t.find('skipped') is None]
@@ -272,7 +272,7 @@ modes_device() {
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-camera-fake.xml -e class dev.apksim.composeapp.CameraTest,dev.apksim.composeapp.CameraLeftOpenTest \
     -e camera fake -- --camera fake
-  python3 scripts/ci-no-skips.py tests/junit-camera-fake.xml 22
+  python3 scripts/ci-no-skips.py tests/junit-camera-fake.xml 25
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-camera-off.xml -e camera off \
     -e class dev.apksim.composeapp.CameraTest#theCameraFeaturesFollowTheOption,dev.apksim.composeapp.CameraTest#aCameraAppIsThereOnlyWithACamera,dev.apksim.composeapp.CameraTest#cameraManagerListsABackAndAFrontCameraOrNone,dev.apksim.composeapp.CameraTest#legacyCamerasFollowTheOptionAndNeedPermission \
@@ -343,6 +343,10 @@ EOF
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-square.xml -e class dev.apksim.composeapp.DisplayDetailsTest#aSquareDisplayStartsUpright -- --device watch
   python3 scripts/ci-no-skips.py tests/junit-square.xml 1
+  # AI glasses' own screen, which is dark
+  python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
+    --xml tests/junit-glasses.xml -e class dev.apksim.composeapp.NightModeTest -e device glasses -- --device glasses
+  python3 scripts/ci-no-skips.py tests/junit-glasses.xml 2
   # Animation scale
   python3 scripts/instrument.py --apksim "$INST" app.apk test.apk \
     --xml tests/junit-animscale.xml -e class dev.apksim.composeapp.AnimScaleOptionTest -e animScale 0 -- --anim-scale 0
@@ -357,6 +361,10 @@ EOF
   python3 scripts/instrument.py --apksim "docker run --rm --network none -v $PWD/tests:/work $IMAGE" app.apk test.apk \
     --xml tests/junit-proxy-only.xml -e class dev.apksim.composeapp.SystemSourcesTest \
     -- --jvm -Dhttps.proxyHost=127.0.0.1 --jvm -Dhttps.proxyPort=9
+  # The same with a recording as the only source of answers
+  echo '{"log":{"version":"1.2","creator":{"name":"ci","version":"1"},"entries":[]}}' > tests/empty.har
+  python3 scripts/instrument.py --apksim "docker run --rm --network none -v $PWD/tests:/work $IMAGE" app.apk test.apk \
+    --xml tests/junit-replay-only.xml -e class dev.apksim.composeapp.SystemSourcesTest -- --network replay /work/empty.har
   # WebView pages on Linux (WebKitGTK): lifecycle, JS, @JavascriptInterface, cookies, navigation, input, tree, dialogs, files, intercept, localhost
   local wvp=dev.apksim.composeapp
   python3 scripts/instrument.py --apksim "docker run --rm --init -v $PWD/tests:/work $IMAGE" app.apk test.apk \
@@ -365,12 +373,12 @@ EOF
     -- --no-network
   python3 scripts/instrument.py --apksim "docker run --rm --init -v $PWD/tests:/work $IMAGE" app.apk test.apk \
     --xml tests/junit-webview-web.xml -e webview true \
-    -e class $wvp.WebViewFilesTest,$wvp.WebViewInterceptTest,$wvp.WebViewLocalhostTest \
+    -e class $wvp.WebViewFilesTest,$wvp.WebViewInterceptTest,$wvp.WebViewLocalhostTest,$wvp.WebViewMessageListenerTest \
     -e notClass $wvp.WebViewFilesTest#aProvidersVideoPlays,$wvp.WebViewInterceptTest#aVideoIsTheAppsToo,$wvp.WebViewInterceptTest#aPartTheAppSaysItself,$wvp.WebViewLocalhostTest#aVideoSeeks
   python3 - tests/junit-webview.xml tests/junit-webview-web.xml <<'EOF'
 import sys, xml.etree.ElementTree as ET
 total_ran = total_all = 0
-for f, min_ran in zip(sys.argv[1:], (117, 40)):
+for f, min_ran in zip(sys.argv[1:], (117, 51)):
     cases = list(ET.parse(f).iter("testcase"))
     ran = [c for c in cases if c.find("skipped") is None]
     failed = [c.get("name") for c in cases if c.find("failure") is not None]

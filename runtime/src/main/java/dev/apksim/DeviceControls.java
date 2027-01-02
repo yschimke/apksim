@@ -507,7 +507,8 @@ final class DeviceControls {
 
   /**
    * A link the app opens outside itself: web and mail links go to the Mac's browser and mail app, as the iOS
-   * Simulator hands them to Safari. Other schemes stay ignored (they could launch arbitrary Mac apps).
+   * Simulator hands them to Safari, and the app's own pictures and PDFs to its viewer ({@link #view}). Other schemes stay
+   * ignored (they could launch arbitrary Mac apps).
    */
   static boolean openOnHost(Intent intent) {
     if (Intent.ACTION_CHOOSER.equals(intent.getAction())) {
@@ -517,6 +518,7 @@ final class DeviceControls {
     if (Intent.ACTION_SEND.equals(intent.getAction())) return share(intent);
     Uri uri = intent.getData();
     if (!Intent.ACTION_VIEW.equals(intent.getAction()) || uri == null) return false;
+    if ("content".equals(uri.getScheme())) return view(intent, uri);
     String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
     boolean web = scheme.equals("http") || scheme.equals("https");
     if (!web && !scheme.equals("mailto")) return false;
@@ -593,23 +595,73 @@ final class DeviceControls {
     CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
     String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
     String body = text == null ? null : (subject != null ? subject + "\n" : "") + text;
-    String path = null;
     Uri stream = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
-    if (stream != null) {
-      try (java.io.InputStream in = RuntimeEnvironment.getApplication().getContentResolver().openInputStream(stream)) {
-        String name = stream.getLastPathSegment() == null ? "shared" : stream.getLastPathSegment();
-        Path out = Path.of(System.getProperty("java.io.tmpdir"), "shared", name.replace('/', '_'));
-        Files.createDirectories(out.getParent());
-        Files.copy(in, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        path = out.toString();
-      } catch (java.io.IOException | RuntimeException e) {
-        System.err.println("[apksim] cannot read the shared file " + stream + ": " + e);
-      }
-    }
+    String path = stream == null ? null : copyOut(stream, "");
     System.err.println("[apksim] shared: " + (body != null ? body.replace('\n', ' ') : "") + (path != null ? " " + path : ""));
     if (body == null && path == null) return false;
     SimWindow.share(body, path);
     return true;
+  }
+
+  /**
+   * The app shows one of its own pictures or PDFs ("open with"): a copy opens on the Mac (Preview). The type picks the
+   * copy's extension, so what the Mac launches is never chosen by the app's file name. Other types stay unhandled.
+   */
+  private static boolean view(Intent intent, Uri uri) {
+    String type = intent.getType();
+    if (type == null || type.endsWith("/*")) {
+      try {
+        type = RuntimeEnvironment.getApplication().getContentResolver().getType(uri);
+      } catch (RuntimeException e) {  // the app's provider threw: a device's ContentResolver answers null
+        System.err.println("[apksim] no type for " + uri + ": " + e);
+        return false;
+      }
+    }
+    String ext = type == null ? null : switch (type.toLowerCase(Locale.ROOT)) {
+      case "image/png" -> ".png";
+      case "image/jpeg", "image/jpg" -> ".jpg";
+      case "image/gif" -> ".gif";
+      case "image/webp" -> ".webp";
+      case "application/pdf" -> ".pdf";
+      default -> null;
+    };
+    String path = ext == null ? null : copyOut(uri, ext);
+    if (path == null) return false;
+    System.err.println("[apksim] viewed: " + type + " " + path);
+    if (HostOs.MAC && !SimWindow.isHeadless() && !BeamSandbox.ON) {
+      try {
+        ProcessBuilder viewer = new ProcessBuilder("/usr/bin/open");
+        // Only an app launched in front may bring another to the front; canvas, the default, is none of the modes (-1).
+        if (SimWindow.mode(System.getProperty("apksim.window", "canvas")) != 0) viewer.command().add("-g");
+        viewer.command().add(path);
+        viewer.start();
+      } catch (java.io.IOException e) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * A copy of what [uri] reads, in the temp folder, its name ending in [ext]; null when it cannot be read. Each address has
+   * a folder of its own: two providers' files of one name are two files, and one that is shared again replaces its copy.
+   */
+  private static String copyOut(Uri uri, String ext) {
+    try (java.io.InputStream in = RuntimeEnvironment.getApplication().getContentResolver().openInputStream(uri)) {
+      String name = uri.getLastPathSegment() == null ? "shared" : uri.getLastPathSegment().replace('/', '_');
+      // A leading dot alone does not give a file an extension on the Mac.
+      name = name.replaceFirst("^\\.+", "");
+      if (name.isEmpty()) name = "shared";
+      if (!name.toLowerCase(Locale.ROOT).endsWith(ext)) name += ext;
+      String folder = java.util.UUID.nameUUIDFromBytes(uri.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+      Path out = Path.of(System.getProperty("java.io.tmpdir"), "shared", folder, name);
+      Files.createDirectories(out.getParent());
+      Files.copy(in, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      return out.toString();
+    } catch (java.io.IOException | RuntimeException e) {
+      System.err.println("[apksim] cannot read the shared file " + uri + ": " + e);
+      return null;
+    }
   }
 
   /** Called every loop turn: keeps the app's clipboard and the Mac's in step, and the system bars' colours. */
@@ -897,7 +949,8 @@ final class DeviceControls {
         if (op.equals("toggle")) op = recording == null ? "start" : "stop";
         try {
           if (op.equals("start")) {
-            // On a Mac window: H.264 QuickTime through AVFoundation. Headless or on Linux: Motion-JPEG AVI.
+            // On a Mac window: H.264 QuickTime through AVFoundation. Headless or on Linux: H.264 for a
+            // .mp4 where there is an encoder, as a device writes; else Motion-JPEG AVI, whatever the name.
             boolean avi = SimWindow.isHeadless() || (a.length > 2 && a[2].endsWith(".avi"));
             String path = a.length > 2 ? Storage.absolute(a[2]).toString() : newMediaFile(avi ? "avi" : "mov").toString();
             if (recording != null) return Answers.failed("already recording");
@@ -912,7 +965,17 @@ final class DeviceControls {
                 return Answers.failed("error: cannot write the recording: " + e + " (the sandbox denies writes under your home folder except its state folder)");
               }
             }
-            String err = avi ? MjpegRecorder.start(path, w, h) : SimWindow.recordStart(path);
+            String err = null;
+            SimWindow.screenMp4 = avi && path.endsWith(".mp4") && (Mp4Recorder.start(path, w, h, 30) == null);
+            if (SimWindow.screenMp4) {
+              try {
+                Mp4Recorder.announce(path);
+              } catch (java.io.IOException e) {
+                Mp4Recorder.finishScreen();
+                return Answers.failed("error: cannot write the recording: " + e);
+              }
+            }
+            else err = avi ? MjpegRecorder.start(path, w, h) : SimWindow.recordStart(path);
             if (err != null && made) java.nio.file.Files.deleteIfExists(java.nio.file.Path.of(path));
             // Frames reach the AVI only as they are drawn: draw one now, so a still screen is recorded too.
             if (avi && err == null) for (android.view.View root : rootViews()) root.invalidate();
@@ -924,11 +987,17 @@ final class DeviceControls {
           }
           // Compare and stop in this same main-thread turn, including on cancellation and disconnect.
           if (op.equals("stop") && a.length > 2 && !a[2].equals(recordingOwner)) return Answers.failed("not recording");
-          long ms = MjpegRecorder.recording() ? MjpegRecorder.stop() : SimWindow.recordStop();
+          boolean mp4 = SimWindow.screenMp4;
+          SimWindow.screenMp4 = false;
+          long ms = mp4 ? Mp4Recorder.stop() : MjpegRecorder.recording() ? MjpegRecorder.stop() : SimWindow.recordStop();
           String path = recording;
           recording = null;
           recordingOwner = null;
           SimWindow.setMenuState(TAG_RECORD, false);
+          if (ms < 0 && mp4) {
+            java.nio.file.Files.deleteIfExists(java.nio.file.Path.of(path));
+            return Answers.failed("error: nothing was recorded");
+          }
           if (ms < 0) return Answers.failed("not recording");
           java.nio.file.Path pp = path == null ? null : java.nio.file.Path.of(path);
           if (pp != null && (!java.nio.file.Files.isRegularFile(pp) || java.nio.file.Files.size(pp) == 0)) {
@@ -1010,6 +1079,7 @@ final class DeviceControls {
       }
       case "ble" -> {
         // ble [add|remove|rssi|notify|set|disconnect ...]: scripted BLE peripherals (dev.apksim.ble.Ble, docs/ble.md).
+        Bluetooth.ensureInitialized();  // else the app's first use of Bluetooth would take away what is added now
         return dev.apksim.ble.Ble.command(a);
       }
       case "health" -> {
@@ -1357,7 +1427,7 @@ final class DeviceControls {
         return SimWindow.dragResize(Integer.parseInt(wh[0]), Integer.parseInt(wh[1]), ms);
       }
       case "rotate" -> {
-        // rotate left|right (a quarter turn), or rotate portrait|landscape
+        // rotate left|right (a quarter turn), rotate portrait|landscape, or rotate 0|90|180|270 (the display's rotation)
         String to = a.length > 1 ? a[1] : "right";
         boolean landscapeNow = w > h;
         int turn = switch (to) {
@@ -1365,10 +1435,15 @@ final class DeviceControls {
           case "right" -> 1;
           case "portrait" -> landscapeNow ? (rotation == 1 ? 3 : 1) : 0;
           case "landscape" -> landscapeNow ? 0 : 1;
+          case "0", "90", "180", "270" -> (Integer.parseInt(to) / 90 - rotation + 4) % 4;
           default -> -1;
         };
-        if (turn < 0) return Answers.failed("usage: rotate left|right|portrait|landscape");
-        if (turn == 0) return "unchanged";
+        if (turn < 0) return Answers.failed("usage: rotate left|right|portrait|landscape|0|90|180|270");
+        if (turn == 0) {
+          // Robolectric counts a display wider than tall as turned: a tablet's upright one is ROTATION_0 when asked for.
+          if (to.equals(String.valueOf(rotation * 90))) setRotation(app, rotation);
+          return "unchanged";
+        }
         return rotate(turn, before);
       }
       case "open" -> {
@@ -1436,6 +1511,7 @@ final class DeviceControls {
     if (hiddenBy != null && home == null) return "already " + hiddenBy;
     ActivityController<? extends Activity> top = focusedStack().peek();
     if (top == null && !launcher()) return Answers.failed("no activity");
+    Crashes.app(() -> Host.leaving(!own));
     if (home != null) home.leave();  // the lock screen, over the device's own
     home = null;
     Crashes.app(() -> {
@@ -1462,7 +1538,7 @@ final class DeviceControls {
     SharedFrames.hidden(true);
     // The Mac shell draws its own Home. Its headless instances have no use for a second screen
     // (a bitmap and a direct buffer per switch). A stream or raw-frame watcher joining later asks streamHidden() for it.
-    if (SimWindow.isHeadless() && !MjpegRecorder.recording() && !FrameStream.active() && !SharedFrames.active()) return "ok";
+    if (SimWindow.isHeadless() && !MjpegRecorder.recording() && !SimWindow.screenMp4 && !FrameStream.active() && !SharedFrames.active()) return "ok";
     ByteBuffer screen = placeholder(why);
     // A stream shows where the app went (a touch there brings it back, as in the window).
     streamHidden(screen);
@@ -1500,6 +1576,7 @@ final class DeviceControls {
   /** Brings the app back from the home or lock screen. */
   String show() {
     if (hiddenBy == null) return "not hidden";
+    if (home == null) Host.returning();
     if (stack.isEmpty() && launcher()) {
       if (home != null) return Answers.failed("no activity");
       hiddenBy = null;
@@ -1734,10 +1811,11 @@ final class DeviceControls {
    * renderer and window resize, and activities get the configuration change (recreated unless they handle it).
    */
   private String rotate(int turn, Configuration before) {
-    if (recording != null) run(new String[] {"record", "stop"});  // a movie keeps one frame size
+    boolean half = turn == 2;  // upside down keeps the size, so the surfaces, and a movie of them, stay
+    if (recording != null && !half) run(new String[] {"record", "stop"});  // a movie keeps one frame size
     rotation = (rotation + turn) % 4;
-    int nw = h;
-    int nh = w;
+    int nw = half ? w : h;
+    int nh = half ? h : w;
     float d = app.getResources().getDisplayMetrics().density;
     RuntimeEnvironment.setQualifiers("+w" + Math.round(nw / d) + "dp-h" + Math.round(nh / d) + "dp-" + (nw > nh ? "land" : "port"));
     org.robolectric.shadows.ShadowDisplay display = org.robolectric.Shadows.shadowOf(
@@ -1745,7 +1823,7 @@ final class DeviceControls {
     display.setRotation(rotation);
     w = nw;
     h = nh;
-    resizer.resize(nw, nh, false);
+    if (!half) resizer.resize(nw, nh, false);
     Device.setCurrent(Device.current().withSize(Math.round(nw / d), Math.round(nh / d)));
     SkinShape.rotation = rotation;
     if (Skinning.current() != null || Cutouts.on()) skinChanged();  // the frame turns with the display, and the cutout with it
@@ -1754,7 +1832,7 @@ final class DeviceControls {
     showTitle();
     Fold.changed();
     tellDisplay();
-    return r + " (" + (nw > nh ? "landscape" : "portrait") + ", rotation " + rotation * 90 + ")";
+    return (half ? "ok" : r) + " (" + (nw > nh ? "landscape" : "portrait") + ", rotation " + rotation * 90 + ")";
   }
 
   /** Activities that handle a size change themselves keep their window: give it the new size. */
@@ -2015,13 +2093,18 @@ final class DeviceControls {
         if (Main.HAS_PLUGINS) ServicePlugins.rebuilt(old.get(i), c);
         TestActivities.ShadowSimActivity.replaced(was, c.get());
         if (Device.headset()) dev.apksim.xr.XrScene.madeAgain(was, c.get());
-        c.create(b).start().restoreInstanceState(b).postCreate(b);
-        if (i == old.size() - 1 && hiddenBy == null) {
-          c.resume().visible();
-        } else {
-          c.stop();
+        if (i == old.size() - 1) Host.restored = c.get();
+        try {
+          c.create(b).start().restoreInstanceState(b).postCreate(b);
+          if (i == old.size() - 1 && hiddenBy == null) {
+            c.resume().visible();
+          } else {
+            c.stop();
+          }
+          stack.push(c);
+        } finally {
+          Host.restored = null;
         }
-        stack.push(c);
       }
     });
     Host.arrange(new java.util.ArrayList<>(stack), hiddenBy != null);  // those a see-through top shows, too

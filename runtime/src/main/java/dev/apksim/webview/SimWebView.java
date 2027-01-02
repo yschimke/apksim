@@ -87,9 +87,41 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
           profile = WebProfile.get((String) args[0], true);
           yield null;
         }
+        case "addWebMessageListener" -> {
+          messages.add((String) args[0], (String[]) args[1], (java.lang.reflect.InvocationHandler) args[2]);
+          yield null;
+        }
+        case "removeWebMessageListener" -> {
+          messages.remove((String) args[0]);
+          yield null;
+        }
         default -> throw SupportLibGlue.missing(method.getName());
       };
     };
+  }
+
+  /** What a page's script asks of the app (EV_BRIDGE), on the bridge thread. */
+  String asked(String json, String origin, boolean main) {
+    return WebMessageListeners.isMessage(json) ? messages.call(json, origin, main) : bridge.call(json);
+  }
+
+  /** A page's message for the app's WebMessageListener. */
+  void message(java.lang.reflect.InvocationHandler listener, Object... message) {
+    if (destroyed) return;
+    Object[] args = new Object[message.length + 1];
+    args[0] = webView;
+    System.arraycopy(message, 0, args, 1, message.length);
+    try {
+      WebMessageListeners.deliver(listener, args);
+    } catch (RuntimeException | Error e) {
+      throw e;
+    } catch (Throwable e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  void reply(String script) {
+    if (!destroyed && page != null) Mac.evaluate(page, script, null);
   }
 
   WebProfile profile() { return profile; }
@@ -103,10 +135,12 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   private final float density;
   private final WebSettings settings = new KeptWebSettings();
   final JsBridge bridge = new JsBridge();
+  private final WebMessageListeners messages = new WebMessageListeners(this);
   final Handler handler = new Handler(Looper.getMainLooper());
   private final PageInput input;
   private final PageField field;
   private final PageTree tree;
+  private final PageIcons icons = new PageIcons(this);
 
   private volatile WebViewClient client;  // shouldInterceptRequest is on other threads
   private WebChromeClient chrome;
@@ -138,6 +172,10 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   private long deciding;     // the navigation the app is being asked about just now (EV_POLICY), which WebKit holds; 0: none
   private long decidingOf;   // and the page it is of
   private boolean titleSent;
+  private String titleHeard;    // the last onReceivedTitle there was
+  private boolean reloaded;     // the page there, which says its title again only if it is another
+  private String instead;       // the javascript: base of the app's text, which WebKit has at about:blank
+  private Bitmap icon;          // the last there was, whichever page's, as on a device
   private boolean undrawn;   // no picture of the finished page yet
   /** loadDataWithBaseURL: what getUrl() says for the page (its history address), where the page itself has the base. */
   private String dataUrl;
@@ -198,6 +236,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
     settings.setAllowFileAccess(target < 30);
     settings.setAllowFileAccessFromFileURLs(target < 16);
     settings.setAllowUniversalAccessFromFileURLs(target < 16);
+    settings.setMixedContentMode(target < 21 ? WebSettings.MIXED_CONTENT_ALWAYS_ALLOW : WebSettings.MIXED_CONTENT_NEVER_ALLOW);  // read back, and for PageIcons; WebKit has its own rule
     RoboWebSettings.setDefaultUserAgentOverride(WebViewShadows.userAgent(webView.getContext()));
     input = new PageInput(this, webView, view, density);
     field = new PageField(this, webView);
@@ -308,6 +347,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
 
   /** The WKWebView goes, the WebView stays (destroy(), or a test run's reset). */
   void end() {
+    icons.left();
     dropArriving();
     if (page != null) page.close();
     page = null;
@@ -393,6 +433,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   }
 
   public void destroy() {
+    icons.clear();
     end();
     destroyed = true;
     // Pixels are native memory, which the collector does not count.
@@ -402,6 +443,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
       front = back = null;
     }
     bridge.clear();
+    messages.clear();
     client = null;
     chrome = null;
     downloads = null;
@@ -472,7 +514,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
     String scheme = scheme(to);
     if (scheme.equals("javascript")) {
       evaluateJavaScript(Uri.decode(to.substring("javascript:".length())), null);
-    } else if (page == null && to.trim().equalsIgnoreCase("about:blank") && bridge.isEmpty()) {
+    } else if (page == null && to.trim().equalsIgnoreCase("about:blank") && bridge.isEmpty() && messages.isEmpty()) {
       blank(to);
     } else if (scheme.equals("data") || scheme.equals("about") || testPage(scheme)) {
       load("loadUrl", asciiUrl(to), null, null, to, null, false, 0);
@@ -495,7 +537,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   }
 
   /** The manifest's permission is all it takes, on a device too. */
-  private boolean internet() {
+  boolean internet() {
     return webView.getContext().checkSelfPermission(android.Manifest.permission.INTERNET) == android.content.pm.PackageManager.PERMISSION_GRANTED;
   }
 
@@ -545,8 +587,8 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
     return to != null && written(to).startsWith(origin + "/") || at != null && written(at).startsWith(origin + "/");
   }
 
-  /** The app's answer to a request, or null: it is for the server or the file, which the app hears of if `say`. On a thread that may wait. */
-  WebResourceResponse intercept(String url, String method, Map<String, String> headers, boolean main, boolean say) {
+  /** The app's answer to a request, or null: it is for the server or the file, which the app hears of. On a thread that may wait. */
+  WebResourceResponse intercept(String url, String method, Map<String, String> headers, boolean main) {
     WebViewClient c = client;
     if (!PageRequests.asks(c)) return null;
     String to = coming;
@@ -561,7 +603,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
       });
       throw e;
     }
-    if (answer == null ? !say : answer.getData() != null) return answer;
+    if (answer != null && answer.getData() != null) return answer;
     Mac.onMain(() -> {
       if (client == null) return;
       if (answer == null) client.onLoadResource(webView, whole);
@@ -614,10 +656,14 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
       pageAgain = again;
       arrived(true, 0, to, null, 0);
       progress(10);
-      if (client != null) client.onPageStarted(webView, to, null);
+      icons.left();
+      titleSent = reloaded = false;
+      title = "";
+      if (client != null) client.onPageStarted(webView, to, icon);
       if (client != null) client.doUpdateVisitedHistory(webView, to, false);
       if (client != null) client.onPageCommitVisible(webView, to);
       progress(100);
+      if (load == loads) untitled();
       if (client != null) client.onPageFinished(webView, to);
     });
   }
@@ -705,8 +751,9 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
     }
     target = next;
     next = null;
+    long before = documents;  // more of them later: the text has been there
     if (form != 0) again = sendsAgain(shownUrl, form);
-    else if (data != null) again = () -> load(call, data, mime, base, shownUrl, dataUrl, needsWeb, 0, item);
+    else if (data != null) again = () -> load(base != null && documents != before ? "reload" : call, data, mime, base, shownUrl, dataUrl, needsWeb, 0, item);
     else again = () -> load(call, shownUrl.getBytes(StandardCharsets.UTF_8), null, null, shownUrl, null, true, 0);  // for a reload() before this one's page is there
     loads++;
     this.dataUrl = dataUrl;
@@ -735,8 +782,13 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
     served = base == null && (web(scheme(shownUrl)) || testPage(scheme(shownUrl)));
     busy();
     if (!dev.apksim.HostOs.MAC && form != 0) Mac.armPost(loader().id(), form);
-    loader().load(new BrowserProvider.LoadRequest(loads, data, mime, base, settings.getUserAgentString(), script(), settings.getJavaScriptEnabled(), dark(), form, item, gone != null, sent,
-        settings.getDefaultTextEncodingName()));
+    // To WebKit a javascript: base is no address, and it drops the load; on a device the text is a page like any.
+    instead = base != null && scheme(base).equals("javascript") ? base : null;
+    // As on a phone: by reload(), back, forward and restoreState() such a text comes without the files it showed.
+    boolean files = call.equals("loadDataWithBaseURL");
+    byte[] shows = files && dev.apksim.HostOs.MAC && !(base != null && scheme(base).equals("file")) ? PageTexts.withFiles(data, mime) : data;
+    loader().load(new BrowserProvider.LoadRequest(loads, shows, mime, instead == null ? base : "about:blank", settings.getUserAgentString(), script(), settings.getJavaScriptEnabled(), dark(), form, item, gone != null, sent,
+        settings.getDefaultTextEncodingName(), files));
   }
 
   /** Whether WebKit gets there in the document it shows: to an entry of the same one, or a #place in it. */
@@ -749,7 +801,8 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
 
   /** What runs in each document before its own scripts. */
   private String script() {
-    String objects = bridge.script();
+    String objects = bridge.script(), listeners = messages.script();
+    if (listeners != null) objects = objects == null ? listeners : listeners + ";" + objects;  // first: before anything that could read its key
     if (!(arriving != null ? arrivingHandled : handled).isEmpty()) objects = objects == null ? PageScripts.BODIES : objects + ";" + PageScripts.BODIES;
     if (settings.getAllowFileAccessFromFileURLs() || settings.getAllowUniversalAccessFromFileURLs()) return objects;
     return objects == null ? PageScripts.NO_READING : objects + ";" + PageScripts.NO_READING;
@@ -866,8 +919,8 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
       load("window.open", to.getBytes(StandardCharsets.UTF_8), null, null, to, null, true, method.equalsIgnoreCase("GET") ? 0 : decision);  // which answers this one
       return;
     }
-    if (main && !redirect && (goes & Mac.GOES_HISTORY) == 0 && method.equalsIgnoreCase("GET") && loads(scheme) && !handles(false, true, to).equals(handled)
-        && !(to.contains("#") && withoutPlace(to).equals(withoutPlace(pageAt)))) {  // the page's own way to the app's pages, which this WKWebView would not ask it for
+    if (main && !redirect && (goes & Mac.GOES_HISTORY) == 0 && method.equalsIgnoreCase("GET") && loads(scheme) && ((goes & Mac.GOES_TEXT) != 0 || !handles(false, true, to).equals(handled))
+        && !(to.contains("#") && withoutPlace(to).equals(withoutPlace(pageAt)))) {  // the page's own way to the app's pages, which this WKWebView would not ask it for, or a text's to a file
       load("window.open", to.getBytes(StandardCharsets.UTF_8), null, null, to, null, true, 0);
       return;
     }
@@ -979,6 +1032,20 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
     @Override public CharSequence getDescription() { return description; }
   }
 
+  void failedPart(String url, String method, PageErrors e) {
+    if (client != null) client.onReceivedError(webView, new Request(Uri.parse(url), false, method, false, false), new Failure(e.code(), e.text()));
+  }
+
+  void iconRefused(String url, int status, String reason, String type, Map<String, String> headers) {
+    if (client != null) client.onReceivedHttpError(webView, new Request(Uri.parse(url), false, "GET", false, false),
+        new WebResourceResponse(true, type, null, status, reason, headers, null));
+  }
+
+  void icon(Bitmap b) {
+    icon = b;
+    if (chrome != null) chrome.onReceivedIcon(webView, b);
+  }
+
   /** An address pages do not have: the error a device gives offline, or for a scheme it does not know. */
   private void refuse(String to, boolean main, String method, boolean redirect, boolean gesture) {
     int code = WebViewClient.ERROR_HOST_LOOKUP;
@@ -1004,7 +1071,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
     // A second refusal can replace the pending error before this runs, or from one of the callbacks below.
     int load = main && errorOf == loads ? loads : -1;
     Mac.onMain(() -> {
-      if (client != null && main) client.onPageStarted(webView, to, null);
+      if (client != null && main) client.onPageStarted(webView, to, icon);
       if (client != null) client.onReceivedError(webView, r, new Failure(code, text));
       if (main) finished(to);
       if (load != -1 && load == loads && errorOf == load && !destroyed) errorPage(to);
@@ -1019,6 +1086,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
     if (load != loads || destroyed) return;
     String name = ErrorPage.title();
     title = history.current().title = name;
+    titleHeard = name;
     if (!name.equals(errorOver) && chrome != null) chrome.onReceivedTitle(webView, title);
     if (load == loads && !destroyed && client != null) client.onPageCommitVisible(webView, of);
   }
@@ -1039,6 +1107,13 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   void event(int type, long[] n, String[] s) {
     boolean arrives = arriving != null && arriving.id() == n[1];
     if (page == null || !arrives && page.id() != n[1]) return;
+    if (instead != null) switch (type) {
+      case Mac.EV_COMMITTED, Mac.EV_STARTED, Mac.EV_FINISHED, Mac.EV_STOPPED, Mac.EV_ERROR -> {
+        if (type == Mac.EV_COMMITTED && n[2] == 0) instead = null;  // the page went there itself
+        else if ((type != Mac.EV_STARTED || n[2] == 0) && s[0].equals("about:blank")) s[0] = instead;
+      }
+      default -> {}
+    }
     if (type == Mac.EV_ERROR && file != null) {  // the app hears of it once the page is back in its place
       Runnable then = file;
       file = null;
@@ -1093,9 +1168,11 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
         if (!started) return;  // the app has asked for another since, and hears of that one
         coming = null;
         bridge.committed();
+        messages.committed();
         if (n[2] == 0) dataUrl = null;  // the page went there itself
         boolean server = fetched(scheme(s[0])) && dataUrl == null;
-        boolean reloaded = n[2] != 0 && server && asked.equals(pageUrl) && (target == null ? form == 0 : target == history.current());
+        reloaded = n[2] != 0 && (server && asked.equals(pageUrl) && (target == null ? form == 0 : target == history.current())
+            || target != null && target == history.current() && (dataUrl != null || scheme(s[0]).equals("data")));
         url = pageUrl = dataUrl == null ? s[0] : dataUrl;
         pageDataUrl = dataUrl;
         pageForm = form;
@@ -1106,9 +1183,10 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
         pageAgain = again;
         arrived(n[2] != 0, n[4], url, dataUrl == null ? null : text, form);
         committed = unfinished = true;
-        String of = url;  // the app may load another from within these
-        if (client != null) client.onPageStarted(webView, s[0], null);
-        if (client != null) client.doUpdateVisitedHistory(webView, of, reloaded);
+        icons.left();
+        boolean reload = reloaded;  // the app may load another from within these
+        if (client != null) client.onPageStarted(webView, s[0], icon);
+        if (client != null) client.doUpdateVisitedHistory(webView, s[0], reload);  // a text's base, though getUrl() is its history URL
         if (client != null) client.onPageCommitVisible(webView, s[0]);
       }
       case Mac.EV_FINISHED -> {
@@ -1118,7 +1196,10 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
         if (unfinished) {  // or the app has heard an error in its place (`refuse`)
           progress(100);
           if (committed && !s[1].isEmpty()) title(s[1]);
+          else if (committed) untitled();
+          int load = loads;
           finished(s[0]);
+          if (page != null && load == loads && Mac.wanted()) icons.finished(page, settings);  // where the web is closed no icon opens it
         }
         busy();
       }
@@ -1137,6 +1218,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
           if (committed || target != null) url = s[0];  // else getUrl() is the address of the app's load, on its way
           if (moved && client != null) client.doUpdateVisitedHistory(webView, s[0], false);
           if (n[3] == 0 && client != null) client.onPageFinished(webView, s[0]);  // a link to a #place, not pushState
+          if (committed) untitled();
           return;
         }
         if (n[2] != loads) return;  // another load since
@@ -1151,11 +1233,12 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
         pageAgain = again;
         url = pageUrl = pageAt = s[0];
         dataUrl = pageDataUrl = null;
-        if (anew && client != null) client.onPageStarted(webView, s[0], null);
+        if (anew && client != null) client.onPageStarted(webView, s[0], icon);
         if (client != null) client.doUpdateVisitedHistory(webView, s[0], false);
         // WebKit kept this document behind the error page and will not announce its title again.
         if (anew && n[2] == loads && !destroyed && chrome != null && !title.equals(previousTitle)) {
-          chrome.onReceivedTitle(webView, getTitle());
+          titleHeard = getTitle();
+          chrome.onReceivedTitle(webView, titleHeard);
         }
         if (ends) finished(s[0]);
         else if (!unfinished) progress(100);
@@ -1198,6 +1281,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
       }
       case Mac.EV_RESOURCE -> {
         if (n[2] == 0) {
+          if (PageFiles.unasked(s[0])) return;
           boolean asks = asks();
           if (asks && Mac.marks() && PageRequests.asked(scheme(s[0]), s[0])) return;  // `intercept` says it, once the app has left it
           if (asks && web(scheme(s[0]))) KnownGaps.used("webview-network", "WebViewClient.shouldInterceptRequest");
@@ -1209,7 +1293,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
       case Mac.EV_FAILED_PART -> {
         if (client == null || !fetched(scheme(s[0]))) return;
         PageErrors e = PageErrors.of(s[2], n[2], s[0], since);
-        client.onReceivedError(webView, new Request(Uri.parse(s[0]), false, s[1], false, false), new Failure(e.code(), e.text()));
+        failedPart(s[0], s[1], e);
       }
       case Mac.EV_HTTP_ERROR -> {
         if (client == null) return;
@@ -1264,7 +1348,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   }
 
   /** WebKit does not give the server's words. Android's for a server that has none (HTTP/2) are the last. */
-  private static String reason(int status) {
+  static String reason(int status) {
     return switch (status) {
       case 400 -> "Bad Request";
       case 401 -> "Unauthorized";
@@ -1340,9 +1424,19 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   private void title(String t) {
     if (titleSent && t.equals(documentTitle)) return;
     title = documentTitle = t;
+    boolean known = !titleSent && reloaded && t.equals(titleHeard);
     titleSent = true;
     if (coming == null && history.current() != null) history.current().title = t;
-    if (chrome != null) chrome.onReceivedTitle(webView, t);
+    titleHeard = t;
+    if (chrome != null && !known) chrome.onReceivedTitle(webView, t);
+  }
+
+  /** A page without a title has its address for one (getTitle), which the app hears of if it is not what it heard last. */
+  private void untitled() {
+    String name = getTitle();
+    if (titleSent || name == null || name.equals(titleHeard)) return;
+    titleHeard = name;
+    if (chrome != null) chrome.onReceivedTitle(webView, name);
   }
 
   private void size(int w, int h) {
@@ -1826,6 +1920,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   }
 
   public void setWebViewClient(WebViewClient client) {
+    if (this.client != client) icons.clear();
     this.client = client;
     if (page != null && asks()) openWeb();  // for the page there is, too
     // One set right after loadUrl is asked as well: nothing of that load has been said yet.
@@ -1882,7 +1977,7 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
   }
 
   public Bitmap getFavicon() {
-    return null;
+    return icon;
   }
 
   public int getProgress() {
@@ -1988,13 +2083,17 @@ final class SimWebView implements java.lang.reflect.InvocationHandler {
       fail(to.url, WebViewClient.ERROR_UNKNOWN, "net::ERR_CACHE_MISS", true, "POST", false, false);
     } else if (to.text != null) {
       PageHistory.Text t = to.text;
-      load("loadDataWithBaseURL", t.data(), t.mime(), t.base(), t.history(), t.history(), t.needsWeb(), 0);
+      load("goBackOrForward", t.data(), t.mime(), t.base(), t.history(), t.history(), t.needsWeb(), 0);
     } else if (to.item != 0 && (here || !headers.containsKey(written(to.url)))) {  // WebKit would go to its item without them
       load("goBackOrForward", asciiUrl(to.url), null, null, to.url, null, fetched(scheme(to.url)), 0, to.item);
     } else {
       open(to.url);
     }
     next = null;
+  }
+
+  public void clearCache(boolean includeDiskFiles) {
+    icons.clear();
   }
 
   /** The current page alone stays, but while the app is on its way to another of the list. */

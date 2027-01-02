@@ -11,7 +11,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   lists both AAC codecs and libx264, respectively. `MediaSamplesTest` checks codec discovery and
   `AudioMediaParityTest` runs playback and recording against the same portable jar.
 - The ART job runs `scripts/art-guest-check.py --offline-child-only` after the sample suite.
-  The default launch refuses child JNI. The separate run requires all seven method names to pass with
+  The default launch refuses child JNI. The separate run requires all eight method names to pass with
   `--translate-arm64 --no-network`. The installed release uses the same group under `--descriptors`.
 - [Android parity](../device-parity.md) uses `scripts/device-parity.py` from a checkout. The OpenCalc APK
   and five steps are hash-pinned. Two fresh starts and two deliberately wrong fourth assertions are required
@@ -26,6 +26,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   restart the app and check for the Home counter. The next Perfetto check taps its button to capture a
   `Host.render` slice. On the chart that tap drew nothing. A stand-in fails
   cleanup commands to check the remaining restores, forward removal and shutdown of the owned child. See adb.md.
+- `scripts/agent-device-check.py APP.apk` (about 20 s) runs agent-device, unmodified, against the Compose test app:
+  open, snapshot, apps, fill, press, screenshot, orientation, relaunch, scroll, record and close. The image's `device` part runs it with
+  `--serial` on an instance in a container, and skips it on arm64 runners, which have no adb. The release is pinned with its npm hash (`VERSION`, `INTEGRITY`): to move to a
+  newer one, try it with `--agent-device FILE` first. Needs Node 22.12, the PATH's or the one in a runner's tool cache.
+  ART is not in it: its adb refuses the helper agent-device installs (issue 1846).
 - `scripts/check-temp-cleanup.py` (CI quick check) checks the EXIT traps in `check-train-status.sh`,
   `check-state-folders.sh`, `check-migrate-state.sh`, `check-sandbox-writes.sh`, `check-avd.sh` and
   `standby-folder-check.sh`. Keep `mktemp -d` in its own assignment under `set -e` and reject an empty
@@ -317,6 +322,9 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   with a synthetic local APK and cached URL. It checks failed unpack, busy starts, retry, one-use restore and cleanup.
   `node scripts/handoff-retry-check.cjs` (CI quick check) runs the page's fallback handlers with simulated sockets
   and time. A busy refusal offers a retry until expiry. Admission, cancellation and a different app drop the offer.
+- `scripts/check-replay-art.sh` (CI quick check, `ReplayArtCheck`) has `ReplayPlan` unpack and `Replay` load a flight recording
+  with the journal ART writes, and the same one as the default runtime writes it: the events, places, fingers and times must
+  be those recorded, also up to a cutoff. It plays nothing.
 - `scripts/check-beam-restart-recordings.sh` (CI quick check, `BeamRestartRecordingsCheck`) drives a beam `Session`
   against a fake instance process in temp directories to verify undownloaded recordings survive app restarts before
   `beamCaches()` discards the old PID tree, symlinks are refused, and concurrent `copyOut` callers coordinate safely.
@@ -447,7 +455,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   SDK or JVM: install's files, refusals and write order, the device names against `DeviceProfile.java`/`Fold.java`, Studio's
   Start flags to launcher arguments, FATAL lines, Wipe Data, uninstall's pid check; see "adb device"), `check-exit-statuses.sh` (`--timeout` 124, the ANR watchdog 11 and what must not trip it, docs/exit-statuses.md, and why a library did not load in the exit line of a later crash, which ci-smoke's app leg checks too; the
   docker part is in `ci-smoke.sh`'s exit section),
-  `second-touch-check.sh` (manual: SDK 35 and build-tools 36, headless pointer order and ignored contacts),
+  `second-touch-check.sh` (manual, `--engine art` too: SDK 35 and build-tools 36, headless pointer order, fingers that lift in any order, ignored contacts and, on the default runtime, a touch that Home ends and a refused event that leaves no trace in a recording),
   `check-translator.sh` (runs `FrameTimerClockCheck.java` for busy and idle projections, EnumLookupCheck.java for sibling and installed enum lookup, `ProtectedFieldCacheCheck.java` for a class that reads a sibling's protected field, translated and cached as a launch does, `TimerClockCacheCheck.java` for a cached React Native timer whose renamed clock's DEX file changed, then
   translates and runs `testapks/translator-fixture`, the `monitors-*` ones again with line numbers and D8's debug one with `--coverage`'s counters, see "Instrumentation tests"),
   `native-uptime-check.sh` (manual, macOS with Android SDK 35 and build-tools 36, checks Android process
@@ -490,7 +498,7 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   `check-control-failures.py` (CI quick check, reads the source: an `error: ` or `usage: ` answer of a control command that is not marked with `Answers.failed`; `--self-test` alone needs no source; control-commands.md),
   `service-plugin-check.sh` (Mac native CI and locally, JDK 24 after build.sh, optional ANDROID_JAR for SDK stubs):
   compile the example and a separate client, check invalid selections, bind and transact, close after a failed
-  install, reset across all five manifest fixture tests, for plugins with `lasting=true` too, answer result-fixture's starts of another app's activity in a running app and in a test run, a control command over the port, from a test's shell and after `am force-stop`, system services in place of the ones there, and verify a plain launch loads no plugin classes (external-binders.md),
+  install, reset across all five manifest fixture tests, for plugins with `lasting=true` too, answer result-fixture's starts of another app's activity in a running app, in a test run and from a widget's settings, a control command over the port, from a test's shell and after `am force-stop`, system services in place of the ones there, and verify a plain launch loads no plugin classes (external-binders.md),
   `external-binders-check.sh [APK] [APKSIM_ROOT]` (runs `selftest external-binders` and `dev.apksim.ExternalBindersIsolationTest` in one JVM under `SimRunner`: lazy allocation, synthetic package merge, multi-service & rebind tokens, and instrumentation teardown isolation; in `ci-smoke.sh` app leg),
   `fused-location-pilot-check.sh [APK] [TEST_APK]` (manual source-checkout check for `--experimental-gms-location` #1011; not in `ci-smoke.sh` since the Docker image does not stage `work/experimental/`: out-of-JAR check, disabled baseline, fine/coarse-only/date-line/revoked/cleared/fresh-launch fixes, and `FusedLocationInstrumentTest` under `--instrument`),
   `permission-request-check.py PORT` (runtime permission requests of a framework Fragment and of an activity on `apksim://permissions`: noticed, asked in order, answered once, and across `recreate`, `process-death` and `restart`; ci-smoke's app leg),
@@ -547,6 +555,8 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   issue 768: upgrade, downgrade, refusals, busy, failed downloads, in a HOME of its own with stand-ins for launchd,
   `osascript` and GitHub; with an APK also switches before and after running sessions and their saves, with `--page` the
   built-in page's button in Chrome; run by hand on a Mac, CI has only `check-use.sh`),
+  `render-cask.py` (renders `apksim`, `appsim`, and `ipasim` Homebrew casks from `packaging/homebrew/apksim.rb`) and
+  `check-homebrew-cask.py` (quick check verifying all three rendered casks, `conflicts_with`, binary targets, and Ruby syntax),
   `gles.sh` (`apksim gles`: ANGLE from Google, native.md "Native EGL"), `gles-pin.py URL` (by hand: the lines it pins an emulator package with), `gles-check.py` (quick checks: the installer against a server of its own, the licence question in a terminal, damaged and refused
   downloads, the search compared with `Gl.libraryDir`; `--launch FLUTTER.apk DIR` by hand on a Mac: what a Flutter app and a native crash (`gaps-fixture`) say without a library, and that Flutter draws with an installed one cold, warm and beamed. The warm case needs normal memory pressure, as standbys quit above it: before it looked for the launcher's `cold launch:` line, it passed without one),
   `check-launch-config.sh` (the launcher's saved-options loader and `launch-config.sh`; `finder.sh` is Mac-only),
@@ -748,8 +758,13 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   still frames in Chrome: the canvas equal to `shot`, the H.264 page's PSNR beside it; Mac, by hand),
   `sound-check.py [LAUNCHER]` (MediaPlayer, SoundPool and AudioTrack tones in every format, heard through `audiowatch`: pitch, length and
   level, and all apps of an `os --headless`; and `micwatch` there; media.md "Sound of MediaPlayer and SoundPool", "Microphone"; ci-smoke's app part),
+  `blewatch-check.py [--engine apksim|art] [LAUNCHER]` (a program hears what an app does with BLE peripherals and
+  answers for its own, and `ble-bridge.py` with a stand-in for bleak; docs/ble.md; ci-smoke's app part, the default engine), `ble-bridge.py NAME [PORT]` (a real BLE peripheral, through the computer's Bluetooth, for an app),
+  `bluetooth-check.py PORT` (a serial Bluetooth device played by a program, for the test app; docs/bluetooth.md; ci-smoke's app part),
   `mic-check.py [--engine apksim|art] [LAUNCHER]` (what a program sends over
   `micwatch` is what an app's AudioRecord and MediaRecorder hear, on both engines unless one is named; media.md "Microphone"; ci-smoke's app part, the default engine),
+  `camera-check.py [--engine apksim|art] [LAUNCHER]` (the same for pictures: what a program sends over `camerawatch` is what an
+  app's cameras see, and `webcam.py`'s where there is an `ffmpeg`, which the image lacks; media.md "Camera"; ci-smoke's app part, the default engine), `webcam.py [PORT]` (the computer's camera, or a clip, for an app's cameras),
   `serve-audio-check.py URL APP_ID [--opus required] [--decode-exec CMD]` (a tab's sound, docs/serve.md "Sound": `u`
   messages for a tab that did not ask for Opus, `o` messages for one that did, their TOC bytes and 20 ms steps, the
   packets decoded with libopus, here or in the image through `--decode-exec "docker exec -i NAME"`, into the test app's
@@ -1371,6 +1386,14 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   open pull requests with the same head commit share one status, which waits while either does. Not covered:
   whoever is on the ruleset's bypass list can still merge without it.
 
+  `.github/workflows/art-support.yml`: sets the `art-support` commit status the same way (`scripts/art-support.py`,
+  `--self-test` in the quick checks). A pull request that changes `runtime/src`, `runtime/stubs`, `native/`, a launcher or
+  `build.gradle.kts` has to change `art/` too (its tests aside), or say `ART: shared: WHY` or `ART: not needed: WHY` under
+  "Both engines", or have the label `art-later` from a maintainer. It sees only that a reason was given; whether it is
+  true is the reviewer's to judge. It runs after `outside-review.yml`, after `art-edits.yml` (a changed description or
+  label) and every half hour, and reads all open pull requests in one GraphQL request. Pull requests
+  opened before 2 January 2027 pass. One that changes ART alone is not asked about the default engine.
+
   `.github/workflows/agent-review.yml`: sets the `agent-review` commit status (`scripts/agent-review.py`, `--self-test` in
   the quick checks): an agent reviewed the pull request's current change and left nothing serious open, so whoever
   approves it can look at its scope and fit alone. `scripts/agent-review.py post` writes the receipt, a comment with the
@@ -1665,13 +1688,13 @@ launcher defaults or adding runtime dependencies):
   blocked waiting for CI checks or review, prefer the host's completion notifications or PR watch over repeated polling
   (`sleep` loops or repeated `gh pr checks` calls); exempt skills that explicitly require a foreground watch (such as
   `.claude/skills/release/SKILL.md`), and allow one `gh pr checks N --required --watch` call when the host has no PR
-  watch. Preserve every required gate (`linux-smoke`, `startup-gate`, `release-checks`, `outside-approval`, and the
+  watch. Preserve every required gate (`linux-smoke`, `startup-gate`, `release-checks`, `art-support`, `outside-approval`, and the
   `pr-reviewer` pass). Do not reuse a cross-session status cache and do not enable GitHub auto-merge
   (`.claude/hooks/guard-command.py` blocks `--auto` because it squashes with the account email instead of the noreply
   address). On completion, take one fresh read of the PR
   (`gh pr view N --json headRefOid,state,mergeStateStatus,statusCheckRollup`) to verify `headRefOid` still matches the
-  reviewed/pushed commit and that all four required check names (`linux-smoke`, `startup-gate`, `release-checks`,
-  `outside-approval`) are present on that head and have passed or been skipped by CI (some required checks appear late).
+  reviewed/pushed commit and that all five required check names (`linux-smoke`, `startup-gate`, `release-checks`,
+  `art-support`, `outside-approval`) are present on that head and have passed or been skipped by CI (some required checks appear late).
 - **Local jobs: fewer empty continuation turns.** Keep host-specific wait defaults outside the `apksim` launcher and
   shared runtime. For local builds, checks and scripts (`build.sh`, `train.sh`, `run-quick-checks.py`, `*-check.*`),
   request a longer bounded first wait (for example 10–15 s) only when no independent work or interactive input is
@@ -1811,7 +1834,8 @@ and a temporary-directory cleanup error can hide the failed assertion.
 The `mac-native` job builds ART and runs `python3 scripts/art-check.py` against the checkout and the
 same sample APKs as the Linux suite. On pull requests, `art_re` in scripts/ci-changes.sh selects this job
 and release.yml's package check for changes to the engine, its shared Java sources, options and resources
-(including text files). Run `art/kit/build.sh` after editing the platform classes in `art/kit/src`.
+(including text files). Run `art/kit/build.sh` after editing the platform classes in `art/kit/src`,
+the guest half of plugins in `art/kit/plugin` or the plugin API, and `testapks/guest-plugin/build.sh` after editing those fixtures.
 It rebuilds the committed DEX and records a checksum of the sources and DEX in `art/kit/kit.sha256`.
 The Mac job checks that checksum without an Android SDK. `art_tests_re` selects the Mac job alone for changes to the standalone tests.
 

@@ -138,12 +138,12 @@ public final class Devices {
     /** Hidden, and what serial apps fall back to by reflection, with channel 1. */
     @Implementation
     protected BluetoothSocket createRfcommSocket(int channel) {
-      return dev.apksim.Rfcomm.socket(self, dev.apksim.Rfcomm.SERIAL_PORT);
+      return dev.apksim.Rfcomm.socket(self, dev.apksim.ClassicDevices.SERIAL_PORT);
     }
 
     @Implementation
     protected BluetoothSocket createInsecureRfcommSocket(int channel) {
-      return dev.apksim.Rfcomm.socket(self, dev.apksim.Rfcomm.SERIAL_PORT);
+      return dev.apksim.Rfcomm.socket(self, dev.apksim.ClassicDevices.SERIAL_PORT);
     }
 
     @Implementation

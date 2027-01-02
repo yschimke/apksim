@@ -48,7 +48,7 @@ public final class Bluetooth {
   /** At the application's (a test's) start: the launch's state (lazy unless --bluetooth/--ble is set). */
   static void beforeApplicationOnCreate(Application app) {
     ClassicBluetooth.reset(app);
-    SystemBroadcasts.ShadowSimAudioManager.forgetCallbacks();
+    SystemBroadcasts.AudioListeners.forget();
     boolean explicit = System.getProperty("apksim.bluetooth") != null || System.getProperty("apksim.ble") != null;
     if (explicit || TestActivities.testRun()) {
       pendingApp = null;
@@ -143,7 +143,7 @@ public final class Bluetooth {
     boolean devices = op.matches("devices|connect|pair|disconnect|forget|battery|rfcomm");
     if (!devices && !op.matches("on|enable|1|off|disable|0|toggle")) return Answers.failed(USAGE);
     if (!supported(app)) return Answers.failed("error: the device has no Bluetooth (android.hardware.bluetooth is off)");
-    if (devices) return ClassicBluetooth.command(app, a);
+    if (devices) return ClassicBluetooth.DEVICES.command(a);
     boolean want;
     synchronized (LOCK) {
       // The adapter's own state, which the app may have changed (enable()/disable()), read and switched in one go.
@@ -190,9 +190,10 @@ public final class Bluetooth {
         // receiver that scans or connects at once finds it in the state the broadcast says.
         if (step == target) {
           pending.add(() -> dev.apksim.ble.Ble.adapterSwitched(want));
-          if (!want) pending.add(() -> ClassicBluetooth.adapterOff(app));
+          if (!want) pending.add(() -> ClassicBluetooth.DEVICES.adapterOff());
         }
         pending.add(() -> app.sendBroadcast(intent));
+        if (step == target) pending.add(() -> ClassicBluetooth.switched(want));
         now = step;
       }
     }
@@ -377,7 +378,7 @@ public final class Bluetooth {
     @Override
     protected int getProfileConnectionState(int profile) {
       connect("getProfileConnectionState");
-      return ClassicBluetooth.any(profile) ? BluetoothProfile.STATE_CONNECTED : super.getProfileConnectionState(profile);
+      return !ClassicBluetooth.DEVICES.connected(profile).isEmpty() ? BluetoothProfile.STATE_CONNECTED : super.getProfileConnectionState(profile);
     }
 
     /** A2DP's and HFP's proxies list ClassicBluetooth's devices; the other profiles stay Robolectric's. */
@@ -392,7 +393,8 @@ public final class Bluetooth {
     @Implementation
     @Override
     protected void closeProfileProxy(int profile, BluetoothProfile proxy) {
-      if (profile != BluetoothProfile.A2DP && profile != BluetoothProfile.HEADSET) super.closeProfileProxy(profile, proxy);
+      if (profile == BluetoothProfile.A2DP || profile == BluetoothProfile.HEADSET) ClassicBluetooth.close(proxy);
+      else super.closeProfileProxy(profile, proxy);
     }
 
     /** The system side of BluetoothGatt and BluetoothLeScanner: apksim's scripted peripherals (Ble). */

@@ -32,9 +32,10 @@ final class Framework {
   static final String COMPONENT = "Landroid/content/ComponentName;";
   static final String FRAME = "Landroid/widget/FrameLayout;";
 
-  /** What to start: null info for a system screen, or without a manifest. */
-  record Start(Obj intent, ArtManifest.Info info, int request, Screen from, int peerToken) {
-    Start(Obj intent, ArtManifest.Info info, int request, Screen from) { this(intent, info, request, from, 0); }
+  /** What to start: null info for a system screen, or without a manifest. TASK: {@link AppTask#asked}. */
+  record Start(Obj intent, ArtManifest.Info info, int request, Screen from, int peerToken, AppTask task) {
+    Start(Obj intent, ArtManifest.Info info, int request, Screen from) { this(intent, info, request, from, 0, null); }
+    Start(Obj intent, ArtManifest.Info info, int request, Screen from, int peerToken) { this(intent, info, request, from, peerToken, null); }
   }
   PeerApps peers;
   int lastTaskId;
@@ -86,6 +87,7 @@ final class Framework {
   final AndroidContext context;
   ArtManifest manifest;
   ServicePlugins plugins;
+  GuestPlugins.Installed guestPlugins;
   Object app;
   final List<Object> componentCallbacks = new java.util.concurrent.CopyOnWriteArrayList<>();
   final List<Object> applicationCallbacks = new ArrayList<>();
@@ -105,6 +107,7 @@ final class Framework {
   final AtomicInteger nextViewId = new AtomicInteger(1);
   volatile boolean modalAttached;
   final Behind behind = new Behind(this);
+  Runnable onCancelInput; // a press on a button of the stream's bar is not the app's, so its owner drops it
   final ArtLauncher launcher;
 
   Framework(Vm vm, String packageName) {
@@ -155,6 +158,7 @@ final class Framework {
     }
     vm.call(app, "attachBaseContext", "(Landroid/content/Context;)V", base);
     if (plugins != null) plugins.install();
+    if (guestPlugins != null) guestPlugins.install();
     Providers.start(vm);
     if (vm.processes != null) vm.processes.ready();
     if (vm.instrumentation != null) vm.instrumentation.application(vm, app, "PRE_ON_CREATE");
@@ -276,11 +280,12 @@ final class Framework {
     String target = "L" + name.replace('.', '/') + ";";
     Screen old = replaced == null ? stack.peek() : null;
     if (old != null) pause(old);
+    Intents.arrived(vm, launch.intent, vm.loaders.app());
     boolean remote = vm.processes != null && vm.processes.away(info);
     Obj activity = remote ? new Obj(target) : Factory.make(vm, ArtManifest.Kind.ACTIVITY, name, launch.intent);
     if (!vm.isInstance(activity, ACTIVITY)) throw new IllegalArgumentException("Not an Activity: " + target);
     Screen screen = new Screen(this, activity, launch.intent);
-    screen.task = replaced == null ? AppTask.join(this, screen) : replaced.task;
+    screen.task = replaced == null ? AppTask.join(this, screen, launch.task) : replaced.task;
     screen.info = info;
     screen.request = launch.request;
     screen.caller = launch.from;
@@ -328,7 +333,7 @@ final class Framework {
     }
     for (int i = pending.size(); i > 0; i--) {
       Start entry = pending.removeFirst();
-      pending.addLast(entry.from == old ? new Start(entry.intent, entry.info, entry.request, next) : entry);
+      pending.addLast(entry.from == old ? new Start(entry.intent, entry.info, entry.request, next, entry.peerToken, entry.task) : entry);
     }
     next.resultKey = old.resultKey;
     next.noHistory = old.noHistory;
@@ -368,6 +373,7 @@ final class Framework {
   private void deliver(Screen screen) {
     while (!screen.results.isEmpty()) {
       Result r = screen.results.remove();
+      Intents.arrived(vm, r.data, vm.loaders.app());
       if (!screen.lifecycle.result(r.request, r.code, r.data)) vm.call(screen.activity, "onActivityResult", "(IILandroid/content/Intent;)V", r.request, r.code, r.data);
     }
   }
@@ -393,6 +399,7 @@ final class Framework {
   record Result(int request, int code, Obj data) {}
 
   void destroy(Screen screen) {
+    closing.remove(screen); // one that had finished itself goes here with others
     if (vm.bundles != null) vm.bundles.finishing(vm, screen);
     boolean foreground = stack.peek() == screen;
     pause(screen);
@@ -436,7 +443,7 @@ final class Framework {
     }
     if (peers != null) peers.finished(screen);
     prompts.finished(screen);
-    if (stack.isEmpty() && launcher.enabled()) launcher.showDefault();
+    if (stack.isEmpty() && launcher.enabled() && !behind.locked) launcher.showDefault(); // else once it is unlocked
   }
 
   Screen lastStarted;
@@ -499,7 +506,8 @@ final class Framework {
 
   private void leaveLauncher() {
     launcher.leave();
-    behind.away = behind.locked = false;
+    behind.away = false;
+    behind.unlock();
   }
 
   void closeAll() {
@@ -513,7 +521,14 @@ final class Framework {
     }
   }
 
+  void cancelStreamInput() { if (onCancelInput != null) onCancelInput.run(); }
+
   void clearForRestart() {
+    // A touch or drag left open ends with its windows, so that the new screen gets the next one from its beginning.
+    commands.cancelInput();
+    windows.cancelInput();
+    cancelStreamInput();
+    commands.dropTouch();
     closeAll();
     // Destroying the last activity shows the launcher again. A synchronous
     // start skips Launches, which normally brings the new task to the front.

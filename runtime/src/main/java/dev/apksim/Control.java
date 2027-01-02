@@ -21,6 +21,11 @@ final class Control {
     final String[] args;
     // A socket thread waits until this command finishes before it admits another on this client.
     WriteLease.Client client;
+    /**
+     * For a `touch down` or `touch cancel` of UiAutomation's (ShadowSimUiAutomation): the gesture it begins, or the only one
+     * it may cancel, as another touch may have taken its place by then. 0 for any. Of this process's Host alone.
+     */
+    long gesture;
     private final CountDownLatch done = new CountDownLatch(1);
     private String result = "ok";
     private boolean failed;
@@ -51,6 +56,11 @@ final class Control {
     String await() throws InterruptedException {
       done.await();
       return result;
+    }
+
+    /** After {@link #await}: whether {@link #fail} ended it. {@link Answers#isFailed} knows that on the command's thread only. */
+    boolean failed() {
+      return failed;
     }
   }
 
@@ -132,8 +142,8 @@ final class Control {
           return;
         }
         if (args[0].equals("rfcommwatch")) {
-          // rfcommwatch: this connection is told what the app does on its serial Bluetooth sockets (Rfcomm).
-          Rfcomm.serve(in, out);
+          // rfcommwatch: this connection is told what the app does on its serial Bluetooth sockets (RfcommSockets).
+          ClassicBluetooth.DEVICES.sockets.serve(socket, in, out);
           return;
         }
         if (args[0].equals("relaywatch")) {
@@ -181,6 +191,25 @@ final class Control {
           // micwatch: this connection is told when the app records and feeds its microphone, `pcm RATE BASE64` (MicFeed).
           if (!Microphone.serve(in, out)) continue;  // refused: still a control connection
           return;
+        }
+        if (args[0].equals("camerawatch")) {
+          // camerawatch: this connection is told which cameras the app opens and sends what they see, `frame BASE64` (CameraFeed).
+          if (!Cameras.serve(in, out)) continue;  // refused: still a control connection
+          return;
+        }
+        if (args[0].equals("blewatch")) {
+          // blewatch: this connection hears what the app does with the BLE peripherals and can answer for its own (BleFeed).
+          // `ble` first, through Host's loop: it answers once the app is up and its deferred Bluetooth is there.
+          Pending ready = new Pending(new String[] {"ble"});
+          ready.client = client;
+          submit(ready);
+          String reply = ready.await();
+          if (!ready.failed) {
+            dev.apksim.ble.Ble.serve(in::readLine, out);
+            return;
+          }
+          out.println(answer(reply, true, checked));
+          continue;
         }
         if (args[0].equals("tabshell")) {
           // tabshell: an adb shell line from a browser tab (TabShell), run here: its commands wait for Host's loop.

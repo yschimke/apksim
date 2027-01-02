@@ -152,6 +152,22 @@ final class Broadcasts {
     registered(action, extras);
   }
 
+  /** With MANIFEST also to the receivers of this process that the manifest declares. */
+  void bluetooth(String action, Map<String, Object> extras, boolean manifest) {
+    registered(action, extras);
+    if (!manifest) return;
+    Intents event = new Intents();
+    event.action = action;
+    event.extras().values.putAll(extras);
+    Obj sent = Intents.peer(event);
+    String process = vm.processes == null ? null : Processes.name(vm);
+    for (var found : Packages.resolve(vm, sent, Kind.RECEIVER, 0)) {
+      if (process != null && !found.info().process().equals(process)) continue;
+      Target target = new Target(vm.framework.app instanceof Obj app ? app : null, null, found.info(), null, 0);
+      Tasks.post(vm, null, () -> run(target, Intents.copy(sent), new Pending(false, false)));
+    }
+  }
+
   synchronized void registered(String action, Map<String, Object> extras) {
     Intents event = new Intents();
     event.action = action;
@@ -193,7 +209,7 @@ final class Broadcasts {
     }
     if (receiver != null) for (Obj intent : held)
       Tasks.post(vm, handler, () -> deliver(context, receiver, Intents.copy(intent), new Pending(false, true)));
-    return held.isEmpty() ? null : Intents.copy(held.get(0));
+    return held.isEmpty() ? null : Intents.arrived(vm, Intents.copy(held.get(0)), receiver == null ? vm.loaders.app() : vm.loaders.defining(receiver.type));
   }
 
   private ArtFilter copy(ArtFilter filter) {
@@ -249,6 +265,7 @@ final class Broadcasts {
 
   private void deliver(Obj context, Obj receiver, Obj intent, Pending pending) {
     if (!(receiver.data instanceof Dynamic.Target)) receiver.data = pending;
+    Intents.arrived(vm, intent, vm.loaders.defining(receiver.type));
     try { vm.call(receiver, "onReceive", "(" + CONTEXT + Intents.TYPE + ")V", context, intent); }
     finally { if (!pending.async) finish(pending); }
   }
@@ -521,6 +538,7 @@ final class Broadcasts {
       case "getResultExtras(Z)" + B -> {
         if (pending == null) return null;
         if (pending.extras == null && (int) a[0] != 0) pending.extras = Extras.peer(new Extras());
+        if (vm.framework.guestPlugins != null && pending.extras != null && !result) pending.extras = Extras.arrived(pending.extras, vm.loaders.defining(self.type));
         return pending.extras;
       }
     }

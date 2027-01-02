@@ -1,12 +1,16 @@
 package dev.apksim.composeapp
 
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Looper
+import android.util.Base64
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -16,15 +20,20 @@ import androidx.webkit.WebViewFeature
 import dev.apksim.plugin.part.Late
 import dev.apksim.plugin.part.Pong
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -46,11 +55,16 @@ class WebViewInterceptTest {
   private val heard = CopyOnWriteArrayList<String>()
   private val requests = CopyOnWriteArrayList<WebResourceRequest>()
 
+  private val servers = mutableListOf<ServerSocket>()
+
   @get:Rule val timeout: Timeout = Timeout.seconds(60)
 
   @Before fun needsAWebView() = assumeTrue("no -e webview true", InstrumentationRegistry.getArguments().getString("webview") == "true")
 
-  @After fun destroy() = onMain { for (v in views) v.destroy() }
+  @After fun destroy() {
+    for (s in servers) s.close()
+    onMain { for (v in views) v.destroy() }
+  }
 
   private fun <T> onMain(block: () -> T): T {
     val result = AtomicReference<Result<T>>()
@@ -80,6 +94,7 @@ class WebViewInterceptTest {
     }
     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
       heard += "http ${request.url} ${response.statusCode} ${if (request.isForMainFrame) "main" else "part"}"
+      if (request.url.path == "/gone.png") heard += "${response.reasonPhrase}, headers ${response.responseHeaders != null}"
     }
   }
 
@@ -118,6 +133,168 @@ class WebViewInterceptTest {
   }
 
   private fun of(path: String) = requests.filter { it.url.path == path }
+
+  /** As a phone's WebView 159: after onPageFinished, the page's own icons, the last first, or else the site's /favicon.ico. */
+  @Test fun aSiteIsAskedForItsIcon() {
+    val png = ByteArrayOutputStream().also { Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    val picture = "data:image/png;base64," + Base64.encodeToString(png, Base64.NO_WRAP)
+    val pages = mapOf(
+      "/many" to (0..16).joinToString("") { "<link rel=icon href=/i$it>".repeat(2) },
+      "/large" to "<link rel=icon href=/large.png>",
+      "/none" to "", "/inside" to "<link rel=icon href='$picture'>", "/mixed" to "<link rel=icon href='http://plain.invalid/one.png'>", "/gone" to "<link rel=icon href=/gone.png>", "/links" to "<link rel=icon href=/one.png><link rel='shortcut icon' href=/two.png><link rel=icon href=/print.png media=print>",
+      "/data" to "<link rel=icon href='data:,'>", "/touch" to "<link rel=apple-touch-icon href=/touch.png><link rel=mask-icon href=/mask.svg>", "/body" to "<p>text</p><link rel=icon href=/late.png>")
+    val web = web(object : Client({ r ->
+      pages[r.url.path]?.let { text("<title>t</title>$it<p>x") } ?: when (r.url.path) {
+        "/large.png" -> {
+          val bytes = ByteArrayOutputStream()
+          Bitmap.createBitmap(1025, 1024, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, bytes)
+          WebResourceResponse("image/png", null, ByteArrayInputStream(bytes.toByteArray()))
+        }
+        "/one.png", "/two.png" -> WebResourceResponse("image/png", null, ByteArrayInputStream(png))
+        "/gone.png" -> WebResourceResponse("image/png", null, ByteArrayInputStream(png)).apply { setStatusCodeAndReasonPhrase(404, "Gone") }  // no headers given
+        else -> null
+      }
+    }) {
+      override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) { heard += "started $url ${favicon?.width}" }
+    })
+    onMain { web.webChromeClient = object : WebChromeClient() { override fun onReceivedIcon(view: WebView, icon: Bitmap) { heard += "icon ${icon.width}" } } }
+    fun icons(path: String, vararg wanted: String) {
+      loads(web, "$HOST$path")
+      waitFor("the icons of $path") { requests.size >= 1 + wanted.size }
+      Thread.sleep(150)
+      assertEquals(path, listOf(path).plus(wanted).sorted(), requests.map { it.url.path!! }.sorted())
+      for (r in requests.drop(1)) assertEquals("$path: ${r.url}", "GET false false true", "${r.method} ${r.isForMainFrame} ${r.hasGesture()} ${r.requestHeaders["Accept"]?.startsWith("image/")}")
+    }
+    icons("/none", "/favicon.ico")
+    waitFor("its error") { heard.any { it.startsWith("error $HOST/favicon.ico") && it.endsWith("part") } }
+    assertEquals("after the page", listOf("started $HOST/none null", "finished $HOST/none", "resource $HOST/favicon.ico"), heard.filter { !it.startsWith("error") })
+    assertNull(onMain { web.favicon })
+    icons("/links", "/one.png", "/two.png")
+    waitFor("both") { heard.count { it == "icon 16" } == 2 }
+    assertEquals("nothing of what the app has answered", emptyList<String>(), heard.filter { it.startsWith("resource") || it.startsWith("error") })
+    assertEquals(16, onMain { web.favicon?.width })
+    icons("/data")
+    assertEquals("the last there was", "started $HOST/data 16", heard.first())
+    icons("/inside")
+    waitFor("the picture in the address") { heard.contains("icon 16") }
+    icons("/mixed")  // http of an https page, which the settings do not let through
+    icons("/gone", "/gone.png")
+    waitFor("the app's own 404") { heard.contains("http $HOST/gone.png 404 part") }
+    waitFor("its reason") { heard.contains("Gone, headers true") }
+    assertEquals("no picture", 0, heard.count { it.startsWith("icon") })
+    icons("/gone")  // not again
+    if (runCatching { Class.forName("dev.apksim.Host", false, WebView::class.java.classLoader) }.isSuccess) {
+      icons("/many", *(1..16).map { "/i$it" }.toTypedArray())
+      icons("/large", "/large.png")
+      loads(web, "$HOST/data")
+      assertEquals("the oversized icon was ignored", 16, onMain { web.favicon?.width })
+    }
+    icons("/touch", "/favicon.ico")
+    icons("/body", "/favicon.ico")
+    loads(web, "$HOST/text") { it.loadDataWithBaseURL("$HOST/text", "text", "text/html", "utf-8", null) }
+    waitFor("a text's site") { of("/favicon.ico").size == 1 }
+    onMain { web.settings.blockNetworkLoads = true }
+    icons("/none", "/favicon.ico")
+    waitFor("the refusal") { heard.contains("error $HOST/favicon.ico -1 net::ERR_CACHE_MISS part") }
+    loads(web, "about:blank")
+    Thread.sleep(150)
+    assertEquals("no site", emptyList<String>(), requests.map { it.url.path }.filter { it != null && it.contains("icon") })
+  }
+
+  @Test fun aPublicIconLastsOnlyInItsViewAndWhileFresh() {
+    assumeTrue(runCatching { Class.forName("dev.apksim.Host", false, WebView::class.java.classLoader) }.isSuccess)
+    val png = ByteArrayOutputStream().also { Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    // Only what a server answers is kept, so the picture is one's: this Mac's own. The app is still asked about each request for it.
+    // Not where no server is reached: without the INTERNET permission, and under --no-network.
+    if (context.checkSelfPermission(android.Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED || System.getProperty("apksim.noNetwork") == "true") return
+    val policy = AtomicReference(mapOf("Cache-Control" to "public, max-age=60"))
+    val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    servers += server
+    thread(isDaemon = true) {
+      while (!server.isClosed) runCatching {
+        server.accept().use { socket ->
+          val lines = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+          while (!lines.readLine().isNullOrEmpty()) Unit
+          val head = mapOf("Content-Type" to "image/png", "Content-Length" to "${png.size}", "Connection" to "close") + policy.get()
+          socket.getOutputStream().write(("HTTP/1.1 200 OK\r\n" + head.entries.joinToString("") { "${it.key}: ${it.value}\r\n" } + "\r\n").toByteArray() + png)
+        }
+      }
+    }
+    fun site() = web { r ->
+      if (r.url.path == "/picture.png") null
+      else text("<title>site</title><link rel=icon href='http://127.0.0.1:${server.localPort}/picture.png'><p>page")
+    }.also { w ->
+      onMain { w.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW }
+      onMain { w.webChromeClient = object : WebChromeClient() {
+        override fun onReceivedIcon(view: WebView, icon: Bitmap) { heard += "icon " + icon.width }
+      } }
+    }
+    var page = 0
+    fun visit(w: WebView, fetched: Boolean) {
+      loads(w, "$HOST/page${++page}")
+      waitFor("icon on page $page") { heard.contains("icon 16") }
+      assertEquals("page $page", if (fetched) 1 else 0, of("/picture.png").size)
+    }
+    val first = site()
+    visit(first, true)
+    visit(first, false)
+    visit(site(), true)
+    onMain { first.clearCache(false) }
+    visit(first, true)
+    onMain { first.clearCache(true) }
+    for (rule in listOf("public, max-age=60, no-store", "private, max-age=60", "public, no-cache, max-age=60", "public", "public, max-age=0")) {
+      policy.set(mapOf("Cache-Control" to rule))
+      visit(first, true)
+    }
+    for (header in listOf("Age" to "60", "Vary" to "Cookie", "Set-Cookie" to "test=1")) {
+      policy.set(mapOf("cache-control" to "public, max-age=60", header))
+      visit(first, true)
+    }
+    policy.set(mapOf("Cache-Control" to "public, max-age=1"))
+    visit(first, true)
+    Thread.sleep(1100)
+    visit(first, true)
+  }
+
+  /** A page on a server of the app's own has its icon wherever the page itself is there: under --no-network too. */
+  @Test fun aPageOfThisDevicesServerHasItsIcon() {
+    if (context.checkSelfPermission(android.Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED) return
+    val png = ByteArrayOutputStream().also { Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    servers += server
+    thread(isDaemon = true) {
+      while (!server.isClosed) runCatching {
+        val one = server.accept()
+        thread(isDaemon = true) { runCatching { one.use { socket ->  // WebKit may connect ahead and say nothing
+          val lines = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+          val icon = lines.readLine().startsWith("GET /favicon.ico ")
+          while (!lines.readLine().isNullOrEmpty()) Unit
+          val body = if (icon) png else "<title>own</title><p>page".toByteArray()
+          socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: ${if (icon) "image/png" else "text/html"}\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray() + body)
+        } } }
+      }
+    }
+    val web = web { null }
+    onMain { web.webChromeClient = object : WebChromeClient() { override fun onReceivedIcon(view: WebView, icon: Bitmap) { heard += "icon ${icon.width}" } } }
+    loads(web, "http://127.0.0.1:${server.localPort}/")
+    waitFor("the icon") { heard.any { it.startsWith("icon") || it.startsWith("error") } }
+    assertEquals("$heard", listOf("icon 16"), heard.filter { it.startsWith("icon") || it.startsWith("error") })
+  }
+
+  /** Also one the app lets be cached: what it answers itself is not kept, so it is asked again for the next page. */
+  @Test fun anIconTheAppAnswersIsAskedForAgain() {
+    val png = ByteArrayOutputStream().also { Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    val web = web { r ->
+      if (r.url.path == "/own.png") WebResourceResponse("image/png", null, 200, "OK", mapOf("Cache-Control" to "public, max-age=60"), ByteArrayInputStream(png))
+      else text("<link rel=icon href=/own.png><p>x")
+    }
+    onMain { web.webChromeClient = object : WebChromeClient() { override fun onReceivedIcon(view: WebView, icon: Bitmap) { heard += "icon ${icon.width}" } } }
+    for (path in listOf("/one", "/two")) {
+      loads(web, "$HOST$path")
+      waitFor("the icon of $path") { heard.contains("icon 16") }
+      assertEquals(path, 1, of("/own.png").size)
+    }
+  }
 
   @Test fun aPageAndItsPartsAreTheApps() {
     val web = web { request ->

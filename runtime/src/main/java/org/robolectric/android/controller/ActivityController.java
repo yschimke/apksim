@@ -658,7 +658,6 @@ public class ActivityController<T extends Activity>
           instantiateActivity(
               (Class<T>) component.getClass(),
               component.getIntent() != null ? component.getIntent() : getIntent());
-      if (dev.apksim.Device.headset()) dev.apksim.xr.XrScene.madeAgain(component, recreatedActivity);
       final org.robolectric.shadows.ActivityReflector activityReflector =
           reflector(org.robolectric.shadows.ActivityReflector.class, recreatedActivity);
 
@@ -709,6 +708,7 @@ public class ActivityController<T extends Activity>
 
             // Setup controller for the new activity
             attached = false;
+            if (dev.apksim.Device.headset()) dev.apksim.xr.XrScene.madeAgain(component, recreatedActivity);  // onStop may change its space
             component = recreatedActivity;
             this.activityReflector = activityReflector;
 

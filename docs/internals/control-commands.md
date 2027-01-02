@@ -103,7 +103,7 @@ which view takes it), `skin [NAME|off]` (`Skinning`: a stored skin around the sc
 tab, or in canvas mode, it only hides the window),
 `animscale 10|1|0|toggle`, `memory [moderate|low|critical]`, `home`/`resume`, `lock`/`unlock` (a click on the window
 also returns), `open URL` (deep link into the app, `DeviceControls.link`: the activity a browser's intent (VIEW, BROWSABLE) resolves to, else, for a filter with DEFAULT but not BROWSABLE, the plain VIEW of `am start -a VIEW -d URL` (issue 1046: links kept for test automation or other apps answered "no activity in PKG handles URL"); `restart URL` resolves the same way; `adb-check.py` compares both with `am start`, with and without `-p`, on the test app's `apksim-qa://` links. A redirect from the Mac's sign-in session needs BROWSABLE, as from a browser; `am start -c android.intent.category.BROWSABLE` asks for one), `clipboard [set TEXT]`, `record start [file.mov|file.mp4]|stop|toggle` (Mac
-window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to the stop time, so the file lasts as long as the recording), `reveal` (the screenshots folder in the Finder; an error in Beam), `pinch CX CY FROM TO [ms]` (two fingers), `rotate left|right|portrait|landscape`,
+window only; a `.mp4` name gets MP4, else QuickTime; the last picture is held to the stop time, so the file lasts as long as the recording), `reveal` (the screenshots folder in the Finder; an error in Beam), `pinch CX CY FROM TO [ms]` (two fingers), `rotate left|right|portrait|landscape|0|90|180|270` (the last four: the display's rotation, whatever it is now),
 `zoom actual|fit|in|out` (window size only), `permission [allow|deny|grant NAME|revoke NAME|reset|policy [ask|grant|deny]]` (`policy`: `--permissions`, changed for the requests from now on; what the app holds stays),
 `notifications [open N|KEY|last|clear|watch|shell|actions N|action KEY N|reply N TEXT|ongoing [N]|dismiss KEY]` (`Notifications`; for the system
 shell, `apksim os`: `watch` prints `[apksim] system: notifications` at each change to what is shown, `shell` answers
@@ -115,7 +115,8 @@ PendingIntent is FLAG_IMMUTABLE gets no text, and the answer says so; `ongoing` 
 `last` is the newest of those shown: not one taken back, nor a group's summary beside its group, and none without the notification permission;
 `notification-reply-check.sh`. `open`, `action`, `reply`, `ongoing N` and a click on the banner bring the app back
 from the home or lock screen when the intent starts an activity of the app, as its task comes to the front on a device, and
-leave it there for a broadcast, a service or another app's activity (issue 1358). The start is for no
+leave it there for a broadcast, a service or another app's activity (issue 1358). But `open` unlocks a locked phone whatever it starts, on both engines, as AOSP 16's
+`StatusBarNotificationActivityStarter` does, while a button with a broadcast or a service does not (`StatusBarRemoteInputCallback`). The start is for no
 result, so a running `singleTask` activity gets it as onNewIntent (Robolectric's `PendingIntent.send` gives request code 0). One posted without POST_NOTIFICATIONS (target 33 and up) is dropped once the log
 has said so, unless it is a foreground service's: `getActiveNotifications()` no longer lists it. `scripts/push-check.py` on
 `testapks/push-fixture`), `backgesture start X Y left|right | progress X Y P | cancel
@@ -172,7 +173,10 @@ The stand-in is a system package named Files and comes last (priority -1; a
 device's has 100, and offers the others' pickers inside it): the app's own picker for the type opens before it, then another app's under `apksim os`, also
 one its PackageManager does not show (`Host.updateActivityStack`; `crossapp-check.py`), and only then the file panel. The launcher sandbox blocks ~/Documents and ~/Desktop, so pick from
 Downloads. ACTION_SEND (and choosers) go to the Mac share menu and the log, also when started for a result, which is then RESULT_CANCELED as a
-device's chooser answers.
+device's chooser answers. `VIEW` of a `content:` picture or PDF that no activity of the app takes is copied to the temp
+folder, its extension chosen by the type (the provider's, for `image/*`), and opened on the Mac (Preview); leading dots are removed first (an empty name becomes `shared`), and each address has a folder of its own, so two files of one name
+are two copies. The viewer comes to the front only for an app launched with `--window front`, else it opens behind (`open -g`). In Beam or headless it is only
+logged (`[apksim] viewed:`). Other types stay unhandled. Checked by `apksim://documents` in `ci-smoke.sh`.
 A folder or a place to save (`DocumentChooser`, `DeviceDocuments` in storage-and-device.md): a dialog over the activity that asked, with the
 folders of /sdcard (it opens where EXTRA_INITIAL_URI says, else in Download for a file and at the top for a folder), "New folder", a name field for a file, and "Use this folder" or "Save". The app's own framework draws it, so every kind of run
 has a way to answer (a window, headless with `tap-text`, serve and beam, whose tabs may not send `pick`), and no Mac panel, native code or sandbox
@@ -251,8 +255,16 @@ setAlarmClock) fire from Host's loop once `SimClock` reaches them, so within its
 (`TimeZones.ShadowSimAlarmManager.fireWallClockAlarms`; Robolectric posts them at their time since 1970 minus
 elapsedRealtime, decades ahead): `clock` makes them due, earliest first, a repeating one fires once for all the times
 it missed, and `settle` waits for one due within its horizon (`apksim://alarms`, `ci-smoke.sh`). All contexts'
-AlarmManagers share one list (Robolectric keeps one each). `jobs [run ID]`, `services`, `alarms` list
-them, with `--processes declared` those of every process.
+AlarmManagers share one list (Robolectric keeps one each). `jobs [run ID]`, `services`, `alarms` list them, with
+`--processes declared` those of every process.
+A job's service is called as a device's scheduler calls it (`JobRun`): a `JobService` directly, any other through the binder of
+its `onBind` (androidx's `JobIntentService` is a plain `Service` with a `JobServiceEngine`; it failed with a ClassCastException).
+Its `JobParameters` have a callback, so `dequeueWork` and `completeWork` work: `ShadowSimJobScheduler` keeps what
+`JobScheduler.enqueue` was given, which Robolectric drops, by package, namespace and job id. A job that asks for more when nothing is left or out ends there.
+Each enqueue copies its item.
+A job the app declares finished goes with its work, completed or not, a periodic one's too (it stays, without it), and so does a cancelled one; the same id scheduled again
+gets the work of the job it replaces, what a run holds first and with a higher delivery count (AOSP's `JobStatus`). Checked by `apksim://jobs` in `ci-smoke.sh`. Not
+done: `onStopJob` for a job that is cancelled or replaced while it runs (the new one waits until the old one ends), a stop for a change of constraints, a reschedule asked for in `jobFinished` (the job ends), the BIND_JOB_SERVICE permission check.
 Bound services (`BoundServices`, from `TestActivities.ShadowSimInstrumentation`'s bindService/unbindService, so in
 test runs and running instances alike): Robolectric never runs a service on bind and calls onServiceConnected with a
 registered binder, else with (null, null). For a service in the app's own manifest apksim binds as a device does: a
@@ -290,22 +302,28 @@ ART's `Broadcasts.push` parses the payload with `PushPayload`, sets the sender, 
 resolves a manifest receiver. The app's own receiver handles delivery. The portable cloud messaging
 plugin answers Messenger acknowledgements offline. The fixture checks both simple and JSON data
 messages in the foreground, without obtaining a token.
-`ble [add FILE|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
+`ble [add FILE|JSON|PRESET[:ADDR]|remove ADDR|all|rssi ADDR N|notify|set ADDR CHAR HEX|disconnect ADDR]` and `--ble FILE|PRESET`
 (`dev.apksim.ble`, docs/ble.md): scripted BLE peripherals that the framework's own BluetoothLeScanner and BluetoothGatt
 find and talk to (apksim answers their IBluetoothScan/IBluetoothGatt binders), in running instances and test runs
 (`BleTest`; `scripts/ble-check.py` drives `apksim://ble`).
+`blewatch` (`BleFeed`, docs/ble.md): this connection is told what the app does with the BLE peripherals, `ble ADDRESS EVENT...`, and is asked
+for what it reads, writes and subscribes to on those that it adds, `ask ID ADDRESS REQUEST...`, which it answers with `answer ID HEX` or `refuse ID STATUS`. ART has it too. The default
+engine's Control sends itself a `ble` first, so that Host's loop has the deferred Bluetooth up before the connection's thread touches it (`scripts/blewatch-check.py`, `scripts/ble-bridge.py`).
 `bluetooth connect ADDR [profiles=a2dp,hfp|none] [battery=N] [uuids=UUID,...] [class=HEX] [name=NAME]`, `pair ADDR ...`, `disconnect ADDR`,
-`battery ADDR N`, `forget ADDR`, `devices` (`ClassicBluetooth`, docs/bluetooth.md): headphones and other classic devices.
+`battery ADDR N`, `forget ADDR`, `devices` (docs/bluetooth.md): headphones and other classic devices. `ClassicDevices` and
+`RfcommSockets` need only the JDK and serve both engines: the devices, the order in which apps are told, the sockets and the command.
+`ClassicBluetooth` and `Rfcomm` put them behind the framework here, `ClassicPeers` and `Sound` in ART.
 One map is the only record: the profile proxies (`ShadowSimBluetoothA2dp`, `ShadowSimBluetoothHeadset`, a new one for each
 `getProfileProxy`, given on the main thread), `getBondedDevices`, `getProfileConnectionState` and AudioManager's lists read it, and
-without a device there is only an empty map, cleared at each start. The order of broadcasts is that of the simulator android-simulator had before,
-written from AOSP's Bluetooth stack; not compared with a phone. The adapter going off disconnects all, before STATE_OFF.
+without a device there is only an empty map, cleared at each start. The order of broadcasts was
+written from AOSP's Bluetooth stack; it was not compared with a phone. The adapter going off disconnects all, before STATE_OFF.
 Each test starts with none (`ClassicBluetoothTest`). A process of the app that starts later gets each device's present state (`states`), not the commands.
-`bluetooth rfcomm [send ADDR[#SOCKET] HEX | close ADDR[#SOCKET]]` and `rfcommwatch`, a connection of its own (`Rfcomm`): RFCOMM
+`bluetooth rfcomm [send ADDR[#SOCKET] HEX | close ADDR[#SOCKET]]` and `rfcommwatch`, a connection of its own: RFCOMM
 sockets, whose streams are apksim's (`ShadowSimBluetoothSocket`), without the framework's LocalSocket behind them. Robolectric's
 pipes end when the thread that wrote last does, so an app that writes from a short thread lost its socket. The end of
 the link is read as `BluetoothSocket.read` has it: an IOException, or -1 with the compat change
-MAKE_SOCKET_READ_BEHAVIOR_CONSISTENT (target 37). `scripts/bluetooth-check.py` drives `apksim://bluetooth?serial=ADDR`.
+MAKE_SOCKET_READ_BEHAVIOR_CONSISTENT (target 37). A program that does not read loses lines past 10,000, and is told so. ART's
+connection ends when its app starts again. `scripts/bluetooth-check.py` drives `apksim://bluetooth?serial=ADDR`.
 In ART, BlePeripheralInput reads a launcher file or a guest file opened by UiAutomation
 (up to 1 MiB). The control socket accepts presets or inline JSON. BlePeripheral validates
 the entire batch before BleScanner installs it. Advertisement filters and ScanFilter.matches
@@ -371,18 +389,29 @@ and Camera2 can take over with a legacy error callback and no intervening availa
 `CameraTest` checks buffers, capture, permissions and takeover. `CameraLeftOpenTest` leaves a preview running
 and checks that the next test can open the same camera.
 
+`camerawatch` (`CameraFeed`): this connection is told `camera open back|front` and `camera idle` and sends what the cameras see, `frame BASE64` (a
+JPEG or PNG) and `end`. An error without `--camera fake`; ART has it too. `scripts/webcam.py` is one.
+
 `mic [synthetic|file PATH|off]` (`Microphone`, media.md "Microphone": what the simulated microphone hears; alone, its
 state). An error without `--mic`. In test runs too, until the next test's setup.
 `micwatch` (`MicFeed`): this connection is told `mic recording` and `mic idle` and sends what the microphone hears, `pcm RATE BASE64`
 and `end`. An error without `--mic`; ART has it too.
 
-`touch down X Y` starts a contact. While held, `touch second-down X Y [ID]` adds another finger in the same window (ID: its
-pointer id, 1 to 31, 1 when left out; one at a time). `touch move X Y [ID X Y]...` moves the first finger, and those named
-with it, in one event; the others stay where they are. `touch second-up X Y [ID]` lifts one, and `touch up X Y`
-ends the gesture (lifting the fingers still held first, the highest id first). `touch cancel X Y` cancels all. Every touch
+`touch down X Y [ID]` starts a contact (ID: the finger's pointer id, 0 to 31, 0 when left out). While held, `touch
+second-down X Y [ID]` adds another finger in the same window (1 when left out; one at a time) and `touch second-up X Y [ID]`
+lifts one, finger 0 too, while at least one other stays down: fingers lift in any order, and a lifted one's id can come back.
+`touch move X Y [ID X Y]...` moves finger 0, and those named with it, in one event; `touch move id ID X Y [ID X Y]...` moves only
+those named. The others stay where they are, and a move of a finger that is not down is left out (ART refuses the whole line,
+and no finger moves). `second-down` and `second-up X Y ID [OTHER_ID X Y]...` also say where others that stay down are by then,
+in the same event, as a device's does; one that names a finger that is not down is refused whole, and no finger moves. `touch up X Y ID` lifts the
+last finger. `touch up X Y` ends the gesture whatever is down: the fingers lift with the highest id first, the lowest one
+at X,Y. `touch cancel [X Y]` cancels all: with coordinates, finger 0 (if it is down) at X,Y on the default runtime and the others where they are; `touch cancel` alone leaves every finger where it is. On the default runtime a `down` while a touch is going on cancels that one first, and so
+do `home` and `lock` (`Host.leaving`): its fingers' later events reach nothing, after `resume` too, and only a touch that began on the home
+screen brings the app back. Every touch
 is a TOOL_TYPE_FINGER, as on a device: Compose cancels a gesture whose tool type changes. Run
 `scripts/second-touch-check.sh` to check the pointer IDs, action indices, coordinates and down times.
-An out-of-sequence second contact answers `ok` without changing the gesture. Serve tabs refuse these commands.
+One out of sequence (a finger down twice, `second-up` of the only one, `up` with an ID while others are down) answers `ok`
+without changing the gesture (on ART, `error: ...`). A wrong line (a coordinate that is not a finite number too) is an error and does nothing. Serve tabs take only `down|move|up|cancel X Y`.
 
 `touchmode [on|off]` (`TouchMode`, issue 424): the display's touch mode as a device's window manager keeps it. A handheld's
 windows start in touch mode (Robolectric's window session already did), a touch (`tap`, `drag`, `swipe`, `pinch`, the
@@ -657,8 +686,8 @@ NoSuchProviderException at its first read, and an app waiting for it showed a sp
 On Windows, ART's `GuestSecurity` leaves SunMSCAPI ciphers out of this provider. Its exact `RSA/ECB/PKCS1Padding`
 registration would win over SunJCE's `RSA` and refuse the store's Java private key when unwrapping. The first test
 above checks both PKCS#1 and OAEP with the named provider.
-`record` without a Mac window (headless, Linux) writes Motion-JPEG `.avi` (`MjpegRecorder`, 30 fps, Android's JPEG
-encoder); with a window `.mov` H.264, or `.avi` if the file name says so. Configuration changes recreate activities as on a device (state not in
+`record` without a Mac window (headless, Linux) writes H.264 to a name ending in `.mp4` (`Mp4Recorder`, 30 fps), as a
+device's `screenrecord` does and tools check, and Motion-JPEG `.avi` to any other, or without an encoder (`MjpegRecorder`, Android's JPEG encoder); with a window `.mov` H.264, or `.avi` if the file name says so. Configuration changes recreate activities as on a device (state not in
 `rememberSaveable`/`onSaveInstanceState` resets). A command that throws answers `error: ...` instead of ending the app.
 Every answer is one line (`Control.oneLine`: line breaks become `; `), as every client reads one line per command.
 `checked COMMAND` answers `ok ANSWER` or `failed ANSWER`: the same answer after a word that says how it went, so a client

@@ -447,6 +447,20 @@ public final class WebViewTest {
     web.loadDataWithBaseURL(base, "<p>removed</p>", "text/html", "utf-8", null);
     settle();
     expect("\"undefined\"", eval("typeof hostBridge"));
+    // The app is told "null" for a file's page, and the reply still finds the frame, which WebKit knows as file://.
+    listenerHeard.clear();
+    web.addWebMessageListener("fileBridge", new String[]{"*"}, boundaryListener);
+    web.loadDataWithBaseURL("file:///android_asset/", """
+        <!doctype html><script>
+          window.replies = [];
+          fileBridge.onmessage = function(e) { replies.push(e.data); };
+          fileBridge.postMessage('from-file');
+        </script>""", "text/html", "utf-8", null);
+    settle();
+    until(() -> !listenerHeard.isEmpty(), "web message listener of a file's page");
+    expect("[from-file@null:true]", listenerHeard.toString());
+    awaitScript("replies.length === 1 && replies[0] === 'reply-from-java:from-file'");
+    web.removeWebMessageListener("fileBridge");
   }
 
   private void printAdapter() throws Exception {
@@ -550,9 +564,9 @@ public final class WebViewTest {
     String base = "https://example.test/", history = "https://history.test/";
     web.loadDataWithBaseURL(base, "<title>one</title>", "text/html", null, history);
     settle();
-    expect(List.of("onPageStarted " + base, "doUpdateVisitedHistory " + history, "onPageCommitVisible " + base,
+    expect(List.of("onPageStarted " + base, "doUpdateVisitedHistory " + base, "onPageCommitVisible " + base,
         "onPageFinished " + base).toString(), heard.toString());
-    web.reload(); // As in SimWebView, a text load is never a fetched URL.
+    web.reload(); // As in SimWebView, reload() of a text is one too.
     settle();
     String path = vm.storage.tempDir() + "/offline.html";
     String file = "file://" + path;
@@ -572,7 +586,7 @@ public final class WebViewTest {
     web.goForward();
     settle();
     expect("after", web.getTitle());
-    expect("[0, 0, 0, 1, 1, 0, 0]", reloads.toString());
+    expect("[0, 1, 0, 1, 1, 0, 0]", reloads.toString());
     Obj saved = vm.construct("Landroid/os/Bundle;");
     web.saveState(saved);
     web.loadDataWithBaseURL(file, "<title>text</title>", "text/html", null, file);
@@ -585,7 +599,7 @@ public final class WebViewTest {
     web.reload();
     settle();
     expect("after", web.getTitle());
-    expect("[0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1]", reloads.toString());
+    expect("[0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 1]", reloads.toString());
     web.setWebViewClient(null);
   }
 
@@ -1132,18 +1146,33 @@ public final class WebViewTest {
     web.setWebViewClient(client);
     web.setWebChromeClient(chrome);
 
-    // 1. Align with default runtime: doUpdateVisitedHistory gets history URL (about:blank), untitled text emits no onReceivedTitle.
-    web.loadDataWithBaseURL("https://untitled.example.test/p", "<p>no title</p>", "text/html", "utf-8", null);
-    until(() -> heard.contains("onPageFinished:https://untitled.example.test/p"), "untitled text finished");
-    if (!heard.contains("doUpdateVisitedHistory:about:blank"))
-      throw new AssertionError("expected default-contract visited about:blank: " + heard);
-    if (heard.contains("title:about:blank"))
-      throw new AssertionError("unexpected untitled onReceivedTitle: " + heard);
+    // 1. As the default runtime: doUpdateVisitedHistory gets a text's base, and an untitled page's title is said.
+    String page = "https://untitled.example.test/p";
+    web.loadDataWithBaseURL(page, "<title>Before</title>", "text/html", "utf-8", null);  // a title is said only where it is another
+    settle();
+    heard.clear();
+    web.loadDataWithBaseURL(page, "<p>no title</p>", "text/html", "utf-8", null);
+    until(() -> heard.contains("onPageFinished:" + page), "untitled text finished");
+    expect(List.of("onPageStarted:" + page, "doUpdateVisitedHistory:" + page, "title:about:blank",
+        "onPageFinished:" + page).toString(), heard.toString());
 
-    // 2. Align with default runtime: javascript:1 base fails as net::ERR_FAILED (WebViewNavigationTest#aLoadThatNeverStartsIsAnError).
+    // 2. The title a page has is not said again after reload().
+    web.loadDataWithBaseURL(page, "<title>Kept</title>", "text/html", "utf-8", null);
+    settle();
+    heard.clear();
+    web.reload();
+    settle();
+    expect(List.of("onPageStarted:" + page, "doUpdateVisitedHistory:" + page, "onPageFinished:" + page).toString(), heard.toString());
+
+    // 3. A text at a javascript: address is a page (WebViewNavigationTest#aTextAtAScriptsAddressIsAPage).
+    web.loadDataWithBaseURL(page, "<title>Before</title>", "text/html", "utf-8", null);
+    settle();
     heard.clear();
     web.loadDataWithBaseURL("javascript:1", "<p>text</p>", "text/html", "utf-8", null);
-    until(() -> heard.contains("error:javascript:1"), "javascript:1 failed as expected");
+    until(() -> heard.contains("onPageFinished:javascript:1"), "javascript:1 text finished");
+    expect(List.of("onPageStarted:javascript:1", "doUpdateVisitedHistory:javascript:1", "title:about:blank",
+        "onPageFinished:javascript:1").toString(), heard.toString());
+    expect("about:blank", web.getUrl());
 
     web.setWebViewClient(null);
     web.setWebChromeClient(null);

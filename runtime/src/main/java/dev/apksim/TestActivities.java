@@ -1883,8 +1883,8 @@ public final class TestActivities {
       return Looper.myLooper() != Looper.getMainLooper() || TestActivities.onInstrumentationThread();
     }
 
-    private static void inject(android.view.InputEvent event) {
-      ShadowSimUiAutomation.deliver(event, true);
+    private void inject(android.view.InputEvent event) {
+      ShadowSimUiAutomation.deliver(event, true, self);
       if (Looper.myLooper() == Looper.getMainLooper()) TestActivities.runInputWork();
     }
 

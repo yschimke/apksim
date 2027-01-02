@@ -247,6 +247,24 @@ final class SystemBroadcasts {
     }
   }
 
+  /** The AudioManagers, one for each context, that hear of Bluetooth outputs: those with callbacks, or that sent a call to a headset. */
+  static final class AudioListeners {
+    private static final java.util.Set<ShadowSimAudioManager> ALL = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+    static synchronized void add(ShadowSimAudioManager m) {
+      ALL.add(m);
+    }
+
+    static synchronized java.util.List<ShadowSimAudioManager> all() {
+      return new java.util.ArrayList<>(ALL);
+    }
+
+    /** At a test's start: the last one's callbacks are over. */
+    static synchronized void forget() {
+      ALL.clear();
+    }
+  }
+
   /**
    * AudioService's side of volume: VOLUME_CHANGED_ACTION (and STREAM_MUTE_CHANGED_ACTION) when a stream's volume (or
    * mute) changes, as a volume control waits for after setStreamVolume (sent after the call returns, as the system
@@ -551,9 +569,7 @@ final class SystemBroadcasts {
       AudioDeviceInfo before = getCommunicationDevice();
       if (!super.setCommunicationDevice(device)) return false;
       if (device != null && device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-        synchronized (ON_HEADSET) {
-          ON_HEADSET.add(this);
-        }
+        AudioListeners.add(this);
       }
       super.setSpeakerphoneOn(device != null && device.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
       callDeviceChanged(before);
@@ -587,7 +603,8 @@ final class SystemBroadcasts {
       if (callback == null || !callbacks.add(callback)) return;
       AudioDeviceInfo[] now = getDevices(AudioManager.GET_DEVICES_ALL);
       Handler h = handler != null ? handler : new Handler(Looper.getMainLooper());
-      DEVICE_CALLBACKS.add(new DeviceCallback(this, callback, h));
+      deviceCallbacks.put(callback, h);
+      AudioListeners.add(this);
       h.post(() -> callback.onAudioDevicesAdded(now));
     }
 
@@ -595,40 +612,22 @@ final class SystemBroadcasts {
     @Override
     protected void unregisterAudioDeviceCallback(AudioDeviceCallback callback) {
       super.unregisterAudioDeviceCallback(callback);
-      DEVICE_CALLBACKS.removeIf(c -> c.manager == this && c.callback == callback);
+      deviceCallbacks.remove(callback);
     }
 
-    /** Every AudioManager's callbacks (Robolectric keeps each one's own), for a device that comes or goes. */
-    private static final java.util.List<DeviceCallback> DEVICE_CALLBACKS = new java.util.concurrent.CopyOnWriteArrayList<>();
-
-    private record DeviceCallback(ShadowSimAudioManager manager, AudioDeviceCallback callback, Handler handler) {}
-
-    /** The AudioManagers that sent a call to a headset: its going ends that choice. */
-    private static final java.util.Set<ShadowSimAudioManager> ON_HEADSET = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
-
-    /** At a test's start: the last one's callbacks are over. */
-    static void forgetCallbacks() {
-      DEVICE_CALLBACKS.clear();
-      synchronized (ON_HEADSET) {
-        ON_HEADSET.clear();
-      }
-    }
+    /** With the handler each is called on. */
+    private final java.util.Map<AudioDeviceCallback, Handler> deviceCallbacks = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** A Bluetooth output came or went, by now: the callbacks hear of it, and a call no longer goes to one that went. */
     static void outputs(boolean added, AudioDeviceInfo device) {
       AudioDeviceInfo[] one = {device};
-      if (!added) {
-        java.util.List<ShadowSimAudioManager> managers;
-        synchronized (ON_HEADSET) {
-          managers = new java.util.ArrayList<>(ON_HEADSET);
-        }
-        for (ShadowSimAudioManager m : managers) if (m.chosen() == device) m.clearCommunicationDevice();
-      }
-      for (DeviceCallback c : DEVICE_CALLBACKS) {
-        c.handler.post(() -> {
-          if (added) c.callback.onAudioDevicesAdded(one);
-          else c.callback.onAudioDevicesRemoved(one);
-        });
+      for (ShadowSimAudioManager m : AudioListeners.all()) {
+        if (!added && m.chosen() == device) m.clearCommunicationDevice();
+        m.deviceCallbacks.forEach((callback, handler) -> handler.post(() -> {
+          if (!m.deviceCallbacks.containsKey(callback)) return;  // unregistered meanwhile
+          if (added) callback.onAudioDevicesAdded(one);
+          else callback.onAudioDevicesRemoved(one);
+        }));
       }
     }
 

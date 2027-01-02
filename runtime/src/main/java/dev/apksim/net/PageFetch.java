@@ -34,6 +34,13 @@ public final class PageFetch implements AutoCloseable {
   private final PageProxy.Conn c = new PageProxy.Conn(null);
   private volatile InputStream upstream;
 
+  private boolean setsCookie;
+
+  /** An icon must not be reused if the response set a cookie. The value stays out of the answer. */
+  public boolean setsCookie() {
+    return setsCookie;
+  }
+
   public PageFetch(PageProxy proxy) {
     this.proxy = proxy;
     c.here = true;
@@ -106,6 +113,7 @@ public final class PageFetch implements AutoCloseable {
       int colon = l.indexOf(':');
       if (colon <= 0) continue;
       String name = l.substring(0, colon).strip(), lower = name.toLowerCase(Locale.ROOT);
+      if (lower.equals("set-cookie")) setsCookie = true;
       if (NOT_THE_ANSWERS.contains(lower) || gzip && (lower.equals("content-encoding") || lower.equals("content-length"))) continue;
       headers.merge(name, l.substring(colon + 1).strip(), (one, other) -> lower.equals("content-length") ? one : one + ", " + other);
     }
@@ -154,6 +162,16 @@ public final class PageFetch implements AutoCloseable {
     String to = a.headers().get("Location");
     if (to == null) for (Map.Entry<String, String> h : a.headers().entrySet()) if (h.getKey().equalsIgnoreCase("Location")) to = h.getValue();
     return to != null && PageReader.REDIRECTS.contains(a.status()) ? PageReader.resolved(ask.url(), to) : null;
+  }
+
+  /** Not so for what a replayed recording lacks: asking for it would be the run's failure, unless `--network-unmatched fetch:FILE` has it fetched. */
+  public static boolean answerable(PageProxy.Ask ask) {
+    Recording r = Net.recording;
+    if (Net.mode != Net.Mode.REPLAY || r == null || Net.fetched != null) return true;
+    java.util.List<String[]> headers = new java.util.ArrayList<>();
+    ask.headers().forEach((name, value) -> headers.add(new String[] {name, value}));
+    if (ask.headers().keySet().stream().noneMatch("Accept-Encoding"::equalsIgnoreCase)) headers.add(new String[] {"Accept-Encoding", "gzip"});  // as `head` sends it
+    return r.has(ask.method(), ask.url(), headers);
   }
 
   /** Whether an answer of the app's has a say in this header. */

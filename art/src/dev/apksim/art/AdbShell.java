@@ -65,6 +65,10 @@ final class AdbShell {
         }
         return Bluetooth.ble(app.vm, arg);
       }
+      if (line.startsWith("plugin ") && app.guestPlugins != null) {
+        String said = (String) InstrumentationApi.main(app.vm, () -> app.guestPlugins.command("plugin", line.substring(7)));
+        return said == null ? "error: no plugin command: " + line.substring(7) : said;
+      }
       if (line.equals("timezone") || line.startsWith("timezone ")) return Commands.timezone(app.vm, line.substring(8).trim());
       if (line.equals("thermal") || line.startsWith("thermal ")) return Commands.device(app.vm, "thermal", line.substring(7).trim());
       if (line.equals("sensor") || line.startsWith("sensor ")) return Commands.device(app.vm, "sensor", line.substring(6).trim());
@@ -197,13 +201,32 @@ final class AdbShell {
       try (InputStream in = path.open()) { return in.readNBytes(8 << 20); }
     }
     if (cmd.equals("settings")) {
-      if (control == null) return DeviceSettings.shell(app.vm, a).getBytes(UTF_8);
+      boolean rotates = n >= 4 && a.get(2).equals("system") && a.get(3).matches("user_rotation|accelerometer_rotation") && !a.get(1).equals("get");
+      if (control == null) {
+        String result = DeviceSettings.shell(app.vm, a);
+        if (rotates && app.vm.instrumentation == null) turn(); // a served tab's shell, not a test's
+        return result.getBytes(UTF_8);
+      }
       String result = command("settings " + line.stripLeading().substring("settings".length()).stripLeading());
+      if (rotates) turn();
       return (a.size() > 1 && a.get(1).equals("get") ? result + "\n" : result).getBytes(UTF_8);
     }
     if (cmd.equals("perfetto")) return perfetto(a.subList(1, n), stdin);
     if (cmd.equals("atrace")) return atrace(a.subList(1, n));
-    return text(a).getBytes(UTF_8);
+    byte[] tool = new AdbTools(this, app).run(a);
+    return tool != null ? tool : text(a).getBytes(UTF_8);
+  }
+
+  // With auto-rotate off, user_rotation is how the display stands. With it on the sensor says, and nothing turns here.
+  // A test's own shell only writes the row: UiAutomation's setRotation is how a test turns the display.
+  private void turn() throws IOException {
+    if (!setting("accelerometer_rotation").equals("0")) return;
+    String to = setting("user_rotation");
+    if (to.matches("[0-3]")) command("rotate " + Integer.parseInt(to) * 90);
+  }
+
+  private String setting(String name) throws IOException {
+    return control == null ? DeviceSettings.shell(app.vm, List.of("settings", "get", "system", name)).strip() : command("settings get system " + name);
   }
 
   // Same 16-byte header as the default engine. Decode only the PNG rendered by this VM.
@@ -232,6 +255,13 @@ final class AdbShell {
 
   AdbSync.Location location(String path) throws IOException {
     return AdbSync.resolve(app.vm, path, transport);
+  }
+
+  /** Whether a path is in one of adb's stores, which hold all the files there are here. */
+  boolean stored(String path) {
+    try { location(path); }
+    catch (IOException outside) { return false; }
+    return true;
   }
 
   private void save(AdbSync.Location path, byte[] data) throws IOException {
@@ -497,6 +527,10 @@ final class AdbShell {
               "tap", "tap-text", "swipe", "drag", "touch", "pinch", "wheel", "hover", "key", "type",
               "keyboard", "permission", "back", "backgesture", "home", "resume", "lock", "unlock", "recreate", "process-death",
               "open", "logcat", "clipboard", "memory", "windows", "tasks", "a11y", "alarms", "clear-text", "paste" -> { return command(String.join(" ", a.subList(1, n))) + "\n"; }
+          case "plugin" -> { // one that runs in the guest (--plugin with art=dex)
+            if (app.guestPlugins == null) throw new IOException("unsupported adb control command");
+            return command(String.join(" ", a.subList(1, n))) + "\n";
+          }
           case "pick" -> { // of the device's files only: `pick` itself also lends the app one of the Mac's
             return command(("pick-device " + String.join(" ", a.subList(2, n))).strip()) + "\n";
           }
@@ -550,6 +584,7 @@ final class AdbShell {
         if (verb.equals("grantbind")) return "";
       }
       case "pm" -> {
+        if (verb.equals("query-activities") || verb.equals("resolve-activity")) return new AdbTools(this, app).activities(a);
         if (verb.equals("set-app-links") && AppLinks.set(app.vm, a)) return "";
         if (verb.equals("list") && n >= 3 && a.get(2).equals("instrumentation"))
           return AdbTests.of(app.vm).list(a.subList(3, n));
@@ -653,6 +688,16 @@ final class AdbShell {
         if (verb.equals("jobscheduler") && n == 2) return Jobs.of(app.vm).dumpsys();
         if (verb.equals("alarm") && n == 2) return GuestAlarms.of(app.vm).dumpsys();
         if (verb.equals("bluetooth_manager") && n == 2) return command("bluetooth") + "\n";
+        if (verb.equals("display") && n == 2) return new AdbTools(this, app).display();
+        if (verb.equals("meminfo") || verb.equals("gfxinfo")) {
+          List<String> options = new ArrayList<>(a.subList(2, n));
+          boolean frames = verb.equals("gfxinfo"), reset = options.remove("reset") && frames;
+          options.remove("framestats");
+          options.removeIf(option -> option.startsWith("-"));
+          for (String name : options) if (!name.equals(pkg) && !name.equals(Integer.toString(Processes.pid()))) return "No process found for: " + name + "\n";
+          if (!frames) return new AdbTools(this, app).memory();
+          return control == null ? AdbTools.graphics(app, reset) : command(reset ? "gfxinfo reset" : "gfxinfo") + "\n";
+        }
         boolean window = verb.equals("window") && (n == 2 || args.equals("windows"));
         if (window || verb.equals("activity") && (n == 2 || args.equals("activities") || args.equals("top"))) {
           // Instrumentation can inspect the window manager before launching its first activity.
@@ -866,7 +911,7 @@ final class AdbShell {
   static String dump(Framework app, boolean compressed) {
     app.tick();
     if (app.behind.away) return "error: app in background: home";
-    StringBuilder xml = new StringBuilder("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">");
+    StringBuilder xml = new StringBuilder("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"").append(app.rotation).append("\">");
     int index = 0;
     for (Win window : app.windows.read()) index = widget(xml, window.root, index, compressed);
     return xml.append("</hierarchy>").toString();

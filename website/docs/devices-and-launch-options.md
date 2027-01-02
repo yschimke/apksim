@@ -109,7 +109,7 @@ app, `launcher shortcut ID` a shortcut, and `launcher info` lists both as JSON.
     for existing screenshot baselines (`snapshot.py --raw`, or `"raw": true` in its spec, does so for
     [screenshot tests](screenshot-tests.md)). The Mac window stays square.
 
-Density is 2 (xhdpi) unless given (the named phones and folds have their own). You can also switch devices while the app runs, from the Device menu or with the
+Density is 2 (xhdpi) unless given (the named phones and folds have their own). On a screen between two density buckets an app gets the higher one's drawable, scaled down, as since Android 13. You can also switch devices while the app runs, from the Device menu or with the
 `device` command.
 
 ## Check an APK before launch
@@ -135,7 +135,7 @@ Read each finding as a prediction for the path that uses that feature.
   unused library code. An unresolved function import can let the library load but fail when called. An
   enabled activity that is, or extends, `android.app.NativeActivity` has partial support. The default runtime
   delivers lifecycle and `ANativeWindow` surface callbacks and implements the `ANativeActivity_*` helpers.
-  `AInputQueue`, `AConfiguration_*` and Vulkan are unsupported. Library and import failures appear separately.
+  `AInputQueue` and Vulkan are unsupported. Library and import failures appear separately.
   Components explicitly disabled with `android:enabled="false"` (or a disabled application) are ignored
   (resource-valued flags are not resolved).
   A library that uses Vulkan, which apksim does not have, is named: apps that fall back to OpenGL ES or the CPU run.
@@ -424,6 +424,10 @@ a front one (`1`) in `CameraManager` and the older `android.hardware.Camera` API
     way is not supported.
 - **While the app runs:** the `camera pattern|image PATH|off` command and Features > Camera switch the source.
     `off` gives black frames, as Android's camera privacy toggle does.
+- **Your webcam:** `python3 scripts/webcam.py`, while the app runs with `--camera fake --control auto`, puts this computer's
+    camera in front of the app's cameras, or a video with `--file clip.mp4`. It needs FFmpeg (`brew install ffmpeg`), films only
+    while the app has a camera open (so not for an app that asks the camera app for a photo), and is a program of its own: apksim never opens your camera. So far it has been tried with video files and FFmpeg's test pictures, not with a real webcam. Any other program can send pictures
+    the same way (`camerawatch` on the control port).
 
 **`--mic`** declares `android.hardware.microphone`, lists a built-in microphone in `AudioManager`, and gives `AudioRecord`
 and `MediaRecorder` their input. Your Mac's microphone is never used.
@@ -463,7 +467,7 @@ The app can read it through `android.os.SystemProperties` or native code. You ca
 | `--timeout SEC`, `--anr-timeout N` | End the run with status 124 after SEC seconds; end it with status 11 and every thread's stack when the main thread does not answer for N seconds (default 5, 0 off). See [Exit Statuses](exit-statuses.md) |
 | `--max-fps N` | At most N frames a second (1-120), not the display's rate |
 | `--video on\|blank\|off` | `blank`: players play at their pace but nothing is decoded or drawn (TextureViews stay empty). `off`: no video decoders or encoders are listed, as on a device without them. Launch only for `off` |
-| `--audio on\|mute\|off` | `mute` keeps the timing and plays silence; `off` lists no AAC, MP3 or Opus codecs |
+| `--audio on\|mute\|off` | `mute` keeps the timing and plays silence; `off` lists no AAC, MP3, Opus or FLAC codecs |
 | `--anim-scale N` | The animator duration scale from the start: 0 jumps animations to their end, 10 slows them. In test runs it is set again at each test's setup |
 | `--ui-inspect names,recompositions,attributes` | Turn on parts of the [UI inspection](ui-inspection.md) before the first screen: composables' names and call sites, recomposition counts, views' XML attributes. Without it each is a control command followed by `recreate` |
 | `--gles on\|off` | Java and Kotlin use real OpenGL ES in tests and when a native GL import precedes their first GL call. Use `on` for apps that call Java GL first. Native code can draw and swap on windows made with EGL14. `off` disables native EGL and leaves Java with stand-ins that draw nothing. Real GL draws offscreen and in a `TextureView`, and in running instances also in a `SurfaceView` or `GLSurfaceView` (blank with `--instrument`). The H.264 encoder offers `COLOR_FormatSurface` only with real GL. |

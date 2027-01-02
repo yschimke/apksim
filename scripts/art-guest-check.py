@@ -75,8 +75,8 @@ LOADER = {
         "theMachinesMemoryAndProcessorsCanBeRead nothingThereCanBeWritten aCopyHoldsWhatAReadDoes "
         "sysconfTellsOfTheSameMemory aFileThatNoDeviceHasIsNotFound theLimitsAreATable "
         "theBytesReadAndWrittenAreCounted anOpenFileIsListedWithItsPath "
-        "lookingAtTheOpenFilesChangesNothing theThreadsAreListedByTheirIds thereIsNoThreadZero "
-        "aThreadsPriorityIsFoundByItsId aPriorityOutOfRangeIsTheNearest aThreadsFolderIsInProcToo "
+        "lookingAtTheOpenFilesChangesNothing theThreadsAreListedByTheirIds threadNumbersAreWithinLinuxsRange "
+        "thereIsNoThreadZero aThreadsPriorityIsFoundByItsId aPriorityOutOfRangeIsTheNearest aThreadsFolderIsInProcToo "
         "osStatTellsALinkFromWhatItLeadsTo mapsAndSmapsDescribeTheLoadedLibrary"),
     "CaFolderTest": (
         "theConscryptModulesFolderHasTheRoots theSystemsFolderHasTheRoots neitherFolderCanBeChanged"),
@@ -88,7 +88,7 @@ LOADER = {
         "delegateLastAsksItsOwnFilesFirst withoutAParentOnlyThePlatformIsSeen aMissingClassIsNotFound "
         "aPluginExceptionKeepsItsClass theApksJavaResourcesAreFound dexFileListsItsClasses "
         "theAppsOwnApkListsItsClasses aWritableFileIsRefused loadersTakeNamesWithSlashes "
-        "theAppsLoaderIsAPathClassLoader anAppClassHasTheContextsLoader filesPutOnTheAppsPathAreFound "
+        "theAppsLoaderIsAPathClassLoader anAppClassHasTheContextsLoader anAppClassHasTheContextsLoaderByReflection filesPutOnTheAppsPathAreFound "
         "multiDexHasNothingToInstall filesPutFirstReplaceClasses theSystemLoaderHasNothingOfTheApp "
         "aPluginsOwnCopyOfALibrary aDamagedFileIsRefused aContainerHoldsSeveralFiles aClosedFile"),
 }
@@ -155,8 +155,14 @@ def webview_files(check):
         "WebViewFilesTest": "aPageFromAssetsHasItsParts linksReloadAndBackStayAmongAssets "
                             "aTextWithTheAddressOfAssetsHasThem whatIsNotThereIsAnError "
                             "filesAreForAnAppThatAllowsThem contentIsTheProviders aProvidersVideoPlays "
-                            "aLargeFileArrivesWholeAndIsLetGo otherPagesHaveNoFiles",
+                            "aLargeFileArrivesWholeAndIsLetGo aTextOfAnyAddressShowsFiles "
+                            "aTextWithFilesSaysWhatItSaid aFileInATextsFrameReadsNone aTextOfAnyAddressGoesToFiles "
+                            "aTextThatComesAgainHasNoFiles",
     }, flags=("--webview", "offline", "-e", "webview", "true"))
+    # Offline a page of the web has nothing in it that could ask for a file.
+    check("WebView files (pages of the web)", {
+        "WebViewFilesTest": "otherPagesHaveNoFiles whatAProviderSaidIsNotAnothersToHave aTextOfAnyAddressShowsFiles",
+    }, flags=("--webview", "on", "-e", "webview", "true"))
 
 
 def webview_navigation(check):
@@ -179,7 +185,7 @@ def webview_navigation(check):
     # loops of loads each apart.
     check("WebView navigation (load races)", {
         "WebViewNavigationTest": "aRefusedLoadEndsTheOneBefore aStoppedLoadLeavesNoPlaceBehind "
-                                 "aLoadThatNeverStartsIsAnError theLastOfManyLoadsIsThere "
+                                 "aTextAtAScriptsAddressIsAPage theLastOfManyLoadsIsThere "
                                  "aPagesOwnReloadOfWhatTheAppLoadedIsAsked",
     }, flags=("--webview", "on", "-e", "webview", "true"))
     check("WebView navigation (a load as another ends)", {
@@ -200,7 +206,8 @@ def offline_child_libraries(check):
         "DexLoadingTest": (
             "aLoadersLibraryPathIsLookedIn aLibraryInsideTheApkIsLoaded aLibraryIsLoadedByItsPath "
             "aLibraryNotOnTheLoadersPathIsNotFound oneLoaderHasALibraryAtATime "
-            "aNativeMethodCalledByJniOnLoadFindsItsOwnLoadersClasses aPluginsPathDlopenDistinguishesDirectories"),
+            "aNativeMethodCalledByJniOnLoadFindsItsOwnLoadersClasses aPluginsPathDlopenDistinguishesDirectories "
+            "nativeInitializersRun"),
     }, flags=("--translate-arm64",))
 
 
@@ -394,6 +401,9 @@ def suite(args, check):
                             "aTopThatHidItselfStillUncoversTheOneBelow aStoppedActivitysDialogIsHiddenWithIt "
                             "secondaryWindowFollowsActivityOnItsOwnLooper aFloatingActivityLeavesTheOneBelowVisible "
                             "aRotationKeepsTheStackOrder aStoppedActivityFollowsARotation",
+        "StartActivityTest": "aHandOffStaysInTheTask aFinishingActivityStartsTheNextInItsTask aHandOffFromTheApplicationStaysInTheTask "
+                             "aHandOffKeepsTheTasksIntent aNewTaskStartFromTheLastFinishingActivityIsANewTask "
+                             "aStartAfterTheTaskWasRemovedIsANewTask aFinishingActivityThatAClearTaskStartEndsIsDestroyedOnce",
     }, flags=("-e", "startActivities", "true"))
     check("UI Automator app journeys", {
         "upgrade.AppUiAutomatorUpgradeTest": (
@@ -526,7 +536,8 @@ def suite(args, check):
             "theMachinesMemoryAndProcessorsCanBeRead nothingThereCanBeWritten aCopyHoldsWhatAReadDoes "
             "sysconfTellsOfTheSameMemory aFileThatNoDeviceHasIsNotFound theLimitsAreATable "
             "theBytesReadAndWrittenAreCounted anOpenFileIsListedWithItsPath lookingAtTheOpenFilesChangesNothing "
-            "theThreadsAreListedByTheirIds thereIsNoThreadZero aThreadsPriorityIsFoundByItsId "
+            "theThreadsAreListedByTheirIds threadNumbersAreWithinLinuxsRange thereIsNoThreadZero "
+            "aThreadsPriorityIsFoundByItsId "
             "aPriorityOutOfRangeIsTheNearest aThreadsFolderIsInProcToo osStatTellsALinkFromWhatItLeadsTo"),
     })
     check("Simulated location", {
@@ -578,10 +589,10 @@ def suite(args, check):
             "recordingProfilesMatchTheFakeCameras theCameraFeaturesFollowTheOption "
             "aCameraAppIsThereOnlyWithACamera cameraManagerListsABackAndAFrontCameraOrNone "
             "legacyCamerasFollowTheOptionAndNeedPermission camera2TakesOverALegacyCameraWithoutAFreeInterval "
-            "legacyPreviewUsesTheSuppliedBufferAndRestartsAfterTheJpeg "
+            "legacyPreviewUsesTheSuppliedBufferAndRestartsAfterTheJpeg aLegacyPreviewGoesOnWhenTheAppReleasesItsSurface "
             "switchingCameraOffAndBackToPatternRecoversInSameSession "
             "availabilityCallbacksReportEveryCameraThenOpenAndClose openingTheCameraNeedsThePermission "
-            "aPreviewFillsAnOpaqueReaderAndASurfaceTexture "
+            "aPreviewFillsAnOpaqueReaderAndASurfaceTexture aPreviewGoesOnWhenTheAppReleasesItsSurfaces "
             "aRepeatingRequestFillsAnImageReaderWithChangingFrames "
             "cameraXBindsAPreviewAndAnAnalysisAndGetsFrames "
             "cameraXBindsAPreviewThatRequiresAFourByThreeSize "
@@ -628,6 +639,13 @@ def suite(args, check):
             "f_aTheAdapterGoingOffDropsConnectionsAndTheScanner "
             "z_eachTestStartsWithTheLaunchPeripheralsOnly"),
         "BleFilterTest": "scriptedAdvertisementsMatchMaskedServiceAndManufacturerData",
+    })
+    check("Bluetooth headphones and serial sockets", {
+        "ClassicBluetoothTest": (
+            "headphonesConnectAndDisconnectWithADevicesBroadcasts mediaPlaysOnTheHeadphonesWhileTheyAreConnected "
+            "aSerialSocketCarriesBytesBothWays aManifestReceiverHearsOfAConnection "
+            "theServicesOfTheProfilesFollowTheAdapter aDeviceSaysNothingWithoutBluetoothConnect "
+            "aPairedDeviceIsNotPairedAgain nothingIsPairedAtATestsStart"),
     })
     check("Bluetooth GATT and pairing", {
         "BleTest": (
@@ -720,7 +738,7 @@ def suite(args, check):
                 "anAacEncodersPacketsAreTheSoundThatWentIn anAacDecoderSaysWhatAQueuedConfigurationGives "
                 "anAacEncoderTakesFloats anAacEncoderKeepsToItsBitRate "
                 "anAacEncoderWorksWithCallbacksAndItsPacketsMakeAFile "
-                "anOpusFileIsHeard anOpusFileInWebMIsHeard anOpusDecoderGoesOnFromASeek "
+                "aFlacFileIsTheSoundThatWentIn anOpusFileIsHeard anOpusFileInWebMIsHeard anOpusDecoderGoesOnFromASeek "
                 "aWebMsPicturesAreDecoded anH264EncodersPicturesAreTheOnesThatWentIn "
                 "anH264EncoderMakesKeyFramesWhenItShould anH264EncoderKeepsToItsBitRate "
                 "theListSaysWhatTheEncodersDo everySoundSettingListedOpensAndTheOthersDoNot "
@@ -733,6 +751,8 @@ def suite(args, check):
                 "aWindowMadeBeforeAnEncoderHasItsSurfaceDrawsWholePictures "
                 "whatOpenGlDrawsForAMediaRecorderIsInItsMovie"),
             "MediaCaptureTest": "surfaceFramesMakeADecodableMovie",
+            "SurfaceProducerTest": "aCodecDrawsOnWhenTheAppReleasesItsSurface aMediaSyncDrawsOnWhenTheAppReleasesItsSurface "
+                                   "aReleasedCodecKeepsNoConsumer",
             "MediaFilesTest": (
                 "indexedPicturesAreInPresentationOrder indexedPicturesAcrossAKeyFrameMatchSeparateReads "
                 "aRetrieverReadsAMoviesFactsAndAPicture"),
@@ -885,8 +905,13 @@ def suite(args, check):
                                     "aVideoIsTheAppsToo aPartOfAnAnswer aPartTheAppSaysItself theOlderMethodIsAskedToo "
                                     "aClientThatComesLaterIsAsked thePageThereIsAskedAboutToo aTextsLinkIsAskedAbout "
                                     "filesAreAskedAbout aMethodWhoseClassComesLaterIsThereThen "
-                                    "aClientMayNameAClassTheAppLacks anObjectMayNameAClassTheAppLacks",
+                                    "aClientMayNameAClassTheAppLacks anObjectMayNameAClassTheAppLacks "
+                                    "aSiteIsAskedForItsIcon anIconTheAppAnswersIsAskedForAgain",
         }, flags=("--webview", "on", "-e", "webview", "true"))
+        # --no-network closes loopback too on ART.
+        check("WebView icon of a page on this device's server", {
+            "WebViewInterceptTest": "aPageOfThisDevicesServerHasItsIcon",
+        }, flags=("--webview", "on", "-e", "webview", "true"), network=True)
         check("WebView dialogs", {
             "WebViewDialogsTest": "theAppsChromeClientAnswers withoutAChromeClientEachIsCancelled aPageThatAsksAsItLoads "
                                   "aDestroyedViewsDialogIsOver aMoveWithinThePageKeepsItsDialogs "

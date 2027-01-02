@@ -754,6 +754,8 @@ final class ArtProcesses implements AutoCloseable {
     for (Bound b : waiting) if (present.contains(b.to.process)) b.bindIfWaiting();
   }
 
+  Map<Integer, String> pids() { return knownPids; }
+
   ArrayList<Object> runningProcesses() {
     String pkg = vm.framework.context.pkg;
     ArrayList<Object> out = new ArrayList<>();
@@ -2245,6 +2247,7 @@ final class ArtProcesses implements AutoCloseable {
         case "network" -> c[1].equals("reconnect") ? null : c[1].matches("wifi|cellular") ? "network " + c[1] + c.length : "network";
         case "sensor" -> c[1].equals("shake") ? null : "sensor " + c[1] + (c.length == 3 && c[2].matches("on|off") ? " there" : "");
         case "settings" -> "settings " + c[2] + " " + c[3];
+        case "bluetooth" -> c.length > 2 ? null : c[0]; // a later process is told of the devices as they are then
         default -> c[0];
       };
       if (kind != null) {
@@ -2286,7 +2289,8 @@ final class ArtProcesses implements AutoCloseable {
       }};
       if (!a[0].matches("hardware|lockout|reset")) return null; // prompt replies are local
     }
-    if (verb.equals("bluetooth")) return new String[]{verb, reply.contains("(on)") ? "on" : "off"};
+    if (verb.equals("bluetooth") && a[0].matches("devices|rfcomm")) return null;
+    if (verb.equals("bluetooth") && !a[0].matches("connect|pair|disconnect|forget|battery")) return new String[]{verb, reply.contains("(on)") ? "on" : "off"};
     if (verb.equals("network")) {
       var radios = Connectivity.radios(vm);
       switch (a[0]) {
@@ -2321,9 +2325,7 @@ final class ArtProcesses implements AutoCloseable {
             if (!fw.profile.name().equals(c[1])) DisplayControls.command(fw, "device", c[1]);
             ArtFold fold = ArtFold.of(vm);
             if (fold.profileFor(c[1]) != null && fold.angle() != Float.parseFloat(c[3])) fold.command(vm, "angle " + c[3]);
-            int turns = (Integer.parseInt(c[2]) - fw.rotation) & 3;
-            if (turns == 3) DisplayControls.command(fw, "rotate", "left");
-            else for (int i = 0; i < turns; i++) DisplayControls.command(fw, "rotate", "right");
+            DisplayControls.command(fw, "rotate", Integer.toString(Integer.parseInt(c[2]) * 90));
           }
           case "bars" -> reply = ArtSystemBars.of(vm).command(vm, arg);
           case "clock" -> vm.clockOffset = Long.parseLong(arg);
@@ -2719,6 +2721,7 @@ final class ArtProcesses implements AutoCloseable {
       snap.addAll(hubNotifs.values());
       synchronized (deviceLock) {
         replay.addAll(deviceState.values());
+        replay.addAll(Bluetooth.classic(vm).devices.states());
         o.node.complete(theirs); // a later change is sent to it
       }
     }

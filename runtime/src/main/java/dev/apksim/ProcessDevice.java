@@ -205,7 +205,7 @@ final class ProcessDevice {
         boolean there = option(c.command) != null || c.command[0].matches("setting|" + DISPLAY);
         if (c.number > after || !there) AppProcesses.tellDevice(name, node, c.command);
       }
-      for (String[] c : ClassicBluetooth.states()) AppProcesses.tellDevice(name, node, c);
+      for (String[] c : ClassicBluetooth.DEVICES.states()) AppProcesses.tellDevice(name, node, c);
     }
   }
 

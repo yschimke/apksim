@@ -2,11 +2,12 @@
 # Installs the latest apksim release (or APKSIM_VERSION) without Homebrew:
 #   curl -fsSL https://raw.githubusercontent.com/aglose/apksim/main/install.sh | bash
 # It downloads the release for Apple Silicon Macs, checks it against the release's SHA256SUMS, unpacks it into
-# ~/.local/share/apksim/VERSION (APKSIM_PREFIX for another folder) and links ~/.local/bin/apksim (APKSIM_BIN) to it.
+# ~/.local/share/apksim/VERSION (APKSIM_PREFIX for another folder) and links ~/.local/bin/apksim (APKSIM_BIN) plus
+# non-conflicting appsim and ipasim links to it.
 # apksim keeps what it writes (caches, app data) in its state folder (~/Library/Application Support/apksim on a Mac,
 # $XDG_STATE_HOME/apksim, else ~/.local/state/apksim, elsewhere; ~/.apksim before 0.99.0, which the droidsim CLI also
 # uses: apksim moves its own files out of it once), and `apksim use`'s releases in ~/.apksim-versions. To uninstall,
-# delete those four.
+# delete the install folder, those links in APKSIM_BIN, the state folder, and ~/.apksim-versions.
 set -euo pipefail
 REPO=aglose/apksim
 PREFIX="${APKSIM_PREFIX:-$HOME/.local/share/apksim}"
@@ -49,6 +50,22 @@ done
 rm -rf "${PREFIX:?}/$VERSION"
 mv "$TMP/$NAME" "$PREFIX/$VERSION"
 ln -sfn "$PREFIX/$VERSION/apksim" "$BIN/apksim"
+# Expose appsim and ipasim alongside apksim without overwriting an unrelated existing binary.
+for alias in appsim ipasim; do
+  target="$BIN/$alias"
+  if [[ ! -e "$target" && ! -L "$target" ]]; then
+    ln -s "$PREFIX/$VERSION/apksim" "$target"
+  elif [[ -L "$target" ]]; then
+    dest="$(readlink "$target")"
+    if [[ "$dest" == "$PREFIX/"* || "$dest" == "apksim" || "$dest" == "$BIN/apksim" ]]; then
+      ln -sfn "$PREFIX/$VERSION/apksim" "$target"
+    else
+      echo "install.sh: leaving existing symlink $target -> $dest untouched (remove it and re-run to link $alias)" >&2
+    fi
+  else
+    echo "install.sh: leaving existing file $target untouched (remove it and re-run to link $alias)" >&2
+  fi
+done
 # Earlier versions: stop their standbys (background JVMs that make launches warm), then remove them.
 for d in "${OLD[@]+"${OLD[@]}"}"; do
   APKSIM_NO_PIN=1 "$d/apksim" --stop-standbys >/dev/null 2>&1 || true

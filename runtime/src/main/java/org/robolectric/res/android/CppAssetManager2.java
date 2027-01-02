@@ -1,9 +1,11 @@
-// apksim's copy of Robolectric 4.18.1's CppAssetManager2, ahead of it on the class path. Three changes. GetResource and
+// apksim's copy of Robolectric 4.18.1's CppAssetManager2, ahead of it on the class path. Four changes. GetResource and
 // GetBag(int, List) tell dev.apksim.ResourceHits which resource ids were resolved (-Dapksim.deps=true; one static read
 // otherwise), for the `deps resources` control command (docs/crawl-deps-spike.md). SetConfiguration rebuilds
 // package groups if the filtered system table was widened for another locale (CppApkAssets), and Theme.SetTo clears
-// absent types. And Theme.setTo between AssetManagers copies what AOSP's does (setToAcrossAssetManagers). Everything
-// else is Robolectric's file.
+// absent types. Theme.setTo between AssetManagers copies what AOSP's does (setToAcrossAssetManagers).
+// GetConfiguration / GetGrammaticalGender / SetGrammaticalGender / IsLocaleScriptComputed / GetLocaleNumberingSystem
+// expose the active configuration and grammatical gender per AssetManager for dev.apksim.NativeAssets (aconfig.c). And
+// FindEntry ranks densities as Android 13 and later do (isBetterThan). Everything else is Robolectric's file.
 package org.robolectric.res.android;
 
 import static org.robolectric.res.android.ApkAssetsCookie.K_INVALID_COOKIE;
@@ -165,8 +167,24 @@ public class CppAssetManager2 {
     return apk_assets_;
   }
 
-  final ResTable_config GetConfiguration() {
+  public final ResTable_config GetConfiguration() {
     return configuration_;
+  }
+
+  public final int GetGrammaticalGender() {
+    return grammatical_gender_;
+  }
+
+  public final void SetGrammaticalGender(int gender) {
+    grammatical_gender_ = (gender >= 0 && gender <= 3) ? gender : 0;
+  }
+
+  public final boolean IsLocaleScriptComputed() {
+    return configuration_ != null && configuration_.localeScriptWasComputed;
+  }
+
+  public final byte[] GetLocaleNumberingSystem() {
+    return configuration_ != null ? configuration_.localeNumberingSystem : null;
   }
 
   // private:
@@ -229,6 +247,10 @@ public class CppAssetManager2 {
   // The current configuration set for this AssetManager. When this changes, cached resources
   // may need to be purged.
   private ResTable_config configuration_ = new ResTable_config();
+
+  // apksim: API 34+ grammatical gender set via AssetManager.nativeSetConfiguration (not stored on
+  // Robolectric's ResTable_config).
+  private int grammatical_gender_;
 
   private static final Set<CppAssetManager2> INSTANCES =
       Collections.newSetFromMap(new WeakHashMap<>());
@@ -664,6 +686,21 @@ public class CppAssetManager2 {
     }
   }
 
+  // ResTable_config.isBetterThan is Android 12's: of two densities around the screen's it can prefer the lower one. Since
+  // Android 13 the higher one always wins, and the old rule says so too when asked as for a screen of that density.
+  private static boolean isBetterThan(ResTable_config config, ResTable_config best, ResTable_config desired) {
+    if (config.density != best.density) {
+      int a = config.density == 0 ? ResTable_config.DENSITY_MEDIUM : config.density;
+      int b = best.density == 0 ? ResTable_config.DENSITY_MEDIUM : best.density;
+      int wanted = desired.density == 0 || desired.density == ResTable_config.DENSITY_ANY ? ResTable_config.DENSITY_MEDIUM : desired.density;
+      if (Math.min(a, b) < wanted && wanted < Math.max(a, b)) {
+        desired = new ResTable_config(desired);
+        desired.density = Math.max(a, b);
+      }
+    }
+    return config.isBetterThan(best, desired);
+  }
+
   // Finds the best entry for `resid` from the set of ApkAssets. The entry can be a simple
   // Res_value, or a complex map/bag type. If successful, it is available in `out_entry`.
   // Returns kInvalidCookie on failure. Otherwise, the return value is the cookie associated with
@@ -762,7 +799,7 @@ public class CppAssetManager2 {
 
           // We can skip calling ResTable_config.match() because we know that all candidate
           // configurations that do NOT match have been filtered-out.
-          if ((best_config == null || this_config.isBetterThan(best_config, desired_config))
+          if ((best_config == null || isBetterThan(this_config, best_config, desired_config))
               || (package_is_overlay && this_config.compare(best_config) == 0)) {
             // The configuration matches and is better than the previous selection.
             // Find the entry value if it exists for this configuration.
@@ -791,7 +828,7 @@ public class CppAssetManager2 {
           ResTable_config this_config = ResTable_config.fromDtoH(type.config);
 
           if (this_config.match(desired_config)) {
-            if ((best_config == null || this_config.isBetterThan(best_config, desired_config))
+            if ((best_config == null || isBetterThan(this_config, best_config, desired_config))
                 || (package_is_overlay && this_config.compare(best_config) == 0)) {
               // The configuration matches and is better than the previous selection.
               // Find the entry value if it exists for this configuration.

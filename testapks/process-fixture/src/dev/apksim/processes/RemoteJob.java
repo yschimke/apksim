@@ -39,6 +39,10 @@ public class RemoteJob extends JobService {
       new Thread(() -> drain(p)).start();
       return true;
     }
+    if ("takes one".equals(text)) {
+      new Thread(() -> takeOne(p)).start();
+      return true;
+    }
     if ("fails once".equals(text) && !getFileStreamPath("failed").exists()) {
       try {
         getFileStreamPath("failed").createNewFile();
@@ -64,6 +68,17 @@ public class RemoteJob extends JobService {
     }).start();
     if ("ends before it is back".equals(text)) android.os.SystemClock.sleep(5000);
     return true;
+  }
+
+  static final java.util.concurrent.Semaphore finish = new java.util.concurrent.Semaphore(0);
+
+  /** Completes one item and finishes when asked, whatever is left. */
+  private void takeOne(JobParameters p) {
+    JobWorkItem item = p.dequeueWork();
+    deliveries += " " + (item == null ? "none" : item.getIntent().getAction());
+    if (item != null) p.completeWork(item);
+    finish.acquireUninterruptibly();
+    jobFinished(p, false);
   }
 
   static final java.util.concurrent.CountDownLatch added = new java.util.concurrent.CountDownLatch(1);

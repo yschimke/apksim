@@ -177,6 +177,29 @@ are on the default engine's path. Rebuild with `scripts/build-art.sh` or `script
   the app sees). An `ArrayIndexOutOfBoundsException` ends with status 2 and only its message in the log, as every
   `IndexOutOfBoundsException` of the engine does (`Main.die`). Its crash record has the frames. `FaultsTest` (a JVM's
   answers, and the records of two processes that end), `ArmJniTest`, and `ReflectedExceptionsTest` on both engines.
+- The JDK may call the app's code (`List.forEach`, a `Comparator`, a `Callable`) and pass on, wrap or keep what it throws.
+  Behind it `Bridge.toGuest` must tell the app's exception from the engine's failure again. It went by the type and the top
+  of the trace, so an `UnsupportedOperationException` that a platform method throws on purpose, as Android's
+  `Uri.getQueryParameter` does, ended the run, and so did an `InternalError` of the app's own. An
+  `IllegalStateException` of the engine came to the app as its own (issue 1823). Now whatever leaves the guest is known by
+  identity: `Vm.thrown`, which every call into the guest ends with, notes the app's exceptions with their frames and the
+  engine's failures as such (`GuestStack.note`, `failed`). Host native methods go by the same mark (native.md). The
+  exception itself goes through the JDK, not a wrapper, as framework code also calls such Java code and would see one. An
+  exception without a mark has not come out of the guest. For it the type and trace still decide: the engine's are an
+  `UnsupportedOperationException` or `AssertionError` of an engine class, and a `VirtualMachineError` other than
+  `OutOfMemoryError` and `StackOverflowError`. What the engine cannot answer also ends the run where the JDK wraps it
+  (`ExecutionException`, `CompletionException`) or keeps it, as `Bridge.fromHost` reports it at once, by the same mark: framework code
+  that reads a list of the app's may pass on an `UnsupportedOperationException` of the app's as it is. The app's code may run
+  on until the main thread looks. Another failure of the engine that a future keeps is not reported. `FaultsTest` (five
+  ways through the JDK) and `CallbackExceptionsTest` on both engines.
+- `GuestStack` makes the trace of an exception from the host's: it drops the engine's frames, by the prefix `dev.apksim.`,
+  and puts the interpreted methods in. A trace that the app set itself (`Throwable.setStackTrace`) is returned as it is.
+  It went through the same filter, so an app whose package starts with `dev.apksim.`, as the test app's does, lost its
+  own frames. Kotlin sets the trace of every exception of `!!` to cut its own frames off (issue 1821).
+  `fillInStackTrace` notes the methods that run now, as in Android 16's `Throwable.java`. Before, the trace kept those
+  from where the exception was made, or had none after `setStackTrace`. The exception's own methods at the top are left
+  out, as in ART (`FetchStackTraceVisitor` in Android 16's `runtime/thread.cc`), but not those of `Object`, which
+  `Thread.join` waits with. `StackTracesTest` on both engines.
 - `DexClass.Methods` indexes a class's declarations by signature hash in one flat table. A hit resolves
   the full per-VM key. The first thread to publish a target owns its shared execution counters and compiled
   code. Reading stats visits resolved entries only. Native and bridge enumeration still visits all matching

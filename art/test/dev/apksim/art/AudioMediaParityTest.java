@@ -618,6 +618,53 @@ public final class AudioMediaParityTest {
     vm.call(pool, "release", "()V");
   }
 
+  /** FLAC is raw PCM to an app, as Android's own extractor has it. The file has the MD5 of its samples. */
+  private static void flac(Vm vm) throws Exception {
+    byte[] file = java.nio.file.Files.readAllBytes(java.nio.file.Path.of("testapks/sound-fixture/files/stereo.flac"));
+    var reader = new ContainerReader(input(file));
+    expect("audio/raw", reader.format(0).get("mime"));
+    expect("audio/flac", reader.metadata(12));
+    expect("600", reader.metadata(9));
+    reader.select(0, true);
+    var all = new java.io.ByteArrayOutputStream();
+    do {
+      byte[] b = new byte[(int) reader.size()];
+      reader.read(ByteBuffer.wrap(b), 0);
+      all.write(b);
+    } while (reader.advance());
+    byte[] pcm = all.toByteArray();
+    check(java.util.Arrays.equals(java.security.MessageDigest.getInstance("MD5").digest(pcm), java.util.Arrays.copyOfRange(file, 26, 42)), "FLAC samples");
+    for (int ms : new int[] {400, 90, 550}) {
+      reader.seek(ms * 1000L, 0);
+      byte[] b = new byte[(int) reader.size()];
+      reader.read(ByteBuffer.wrap(b), 0);
+      int from = (int) Math.round(reader.time() * 44100 / 1e6) * 4;
+      check(reader.time() <= ms * 1000L && reader.time() > ms * 1000L - 24_000, "FLAC seek to " + ms + ": " + reader.time());
+      check(java.util.Arrays.equals(b, java.util.Arrays.copyOfRange(pcm, from, from + b.length)), "FLAC after a seek to " + ms);
+    }
+    expect(pcm.length / 2, decoded(vm, file));
+    expect(66150, decoded(vm, java.nio.file.Files.readAllBytes(java.nio.file.Path.of("testapks/sound-fixture/res/raw/flac.flac"))));
+    expect(pcm.length / 2, decoded(vm, java.nio.file.Files.readAllBytes(java.nio.file.Path.of("testapks/sound-fixture/files/flac.mp4"))));
+    byte[] cut = java.util.Arrays.copyOf(file, file.length / 2);
+    var lost = new int[1];
+    reader = new ContainerReader(new ContainerReader.Input() {
+      public long length() { return cut.length; }
+      public int read(long pos, byte[] b, int off, int len) throws java.io.IOException {
+        lost[0]++;
+        return input(cut).read(pos, b, off, len);
+      }
+    });
+    reader.select(0, true);
+    int reads = 0, chunks = 0;
+    do {
+      byte[] b = new byte[(int) reader.size()];
+      expect(b.length, reader.read(ByteBuffer.wrap(b), 0));
+      if (++chunks == 12) reads = lost[0]; // the file ends in the tenth
+    } while (reader.advance());
+    check(chunks == 26 && lost[0] == reads, "a shortened FLAC is searched again for each piece of its silence");
+    System.out.println("FLAC: the samples that were put in");
+  }
+
   /** What a WebM's blocks leave out is not heard, and Opus of several streams is not played. */
   private static void opusBlocks(Vm vm) throws Exception {
     var files = java.nio.file.Path.of("testapks/sound-fixture");
@@ -873,7 +920,7 @@ public final class AudioMediaParityTest {
     });
     sourceWhileBehind(vm);
     clockSkips(vm);
-    processDeath(vm);
+    processDeath(vm, 1);
   }
 
   private static void awaitProgramsEnd(Vm vm) throws Exception {
@@ -953,9 +1000,9 @@ public final class AudioMediaParityTest {
     vm.call(player, "release", "()V");
   }
 
-  private static Object memoTo(Vm vm, String path) {
+  private static Object memoTo(Vm vm, int source, String path) {
     Object recorder = vm.construct(RECORDER);
-    vm.call(recorder, "setAudioSource", "(I)V", 1);
+    vm.call(recorder, "setAudioSource", "(I)V", source);
     vm.call(recorder, "setOutputFormat", "(I)V", 2);
     vm.call(recorder, "setAudioEncoder", "(I)V", 3);
     vm.call(recorder, "setOutputFile", "(Ljava/lang/String;)V", path);
@@ -964,15 +1011,15 @@ public final class AudioMediaParityTest {
   }
 
   /** A recorder that `process-death` ended writes no more: not to the file of the one that takes its place either. */
-  private static void processDeath(Vm vm) throws Exception {
+  private static void processDeath(Vm vm, int source) throws Exception {
     String path = vm.storage.tempDir() + "/again.mp4";
     Microphone.of(vm).command("synthetic");
-    Object forgotten = memoTo(vm, path);
+    Object forgotten = memoTo(vm, source, path);
     vm.call(forgotten, "start", "()V");
     Thread.sleep(300);
     vm.call(forgotten, "getMaxAmplitude", "()I"); // hands the encoder what was heard, and no turn has written any of it
     vm.callStatic(RECORDER, "processDied", "()V");
-    Object next = memoTo(vm, path);
+    Object next = memoTo(vm, 1, path);
     byte[] before = vm.storage.read(path);
     Thread.sleep(200);
     while (vm.framework.loopers.dispatch(vm.framework.clock.getAsLong())) {}
@@ -991,6 +1038,7 @@ public final class AudioMediaParityTest {
     vm.call(forgotten, "release", "()V");
     check(java.util.Arrays.equals(before, vm.storage.read(path)), "the old recorder's stop() wrote to the new one's file");
     Microphone.of(vm).command("off");
+    if (!MacCodecs.supported("audio/mp4a-latm", true)) return;
     Object player = vm.construct(PLAYER);
     vm.call(player, "setDataSource", "(Ljava/lang/String;)V", path);
     vm.call(player, "prepare", "()V");
@@ -1087,6 +1135,7 @@ public final class AudioMediaParityTest {
     Vm vm = new Vm(List.of(), "audio-media-parity");
     vm.networkAllowed = vm.network = false;
     opusBlocks(vm);
+    flac(vm);
     if (MacCodecs.supported("audio/mp4a-latm", false)) delayedCallbacks(vm);
     if (args.length > 0) decodedPool(java.nio.file.Path.of(args[0]));
     persistentSurface(vm);
@@ -1096,6 +1145,7 @@ public final class AudioMediaParityTest {
     syncLock(vm);
     playback(vm);
     liveMic(vm);
+    processDeath(vm, 4); // VOICE_CALL: the microphone is not its source, and no encoder is needed
     visualizer(vm);
     mediaPlayerAndSync(vm);
     mediaStore(vm);

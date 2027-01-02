@@ -215,8 +215,11 @@ with those reports. Never fill gaps with guessed results or copy a Mac launch in
   anything. Call out untested platforms. For external bug fixes, native shim tables, shadow maps
   or manifest reading, include the command that finds sibling cases and account for each result.
 - Cover both engines, the default one and ART (`--engine art`), when you change how apps or the device behave, and check
-  on both. If one does not need the change, say why. If it cannot have it yet, link an issue for it.
-- Required checks include `linux-smoke`, `startup-gate` and `release-checks`. Outside contributors also
+  on both. The `art-support` status fails a pull request that changes the default engine, native code or the launcher and
+  nothing in `art/` but tests, unless its **Both engines** section says `- ART: shared: WHY` (the changed code serves both) or
+  `- ART: not needed: WHY`. If ART cannot have it yet, link an issue and ask a maintainer for the `art-later` label.
+  The status looks again a minute or so after you edit the description; no push is needed.
+- Required checks include `linux-smoke`, `startup-gate`, `release-checks` and `art-support`. Outside contributors also
   need a collaborator's approval on the current commit (`outside-approval`). A new push needs a fresh
   approval. Maintainers handle the project review and merge. See [review rules](AGENTS.md#git-and-pull-requests).
 - The `agent-review` status shows whether an agent has reviewed the current change. It is only reported for now. A review

@@ -372,11 +372,7 @@ final class UiAutomation implements Dynamic.Target {
         // -2 unfreezes, -1 freezes at the current angle. The simulated phone has no
         // automatic orientation sensor, so both leave the current rotation unchanged.
         if (to >= 0) {
-          int turns = (to - vm.framework.rotation + 4) % 4;
-          for (int i = 0; i < (turns == 3 ? 1 : turns); i++) {
-            String result = DisplayControls.command(vm.framework, "rotate", turns == 3 ? "left" : "right");
-            if (!result.equals("ok")) return 0;
-          }
+          if (!DisplayControls.command(vm.framework, "rotate", Integer.toString(to * 90)).equals("ok")) return 0;
           InstrumentationApi.idle(vm);
         }
         return 1;
@@ -404,7 +400,12 @@ final class UiAutomation implements Dynamic.Target {
               && (cmd.contains("apksim network") || cmd.contains("svc wifi") || cmd.contains("svc data")
                   || cmd.contains("cmd wifi") || cmd.contains("cmd phone") || cmd.contains("apksim settle"));
           if (sync) InstrumentationApi.idle(vm);
-          byte[] data = new AdbShell(vm, null).run(cmd);
+          byte[] data;
+          try { data = new AdbShell(vm, null).run(cmd); }
+          catch (AdbTools.Exit e) { // a caller has no exit status to read, only what was printed
+            if (e.out == null) throw e;
+            data = e.out.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+          }
           if (sync) InstrumentationApi.idle(vm);
           return Descriptors.output(vm, data);
         } catch (IOException e) { throw new Vm.Thrown(e); }

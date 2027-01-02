@@ -992,12 +992,34 @@ documents 'text="from a thread: 50 of 50"' "shares for a result off the main thr
 shares() { docker logs "$NAME" 2>&1 | grep -cF "[apksim] shared: $1" || true; }
 shared="$(shares 'trip report words') $(shares 'from a thread') $(shares plain)"
 [[ "$shared" == "3 50 150" ]] || { echo "documents: 3, 50 and 150 shares, of which $shared reached the share menu" >&2; exit 1; }
+# A picture the app asks another app to view goes to the Mac (here, the log), named after its type and not the app's name for it.
+# One before it, whose provider throws when asked for the type, opens nothing and leaves the app running.
+documents 'text="View picture"' "a picture to view" 'tap-text View picture' 'wait 1000'
+# Two of one name from different addresses are two files.
+viewed="$(docker logs "$NAME" 2>&1 | sed -nE 's#^.*\[apksim\] viewed: image/png (.*/photo\.command\.png)$#\1#p' | sort -u | wc -l)"
+[[ "$viewed" -eq 2 ]] || { echo "documents: of two pictures the app asked to view, $viewed were opened" >&2; exit 1; }
+for picture in shared.png png.png; do
+  docker logs "$NAME" 2>&1 | grep -F "[apksim] viewed: image/png " | grep -F "/$picture" >/dev/null \
+    || { echo "documents: missing $picture" >&2; exit 1; }
+done
 documents 'text="folder: none"' "the screen restarted with a chooser open" \
   'tap-text Pick a folder' 'wait 500' 'restart apksim://documents' 'wait until textContains=saved: none present 10000'
 documents 'text="folder: #1 primary:My Trips has [Made here/, new/, note (1).txt 2, note (2).txt 2, note.txt 2], note hi"' "the next request" \
   'tap-text Pick a folder' 'wait 500' 'pick /sdcard/My Trips'
 # (That restart left the screen alone in the task, where the last `back` would end the app.)
 drive restart 'wait 2000' >/dev/null
+# Jobs with enqueued work: a JobIntentService, which is no JobService (its binder is its engine's), and a JobService that takes
+# its work itself (JobRun, ShadowSimJobScheduler). Each item arrives once and in order, and the job ends without jobFinished.
+documents 'text="intent service: a#1 b#1 c#1"' "work enqueued for a JobIntentService" \
+  'open apksim://jobs' 'wait until text=Enqueue present 10000' 'tap-text Enqueue'
+documents 'text="job service: d#1 d#1 e#1"' "work enqueued for a JobService"
+documents 'jobs -> none' "jobs that ran out of work" 'wait 1000' jobs
+documents 'text="intent service: a#1 b#1 c#1 a#1 b#1 c#1"' "the same jobs enqueued again" 'tap-text Enqueue'
+# A job that ends with work left, one cancelled and one replaced during its run: the first two lose their work, not what is
+# enqueued right after, and the last keeps it. One replaced just before its run never runs: its work is the new one's.
+documents 'text="interrupted: f#1 g#1 h#1 i#1 i#2 k#1 l-new#1"' "jobs that end before their work" 'tap-text Interrupt' 'wait 2000'
+documents 'jobs -> none' "nothing left of them" jobs
+drive back 'wait 1000' >/dev/null
 documents 'text="folder: none"' "the screen over the first one" 'open apksim://documents' 'wait until textContains=saved: none present 10000'
 documents 'pick cancel -> no picker is waiting' "a chooser whose activity is gone" 'tap-text Export report' 'wait 500' process-death 'wait 1000' 'pick cancel'
 drive back 'wait 1000' >/dev/null
@@ -1516,10 +1538,6 @@ device_net_cache_crossapp() {
   # The app's network recorded against a fixture server, replayed without it, offline and slow (docs/network.md).
   NETCHECK_PORT=7470 "$ROOT/scripts/network-check.sh" "$APK" "$OUT/network" "$IMAGE"
   APKCACHECHECK_PORT=7490 "$ROOT/scripts/apk-cache-check.sh" "$APK" "$OUT/apk-cache" "$IMAGE"
-  # Cross-app activities and services (docs/multi-app.md phases 3 and 4): the test app and the peer fixture, each in an
-  # instance of its own, with crossapp-check.py as their system process: package visibility, a result across apps, a
-  # refused activity, a pending result across a task switch that must arrive once; the peer's AIDL service bound and
-  # called (a callback, 10,000 timed calls), unbound, and its death.
   # An app's own processes (android:process, docs/internals/app-processes.md).
   cp "$ROOT/testapks/process-fixture/process-fixture.apk" "$OUT/process-fixture.apk"
   docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint bash -e APKSIM=apksim "$IMAGE" \
@@ -1532,6 +1550,18 @@ device_net_cache_crossapp() {
   cp "$ROOT/testapks/mic-fixture/mic-fixture.apk" "$OUT/mic-fixture.apk"
   docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
     /checks/mic-check.py --engine apksim apksim
+  # And the cameras see what one sends.
+  cp "$ROOT/testapks/camera-feed-fixture/camera-feed-fixture.apk" "$OUT/camera-feed-fixture.apk"
+  docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
+    /checks/camera-check.py --engine apksim apksim
+  # And one answers for a BLE peripheral of its own.
+  cp "$ROOT/testapks/ble-feed-fixture/ble-feed-fixture.apk" "$OUT/ble-feed-fixture.apk"
+  docker run --rm --init --platform "$PLATFORM" -v "$OUT:/work" -v "$ROOT/scripts:/checks:ro" --entrypoint python3 "$IMAGE" \
+    /checks/blewatch-check.py --engine apksim apksim
+  # Cross-app activities and services (docs/multi-app.md phases 3 and 4): the test app and the peer fixture, each in an
+  # instance of its own, with crossapp-check.py as their system process: package visibility, a result across apps, a
+  # refused activity, a pending result across a task switch that must arrive once; the peer's AIDL service bound and
+  # called (a callback, 10,000 timed calls), unbound, and its death.
   PEER_APK="$(dirname "$APK")/../../../../../peer/build/outputs/apk/debug/peer-debug.apk"
   if [[ -f "$PEER_APK" ]]; then
     cp "$PEER_APK" "$OUT/peer.apk"
@@ -1608,7 +1638,23 @@ device_vpn() {
     echo "ci-smoke: /dev/net/tun is absent on this host; live VPN check skipped" >&2
   fi
 }
-run_lanes "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure" "notices-taps::device_notices_then_taps" "vpn::device_vpn"
+device_agent_device() {
+  # agent-device, an AI agent's command line, drives the test app over adb (a pinned npm release; the host's Node and adb).
+  if ! command -v adb >/dev/null || ! command -v npm >/dev/null; then
+    # arm64 runners have no Android SDK.
+    [[ -z "${CI:-}" || "$(uname -m)" != x86_64 ]] || { echo "ci-smoke: no adb or npm for the agent-device check" >&2; return 1; }
+    echo "agent-device check skipped: no adb or npm"; return 0
+  fi
+  trap 'docker rm -f "$NAME-agent-device" >/dev/null 2>&1 || true' EXIT
+  docker run -d --name "$NAME-agent-device" --platform "$PLATFORM" -v "$OUT:/work" -p 127.0.0.1:7482:7482 "$IMAGE" \
+    --adb 7482 --control-bind 0.0.0.0 app.apk >/dev/null
+  local status=1
+  for _ in $(seq 1 120); do docker logs "$NAME-agent-device" 2>&1 | grep first-frame >/dev/null && { status=0; break; }; sleep 0.5; done
+  (( status )) || python3 "$ROOT/scripts/agent-device-check.py" --serial localhost:7482 || status=1
+  (( status )) && docker logs "$NAME-agent-device" 2>&1 | tail -40
+  return "$status"
+}
+run_lanes "agent-device::device_agent_device" "slot::device_slot" "net-cache-crossapp::device_net_cache_crossapp" "standby-pressure::device_standby_and_pressure" "notices-taps::device_notices_then_taps" "vpn::device_vpn"
 fi  # device
 
 if part replay; then

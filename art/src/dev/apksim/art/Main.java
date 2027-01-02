@@ -887,7 +887,10 @@ public final class Main {
     vm.framework.gaps.on = !gapsFail;
     environment.initialize(vm, profile);
     if (control != null) {
+      vm.framework.onCancelInput = control.stream::cancelInput;
       if (port >= 0 && !mic.equals("off")) control.microphone = Microphone.of(vm);
+      if (port >= 0 && Camera.enabled(vm)) control.cameras = vm;
+      if (port >= 0) control.radio = vm;
       if (control.inspector != null) vm.net.inspector.adopt(control.inspector);
       control.inspector = vm.net.inspector;
     }
@@ -909,13 +912,17 @@ public final class Main {
     DisplayControls.device(app, device, environment.deviceKind());
     if (launcher && !child) app.launcher.enable();
     ArtSkin.of(vm).launch(app, environment.skin(), environment.explicitDevice(), environment.deviceKind());
+    java.util.List<Path> hostPlugins = new java.util.ArrayList<>(plugins);
+    GuestPlugins guestPlugins = plugins.isEmpty() ? null : GuestPlugins.take(hostPlugins);
     try (Database databases = app.database;
          AutoCloseable data = restarts.enter(vm, child ? null : slots, fresh,
              !noRelaunch && !once && !allowNative && !translateArm && !nativeWebView && plugins.isEmpty()
                  && vm.processes == null && adbPort < 0 && recording == null);
          GuestThreads threads = vm.threads;
-         ServicePlugins installed = plugins.isEmpty() ? null : ServicePlugins.open(vm, plugins);
+         ServicePlugins installed = hostPlugins.isEmpty() ? null : ServicePlugins.open(vm, hostPlugins);
+         AutoCloseable guests = guestPlugins == null ? null : () -> app.guestPlugins.close();
          ArtProcesses others = vm.processes) { // they end before the data slot is saved
+      if (guestPlugins != null) guestPlugins.attach(vm);
       // Share the control wait with guest loopers. A full queue already guarantees a wakeup.
       Control.Request wake = new Control.Request(null);
       vm.wakeup = () -> { if (!control.requests.contains(wake)) control.requests.offer(wake); };
@@ -1119,6 +1126,7 @@ public final class Main {
     if (line.equals("uiautomator dump --compressed")) return AdbShell.dump(vm.framework, true);
     if (line.equals("uiautomator dump")) return AdbShell.dump(vm.framework);
     if (line.startsWith("settings ")) return DeviceSettings.shell(vm, AdbShell.words(line)).stripTrailing();
+    if (line.equals("gfxinfo") || line.equals("gfxinfo reset")) return AdbTools.graphics(vm.framework, line.endsWith("reset"));
     if (line.equals("screencap -p")) return AdbShell.capture(vm.framework);
     if (line.startsWith("am start -n ")) return AdbShell.start(vm.framework, line.substring(12));
     if (line.startsWith("am start -d ")) return AdbShell.view(vm.framework, line.substring(12));
