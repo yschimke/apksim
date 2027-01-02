@@ -17,7 +17,7 @@ public final class PluginShares {
     for (String item : descriptor.getProperty("shares", "").split(",")) {
       String name = item.strip();
       if (name.isEmpty()) continue;
-      if (!name.matches("[A-Za-z_][\\w]*(\\.[A-Za-z_][\\w]*)+") || name.matches("(java|javax|android|dalvik|dev\\.apksim)\\..*")) {
+      if (!name.matches("[A-Za-z_][\\w]*(\\.[A-Za-z_][\\w]*)+") || name.matches("(java|javax|android|dalvik|dev\\.apksim)(\\..*)?")) {
         throw new IOException("shares: not a package that a plugin may share: " + name);
       }
       out.add(name + ".");
