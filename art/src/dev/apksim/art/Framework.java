@@ -1053,6 +1053,7 @@ final class Framework {
   }
 
   String command(String line) throws IOException { return commands.command(line); }
+  String pluginCommand(String line) throws IOException { return commands.fromPlugin(line); }
 
   String nodes() {
     if (launcher.isShown()) return launcher.nodes();
