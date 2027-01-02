@@ -212,6 +212,21 @@ final class ServicePlugins {
       }
       throw new ClassNotFoundException(name);
     }
+
+    @Override protected URL findResource(String name) {
+      for (ClassLoader one : all) {
+        URL found = ((URLClassLoader) one).findResource(name);
+        if (found != null) return found;
+      }
+      return null;
+    }
+
+    // ServiceLoader asks for these.
+    @Override protected java.util.Enumeration<URL> findResources(String name) throws IOException {
+      List<URL> found = new ArrayList<>();
+      for (ClassLoader one : all) found.addAll(java.util.Collections.list(((URLClassLoader) one).findResources(name)));
+      return java.util.Collections.enumeration(found);
+    }
   }
 
   static synchronized void install(Application app) {

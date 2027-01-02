@@ -29,6 +29,7 @@ import example.library.Note;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.ServiceLoader;
 
 /** Asks the service plugin for all it has, with the calls an app would use. Another JAR, which shares no class with it. */
 public final class GuestClient implements ApksimPlugin {
@@ -139,6 +140,7 @@ public final class GuestClient implements ApksimPlugin {
         ClassLoader both = app.createPackageContext("example.shared", code).getClassLoader();
         check(both.loadClass("example.guest.Label") == view.getClass(), "the first plugin's class");
         check(both.loadClass("check.GuestClient") == GuestClient.class, "the second plugin's class");
+        check(ServiceLoader.load(both.loadClass("example.library.Voice"), both).iterator().hasNext(), "what the first plugin's JAR lists for ServiceLoader");
         Parcel parcel = Parcel.obtain();
         parcel.writeParcelable(new Note("shared"), 0);
         parcel.setDataPosition(0);
@@ -169,6 +171,9 @@ public final class GuestClient implements ApksimPlugin {
     picker.activityInfo.enabled = picker.activityInfo.exported = true;
     picker.filter = new IntentFilter("example.shared.PICK");
     picker.filter.addCategory(Intent.CATEGORY_DEFAULT);
+    ResolveInfo plain = new ResolveInfo();
+    plain.activityInfo = picker.activityInfo;
+    plain.filter = new IntentFilter("example.shared.PLAIN");
     ProviderInfo provider = new ProviderInfo();
     provider.packageName = info.packageName;
     provider.name = "example.shared.Provider";
@@ -176,7 +181,7 @@ public final class GuestClient implements ApksimPlugin {
     provider.enabled = provider.exported = true;
     info.activities = new ActivityInfo[] {picker.activityInfo};
     info.providers = new ProviderInfo[] {provider};
-    context.addPackage(info, List.of(declared, picker));
+    context.addPackage(info, List.of(declared, picker, plain));
     PackageInfo merged = pm.getPackageInfo(info.packageName, PackageManager.GET_SIGNATURES | PackageManager.GET_PERMISSIONS);
     System.err.println("guest client: permissions " + String.join(" ", merged.requestedPermissions) + " " + Arrays.toString(merged.requestedPermissionsFlags));
     check(merged.getLongVersionCode() == 2 && merged.signatures.length == 1, "a package of two plugins");
@@ -187,6 +192,9 @@ public final class GuestClient implements ApksimPlugin {
       check(found != null && picker.activityInfo.name.equals(found.activityInfo.name), "the activity that answers an action, asked of " + owner);
     }
     check(pm.resolveActivity(new Intent("example.shared.PICK").setPackage("example.guest"), 0) == null, "no activity of another package");
+    Intent unlisted = new Intent("example.shared.PLAIN");
+    check(pm.resolveActivity(unlisted, 0) != null, "an activity without the default category");
+    check(pm.resolveActivity(unlisted, PackageManager.MATCH_DEFAULT_ONLY) == null, "and not for who wants only those with it");
     check(pm.resolveActivity(new Intent("example.shared.OTHER"), 0) == null, "no activity for another action");
     check(pm.resolveContentProvider("example.shared.data", 0) != null, "a provider by its authority");
     check(context.application().getContentResolver().acquireUnstableContentProviderClient("example.shared.data") == null, "no provider behind it");

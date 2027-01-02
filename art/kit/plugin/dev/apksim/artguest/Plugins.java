@@ -187,7 +187,7 @@ public final class Plugins {
   }
 
   /** What answers INTENT: the services whose matcher takes it, or the activity it names. */
-  public static ResolveInfo[] resolve(Intent intent, boolean service) {
+  public static ResolveInfo[] resolve(Intent intent, boolean service, long flags) {
     List<ResolveInfo> found = new ArrayList<>();
     if (service) {
       for (Bound b : bound.values()) {
@@ -202,6 +202,7 @@ public final class Plugins {
       if (info != null && info.enabled) found.add(resolved(info));
     } else {
       for (ResolveInfo r : answering) {
+        if ((flags & PackageManager.MATCH_DEFAULT_ONLY) != 0 && !r.filter.hasCategory(Intent.CATEGORY_DEFAULT)) continue;
         boolean asked = intent.getPackage() == null || intent.getPackage().equals(r.activityInfo.packageName);
         if (asked && r.activityInfo.enabled && r.filter.match(null, intent, false, "apksim") >= 0) found.add(resolved(r.activityInfo));
       }
