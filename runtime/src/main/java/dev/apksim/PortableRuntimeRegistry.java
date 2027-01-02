@@ -240,6 +240,7 @@ final class PortableRuntimeRegistry implements Registry {
         }
       };
       context.trackCleanup(handle);
+      if (TestActivities.testRun() && System.getProperty("apksim.location") != null) LocationSim.testRun(context.application());
       return handle;
     }
 
