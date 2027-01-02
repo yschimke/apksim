@@ -83,9 +83,13 @@ public interface PluginContext {
     throw new UnsupportedOperationException("addPackage");
   }
 
-  /** Makes a simulated package and its services visible to {@code PackageManager}. */
-  default void addPackage(PackageInfo info, List<ResolveInfo> services) {
-    addPackage(info, List.of(), services);
+  /**
+   * Make a simulated package and its components visible to PackageManager. {@code components} are its services, and those of its activities
+   * that are to be found by what they answer: each such {@link ResolveInfo} has an activityInfo and, as its filter, an IntentFilter.
+   * Activities in {@link PackageInfo#activities} alone are found by their names.
+   */
+  default void addPackage(PackageInfo info, List<ResolveInfo> components) {
+    addPackage(info, components, components);
   }
 
   /**
