@@ -19,6 +19,16 @@ A resource-only APK with `android:hasCode="false"` can launch `android.app.Activ
 through an activity alias. A custom activity still needs its class in the APK. Launching
 `android.app.NativeActivity` without DEX runs its ARM64 library.
 
+For a split app, pass one local `.apks`, `.xapk`, unencrypted `.apkm` or folder of APKs in place of `APP.apk`.
+For example, `apksim --engine art --headless --locale de-DE app.apks` uses the German resources when available.
+ART selects the base and features by manifest, keeps language and density splits, and selects ARM64 for Android
+libraries. The app sees one class loader and the installed paths in `ApplicationInfo.splitSourceDirs`.
+Split launches start cold and skip automatic C2 tuning for Flutter and plain JavaScript React Native apps.
+On macOS use regular APK files in a split folder. The sandbox rejects symbolic links.
+An abrupt exit, including a halted child process, can leave unpacked splits in temporary storage.
+Only the base manifest supplies components. Isolated splits, on-demand delivery and
+OBB files are unsupported.
+
 For a source checkout, use a HotSpot JDK 17 or newer. No Android SDK, Gradle build or apksim setup is needed.
 On macOS and Linux, the build and launcher prefer a JDK 22+ installation for SQLite. Set
 `APKSIM_JDK` to a JDK home to pin a specific version. Run
@@ -234,7 +244,7 @@ a 90 second timeout. Each run inherits the current Bluetooth, Wi-Fi and cellular
 the device identity, launch settings and initial scales.
 Settings written later by the app or shell stay with the running device. Host network access stays blocked.
 The original activity stays open. The runner starts with fresh data and has
-no native access or plugins. Ordinary app installs and split packages are unsupported.
+no native access or plugins. ART ADB cannot install ordinary apps or split packages. For an app launched from splits, `pm path` lists each installed APK.
 
 ADB has no authentication.
 Do not enable it on a shared host. It cannot be combined with a control token.
@@ -503,6 +513,9 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   For `HttpURLConnection`, each redirect is a separate HAR entry. Replay follows the recorded
   responses and passes their headers to the app's cookie handler. Redacted cookie values stay
   redacted. A 302 after a streamed POST leads to a GET without the upload body.
+  When a followed redirect body stalls or cannot be read in full, the recorder keeps the redirect
+  and marks its body as omitted. Replay serves the redirect with an empty body. Socket clients such
+  as OkHttp can still loop on a redirect to the same URL during fetch replay.
   Replay supports `--network-match`, `--network-loose`, `--network-redact`, `--network-ignore-header`,
   `--network-ignore-query`, `--network-replay-mark`, `--network-replay-timing`, and
   `--network-unmatched fail|respond|fetch:OUT` (with `.secrets`), plus live inspector rules

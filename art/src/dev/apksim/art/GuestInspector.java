@@ -141,11 +141,21 @@ final class GuestInspector {
     return false;
   }
 
+  boolean answers(String method, String url) {
+    Rule rule = find(method, url);
+    return rule != null && rule.answers();
+  }
+
   Rule match(String method, String url) {
+    Rule rule = find(method, url);
+    if (rule != null) rule.hits.incrementAndGet();
+    return rule;
+  }
+
+  private Rule find(String method, String url) {
     if (!on) return null;
     for (Rule r : rules) {
       if ((r.method.equals("*") || r.method.equalsIgnoreCase(method)) && r.test(url)) {
-        r.hits.incrementAndGet();
         return r;
       }
     }
@@ -161,7 +171,7 @@ final class GuestInspector {
     long reqBytes = e.reqBody == null ? 0 : e.reqBody.length;
     // A body too big to keep has only its Content-Length to say how big; without one the size is unknown (-1).
     long respBytes = e.respBody == null ? 0 : e.respBody.length;
-    if (e.truncated) {
+    if (e.truncated || e.redirectBodyTruncated) {
       String length = e.header(e.respHeaders, "Content-Length");
       respBytes = length != null && length.strip().matches("[0-9]{1,18}") ? Long.parseLong(length.strip()) : -1;
     }
@@ -178,7 +188,7 @@ final class GuestInspector {
         + (patch == null ? "" : patch.isEmpty() ? ",\"patched\":true" : ",\"patchSkipped\":" + q(patch))
         + (addedMs > 0 ? ",\"addedMs\":" + addedMs : "") + "}";
     Detail d = new Detail(e.method, e.url, e.status, redactHeaders(e.reqHeaders, redact), redactHeaders(e.respHeaders, redact),
-        cut(e.reqBody), e.reqTruncated || big(e.reqBody), cut(shown), e.truncated || big(shown), e.httpVersion, e.error);
+        cut(e.reqBody), e.reqTruncated || big(e.reqBody), cut(shown), e.truncated || e.redirectBodyTruncated || big(shown), e.httpVersion, e.error);
     synchronized (events) {
       events.addLast(line);
       while (events.size() > KEEP) events.removeFirst();
