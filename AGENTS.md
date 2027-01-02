@@ -23,8 +23,9 @@ read an area's file before changing or debugging it. The short rules that apply 
   launch path, the frame loop or memory, or when asked. A bug that is hard to reproduce, a translator change or a
   native loader change deserves as much checking as it needs.
 - **Both engines:** a feature or fix of app or device behaviour covers the default runtime (Robolectric, `runtime/`) and
-  ART (`--engine art`, `art/`) in the same pull request, checked on both. Where one does not need it, the PR says why;
-  where it cannot have it yet, the PR links an issue for it. An issue says which engines it is about.
+  ART (`--engine art`, `art/`) in the same pull request, checked on both. The `art-support` status holds a PR to ART's half:
+  without a change in `art/`, its "Both engines" section says `ART: shared: WHY` or `ART: not needed: WHY`. Only the owner
+  puts ART off (label `art-later`, an issue linked): ask, never set it yourself. An issue says which engines it is about.
 - Think for yourself about what other agents and reviewers report: check a finding against the code before acting on it.
 - When a test passes on the emulator and fails here, find the mechanism with a trace before changing behaviour: two
   guesses broke hundreds of tests, and every fix in docs/ci-testbed.md came from a trace. `scripts/jdi/Trace.java` and
@@ -95,13 +96,13 @@ session working on something else would break without knowing, in a line or two.
 
 ## Git and pull requests
 The repo is public (https://github.com/aglose/apksim, Apache 2.0). `main` takes changes only through pull requests whose
-required checks pass (`linux-smoke`, `startup-gate`, `release-checks`, and `outside-approval`: a pull request by
+required checks pass (`linux-smoke`, `startup-gate`, `release-checks`, `art-support`, and `outside-approval`: a pull request by
 somebody who is not a collaborator needs a collaborator's approval). Do not approve one, or bypass the rule, unless the
 owner asks.
 - Work on a branch, have it reviewed and fixed (below), push it, `gh pr create`, wait for the required checks, then make
   it one commit on `main`: `gh pr merge N --squash --author-email 7216340+aglose@users.noreply.github.com` (`--rebase` when a PR's
   commits are worth keeping apart).
-- Once review is complete and all four required checks have passed or CI has skipped them, merge without waiting
+- Once review is complete and all five required checks have passed or CI has skipped them, merge without waiting
   for unrelated advisory jobs. Check each name on the current commit because some jobs appear late. Respect explicit
   holds and investigate relevant failures. If an advisory job is the only test of the change, wait for it or verify it
   on `main` (docs/internals/scripts-docs-ci.md, "How long a pull request waits").

@@ -5,6 +5,7 @@ import dev.apksim.dex.DexFile.FieldRef;
 import dev.apksim.net.BrowserJson;
 import dev.apksim.webview.BrowserProvider;
 import dev.apksim.webview.Mac;
+import dev.apksim.webview.PageTexts;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -49,6 +50,9 @@ final class Web extends Box.Absolute {
   private final WebHistory webHistory = new WebHistory();
   private final List<Entry> textHistory = new ArrayList<>();
   private int at = -1, color = 0xffffffff;
+  private String titleHeard;    // the last onReceivedTitle there was
+  private boolean reloaded;     // the page there, which says its title again only if it is another
+  private String instead;       // the javascript: base of the app's text, which WebKit has at about:blank
   private Obj icon;
 
   Web(Vm vm, Obj peer) {
@@ -699,6 +703,8 @@ final class Web extends Box.Absolute {
       arrived(true, 0, to, null, 0);
       reportProgress(10);
       webIcons.left();
+      titleSent = reloaded = false;
+      title = "";
       if (client != null) vm.call(client, "onPageStarted", "(" + WEB + S + "Landroid/graphics/Bitmap;)V", peer, to, icon);
       if (destroyed || load != loads) return;
       if (client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, to, 0);
@@ -706,6 +712,8 @@ final class Web extends Box.Absolute {
       if (client != null) vm.call(client, "onPageCommitVisible", "(" + WEB + S + ")V", peer, to);
       if (destroyed || load != loads) return;
       reportProgress(100);
+      if (destroyed) return;
+      if (load == loads) untitled();
       if (client != null) vm.call(client, "onPageFinished", "(" + WEB + S + ")V", peer, to);
     });
   }
@@ -727,8 +735,9 @@ final class Web extends Box.Absolute {
     if (!within) dismissDialog();
     target = next;
     next = null;
+    long before = documents; // more of them later: the text has been there
     if (formId != 0) again = sendsAgain(shownUrl, formId);
-    else if (data != null) again = () -> loadNative(call, data, mime, base, shownUrl, dataUrl, needsWeb, 0, item);
+    else if (data != null) again = () -> loadNative(base != null && documents != before ? "reload" : call, data, mime, base, shownUrl, dataUrl, needsWeb, 0, item);
     else again = () -> loadNative(call, shownUrl.getBytes(StandardCharsets.UTF_8), null, null, shownUrl, null, true, 0, 0);
     loads++;
     this.dataUrl = dataUrl;
@@ -758,8 +767,13 @@ final class Web extends Box.Absolute {
     opened = call.equals("window.open");
     served = base == null && webScheme(scheme(shownUrl));
     updateBusy();
-    p.load(new BrowserProvider.LoadRequest(loads, data, mime, base, userAgent(), buildScript(),
-        jsEnabled(), darkTheme, formId, item, gone != null, sentHeaders, defaultEncoding()));
+    // To WebKit a javascript: base is no address, and it drops the load; on a device the text is a page like any.
+    instead = base != null && scheme(base).equals("javascript") ? base : null;
+    // As on a phone: by reload(), back, forward and restoreState() such a text comes without the files it showed.
+    boolean files = call.equals("loadDataWithBaseURL");
+    byte[] shows = files && dev.apksim.HostOs.MAC && !(base != null && scheme(base).equals("file")) ? PageTexts.withFiles(data, mime) : data;
+    p.load(new BrowserProvider.LoadRequest(loads, shows, mime, instead == null ? base : "about:blank", userAgent(), buildScript(),
+        jsEnabled(), darkTheme, formId, item, gone != null, sentHeaders, defaultEncoding(), files));
     invalidate();
   }
 
@@ -825,6 +839,7 @@ final class Web extends Box.Absolute {
     String name = WebErrors.title(vm.system.locale());
     title = name;
     if (webHistory.current() != null) webHistory.current().title = name;
+    titleHeard = name;
     if (!name.equals(errorOver) && chrome != null) vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, title);
     if (load == loads && !destroyed && client != null) vm.call(client, "onPageCommitVisible", "(" + WEB + S + ")V", peer, of);
   }
@@ -865,9 +880,19 @@ final class Web extends Box.Absolute {
   private void reportTitle(String t) {
     if (titleSent && t.equals(documentTitle)) return;
     title = documentTitle = t;
+    boolean known = !titleSent && reloaded && t.equals(titleHeard);
     titleSent = true;
     if (coming == null && webHistory.current() != null) webHistory.current().title = t;
-    if (chrome != null && !destroyed) vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, t);
+    titleHeard = t;
+    if (chrome != null && !destroyed && !known) vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, t);
+  }
+
+  /** A page without a title has its address for one (getTitle), which the app hears of if it is not what it heard last. */
+  private void untitled() {
+    String name = getTitle();
+    if (titleSent || name == null || name.equals(titleHeard)) return;
+    titleHeard = name;
+    if (chrome != null && !destroyed) vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, name);
   }
 
   private void resubmission(Runnable send) {
@@ -930,6 +955,12 @@ final class Web extends Box.Absolute {
     if (win && loadable(sc)) {
       loadNative("window.open", to.getBytes(StandardCharsets.UTF_8), null, null, to, null, true,
           method.equalsIgnoreCase("GET") ? 0 : decision, 0);
+      return;
+    }
+    // A text's way to a file: WebKit goes there only as the app does.
+    if (main && !redirect && (goes & BrowserProvider.GOES_HISTORY) == 0 && method.equalsIgnoreCase("GET") && loadable(sc)
+        && (goes & BrowserProvider.GOES_TEXT) != 0) {
+      loadNative("window.open", to.getBytes(StandardCharsets.UTF_8), null, null, to, null, true, 0, 0);
       return;
     }
     boolean goesOn = loadable(sc) && !closed;
@@ -1060,6 +1091,14 @@ final class Web extends Box.Absolute {
   }
 
   private void event(BrowserProvider.Page owner, int type, long[] n, String[] s) {
+    if (instead != null) switch (type) {
+      case BrowserProvider.EV_COMMITTED, BrowserProvider.EV_STARTED, BrowserProvider.EV_FINISHED, BrowserProvider.EV_STOPPED,
+          BrowserProvider.EV_ERROR -> {
+        if (type == BrowserProvider.EV_COMMITTED && n[2] == 0) instead = null;  // the page went there itself
+        else if ((type != BrowserProvider.EV_STARTED || n[2] == 0) && s[0].equals("about:blank")) s[0] = instead;
+      }
+      default -> {}
+    }
     if (type == BrowserProvider.EV_ERROR && pendingDownload != null) {
       Runnable then = pendingDownload;
       pendingDownload = null;
@@ -1098,8 +1137,9 @@ final class Web extends Box.Absolute {
           coming = null;
           if (n[2] == 0) dataUrl = null;
           boolean server = fetched(scheme(s[0])) && dataUrl == null;
-          boolean reloaded = n[2] != 0 && server && pageDataUrl == null && asked != null && asked.equals(pageUrl)
-              && (target == null ? form == 0 : target == webHistory.current());
+          reloaded = n[2] != 0 && (server && pageDataUrl == null && asked != null && asked.equals(pageUrl)
+              && (target == null ? form == 0 : target == webHistory.current())
+              || target != null && target == webHistory.current() && (dataUrl != null || scheme(s[0]).equals("data")));
           url = pageUrl = dataUrl == null ? s[0] : dataUrl;
           pageDataUrl = dataUrl;
           pageForm = form;
@@ -1111,9 +1151,10 @@ final class Web extends Box.Absolute {
           arrived(n[2] != 0, n[4], url, dataUrl == null ? null : pendingText, form);
           committed = unfinished = true;
           webIcons.left();
-          String of = url;
+          boolean reload = reloaded;  // the app may load another from within these
           if (client != null) vm.call(client, "onPageStarted", "(" + WEB + S + "Landroid/graphics/Bitmap;)V", peer, s[0], icon);
-          if (browser == owner && client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, of, reloaded ? 1 : 0);
+          // A text's base, though getUrl() is its history URL.
+          if (browser == owner && client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, s[0], reload ? 1 : 0);
           if (browser == owner && client != null) vm.call(client, "onPageCommitVisible", "(" + WEB + S + ")V", peer, s[0]);
         }
         case BrowserProvider.EV_FINISHED -> {
@@ -1124,6 +1165,7 @@ final class Web extends Box.Absolute {
           if (unfinished) {
             reportProgress(100);
             if (committed && s.length > 1 && !s[1].isEmpty()) reportTitle(s[1]);
+            else if (committed) untitled();
             int load = loads;
             finished(s[0]);
             if (browser == owner && load == loads && !destroyed) webIcons.finished(owner);
@@ -1145,6 +1187,7 @@ final class Web extends Box.Absolute {
             if (committed || target != null) url = s[0];
             if (mv && client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, s[0], 0);
             if (n[3] == 0 && client != null) vm.call(client, "onPageFinished", "(" + WEB + S + ")V", peer, s[0]);
+            if (committed) untitled();
             return;
           }
           if (n[2] != loads) return;
@@ -1160,8 +1203,10 @@ final class Web extends Box.Absolute {
           dataUrl = pageDataUrl = null;
           if (anew && client != null) vm.call(client, "onPageStarted", "(" + WEB + S + "Landroid/graphics/Bitmap;)V", peer, s[0], icon);
           if (client != null) vm.call(client, "doUpdateVisitedHistory", "(" + WEB + S + "Z)V", peer, s[0], 0);
-          if (anew && n[2] == loads && !destroyed && chrome != null && !title.equals(previousTitle))
-            vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, getTitle());
+          if (anew && n[2] == loads && !destroyed && chrome != null && !title.equals(previousTitle)) {
+            titleHeard = getTitle();
+            vm.call(chrome, "onReceivedTitle", "(" + WEB + S + ")V", peer, titleHeard);
+          }
           if (ends) finished(s[0]);
           else if (!unfinished) reportProgress(100);
           updateBusy();
@@ -1200,7 +1245,8 @@ final class Web extends Box.Absolute {
           if (n[2] == 0) {
             String sc = scheme(s[0]);
             if (webScheme(sc) && Mac.artTasks()) return; // WebRequests already reported onLoadResource for http(s)
-            if (sc.equals("file") && asks() && !WebRequests.ofTheApk(pathOf(s[0]))) return;
+            if (WebRequests.unasked(sc, pathOf(s[0]))) return;
+            if (sc.equals("file") && asks()) return;  // `intercept` says it, once the app has left it
             if (client != null) vm.call(client, "onLoadResource", "(" + WEB + S + ")V", peer, s[0]);
           }
         }
@@ -1777,7 +1823,7 @@ final class Web extends Box.Absolute {
       fail(to.url, -1, "net::ERR_CACHE_MISS", true, "POST", false, false);
     } else if (to.text != null) {
       WebHistory.Text t = to.text;
-      loadNative("loadDataWithBaseURL", t.data(), t.mime(), t.base(), t.history(), t.history(), t.needsWeb(), 0, 0);
+      loadNative("goBackOrForward", t.data(), t.mime(), t.base(), t.history(), t.history(), t.needsWeb(), 0, 0);
     } else if (to.item != 0 && (here || !headers.containsKey(written(to.url)))) {
       loadNative("goBackOrForward", asciiUrl(to.url), null, null, to.url, null, fetched(scheme(to.url)), 0, to.item);
     } else {

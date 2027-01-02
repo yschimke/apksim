@@ -1,7 +1,6 @@
-# Homebrew cask for the aglose/homebrew-apksim tap: brew install aglose/apksim/apksim (the full name adds the tap and
-# trusts this one cask).
-# .github/workflows/release.yml fills in the version and checksum of each published release and pushes the result to
-# the tap as Casks/apksim.rb; this copy is the template.
+# Homebrew cask template rendered by scripts/render-cask.py for aglose/homebrew-apksim,
+# aglose/homebrew-appsim, and aglose/homebrew-ipasim: brew install aglose/@CASK@/@CASK@
+# (the full name adds the tap and trusts that cask).
 # A cask rather than a formula: it needs Robolectric's prebuilt native libraries (libandroid_runtime.dylib, built
 # inside an AOSP checkout), which homebrew/core does not take, and opens a native window.
 cask "apksim" do
@@ -14,9 +13,12 @@ cask "apksim" do
   homepage "https://apksim.dev/"
 
   depends_on arch: :arm64
+  conflicts_with cask: ["appsim", "ipasim"]
 
   # The launcher follows this link to its folder, and keeps what it writes in ~/Library/Application Support/apksim.
   binary "apksim-#{version}-macos-arm64/apksim"
+  binary "apksim-#{version}-macos-arm64/apksim", target: "appsim"
+  binary "apksim-#{version}-macos-arm64/apksim", target: "ipasim"
 
   # `apksim beam install` (opt-in) adds two LaunchAgents: launchd starts the agent when a browser page asks
   # (docs/beam.md). Not removed by `uninstall`: `brew upgrade` runs a cask's uninstall launchctl and delete too, which

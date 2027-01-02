@@ -15,7 +15,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Test movies as H.264 in an MP4 (`--record-format mp4`, issue 454): the same frames and real-time pacing as
+ * H.264 in an MP4 without a window: test movies (`--record-format mp4`, issue 454), and `record` and `screenrecord` to
+ * a `.mp4`. The same frames and real-time pacing as
  * {@link MjpegRecorder} (a writer thread takes the newest picture at a fixed rate, repeating it while nothing changes),
  * encoded by the encoder `apksim serve`'s stream uses ({@link H264Encoder}: VideoToolbox, or OpenH264 in the Linux
  * image). The result plays in a browser: avc1, 4:2:0, constant frame rate, no reordering, and the `moov` box before the
@@ -92,6 +93,36 @@ final class Mp4Recorder {
     if (r == null) return -1;
     active = null;
     return r.finish();
+  }
+
+  /** The process ends: a movie `record` is writing is finished first, as its file is no movie until then. */
+  static synchronized void finishScreen() {
+    if (!SimWindow.screenMp4) return;
+    SimWindow.screenMp4 = false;
+    try {
+      stop();
+    } catch (Throwable e) {  // out of memory, say: what else an exit has to save still is
+      System.err.println("[apksim] could not finish the recording: " + e);
+    }
+  }
+
+  private static boolean hooked;
+
+  /** For the exits that pass no other call: Ctrl-C and SIGTERM, of a cold launch (the JVM's hook) and a warm one (Standby's). */
+  private static synchronized void hookExits() {
+    if (hooked) return;
+    hooked = true;
+    Standby.onHalt(Mp4Recorder::finishScreen);
+    Runtime.getRuntime().addShutdownHook(new Thread(Mp4Recorder::finishScreen, "apksim-recorder-stop"));
+  }
+
+  /**
+   * A file of this name from the start, for `record` and `screenrecord`: a device's grows while it records, and tools
+   * wait for that. It is replaced by the movie, or removed when there is none.
+   */
+  static void announce(String file) throws IOException {
+    Files.write(Paths.get(file), ftyp());
+    hookExits();
   }
 
   /** From the capture: the frame just drawn (BGRA, w x h). */
@@ -233,7 +264,7 @@ final class Mp4Recorder {
   // ---------------------------------------------------------------- MP4 layout
 
   private void assemble() throws IOException {
-    byte[] ftyp = box("ftyp", cat(ascii("isom"), u32(512), ascii("isomiso2avc1mp41")));
+    byte[] ftyp = ftyp();
     byte[] moov = moov(0);
     long dataStart = ftyp.length + moov.length + 8;
     moov = moov(dataStart);
@@ -248,6 +279,10 @@ final class Mp4Recorder {
       in.transferTo(o);
     }
     Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+  }
+
+  private static byte[] ftyp() throws IOException {
+    return box("ftyp", cat(ascii("isom"), u32(512), ascii("isomiso2avc1mp41")));
   }
 
   private byte[] moov(long dataStart) throws IOException {

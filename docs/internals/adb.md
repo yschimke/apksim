@@ -16,7 +16,7 @@ until the framework is ready (`AdbServer.frameworkReady`, from `Host.run`, or `S
 the sandbox and the app died with exit 10 (issue 189). Checked with adb 36 against the test app:
 `adb shell input tap 733 1533` (FAB count goes up), `input swipe|text|keyevent` (BACK/HOME/POWER/MENU map to
 back/home/lock/unlock; key codes by number too), `input tap|swipe` return once the Host has dispatched them, a swipe
-after its duration, as on a device (they returned at once, and a 1.5 s hold lifted seconds later on a slow screen), `adb shell screenrecord [--time-limit N] FILE` (the control channel's `record`, run until the limit (180 s default and cap) or until the client goes; FILE is a device path such as /sdcard/x.mp4 for `adb pull`; the movie is the recorder's own format, AVI headless and QuickTime in a window, whatever the name says, at the display's size: `--size` and `--bit-rate` are accepted and not applied; checked by `adb-check.py`), `adb shell perfetto [-t DURATION] [-c CONFIG [--txt]] [-o FILE|-] [--samples [MS]]` and `adb shell atrace` (captures into `PerfettoTracer` and writes `.perfetto-trace` to `/data/misc/perfetto-traces/`, `/data/local/tmp/`, or stdout `-`; checked by `perfetto-check.py`), `adb exec-out screencap -p > shot.png` (the display: `shot --display`, the app's pixels with the drawn soft keyboard, bars and banner over them when there is a window; headless it is the unmasked app pixels, as `shot --raw`, so `screencap` stays rectangular on round watches; without `-p` raw RGBA),
+after its duration, as on a device (they returned at once, and a 1.5 s hold lifted seconds later on a slow screen), `adb shell screenrecord [--time-limit N] FILE` (the control channel's `record`, run until the limit (180 s default and cap) or until the client goes; FILE is a device path such as /sdcard/x.mp4 for `adb pull`; the movie is the recorder's own format, QuickTime in a window and, without one, H.264 in an MP4 for a `.mp4` and AVI for any other name, at the display's size: `--size` and `--bit-rate` are accepted and not applied; checked by `adb-check.py`), `adb shell perfetto [-t DURATION] [-c CONFIG [--txt]] [-o FILE|-] [--samples [MS]]` and `adb shell atrace` (captures into `PerfettoTracer` and writes `.perfetto-trace` to `/data/misc/perfetto-traces/`, `/data/local/tmp/`, or stdout `-`; checked by `perfetto-check.py`), `adb exec-out screencap -p > shot.png` (the display: `shot --display`, the app's pixels with the drawn soft keyboard, bars and banner over them when there is a window; headless it is the unmasked app pixels, as `shot --raw`, so `screencap` stays rectangular on round watches; without `-p` raw RGBA),
 `adb shell uiautomator dump [--compressed] [--windows] [FILE]` (`UiDump`: the stock tool's XML and its "UI hierchary
 dumped to: FILE" line, AOSP's AccessibilityNodeInfoDumper attribute for attribute, NAF included, from the active
 window's tree as UiAutomation reads it here (`--windows`: every window it reports, so none a dialog covers), so
@@ -49,7 +49,16 @@ shadow AlarmManager holds; `jobscheduler` has `Registered jobs:` with `JOB #u0aN
 JobInfo constraints and latency, and `Active jobs:` (those `jobs` shows as running); `notification` has
 `NotificationRecord(0xhash: pkg=PKG user=UserHandle{0} id=N tag=T importance=N key=0|PKG|N|T|UID: Notification(...))`
 and the extras (`android.title=String (...)`). `bluetooth_manager` is unchanged; `dumpsys -l` lists these.
-Not done: the dumps' device-wide sections, `dumpsys meminfo|battery|display|...`, and an `activity` subcommand other
+`display` has one `mCurrentOrientation=N` (Surface.ROTATION_*) and one `mActiveRenderFrameRate=`. `gfxinfo [PKG] [reset]` is
+`FrameTimes`: each frame from the start of its recording on the main thread until it was shown, in 0.1 ms buckets since the
+launch or the last `reset`, apart from the counters the `fps` and `frames` commands start over at each read. Janky is longer
+than one period of the display's rate. `framestats` is accepted and gives no row per frame. `meminfo [PKG]` is `Footprint` as
+`TOTAL PSS`, with the JVM and the framework in it, which a device counts apart: compare it with itself, not with a phone.
+`cmd package query-activities [--brief|--components]` prints what PackageManagerShellCommand does. `settings put system
+user_rotation 0-3` turns the display (`rotate 0|90|180|270`) while `accelerometer_rotation` is 0, as does turning that off;
+an app that fixes its orientation is turned all the same, and a new process starts upright whatever the setting says. In a
+test run the setting alone changes. agent-device (github.com/callstack/agent-device) reads all of these.
+Not done: the dumps' device-wide sections, `dumpsys battery|...`, and an `activity` subcommand other
 than `activities` and `top`. `scripts/adb-check.py` checks the deep links above, the activity, window, package and notification formats, and the alarm and job entries after the Settings tab's Background button.
 App Links (issue 1310, `AppLinks`): `pm set-app-links`, `get-app-links`, `set-app-links-user-selection`,
 `set-app-links-allowed` and `reset-app-links`, with the arguments, output and errors of AOSP's DomainVerificationShell
@@ -135,14 +144,13 @@ has sent some. 128 KB and 256 KB still lost the count, once and 24 times in some
 injects through the Host's input queue (`touch down|move|up X Y`, `key NAME`) without moving the clock: by
 `injectInputEvent`'s public overload and by the hidden one of three arguments (API 31), with a modifier told by either of
 its bits, and Num Lock and Caps Lock. An event that cannot be delivered (hover, scroll, a mouse button, a code without a name) answers
-false and is logged once a reason. Several fingers go as `touch second-down|second-up` and one `touch move` with all of them, so
-the app gets an event per injected one, with its pointers in order of id. The Host's first contact cannot lift alone, so a
-first finger that lifts before the others (`UiObject2.pinchOpen` and `pinchClose`, whose gestures end together) is held where
-it lifted until the last other one lifts: the app gets that one's POINTER_UP, then the first one's UP, where a device would
-tell them in the order they were injected, and until then the pointer count still includes the first one. A held touch is
-cancelled by an injected ACTION_CANCEL, by a new ACTION_DOWN, when the instrumentation ends, and when a further finger takes
-the first one's pointer id (which answers false). A tool that does none of these and leaves the others down leaves the held
-one down with them. Test runs (`--instrument`) do not come this way: they give the events to the window as injected.
+false and is logged once a reason. Several fingers go as `touch second-down|second-up X Y ID` and
+one `touch move id ID X Y...` with all of them, so the app gets an event per injected one, with the pointer ids it was injected
+with (0 to 31) and in the order they came: the first finger can lift before the others (`UiObject2.pinchOpen` and `pinchClose` lift it
+first), and its id can be used again while they are down. An event that does not fit the fingers that are down (a release of one that has
+lifted, one down twice, a move with a finger that is not down in it, or with none down) answers false and changes nothing. A touch that was not ended is cancelled by a new ACTION_DOWN and when
+the instrumentation that injected it ends, not by another's end. Each has a number (`Control.Pending.gesture`) that Host keeps with it, so a
+touch from elsewhere that took its place (the window's, a control command's) is not cancelled for it. Test runs (`--instrument`) do not come this way: they give the events to the window as injected.
 `adb-check.py` reads what the app received (`apksim://touches`), also of UiObject2's two pinches, which the `uiserver` module
 makes. A key that types is
 logged by its length (control-commands.md). Nodes are read one at a time whatever prefetching the tool asks for: a window's
@@ -163,8 +171,28 @@ one it runs (a split for another ABI, which the launch left out, included), rest
 its splits (below; with `-p PKG` the given splits replace or join the installed ones), and refuses another app's splits
 with the reason (`Packages.install`; `split-fixture-check.sh`).
 Not supported: other apps beside the running one, an instrumentation with splits, `am kill` and `am stop-app` of the app
-(it is this process; `adb shell apksim quit`), `jdwp`, interactive shell_v2 and separate stderr and
-logcat's `--proto`. Bound to loopback, or to the `--control-bind` address (containers). The adb server only discovers emulator ports at its own start, so use `adb connect`, not port 5555, or `--adb emulator`, which tells the server (below).
+(it is this process; `adb shell apksim quit`), `jdwp`, standard error apart from standard output (`AdbShell` has one
+stream; `2>` is dropped) and logcat's `--proto`. Bound to loopback, or to the `--control-bind` address (containers). The adb server only discovers emulator ports at its own start, so use `adb connect`, not port 5555, or `--adb emulator`, which tells the server (below).
+
+**Exit statuses** (issue 1058). adb's client exits 0 for any command unless the device advertises `shell_v2`; until then
+`AdbShell`'s status (1 for an `am start` nothing resolves) was dropped, and even `adb shell false` succeeded.
+`AdbServer.shellV2` frames the output and the status (adb's `shell_protocol.h`), `V2Input` reads the client's packets
+as they come (while one waits, the adb server does not watch the client's socket). A `pty` shell is the prompt; `raw` without a
+command, which is `adb shell < FILE`, runs the lines it reads (`AdbShell.script`). `adb shell -x` and `shell:` clients
+get the old stream. A status must mean what the device's does: a command that failed here and answers 0 on a device
+now stops scripts (`resolve-activity` without a match was one). A client's Ctrl-C under `-t` is a byte (0x03) of the input,
+which `V2Input` watches for, as a command that waits does not read it: it ends the command with 130. A line of
+`adb shell < FILE` that throws is an error and the next one runs. After a Ctrl-C, or once the client has left, the rest
+of a line does not run. A prompt and a script go on in the next instance (`Stream.at`), with the input `V2Input` had read
+ahead (`unread`, as packets again). `apksim CMD` fails when the command says so (`Answers`), never by its wording.
+
+**Background recordings and small tools** (`ShellJobs`, `ShellTools`; found with agent-device's `record`). Tools run
+`screenrecord FILE >/dev/null 2>LOG & echo $!`, look for the process in `/proc/PID/cmdline` and `stat`, and end it with
+`kill -2`. The recorder is a thread, so its process id is made up (from 5,000,001, above any a Mac gives) and `kill`
+knows only those: it never signals a host process. Any other command before a lone `&` runs in the foreground, as before.
+`cat`, `grep`, `head` and `test` see these `/proc` files: `PID/cmdline`, `PID/stat`, `uptime`, `mounts` and
+`sys/kernel/random/boot_id` (one per instance). `test`, `stat -c`, `mv`, `head`, `grep`, `printf` and `ps -o` take the forms
+scripts use and say so for any other. `adb-check.py`'s `exit_statuses` and `background_record` check all of it.
 
 **Installing another build of the running app** (`adb install -r`, its streamed form, `install-multiple`, `pm install`,
 `cmd package install`, an install session; issue 1143; `Updates`). A device stops the app, puts the new APKs in place and
@@ -223,7 +251,7 @@ starts one. The command returns once that process has loaded the app, and the re
   `am force-stop` do nothing. A build with no launcher activity (launched with `--activity`) stops too. Its process is there all the same, and Application.onCreate has run.
 - An instrumentation that runs beside the app ends too (a device has it in a process of its own): its `am instrument`
   hears so first, it stays installed, and the tool starts it again.
-- Where it cannot be done it says why, with status 1 (which `adb shell` does not show, for want of shell_v2), and leaves the app as it is: serve and beam sessions and the other
+- Where it cannot be done it says why, with status 1, and leaves the app as it is: serve and beam sessions and the other
   launches that refuse an install (above), a shell that is not adb's, and a launched APK, archive or folder of splits that has changed or gone since,
   as the new process would run that (an install that follows still starts over). The key its cache entry was made for says so
   (`ApkCache.launchedIsThere`): an archive's covers every APK in it, a folder's every APK there. A URL's is the downloaded file's. While Maestro's driver runs it says so
@@ -339,12 +367,14 @@ lines) refuses every client with a `KO: cannot read ...` line and a log line, as
 when it cannot read or create the file: it fails closed. The token is compared as bytes (Latin-1 both sides) and as
 the whole rest of the `auth` line. `KO: unknown command, try 'help'` before auth and for anything it lacks,
 `kill` (`OK: killing emulator, bye bye`, then the control command `quit adb emu kill`, whose words become the exit
-line, `[apksim] exit 0: adb emu kill`; refused in a test run), `ping` (`I am alive!`), `avd name|id|path|status` (see "Android Studio's Device Manager"), `help`,
+line, `[apksim] exit 0: adb emu kill`; refused in a test run), `ping` (`I am alive!`), `avd name|id|path|status` (see "Android Studio's Device Manager"), `geo fix LONGITUDE LATITUDE` (`location`;
+altitude, satellites and velocity are taken and dropped), `finger touch ID` (`biometrics match` for 1, `nomatch` for any other,
+OK with no prompt showing, as on an emulator) and `finger remove`, `help`,
 and `status` (apksim's: state, package, top activity, seconds since launch, adb port; the emulator has no such
-command, the issue asked for one). A line that looks like an HTTP request ends the session (`Control.looksLikeHttp`: a page's cross-site POST with `kill` as its body, the attack the emulator's token is for, would otherwise work when there is no token file), as do five refused commands before auth; `kill` before the framework is ready logs the exit line and halts at once (Host's loop, which runs `quit`, is not there yet). The launcher always passes its adb server port as `-Dapksim.adbServerPort` (`$ANDROID_ADB_SERVER_PORT`, else 5037): a warm launch has the environment its standby booted with, which may name another port. Loopback only: `--control-bind` does not apply (a note says so). Not done: the emulator's other commands (geo, sms, power, network, sensor,
+command, the issue asked for one). A line that looks like an HTTP request ends the session (`Control.looksLikeHttp`: a page's cross-site POST with `kill` as its body, the attack the emulator's token is for, would otherwise work when there is no token file), as do five refused commands before auth; `kill` before the framework is ready logs the exit line and halts at once (Host's loop, which runs `quit`, is not there yet). The launcher always passes its adb server port as `-Dapksim.adbServerPort` (`$ANDROID_ADB_SERVER_PORT`, else 5037): a warm launch has the environment its standby booted with, which may name another port. Loopback only: `--control-bind` does not apply (a note says so). Not done: the emulator's other commands (sms, power, network, sensor,
 rotate, screenrecord...; their control commands are `adb shell apksim CMD`), `--adb emulator` with serve or beam
 (they choose ports themselves), and a check in CI (`scripts/adb-emu-check.py`, Mac, by hand: listed, shell, ping, avd,
-status, an unknown command, a wrong token on a raw socket, kill and the exit line, gone from `adb devices`; then under
+status, geo, finger, an unknown command, a wrong token on a raw socket, kill and the exit line, gone from `adb devices`; then under
 an isolated `$HOME`: `emu ping` with no token file, an unreadable one refusing `kill`, an empty one).
 
 ## Android Studio's Device Manager (`apksim avd`)
@@ -483,6 +513,22 @@ exported activity or alias before resuming the task and checks that it remains e
 Before the first activity, ART answers `dumpsys window` and `dumpsys activity` with null focus and
 resumed activity. This lets an instrumentation fixture inspect focus during teardown (`Target28Test`).
 ART also accepts a leading `/system/bin/`, `touch`, `ls -a` and `ls -A` within the simulated file system.
+
+**What automation tools ask for** (issue 1846; `AdbTools`): `test` and `[`, `stat -c`, `head`, `grep [-cqivFE] PATTERN FILE`,
+`mv`, `pidof`, `ps [-A] [-p PID] [-o pid=,name=]`, `pm query-activities` and `resolve-activity`, and
+`dumpsys display|meminfo|gfxinfo`, in the forms and layouts of the default engine's (`ShellTools`, `Dumpsys`). Files are
+the guest's two adb stores, and `ps` lists the app's own processes only, never the host's.
+- `AdbTools.Exit` carries an exit status: 1 with no output for a false `test`, no match or no process, 2 for a wrong
+  `test` or `grep`. `AdbServer` puts what such a command printed on standard output and the status in the exit packet.
+  UiAutomation's shell has no status to give, so a test reads only the output there.
+- `rotate 0|90|180|270` sets the display's rotation. `settings put system user_rotation 0-3` does the same over adb once
+  `accelerometer_rotation` is 0, as on a device. So does a served tab's shell. UiAutomation's only writes the row.
+- `dumpsys gfxinfo` counts every frame since the launch or `gfxinfo PKG reset`, with the main thread's work of the last
+  8192. The `frames` command keeps its own count.
+- `grep` gives up after 20 s, or when adb has gone: Java's matcher can try a bad pattern for hours.
+- Not done: shell operators (`;`, `|`, `&`, redirects), `screenrecord`, `am force-stop`, `printf`, `kill` and `/proc` files. An
+  instrumentation with a package of its own, such as an automation tool's helper, is refused: `AdbTests` runs only tests
+  that target the app and share its signers.
 `am broadcast` waits up to ten seconds for the local ordered result, including asynchronous completion.
 `dumpsys alarm` shows the guest's alarm tags, windows and flags. The simulated shell has its own serial.
 Java log filtering uses tag and default log properties. Native property reads report UTF-8 byte lengths
@@ -575,8 +621,7 @@ cold-launch extras and an all-permissions policy. No support for media uploads, 
 the device orientation, proxy settings or app switches. Unsupported driver calls fail the flow.
 
 ## Maestro
-Maestro CLI 2.2.0 uses dadb, which requests `shell,v2,raw:` even without shell_v2 in CNXN. AdbServer frames
-stdout and exit status for one command. Keep the feature unadvertised until stdin and stderr are supported.
+Maestro CLI 2.2.0 uses dadb, which requests `shell,v2,raw:` whatever CNXN advertises ("Exit statuses" above).
 `Packages` also accepts Maestro's companion APK. Only its test APK can target it. LiveInstrumentation searches
 both DEX sets in one isolated loader and hides the host RobolectricTestRunner so AndroidJUnit4 picks the Android
 runner. ShadowSimPackageManager supplies the instrumentation info AndroidJUnitRunner reads at startup.

@@ -116,10 +116,11 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   "Class.method(desc)"); every other site is bound as before. `gaps` (control, `adb shell apksim gaps`, `executeShellCommand("apksim gaps")`)
   lists them, most called first, one per line (joined `; `); `Exits.log` (every exit, crashes too) adds `[apksim] gaps: N unshadowed
   framework natives called: A xN, ... (apksim gaps)` when N > 0; `AppInfo.load` resets the counts per launch.
-  The baseline (`runtime/src/main/resources/dev/apksim/gaps-baseline.txt`, sorted `Class.method(desc)`): 90 natives
+  The baseline (`runtime/src/main/resources/dev/apksim/gaps-baseline.txt`, sorted `Class.method(desc)`): 93 natives
   that are harmless as defaults (Trace, Binder, Parcel fds, Perfetto, VMRuntime (`setHiddenApiExemptions` among them: Media3's
   player calls it at startup; `CompatChangeTest.hiddenApiExemptionsIsNotAGap`), SurfaceControl, BLASTBufferQueue,
-  MotionEvent, input channels, XmlBlock flag info, OsConstantsHolder, finalizers, FileObserver's own thread, which ends at once as Robolectric's shadow watches instead), taken from the test app's session
+  MotionEvent, input channels, XmlBlock flag info, OsConstantsHolder, finalizers, FileObserver's own thread, which ends at once as Robolectric's shadow watches instead,
+  `DebugStore`'s events, which `JobServiceEngine` records around a job for the system's own reports: the 0 is only handed back to end the event), taken from the test app's session
   over the bottom tabs and ~30 `apksim://` screens
   (`--camera fake`, warm and cold: the same set). They are bound as if not gaps, with no counter (`Trace.nativeIsTagEnabled`
   was ~5,000 counted calls), parsed by `Gaps.preload` (standby warm-up, Main's ahead thread). `gaps` lists the others and
@@ -292,6 +293,10 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   (`grantPermissions(String...)`, `grantPermissions(int, int, String...)`, `denyPermissions(String...)`,
   `denyPermissions(int, int, String...)`) also call `PermissionGuards.syncTelephony` when a telephony permission
   changes, so a Robolectric upgrade that recopies this class must keep those four hooks.
+- `org.robolectric.shadows.ShadowArscAssetManager14` (apksim's copy of Robolectric 4.18.1's): `nativeSetConfiguration`
+  stores the API 34+ `grammaticalGender` on the target `CppAssetManager2` (`SetGrammaticalGender`, read by
+  `dev.apksim.NativeAssets` for `AConfiguration_fromAssetManager` in `native/aconfig.c`) instead of dropping it before
+  forwarding to `ShadowArscAssetManager10`. Keep this hook at Robolectric upgrades (`NativeConfigurationTest`).
 - `ShadowSimTelephony` reads private fields of Robolectric's telephony shadows by reflection so per-getter permission
   rules never toggle Robolectric's shared static `readPhoneStatePermission` flag across threads: `ShadowTelephonyManager`
   (`line1Number`, `meid`, `slotIndexToMeid`, `dataEnabled`, `isDataConnectionAllowed`, `isDataRoamingEnabled`,
@@ -342,6 +347,12 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   - `GetResourceId` skips one leading `@` of the name, as `ResourceTypes.cpp`'s does: `getIdentifier("@mipmap/ic_launcher", null, package)`
     is the resource, not 0 (Flutter's local notifications plugin asks so for its icon, and refused with `invalid_icon`).
     `ResourcesUpgradeTest.missingResourcesAreReportedAsMissing`.
+  - `FindEntry`, the one place that ranks variants, asks `isBetterThan` of this copy. Robolectric's
+    `ResTable_config.isBetterThan` is Android 12's: between two densities it can take the lower one (`tvdpi`, not `xhdpi`, at
+    240 dpi). Since Android 13 the higher one always wins. The copy asks as for a screen of the higher density, where
+    Robolectric's rule says the same. `ResourcesUpgradeTest.aScreenBetweenTwoDensitiesGetsTheHigherOnes`.
+    Not done: Robolectric's class does not read the grammatical gender (`values-feminine` matches every device) or compare
+    minor versions (`values-v36.1` does not match a 37.0 device), and its locale data is another CLDR release's than Android 17's.
 - `org.robolectric.internal.bytecode.ShadowWrangler` (apksim's copy of Robolectric 4.18.1's, ahead of it on the class
   path): Robolectric 4.18.1 added a permanent `ClassValueMap<ShadowMethods>` cache (`cachedShadowMethods`) that eagerly
   calls `method.getParameters()` on every shadow method and pins ~1.9 MB of reflected `Method`, `Parameter`,

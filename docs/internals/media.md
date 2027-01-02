@@ -156,6 +156,12 @@ to start (NoClassDefFoundError). `VideoToolbox` holds the natives for both paths
 
 A Surface leads to one of two consumers, whoever draws into it (`SurfaceTarget`: a Canvas, HWUI, native EGL, a codec, the
 fake camera): an app's ImageReader, or a SurfaceTexture, shown by a view (`VideoSurfaces`) or read by the app.
+- *A released Surface*: a codec, a MediaSync and both camera APIs look its consumer up when they are given the Surface and keep that
+  (`SurfaceTarget.Producer`), as a device's have a reference of their own to the buffer queue (android-16.0.0_r1: `native_configure` in
+  android_media_MediaCodec.cpp, `setPreviewSurface` in android_hardware_Camera.cpp). They looked it up for every frame, and a Surface that is released
+  or returned through a Parcel leads to none, so the picture stopped (issue 1786). HWUI, native windows and EGL kept it before. What a `Producer` has is weak: a
+  closed or released consumer takes no more frames, and one that is garbage goes. A camera request made later can still name the
+  released Surface, and a session looks up the outputs it has at its creation, also when another one is deferred. ART: rendering.md, "Software ES 2 and 3". Not done: a codec whose consumer has gone runs on and its frames go nowhere, where a device's reports a fatal error.
 - *ImageReader* (`ShadowSimImageReader`): an app's reader hands out the frames queued in it, and null when there is none.
   Robolectric's gave an Image whenever it was asked, so `acquireLatestImage`, which acquires until there is no more, never
   returned. Each RGB or PRIVATE image is a `GraphicFrame`, a direct buffer that a `HardwareBuffer` (`ShadowSimHardwareBuffer`),
@@ -363,7 +369,8 @@ and seek callbacks keep their own timing. Pitch and the audio modes are stored o
 
 `MediaPlayerParamsTest` follows the Android documentation, CTS's `MediaPlayerTest` and AOSP's native code on
 `main` (`mediaplayer.cpp`, `android_media_MediaPlayer.cpp`, `NuPlayer`, `NuPlayerDriver` and `NuPlayerRenderer`).
-It has run on apksim only.
+It has run on apksim only. Positions are compared with the clock, read beside them, and the end with a message that is
+due on the main thread at the same time: a wait of 600 ms ended 319 ms late on a CI runner (issue 1870).
 - Reading or writing params before `setDataSource` or after `reset` or `release` throws IllegalStateException.
   Setting a playback field while stopped also throws. A stop keeps the position. Preparing again rewinds and
   keeps the rate.
@@ -391,11 +398,21 @@ says that a sound has loaded, so a game that waits for `OnLoadCompleteListener` 
 heard, on the Mac's output and by a listener of `audiowatch` (a serve tab), as an AudioTrack is:
 
 - `SoundReader` gives a file as PCM from any place in it: WAV (8 to 32 bit, float), MP3 and ADTS (`MediaProbe.frames`; LAME's
-  delay and padding are cut, as what an MP4, Ogg Opus or a WebM's Opus (`DiscardPadding`, in the middle of a file too) holds after its own end is, and the lead-in an MP4's edit list leaves out), the AAC, MP3 or Opus of the MP4 family, Ogg Opus, a WebM's Opus, and Ogg Vorbis. The codecs are `SimAudio`'s, as
+  delay and padding are cut, as what an MP4, Ogg Opus or a WebM's Opus (`DiscardPadding`, in the middle of a file too) holds after its own end is, and the lead-in an MP4's edit list leaves out), the AAC, MP3 or Opus of the MP4 family, Ogg Opus, a WebM's Opus, Ogg Vorbis, and FLAC. The codecs are `SimAudio`'s, as
   MediaCodec's are. More than two channels are mixed into two (Opus with more is silent).
 - `Vorbis` is the codec in Java: AudioToolbox has none, and the Linux image's libavcodec is built without it. Compared with
   FFmpeg on six files (8 to 48 kHz, 1, 2 and 6 channels, quality -1 to 9, clicks for the short blocks): no sample differs by more
   than 1. 6 s of stereo take under 0.1 s, the first time. Floor type 0 (encoders before 1.0) is refused.
+- `Flac` is the FLAC decoder (issue 1755), in Java for both engines and both hosts: it is lossless, so one small decoder that can be checked to the
+  bit beats two libraries' (AudioToolbox, and one more codec in the Linux image). The same samples as FFmpeg's on 16 files (8 to 48 kHz; 16 and 24 bits; 1, 2 and 6 channels;
+  frames of up to 65535 samples; each way to join two channels; predictors of up to 32 samples; one from a pipe, whose header has no length), and after 200 seeks in each.
+  20 s of stereo take under 0.1 s, the first time. A seek halves the file until it finds a frame near the place, in a few ms, and reads no seek table. What is deeper than 16 bits is cut to
+  them, as a WAV is. A damaged frame is silent, and what follows is in its place; a file cut out of a longer one begins at once, whatever its frames' numbers; and the search for
+  a frame gives up on a file made of false ones. ART's `ContainerReader` gives such a file as raw PCM, as Android's extractor does, so its MediaExtractor,
+  MediaPlayer and SoundPool have it; of one or two channels, as with its WAV.
+  MediaCodec has it on both engines (`apksim.flac.decoder`, ART's `c2.apksim.flac.decoder`), for Media3, which reads the file itself and hands it over a frame at a time: the header comes
+  as `csd-0` or in a buffer, 16-bit PCM goes out; to a player that asks for float the output format says 16 bits, as
+  for the other sound decoders. ART's has one or two channels. A damaged frame gives an empty buffer on the default engine and an error on ART, as with their AAC. `Mp4` gives a FLAC track its header (`dfLa`), for an app that takes an MP4 apart itself and for ART's MediaPlayer, which plays it. It needs no library, so it is listed wherever sound is not off. `MediaCodecsTest`, `MediaCodecParityTest`.
 - `MediaSound` is a player's sound. The player's clock leads; the sound begins at the place it is told and runs beside it, on a
   thread that lives while it plays. A loop runs through and is as long as the
   player's clock has it (a codec's padding is cut, a movie's shorter sound is followed by silence), a pause is heard within 60 ms, and at the end what is left is played out, for
@@ -419,12 +436,12 @@ Checked by `scripts/sound-check.py` (`ci-smoke.sh`): `testapks/sound-fixture` pl
 and the pitch, length and level of what `audiowatch` gives are compared, for a loop, pause, seek, speed, volume, a next
 player, a voice call's stream, a loop's exact length, a late track, one with a hole, one that ends early and a slow MediaDataSource too, and for a
 SoundPool's sound, its rate, loop and the loop's exact length, autoPause, autoResume, stop, priorities, a place that is held until its sound has played (with a listener, without, and when it leaves), and a mix louder than 16 bits hold until its volume is applied (`setVolume` and the calls for one stream's pause, rate
-and loop are not checked). `MediaProbeCheck` has Vorbis's transform and seek, an Ogg Vorbis that was cropped, an MP4 cut to begin 13 hours in, a loop at 20 times the speed, where a
+and loop are not checked). `MediaProbeCheck` has FLAC's samples against the MD5 in the file, each way to join two channels, 24 bits, its seeks, a damaged, a shortened and a cut out file, one of false frames and one of no stated length (ART's: `AudioMediaParityTest`), Vorbis's transform and seek, an Ogg Vorbis that was cropped, an MP4 cut to begin 13 hours in, a loop at 20 times the speed, where a
 codec's sound begins and ends and where a seek lands (MP3 of a low bit rate, AAC, Opus in an MP4 and laced in a WebM), an Opus header's gain, an Ogg Opus shorter than its first packet, 25 minutes of AAC
 without a hole, a WebM's end and lead-in, and a hole after a late start, and that a WebM's
 length is read without its samples (unless its header has none, as in a live recording).
 
-Not done: FLAC, AMR, MIDI, MP1 and MP2, ADPCM, A-law and mu-law WAV, Opus of more than two channels or of several streams, and Vorbis in a WebM (silent, with a line in the log); a MediaDataSource of unknown
+Not done: FLAC in an Ogg, in an MP4 in the default engine's MediaPlayer, and a `.flac` in the default engine's MediaExtractor; AMR, MIDI, MP1 and MP2, ADPCM, A-law and mu-law WAV, Opus of more than two channels or of several streams, and Vorbis in a WebM (silent, with a line in the log); a MediaDataSource of unknown
 size (silent, 1 s long); a speed changes the pitch too, whatever
 `PlaybackParams.setPitch` says, and one that leaves under 1000 samples a second plays faster than the clock; VolumeShaper, aux effects and equalizers.
 Each start and seek of an MP3 or ADTS file walks its frames again from the beginning. A SoundPool resamples linearly, and a sound of a format not decoded plays silently, as loaded. A MediaPlayer's first sound in a process begins up to 0.2 s late, as its classes load.
@@ -708,6 +725,12 @@ one microphone: `mic recording` while any app records, and the sound goes to the
 `AudioMediaParityTest` switches to a numbered WAV while a program feeds silence. The first sample after disconnect
 shows how far the WAV advanced underneath the feed. The check reads through the disconnect plus 100 ms. A fixed
 500 ms read missed the switch on a slow runner, reproduced on Linux by delaying the switch by 175 ms.
+The reads of a program's sound and the check of two switches count from the clock in the same way (issue 1870).
+`sourceWhileBehind` does the same for MediaRecorder (issue 1870). Its file was a tone of 200 ms, put in 50 ms before the
+program hung up. A program's end that came 100 ms late left none of it in the recording, as what is awaited covers it: all 16
+failures under load were recordings without the tone, and none was a late player. Its file now lasts 10 s and
+gets louder by 3 a ms, so the decoded recording shows when the file began (between the clock's two bounds in 60 runs of 60
+under load, with FFmpeg's AAC), and is played from there.
 
 `MediaRecorder` hears the same input. On the default engine a thread reads it as it is heard (`video/MicTrack`) and encodes AAC-LC, at 64 kbit/s a
 channel when the app sets no rate. What is heard during `pause()` is left out. `getMaxAmplitude` is the loudest sample since the last call and 0 for the first, on
@@ -715,12 +738,13 @@ both engines. A call's sound (VOICE_UPLINK, VOICE_DOWNLINK, VOICE_CALL) and REMO
 `setAudioSource` throws on both engines, as on a device, but only with `--mic`. On a desktop each app needs its own, for an AudioRecord
 too; one that is made on a thread of the app's own is checked against the first app's. At more than 48 kHz, with `--audio off`
 and without an AAC encoder the track stays silence (the default engine says so on stderr). It hears in real time, as an AudioRecord does: in a test run whose
-simulated clock jumps ahead, the rest of the track is silence. A recorder that a test leaves running is stopped before the
+simulated clock jumps ahead, the rest of the track is silence. With `--mic`, a recorder that a test leaves running is stopped before the
 next. `process-death` ends every one of the app's that records, whatever its source, on both engines, and on a desktop
 leaves the other apps' alone: Android's would end with the process. So does the crash of a desktop's app. Their files are finished
 before the app is made again, as it may record to the same ones. For the app such a recorder still records until its own `stop()`,
 which then writes nothing: ART destroys the old activities later, a covered one only when it is uncovered, and on either engine a
-service may hold one. A video recorder's Surface takes pictures until then too, which go nowhere. Checked: `scripts/mic-check.py`, a memo with a pause, which the app decodes itself (ART on a Mac only, as it has no AAC encoder
+service may hold one. A video recorder's Surface takes pictures until then too, which go nowhere. On the
+default engine one that the app forgot ends once its finalizer runs. If it hears the microphone, the process ends it before that too, with its file closed but not finished; ART's own turns keep it. Checked: `scripts/mic-check.py`, a memo with a pause, which the app decodes itself (ART on a Mac only, as it has no AAC encoder
 elsewhere). Not done: AMR, ADTS and Ogg files (`prepare` still throws), `setMaxDuration` and `setMaxFileSize`.
 
 Without `--mic` (issue 1013): `AudioRecordProbeTest` in the test app records the no-input baseline
@@ -788,8 +812,8 @@ until the surface comes up, valid while it is up, invalid again once the view le
 Flutter's video_player in a platform view, which asks for it in onVisibilityChanged while the view is attached, ended the app
 with a NullPointerException. A new surface's name and handle move into the kept object (`Surface.transferFrom`), so `tell` and
 the rest go by the SurfaceTexture, which is a new one each time. In a test run Robolectric's holder has such a Surface too
-(`TestHolder`), always invalid. Not done: a producer that kept the Surface over the view's leaving and coming back (a codec
-nobody released) goes on into the new surface, where a device's has lost its queue.
+(`TestHolder`), always invalid. On this engine a codec, a MediaSync or a camera that has the Surface from before the view left and came back
+does not draw into the new surface, as a device's has lost its queue (no test covers it). On ART it still does: rendering.md, "Software ES 2 and 3".
 When a SurfaceView's callbacks are told (running instances; issue 1079): from an OnPreDrawListener, as SurfaceView's own,
 so in the traversal, after the layout, before the draw and before any message the frame posted. They were told in `draw()`
 and by the message `addCallback` posts: once windows were recorded in their traversals, both told a callback added
@@ -802,8 +826,30 @@ view leaves its window; a callback removed before that or while hidden, and adde
 `replaced-class-check.sh` (SurfaceActivity; ReplacedClassesTest for the Surface in a test run). A TextureView's listener is told in `draw()`, as on a device.
 `camera pattern|image PATH|off` and Features > Camera (Image File... opens the file panel) switch the source; `camera`
 alone reports it. In test runs it is reachable through `executeShellCommand("apksim camera ...")` until the next setup.
-serve accepts `--camera off|fake` as an app option and `camera pattern|off` from a tab. Not done: the Mac's webcam, a
-looping video file, CameraX VideoCapture, reprocessing, the flight
+serve accepts `--camera off|fake` as an app option and `camera pattern|off` from a tab.
+
+`camerawatch` (`CameraFeed`, both engines) makes a control connection what the cameras see, for a program with pictures of its
+own: a webcam's, a page's or a test's. As with the microphone (`micwatch`), apksim never opens the computer's own camera, so asking the
+person is the program's part. It is told which cameras the app has open, `camera open back`, `camera open front`, `camera open back front` or
+`camera idle` (the state now first), so it can film only then, and sends `frame BASE64`: an upright JPEG or PNG of at most
+4096x4096 pixels and 16 MB, centre-cropped as `camera image`'s is. Each stays until the next one, `end`, or until the program hangs up; then the cameras see
+`--camera`'s own source again, which goes on under it. The program that sent last wins. `camera off` is black whatever a program sends, and it is told
+`camera idle` meanwhile, as the person asked for the camera to be off. A wrong line is answered with `error: camerawatch: ...`; right ones
+get no answer. Each connection decodes on a thread of its own (`apksim-camerawatch`), and a picture that comes before the last is decoded replaces
+one that waits, so a fast program is not seen later and later. Front previews are mirrored, as for any source. Nothing of this is loaded
+without `--camera`. A program may connect as soon as the control port is there: it is told the first state, and its picture is decoded, once the
+app's process is up. The connection outlives the `restart` command, but not an app that restarts itself.
+
+`scripts/webcam.py [PORT]` is such a program: it films with the computer's camera through FFmpeg (AVFoundation on a Mac, v4l2 on Linux; `--device`,
+`--list`), or plays a clip over and over (`--file`), only while the app has a camera open. It is a process of its own, because macOS gives
+the Camera permission to the terminal it runs in, and apksim's sandbox starts no FFmpeg.
+
+Checked: `scripts/camera-check.py` on each engine: testapks/camera-feed-fixture's Camera2 (both cameras), `android.hardware.Camera` and
+ACTION_IMAGE_CAPTURE see the colour that was sent; wrong lines and a picture that is too large; a second program; `end` and a lost connection; `camera off`; a
+restart; refused without `--camera`; webcam.py with a clip (where there is an `ffmpeg` command: not in the image, so not in CI). Not done: a tab's own camera in `apksim serve`, a program's pictures in an app's other
+processes, and a webcam's picture in the stand-in camera app (ACTION_IMAGE_CAPTURE), which opens no camera, so webcam.py does not film for it.
+
+Not done for the cameras in general: CameraX VideoCapture, reprocessing, the flight
 recorder (no frames recorded). `CameraTest` (`-e camera fake|off` with `--camera fake|off`; CI runs both) covers
 detection, the permission, Camera2 into an ImageReader (layout, changing frames, orientation, results), a recorder's and an encoder's Surface, and CameraX's
 Preview and ImageAnalysis on `apksim://camera`.
@@ -850,6 +896,6 @@ the app opens one, WebRTC only in APKs that have it, network hooks one static re
 - `Cameras`, `camera/` (`FakeCamera`, `Scene`, `ShadowSimCameraCaptureSession`, `ShadowSimImageReader`,
   `ShadowSimCameraManager`): the simulated cameras (`--camera fake`, see "Camera").
 
-When a backend is absent, FLAC and VP8 encoder handles can report their names, as can a FLAC decoder.
+When a backend is absent, FLAC and VP8 encoder handles can report their names.
 They reject configuration and stay out of MediaCodecList. Unavailable VP8 decoders still fail at creation
-so players can fall back. See `MediaCodecParityTest` and `FrameworkNativesTest`.
+so players can fall back. See `MediaCodecParityTest` and `FrameworkNativesTest`. The FLAC decoder needs no backend.

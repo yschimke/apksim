@@ -19,6 +19,16 @@ A resource-only APK with `android:hasCode="false"` can launch `android.app.Activ
 through an activity alias. A custom activity still needs its class in the APK. Launching
 `android.app.NativeActivity` without DEX runs its ARM64 library.
 
+For a split app, pass one local `.apks`, `.xapk`, unencrypted `.apkm` or folder of APKs in place of `APP.apk`.
+For example, `apksim --engine art --headless --locale de-DE app.apks` uses the German resources when available.
+ART selects the base and features by manifest, keeps language and density splits, and selects ARM64 for Android
+libraries. The app sees one class loader and the installed paths in `ApplicationInfo.splitSourceDirs`.
+Split launches start cold and skip automatic C2 tuning for Flutter and plain JavaScript React Native apps.
+On macOS use regular APK files in a split folder. The sandbox rejects symbolic links.
+An abrupt exit, including a halted child process, can leave unpacked splits in temporary storage.
+Only the base manifest supplies components. Isolated splits, on-demand delivery and
+OBB files are unsupported.
+
 For a source checkout, use a HotSpot JDK 17 or newer. No Android SDK, Gradle build or apksim setup is needed.
 On macOS and Linux, the build and launcher prefer a JDK 22+ installation for SQLite. Set
 `APKSIM_JDK` to a JDK home to pin a specific version. Run
@@ -180,6 +190,8 @@ plugins. On ART, Java plugins can register a single-line control command with
 with `addActivityResultHandler`. Return an `ActivityReply` with a result code and optional Intent,
 or null to let the next handler try. Built-in commands, system screens and the app's own activities
 take precedence. These hooks are local to the default process.
+A plugin with `art=dex` in its descriptor runs in the guest instead, with the same JAR for
+[both engines](../examples/service-plugin/README.md#run-inside-the-app-on-art).
 
 On a watch, use `--launcher --no-activity` to start on the face. Pass `--watchface-apk FACE.apk`
 to select a Watch Face Format APK at startup. Use `watchface set 0 battery` for a face with slot 0,
@@ -201,11 +213,11 @@ If no renderer accepts a face, ART looks for a plugin's bound WallpaperService w
 runtime category. For a separate AndroidX runtime, also pass `--watchface-apk RUNTIME.apk` and
 make that file read-only. The plugin supplies its path to PathClassLoader. This supports the
 fixture's synchronous CanvasRenderer2 factories and ambient drawing. It does not implement a
-general DEX class loader for plugins or suspended factories.
+general DEX class loader for host plugins or suspended factories.
 Source builds include portable pilots for fused location, the unpaired Wearable Data Layer,
 offline Firebase messaging and watch Measure capabilities. Select each pilot with `--plugin`.
 The ART shortcuts `--experimental-gms-location` and `--experimental-gms-wearable` load the
-corresponding portable JARs next to the engine in `work/experimental/`. A plugin runs as host
+corresponding portable JARs next to the engine in `work/experimental/`. A plugin without `art=dex` runs as host
 code. On a Mac [the sandbox](#the-mac-sandbox) limits it as it does the engine, so it is offline when the launch is.
 Elsewhere it can access host files and the network even when the guest runs offline.
 
@@ -219,6 +231,9 @@ Try `adb shell input tap 100 200`, `adb exec-out screencap -p`, `adb shell uiaut
 This also works offline. It cannot reach a host port. Filesystem sockets and reverse forwarding are unavailable.
 Use `adb push` and `adb pull` with `/sdcard` for files the app can see or `/data/local/tmp` for temporary
 files that stay inside this adb server. The app's private data folder is unavailable through adb.
+Scripts can use `test`, `stat -c`, `head`, `grep`, `mv`, `pidof`, `ps`, `cmd package query-activities` and
+`dumpsys display|meminfo|gfxinfo` there, and `settings put system user_rotation 1` turns the display once
+`accelerometer_rotation` is 0. Each adb command is a single one: pipes, `;` and `&` are refused.
 
 With Android SDK Build Tools under `ANDROID_HOME` or `ANDROID_SDK_ROOT`, `adb install -t TEST.apk`
 can install one instrumentation package up to 128 MiB. The SDK's `lib/apksigner.jar` must verify both
@@ -229,7 +244,7 @@ a 90 second timeout. Each run inherits the current Bluetooth, Wi-Fi and cellular
 the device identity, launch settings and initial scales.
 Settings written later by the app or shell stay with the running device. Host network access stays blocked.
 The original activity stays open. The runner starts with fresh data and has
-no native access or plugins. Ordinary app installs and split packages are unsupported.
+no native access or plugins. ART ADB cannot install ordinary apps or split packages. For an app launched from splits, `pm path` lists each installed APK.
 
 ADB has no authentication.
 Do not enable it on a shared host. It cannot be combined with a control token.
@@ -398,7 +413,7 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   `NoClassDefFoundError`, and `ClassLoader.loadClass` a `ClassNotFoundException`, so an app's fallback for an optional
   library runs.
 - The app looper reports the process ID through `Process.myTid()` and `Os.gettid()`. Workers
-  use Linux thread IDs when available and distinct guest IDs elsewhere.
+  use Linux thread IDs when available and distinct guest IDs on a Mac, below Linux's limit of 2^22. `/proc/self/task` lists a pool's threads too.
 - `Parcel` carries Parcelable classes, bundles, binders and descriptors. The local buffer holds up to 64 MiB.
   A Binder transaction between processes can carry up to 16 MiB including encoded attachments.
   The cursor counts bytes. A short read leaves it in place. A read across a live binder
@@ -429,7 +444,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   `android:enabled="@bool/..."`. The `recreate` command rebuilds the whole stack, including stopped activities. A call to
   `Activity.recreate()` from the app rebuilds only that activity.
   The control command `home` puts the app behind the home screen, stopped with its state saved, `resume`
-  brings it back, and `process-death` makes the activity again as after Android ended the process. While the app is
+  brings it back, and `process-death` makes the activity again as after Android ended the process. An activity that the app starts
+  behind the lock screen (`lock`) waits there, stopped, until `unlock`. While the app is
   behind the home screen, commands that need it on the screen answer `error`. The platform's own fragments
   (`android.app.Fragment`), their dialogs, lists, back stack and loaders work, without transitions between them. So do the
   platform's preferences (`android.preference`: settings activities with headers, fragments, dialogs, nested screens).
@@ -494,6 +510,12 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   header is sent only while recorded or inspected.
 - `--network record FILE.har`, `--network replay FILE.har`, `--network-inspect`, `--network-host` and
   `--network-trust` work across `HttpURLConnection`, OkHttp, raw sockets, native sockets and `--webview on`.
+  For `HttpURLConnection`, each redirect is a separate HAR entry. Replay follows the recorded
+  responses and passes their headers to the app's cookie handler. Redacted cookie values stay
+  redacted. A 302 after a streamed POST leads to a GET without the upload body.
+  When a followed redirect body stalls or cannot be read in full, the recorder keeps the redirect
+  and marks its body as omitted. Replay serves the redirect with an empty body. Socket clients such
+  as OkHttp can still loop on a redirect to the same URL during fetch replay.
   Replay supports `--network-match`, `--network-loose`, `--network-redact`, `--network-ignore-header`,
   `--network-ignore-query`, `--network-replay-mark`, `--network-replay-timing`, and
   `--network-unmatched fail|respond|fetch:OUT` (with `.secrets`), plus live inspector rules
@@ -503,13 +525,16 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   or `toggle`. Add [scripted peripherals](ble.md) with `--ble heart-rate`, `--ble battery`
   or `--ble FILE` (JSON, up to 1 MiB). Repeat the option for more devices.
   Use `ble add PRESET[:ADDRESS]` or `ble add JSON` during a run, then `ble remove ADDRESS|all`
-  or `ble rssi ADDRESS DBM`. The control socket accepts inline JSON only for custom devices.
+  or `ble rssi ADDRESS DBM`. A program can hear what the app does with them and answer for its own
+  ([`blewatch`](ble.md)), as `scripts/ble-bridge.py` does for a real one. The control socket accepts inline JSON only for custom devices.
   Simulated scans see legacy advertisements by default. Use `setLegacy(false)` to include
   extended advertising sets with service and manufacturer data. Five sets can be registered
   at once. Disabling a set keeps its slot until the app stops it.
   Scans support masked UUID, manufacturer and service data filters, batching, first match,
   match lost and delivery to a PendingIntent.
-  A2DP service listeners receive callbacks on the main looper when the adapter switches on or off.
+  A2DP and headset service listeners receive callbacks on the main looper when the adapter switches on or off.
+  `bluetooth connect ADDR` connects [headphones or a serial device](bluetooth.md), as on the default engine,
+  but for `MediaRouter`'s route.
   Closing the proxy cancels pending callbacks. Central GATT clients can connect, discover services,
   read and write characteristics, subscribe to notifications and request MTU, RSSI and PHY changes.
   `requestConnectionPriority` reports simulated connection parameters asynchronously on a live link.
@@ -563,11 +588,12 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   a JPEG. Restart preview from the JPEG callback. Focus always succeeds and there is no hardware flash,
   zoom, raw capture or recording through `MediaRecorder.setCamera`. With the camera option off, the
   legacy API lists no cameras.
+  A program can send the cameras' pictures (`camerawatch`), as `scripts/webcam.py` does with a webcam's.
   Pass `--mic synthetic`, `--mic live` or `--mic FILE.wav` (and `mic` commands, or a program's sound over `micwatch`) for a simulated
   microphone (`PackageManager.FEATURE_MICROPHONE`, `AudioRecord`, `Visualizer`); `--audio on|mute|off`
   controls playback. On Apple Silicon Macs, windowed `--audio on` plays `AudioTrack`, `SoundPool` and
   `MediaPlayer` through the default speaker. Headless and muted runs stay silent. Off also disables
-  audio codecs. Supported files include PCM WAV, Ogg Opus, MP3, ADTS AAC and AAC in MP4.
+  audio codecs. Supported files include PCM WAV, Ogg Opus, FLAC, MP3, ADTS AAC and AAC in MP4.
   If the guest looper stalls, real-time MediaPlayer playback finishes queued audio before reporting completion.
   SoundPool loads up to about 1 MiB of decoded PCM per sample. The device has no NFC.
   A phone includes one simulated strong fingerprint reader (`PackageManager.FEATURE_FINGERPRINT`)
@@ -600,8 +626,9 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   Vulkan are unavailable everywhere.
 - The public `java.*` and `javax.*` API of the JDK that Android has too is there for the app: its classes can extend
   and implement library types, and both sides see one object. A method called by reflection has its exception wrapped in
-  an `InvocationTargetException` as on a phone, a platform method too. Reflection, `Proxy`, method handles, `VarHandle`,
-  atomics, `Unsafe` fields and serialization work on the app's own classes. Each reflected field has its own
+  an `InvocationTargetException` as on a phone, a platform method too. An exception also keeps its type on its way
+  through a library method that calls the app's code, such as `List.forEach`. Reflection, `Proxy`, method handles,
+  `VarHandle`, atomics, `Unsafe` fields and serialization work on the app's own classes. Each reflected field has its own
   Android `accessFlags`. Apps targeting SDK 37 or newer cannot replace static final DEX fields through reflection.
   Private framework fields are available selectively, including those of `ClickableSpan` and `URLSpan`.
   A type Android lacks (`java.awt`, for one)
@@ -668,9 +695,8 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   keyboard and input method editing, virtual page accessibility nodes, script evaluation,
   `shouldInterceptRequest` and public guest methods annotated with `@JavascriptInterface`.
   Use trusted APKs and trusted page content. Any script in the document can call those methods.
-  For `loadDataWithBaseURL`, `doUpdateVisitedHistory` receives the history URL (normally
-  `about:blank`), while `onPageCommitVisible` receives the base URL. Resources served from
-  APK assets still produce `onLoadResource` callbacks. Page favicons are delivered
+  For `loadDataWithBaseURL`, `doUpdateVisitedHistory` and `onPageCommitVisible` both receive the
+  base URL. An APK asset or resource produces an `onLoadResource` callback only where there is none. Page favicons are delivered
   to `WebChromeClient.onReceivedIcon` and `getFavicon()`. One on the web is requested only if the app has an
   `onReceivedIcon` of its own, while a device asks every site for `/favicon.ico`. `WebChromeClient.onJsAlert`, `onJsConfirm` and
   `onJsPrompt` receive JS dialog callbacks with `JsResult`/`JsPromptResult` and can leave them
@@ -742,7 +768,7 @@ The same APK also has a View-based screen at `--activity SecondActivity` and a t
   `--translate-arm64` adds the Java interpreter for guest ARM64 libraries and excludes host JNI. There is no translation cache or dependency on the normal runtime's jars.
   `--gles off` gives the app a device without an EGL display, as described above. `--move-shared-data` lets a Mac run
   [a library made for 4 KB pages](art-jni.md#arm64-android-libraries-on-an-apple-silicon-mac) natively. Interpreted libraries do not need it.
-- Control listens on IPv4 loopback. Try `ping`, `ui tree`, `ui find text=Save`, `settle`, `config`, `display`, `device tablet`, `rotate`, `appearance dark`, `fontscale 1.3`, `network offline`, `frames`, `fps`, `activity`, `stack`, `nodes`, `viewtree`, `insets`, `tap X Y`, `tap-text LABEL`,
+- Control listens on IPv4 loopback. Try `ping`, `ui tree`, `ui find text=Save`, `settle`, `config`, `display`, `device tablet`, `rotate [left|right|0|90|180|270]`, `appearance dark`, `fontscale 1.3`, `network offline`, `frames`, `fps`, `activity`, `stack`, `nodes`, `viewtree`, `insets`, `tap X Y`, `tap-text LABEL`,
   `drag X Y X2 Y2`, `hover X Y` (the mouse with no button down), `pinch CX CY FROM TO`, `key NAME [COUNT] [ctrl|shift|alt|meta]`, `type TEXT`, `keyboard status`, `back`, `backgesture start X Y left|right`, `backgesture progress X Y P`, `backgesture cancel|commit`, `recreate`, `home`, `resume`, `process-death`, `lock`, `unlock`, `timezone ZONE`, `clock TIME`, `animscale N`, `jobs [run ID]`, `services`, `logcat on|off`, `shot FILE`, `redraw`, `stats` and `quit`.
   `clipboard set TEXT` sets the app's clipboard. `clipboard` reads it and `paste` types it into the focused field.
   A copied content URI supplies just the text its provider shares. The Mac's clipboard stays separate.

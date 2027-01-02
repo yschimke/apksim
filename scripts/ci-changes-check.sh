@@ -67,6 +67,7 @@ done
 want "testapks/manifest-fixture/expected.txt" "code loader"
 want "scripts/portable-pilot-check.py" "code loader"
 want "testapks/portable-fixture/build.gradle.kts" "code loader"
+want "testapks/split-fixture/split-fixture.apks" "code loader"
 want "experimental/portable/Measure.java" "code startup loader"
 want "runtime/src/main/java/dev/apksim/PortableRuntimeRegistry.java" "code startup loader"
 for f in scripts/art{_plugin_check,-automation-check,-issues,-check,-processes-check,-sandbox-check}.py; do
@@ -102,7 +103,7 @@ PYTHON
 )"
 while read -r f; do
   case "${f##*/}" in
-    CaFolderTest.kt|DescriptorOwnershipTest.kt|DexLoadingTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PdfDocumentTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
+    CaFolderTest.kt|ClassicBluetoothTest.kt|DescriptorOwnershipTest.kt|DexLoadingTest.kt|GlesTest.kt|HomeScreenTest.kt|InotifyTest.kt|InstrumentationInputTest.kt|MediaCodecsTest.kt|MediaFilesTest.kt|NativeBitmapTest.kt|NativeEglTest.kt|NativeLoaderTest.kt|NativeLogTest.kt|NetworkReplayTest.kt|NoSimTelephonyTest.kt|OsDescriptorsTest.kt|OsEnvTest.kt|OsFilesTest.kt|OsMemoryTest.kt|PdfDocumentTest.kt|PermissionGuardsTest.kt|ProcFilesTest.kt|SensorsTest.kt)
       want "$f" "code loader affected package" ;;
     *) want "$f" "code affected package" ;;
   esac

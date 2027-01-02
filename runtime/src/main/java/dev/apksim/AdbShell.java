@@ -91,7 +91,12 @@ final class AdbShell {
     return this;
   }
 
-  /** Runs one command line, as `adb shell CMD` does. */
+  AdbShell in(String cwd) {
+    this.cwd = cwd;
+    return this;
+  }
+
+  /** Runs one command line, as `adb shell CMD` does, and returns the last command's exit status (or `exit N`'s). */
   int run(String line) throws Exception {
     return run(line, 0);
   }
@@ -106,7 +111,7 @@ final class AdbShell {
 
   private int run(String line, int from) throws Exception {
     int status = 0;
-    List<Command> commands = parse(line);
+    List<Command> commands = parse(line, stream != null);
     for (int i = from; i < commands.size(); i++, goingOn = false) {
       Command c = commands.get(i);
       this.line = line;
@@ -116,9 +121,15 @@ final class AdbShell {
       if (stream != null) stream.at = null;
       if (c.after.equals("&&") && status != 0 || c.after.equals("||") && status == 0) continue;
       if (c.args.isEmpty()) continue;
+      c.args.replaceAll(a -> a.replace(String.valueOf(JOB), lastJob));
       if (c.piped) {
         print("apksim shell: pipes are not supported; pipe on the Mac instead (adb shell CMD | grep ...)\n");
-        status = 1;
+        last = status = 1;
+        continue;
+      }
+      if (c.background && stream != null && c.args.get(0).equals("screenrecord")) {
+        lastJob = String.valueOf(ShellJobs.record(c.args, c.errors != null ? c.errors : c.redirect, cwd));
+        last = status = 0;
         continue;
       }
       OutputStream saved = out;
@@ -128,7 +139,7 @@ final class AdbShell {
           out = OutputStream.nullOutputStream();
         } else if (p == null) {
           print("sh: " + c.redirect + ": Read-only file system\n");
-          status = 1;
+          last = status = 1;
           continue;
         } else {
           filePath = p;
@@ -146,9 +157,44 @@ final class AdbShell {
         }
       }
       out.flush();
-      if (status == EXIT) return status;
+      last = status;
+      if (exited) return status;
+      // Ctrl-C, or the client has left: the rest of the line does not run either. Not for a tab's deadline.
+      if (stream != null && gone.getAsBoolean()) return last = 130;
     }
     return status;
+  }
+
+  /** Commands from standard input, as a device's `sh` reads them for `adb shell < FILE`: no prompt and no echo. */
+  int script(InputStream in, AdbServer.At at) throws Exception {
+    if (at != null && at.line() == null) cwd = at.cwd();  // the last instance's, waiting for its next line
+    else if (at != null) line(at.line(), at);
+    java.io.ByteArrayOutputStream line = new java.io.ByteArrayOutputStream();
+    while (!exited) {
+      if (line.size() == 0) stream.at = new AdbServer.At(null, 0, cwd, null);
+      int b = in.read();
+      if (b != -1 && b != '\n') {
+        line.write(b);
+        continue;
+      }
+      if (gone.getAsBoolean()) break;
+      if (line.size() > 0) line(line.toString(StandardCharsets.UTF_8), null);
+      if (b == -1) break;
+      line.reset();
+    }
+    return last;
+  }
+
+  /** One line of several. Its failure does not end a device's shell either. */
+  private void line(String line, AdbServer.At at) throws Exception {
+    try {
+      run(line, at);
+    } catch (Exception e) {
+      if (gone.getAsBoolean()) throw e;
+      print("error: " + e + "\n");
+      last = 1;
+      out.flush();
+    }
   }
 
   /**
@@ -187,8 +233,7 @@ final class AdbShell {
     shell.inProcess = true;
     shell.tabDeadline = deadline;
     if (full) {
-      int status = shell.run(line);
-      return status == EXIT ? 0 : status;
+      return shell.run(line);
     }
     List<Command> cmds = parse(line);
     cmds.removeIf(c -> c.args.isEmpty() && c.redirect == null);
@@ -255,18 +300,36 @@ final class AdbShell {
     return 0;
   }
 
-  /** `adb shell` with no command: a prompt that echoes, as a terminal would, since the client sends raw keys. */
-  void interactive(InputStream in, AdbServer.At at) throws Exception {
-    interactive = true;
-    keys = in;
-    OutputStream terminal = out;
-    out = new FilterOutputStream(terminal) {
+  private static final byte[] CRLF = {'\r', '\n'};
+
+  /** Output for a terminal in raw mode, which moves down a line at \n without going back to its start. */
+  static OutputStream terminal(OutputStream out) {
+    return new FilterOutputStream(out) {
       @Override
       public void write(int b) throws IOException {
-        if (b == '\n') super.write('\r');
-        super.write(b);
+        if (b == '\n') out.write('\r');
+        out.write(b);
+      }
+
+      @Override
+      public void write(byte[] b, int off, int len) throws IOException {
+        int from = off, end = off + len;
+        for (int i = off; i < end; i++) {
+          if (b[i] != '\n') continue;
+          if (i > from) out.write(b, from, i - from);
+          out.write(CRLF, 0, 2);
+          from = i + 1;
+        }
+        if (end > from) out.write(b, from, end - from);
       }
     };
+  }
+
+  /** `adb shell` with no command: a prompt that echoes, as a terminal would, since the client sends raw keys. */
+  int interactive(InputStream in, AdbServer.At at) throws Exception {
+    interactive = true;
+    keys = in;
+    out = terminal(out);
     StringBuilder line = new StringBuilder();
     if (at != null && at.line() == null) {
       cwd = at.cwd();  // the last instance's shell, waiting at the prompt it printed
@@ -281,13 +344,18 @@ final class AdbShell {
         print("\n");
         String cmd = line.toString();
         line.setLength(0);
-        if (cmd.trim().equals("exit")) return;
+        if (in instanceof AdbServer.V2Input v2) v2.interrupted = false;
         try {
           run(cmd);
         } catch (IOException e) {
           throw e;
         } catch (Exception e) {
           print("error: " + e + "\n");
+          last = 1;
+        }
+        if (exited) {
+          out.flush();
+          return last;
         }
         prompt();
       } else if (b == 0x7f || b == 0x08) {
@@ -301,13 +369,14 @@ final class AdbShell {
         print("^C\n");
         prompt();
       } else if (b == 0x04) {
-        if (line.length() == 0) return;
+        if (line.length() == 0) return last;
       } else if (b >= 0x20 || b == '\t') {
         line.append((char) b);
         out.write(b);
         out.flush();
       }
     }
+    return last;
   }
 
   private void prompt() throws IOException {
@@ -324,16 +393,28 @@ final class AdbShell {
     String redirect;
     boolean append;
     boolean piped;  // an unquoted | is among the words
+    boolean background;  // a lone & ends it
+    String errors;  // the file of 2>
   }
+
+  /** Stands for `$!` in a parsed word until the command runs: the last background command's process id. */
+  private static final char JOB = '\ue000';
+  private String lastJob = "";
 
   /** Splits a line into commands at unquoted ; & && ||, with '' "" and \ quoting, and > / >> redirections. */
   static List<Command> parse(String line) {
+    return parse(line, false);
+  }
+
+  /** `sh`: with a shell's comments and `$!` too. UiAutomation.executeShellCommand has no shell on a device, so there # is text. */
+  private static List<Command> parse(String line, boolean sh) {
     List<Command> cmds = new ArrayList<>();
     Command c = new Command();
     StringBuilder word = null;
     boolean quoted = false;  // some of the word was: a quoted | is an argument
     boolean redirectNext = false;
-    boolean discardNext = false;  // the target of 2>
+    boolean discardNext = false;  // the source of <
+    boolean errorsNext = false;  // the target of 2>
     for (int i = 0; i <= line.length(); i++) {
       char ch = i < line.length() ? line.charAt(i) : '\n';
       // An unquoted lone `&` (`am instrument -w ... &`) ends a command as `;` does: it runs here, and its output
@@ -348,7 +429,8 @@ final class AdbShell {
         }
         if (word != null) {
           String w = word.toString();
-          if (discardNext) discardNext = false;
+          if (errorsNext) c.errors = w;
+          if (discardNext || errorsNext) discardNext = errorsNext = false;
           else if (redirectNext) c.redirect = w;
           else c.args.add(w);
           if (!quoted && w.equals("|")) c.piped = true;
@@ -364,7 +446,7 @@ final class AdbShell {
           if (fd != null && !fd.equals("1")) {
             // 2>/dev/null and 2>&1: there is only one output stream here.
             if (i + 1 < line.length() && line.charAt(i + 1) == '&') i += 2;
-            else discardNext = true;
+            else errorsNext = true;
           } else {
             c.append = twice;
             redirectNext = true;
@@ -377,8 +459,15 @@ final class AdbShell {
           if ((ch == '&' || ch == '|') && doubled) {
             c.after = ch == '&' ? "&&" : "||";
             i++;
+          } else if (ch == '&') {
+            cmds.get(cmds.size() - 1).background = true;
           }
         }
+        continue;
+      }
+      if (sh && word == null && ch == '#') {  // a comment, to the end of the line
+        int eol = line.indexOf('\n', i);
+        i = (eol < 0 ? line.length() : eol) - 1;
         continue;
       }
       if (word == null) word = new StringBuilder();
@@ -391,12 +480,20 @@ final class AdbShell {
       } else if (ch == '"') {
         int j = i + 1;
         while (j < line.length() && line.charAt(j) != '"') {
+          if (sh && line.startsWith("$!", j)) {
+            word.append(JOB);
+            j += 2;
+            continue;
+          }
           if (line.charAt(j) == '\\' && j + 1 < line.length()) j++;
           word.append(line.charAt(j++));
         }
         i = j;
       } else if (ch == '\\' && i + 1 < line.length()) {
         word.append(line.charAt(++i));
+      } else if (sh && line.startsWith("$!", i)) {
+        word.append(JOB);
+        i++;
       } else {
         word.append(ch);
       }
@@ -406,7 +503,10 @@ final class AdbShell {
 
   // ---------------------------------------------------------------- commands
 
-  private static final int EXIT = Integer.MIN_VALUE;
+  /** The last command's exit status, which a plain `exit` ends the shell with. */
+  private int last;
+  /** `exit` has run: nothing after it does. */
+  private boolean exited;
 
   private int exec(List<String> a) throws Exception {
     // Leading NAME=VALUE assignments and `exec` change nothing here.
@@ -422,7 +522,11 @@ final class AdbShell {
         return 1;
       }
       case "exit" -> {
-        return EXIT;
+        exited = true;
+        if (args.isEmpty()) return last;
+        if (args.get(0).matches("[0-9]{1,9}")) return Integer.parseInt(args.get(0)) & 0xff;
+        print("sh: exit: " + args.get(0) + ": bad number\n");
+        return 1;
       }
       case "echo" -> {
         boolean newline = !(args.size() > 0 && args.get(0).equals("-n"));
@@ -433,7 +537,8 @@ final class AdbShell {
         long ms = (long) (Double.parseDouble(args.isEmpty() ? "0" : args.get(0)) * 1000);
         // A browser tab's shell (runForTab) gives up on a command after a minute: its sleep never outlives that.
         if (tabDeadline != 0) ms = Math.max(0, Math.min(ms, (tabDeadline - System.nanoTime()) / 1_000_000));
-        Thread.sleep(ms);
+        long until = System.nanoTime() + ms * 1_000_000;
+        while (!gone.getAsBoolean() && (ms = (until - System.nanoTime()) / 1_000_000) > 0) Thread.sleep(Math.min(ms, 100));
         return 0;
       }
       case "id" -> {
@@ -538,6 +643,12 @@ final class AdbShell {
         }
       }
       case "pidof" -> {
+        if (args.contains("screenrecord")) {
+          List<String> pids = new ArrayList<>();
+          for (ShellJobs.Job j : ShellJobs.all()) pids.add(String.valueOf(j.pid));
+          if (!pids.isEmpty()) print(String.join(" ", pids) + "\n");
+          return pids.isEmpty() ? 1 : 0;
+        }
         if (args.contains(pkg()) && !stopped()) {
           print(ProcessHandle.current().pid() + "\n");
           return 0;
@@ -550,12 +661,14 @@ final class AdbShell {
         return 0;
       }
       case "ps" -> {
-        if (args.equals(List.of("-A", "-o", "PID,ARGS")) || args.equals(List.of("-o", "PID,ARGS"))) {
-          print("PID ARGS\n");
-          if (!stopped()) print(ProcessHandle.current().pid() + " " + pkg() + "\n");
-          return 0;
-        }
+        int o = args.indexOf("-o"), only = args.indexOf("-p");
+        String pids = only >= 0 && only + 1 < args.size() ? args.get(only + 1) : null;
+        if (o >= 0 && o + 1 < args.size()) return ps(args.get(o + 1).split(","), pids);
+        if (pids != null) return ps(new String[] {"USER", "PID", "PPID", "VSZ", "RSS", "S", "NAME"}, pids);
         print("USER            PID   PPID     VSZ    RSS WCHAN            ADDR S NAME\n");
+        for (ShellJobs.Job j : ShellJobs.all()) {
+          print(String.format("root         %6d      1       0      0 0                   0 S screenrecord%n", j.pid));
+        }
         if (stopped()) return 0;
         long rss = Runtime.getRuntime().totalMemory() >> 10;
         print(String.format("u0_a100      %6d      1       0 %6d 0                   0 S %s%n", ProcessHandle.current().pid(), rss, pkg()));
@@ -568,7 +681,10 @@ final class AdbShell {
         int status = 0;
         for (String f : args) {
           Path p = Paths.host(f, cwd);
-          if (p == null || !Files.isRegularFile(p)) {
+          byte[] proc = ShellJobs.proc(Paths.normalize(f, cwd), stopped());
+          if (proc != null) {
+            out.write(proc);
+          } else if (p == null || !Files.isRegularFile(p)) {
             print("cat: " + f + ": No such file or directory\n");
             status = 1;
           } else {
@@ -576,6 +692,11 @@ final class AdbShell {
           }
         }
         return status;
+      }
+      case "test", "[", "stat", "mv", "head", "grep", "printf", "kill" -> {
+        ShellTools.Result r = ShellTools.run(cmd, args, cwd, stopped());
+        out.write(r.out());
+        return r.status();
       }
       case "rm" -> {
         return rm(args);
@@ -632,6 +753,54 @@ final class AdbShell {
         return 127;
       }
     }
+  }
+
+  /** ps -o FIELD[=],... [-p PID,...]: no header when every field ends in =; 1 when it lists none. */
+  private int ps(String[] fields, String pids) throws Exception {
+    List<String> names = new ArrayList<>();
+    boolean header = false;
+    for (String f : fields) {
+      names.add(f.split("=", 2)[0].toUpperCase(Locale.ROOT));
+      header |= !f.endsWith("=");
+    }
+    for (String n : names) {
+      if (!n.matches("PID|PPID|USER|UID|NAME|ARGS|CMD|CMDLINE|COMM|S|STAT|RSS|VSZ")) {
+        print("ps: bad -o field '" + n + "'\n");
+        return 1;
+      }
+    }
+    if (header) print(String.join(" ", names) + "\n");
+    List<String> wanted = pids == null ? null : List.of(pids.split(","));
+    boolean any = false;
+    for (ShellJobs.Job j : ShellJobs.all()) {
+      if (wanted != null && !wanted.contains(String.valueOf(j.pid))) continue;
+      any = true;
+      print(row(names, j.pid, "root", "screenrecord", String.join(" ", j.args)));
+    }
+    long own = ProcessHandle.current().pid();
+    if (!stopped() && (wanted == null || wanted.contains(String.valueOf(own)))) {
+      any = true;
+      print(row(names, own, "u0_a100", pkg(), pkg()));
+    }
+    return any ? 0 : 1;
+  }
+
+  private static String row(List<String> names, long pid, String user, String name, String args) {
+    List<String> out = new ArrayList<>();
+    for (String n : names) {
+      out.add(switch (n) {
+        case "PID" -> String.valueOf(pid);
+        case "PPID" -> "1";
+        case "USER" -> user;
+        case "UID" -> user.equals("root") ? "0" : String.valueOf(appUid());
+        case "S", "STAT" -> "S";
+        case "VSZ" -> "0";
+        case "RSS" -> user.equals("root") ? "0" : String.valueOf(Runtime.getRuntime().totalMemory() >> 10);
+        case "ARGS", "CMDLINE" -> args;
+        default -> name;
+      });
+    }
+    return String.join(" ", out) + "\n";
   }
 
   private int getprop(List<String> args) throws IOException {
@@ -986,7 +1155,18 @@ final class AdbShell {
         Intent in = p.intent;
         Updates.stopAsked = false;
         print("Starting service: " + describe(in) + "\n");
-        ComponentName c = onMain(() -> app().startService(in));
+        // Robolectric's startService answers with the component asked for, declared or not.
+        ComponentName named = in.getComponent();
+        boolean undeclared = named != null && onMain(() -> {
+          if (named.getPackageName().equals(pkg())) return app().getPackageManager().resolveService(in, 0) == null;
+          try {
+            app().getPackageManager().getPackageInfo(named.getPackageName(), 0);
+            return false;
+          } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return true;
+          }
+        });
+        ComponentName c = undeclared ? null : onMain(() -> app().startService(in));
         if (c == null) {
           print("Error: Not found; no service started.\n");
           return 1;
@@ -1504,6 +1684,36 @@ final class AdbShell {
         c.addAll(a.subList(i + 1, a.size()));
         return reply(control(c.toArray(new String[0])), false);
       }
+      case "query-activities" -> {
+        // Every activity an intent finds, in the layout of a device's PackageManagerShellCommand.
+        List<String> q = new ArrayList<>(a.subList(1, a.size()));
+        boolean components = q.remove("--components");
+        Parsed parsed = intent(q);
+        if (parsed == null) return 1;
+        List<ResolveInfo> found = onMain(() -> app().getPackageManager().queryIntentActivities(parsed.intent, 0));
+        if (found.isEmpty()) {
+          print("No activities found\n");
+          return 0;
+        }
+        StringBuilder b = new StringBuilder();
+        if (!components) b.append(found.size()).append(" activities found:\n");
+        for (int i = 0; i < found.size(); i++) {
+          ResolveInfo ri = found.get(i);
+          String prefix = components ? "" : "    ";
+          if (!components) b.append("  Activity #").append(i).append(":\n");
+          if (!components && !parsed.brief) {
+            ri.dump(new android.util.StringBuilderPrinter(b), prefix);
+            continue;
+          }
+          if (!components) {
+            b.append(prefix).append("priority=").append(ri.priority).append(" preferredOrder=").append(ri.preferredOrder).append(" match=0x")
+                .append(Integer.toHexString(ri.match)).append(" specificIndex=").append(ri.specificIndex).append(" isDefault=").append(ri.isDefault).append('\n');
+          }
+          b.append(prefix).append(new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name).flattenToShortString()).append('\n');
+        }
+        print(b.toString());
+        return 0;
+      }
       case "resolve-activity" -> {
         Parsed parsed = intent(a.subList(1, a.size()));
         if (parsed == null) return 1;
@@ -1514,17 +1724,18 @@ final class AdbShell {
           // An intent (-a ACTION, -d URI, -c CATEGORY): what the package manager resolves for it, the stand-in browser
           // included (issue 236). A browser's filter needs BROWSABLE, which `am start` adds for a web link.
           Intent q = parsed.intent;
+          // Finding none is an answer, not a failure: a device's runResolveActivity exits 0 for it too.
           // A package restriction (-p PKG, or a trailing PKG) keeps its meaning: none but the app's own package and the
           // stand-in browser's can match, and that one is searched alone.
           String only = q.getPackage();
           if (only != null && !only.equals(pkg) && !only.equals(InstallState.BROWSER)) {
             print("No activity found\n");
-            return 1;
+            return 0;
           }
           ResolveInfo ri = onMain(() -> app().getPackageManager().resolveActivity(q, 0));
           if (ri == null || ri.activityInfo == null) {
             print("No activity found\n");
-            return 1;
+            return 0;
           }
           String cn = ri.activityInfo.packageName + "/" + ri.activityInfo.name;
           if (brief) print("priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n" + cn + "\n");
@@ -1533,7 +1744,7 @@ final class AdbShell {
         }
         if (!a.get(a.size() - 1).equals(pkg) || launcher == null) {
           print("No activity found\n");
-          return 1;
+          return 0;
         }
         if (brief) print("priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n" + pkg + "/" + launcher + "\n");
         else print("Activity Resolver Table:\n  " + pkg + "/" + launcher + "\n");
@@ -1639,6 +1850,7 @@ final class AdbShell {
           put(ns, key, value);
           return null;
         });
+        if (ns.equals("system") && key.matches("user_rotation|accelerometer_rotation")) return userRotation();
         return 0;
       }
       case "delete" -> {
@@ -1653,6 +1865,21 @@ final class AdbShell {
         return usage("settings get|put|delete NAMESPACE KEY [VALUE]");
       }
     }
+  }
+
+  /**
+   * With auto-rotate off, `user_rotation` is how the display is turned (Surface.ROTATION_*); with it on, the sensor says,
+   * and here nothing turns by itself. A test run keeps the setting alone.
+   */
+  private int userRotation() throws Exception {
+    if (TestActivities.testRun() || !"0".equals(onMain(() -> get("system", "accelerometer_rotation")))) return 0;
+    String to = onMain(() -> get("system", "user_rotation"));
+    if (to == null || !to.matches("[0-3]")) return 0;
+    Control.Pending p = new Control.Pending(new String[] {"rotate", String.valueOf(Integer.parseInt(to) * 90)});
+    String r = control(p);
+    if (!failed(p, r)) return 0;
+    print(r + "\n");
+    return 1;
   }
 
   private static String get(String ns, String key) {
@@ -1790,12 +2017,12 @@ final class AdbShell {
   }
 
   // dumpsys activity [activities|top] | window [windows] | package [PKG] | alarm | jobscheduler | notification |
-  // bluetooth_manager: state this process keeps, in the layout of a device's dump (Dumpsys).
+  // bluetooth_manager | display | gfxinfo [PKG] [reset] | meminfo [PKG]: state this process keeps, in the layout of a device's dump (Dumpsys).
   private int dumpsys(List<String> a) throws Exception {
     String service = a.isEmpty() ? "" : a.get(0);
     switch (service) {
       case "-l" -> {
-        print("Currently running services:\n  activity\n  alarm\n  bluetooth_manager\n  jobscheduler\n  notification\n  package\n  window\n");
+        print("Currently running services:\n  activity\n  alarm\n  bluetooth_manager\n  display\n  gfxinfo\n  jobscheduler\n  meminfo\n  notification\n  package\n  window\n");
         return 0;
       }
       case "activity", "a" -> {
@@ -1813,6 +2040,24 @@ final class AdbShell {
       }
       case "package" -> {
         print(onMain(() -> Dumpsys.pkg(a.size() > 1 && !a.get(a.size() - 1).startsWith("-") && !a.get(a.size() - 1).equals("packages") ? a.get(a.size() - 1) : null, app())));
+        return 0;
+      }
+      case "display" -> {
+        print(onMain(() -> Dumpsys.display(app())));
+        return 0;
+      }
+      case "gfxinfo", "meminfo" -> {
+        List<String> names = a.subList(1, a.size()).stream().filter(x -> !x.startsWith("-") && !x.matches("framestats|reset")).toList();
+        if (!names.isEmpty() && !names.contains(pkg()) && !names.contains(String.valueOf(ProcessHandle.current().pid())) || stopped()) {
+          print("No process found for: " + (names.isEmpty() ? pkg() : names.get(0)) + "\n");
+          return 0;
+        }
+        if (service.equals("meminfo")) {
+          print(Dumpsys.memory(pkg()));
+          return 0;
+        }
+        print(onMain(() -> Dumpsys.graphics(app(), pkg())));
+        if (a.contains("reset")) FrameTimes.reset();
         return 0;
       }
       case "alarm" -> {
@@ -1946,7 +2191,7 @@ final class AdbShell {
       }
       from = b.next();
       out.flush();  // also how a closed stream is noticed while nothing is logged
-      if (dump) return 0;
+      if (dump || gone.getAsBoolean()) return 0;
     }
   }
 
@@ -2065,12 +2310,12 @@ final class AdbShell {
    * screenrecord [--time-limit N] [--size WxH] [--bit-rate BPS] [--verbose] FILE: the control channel's recorder
    * (`record start|stop`), run until the time limit (180 s, the tool's own cap, by default), until the client closes
    * the stream (Ctrl-C on `adb shell screenrecord ...`) or until Ctrl-C is typed in an interactive shell, then
-   * stopped. FILE is a device path, so /sdcard works for `adb pull`. The format is the recorder's (Motion-JPEG AVI
-   * without a Mac window, QuickTime H.264 with one), whatever FILE's name says; --size and --bit-rate are accepted
+   * stopped. FILE is a device path, so /sdcard works for `adb pull`. The format is the recorder's (QuickTime H.264
+   * with a Mac window; without one H.264 in an MP4 for a .mp4, else Motion-JPEG AVI); --size and --bit-rate are accepted
    * and not applied (the movie is the display's size). The file is at FILE once it returns. Not from the main thread
    * (the app's own executeShellCommand): the wait would stop the app it records.
    */
-  private int screenrecord(List<String> opts) throws Exception {
+  int screenrecord(List<String> opts) throws Exception {
     int generation = RECORD_STOP.get();
     List<String> a = new ArrayList<>(opts);
     long limit = 180;
@@ -2128,6 +2373,7 @@ final class AdbShell {
       print("screenrecord: " + r + "\n");
       return 1;
     }
+    int status = 0;
     long end = System.nanoTime() + limit * 1_000_000_000L;
     try {
       boolean interrupted = false;
@@ -2141,9 +2387,12 @@ final class AdbShell {
     } finally {
       // "not recording": a rotation or resize ended the movie (a movie keeps one frame size), which is not an error
       String s = control("record", "stop", owner);
-      if (!s.startsWith("saved ") && !s.equals("not recording")) print("screenrecord: " + s + "\n");
+      if (!s.startsWith("saved ") && !s.equals("not recording")) {
+        print("screenrecord: " + s + "\n");
+        status = 1;
+      }
     }
-    return 0;
+    return status;
   }
 
   /**
@@ -2632,7 +2881,8 @@ final class AdbShell {
 
   /** Prints a control command's answer unless it is a plain "ok" (device tools print nothing on success). */
   private int reply(String r, boolean always) throws IOException {
-    boolean failed = r.startsWith("error") || r.startsWith("unknown") || r.startsWith("usage") || r.startsWith("no ");
+    // The command says whether it failed. Of `apksim CMD` (always) nothing else counts: "no issues in 9 nodes" is a success.
+    boolean failed = Answers.isFailed(r) || !always && (r.startsWith("error") || r.startsWith("unknown") || r.startsWith("usage"));
     if (always || failed || !r.equals("ok")) {
       if (!always && !failed && (r.startsWith("ok") || r.startsWith("opening"))) return 0;
       print(r + "\n");
@@ -2649,21 +2899,27 @@ final class AdbShell {
     return control(new Control.Pending(args));
   }
 
+  /** Whether `p`, which {@link #control(Control.Pending)} answered with `r`, did not do what it was asked. */
+  static boolean failed(Control.Pending p, String r) {
+    return p.failed() || Answers.isFailed(r) || r.startsWith("error");
+  }
+
   static String control(Control.Pending p) throws InterruptedException {
     String[] args = p.args;
     try {
       if (TestActivities.testRun()) return testRunControl(args);
       if (Looper.getMainLooper().isCurrentThread()) {
-        String r = Host.runOnMain(args);
+        String r = Host.runOnMain(p);
         if (r != null) return r;
       }
     } catch (InterruptedException | Crashes.AppCrash e) {
       throw e;  // a crash of the app's code (on the main thread here) goes to Host's crash path
     } catch (Exception e) {
-      return "error: " + e;
+      return Answers.failed("error: " + e);
     }
     Control.submit(p);
-    return p.await();
+    String r = p.await();
+    return p.failed() ? Answers.failed(r) : r;  // Answers knows it on the command's thread only
   }
 
   /** Control commands in a test run, where there is no Host or device controls: what a test's shell calls reach. */
@@ -2714,7 +2970,7 @@ final class AdbShell {
         return Sensors.command(a);  // until the next test's setup
       }
       case "whs" -> {
-        return Device.current().watch() ? dev.apksim.wear.HealthServices.command(a) : "error: whs: the device is not a watch";
+        return Device.current().watch() ? dev.apksim.wear.HealthServices.command(a) : Answers.failed("error: whs: the device is not a watch");
       }
       case "watch" -> {
         return dev.apksim.wear.WatchState.command(a);  // until the next test's setup
@@ -2736,7 +2992,7 @@ final class AdbShell {
       }
       case "permission" -> {
         // `pm grant|revoke PKG NAME` in a test run: Robolectric's granted set, which the next test's setup resets.
-        if (a.length < 3 || !a[1].matches("grant|revoke")) return "error: permission grant|revoke NAME... in a test run";
+        if (a.length < 3 || !a[1].matches("grant|revoke")) return Answers.failed("error: permission grant|revoke NAME... in a test run");
         for (int i = 2; i < a.length; i++) {
           String p = a[i].contains(".") ? a[i] : "android.permission." + a[i];
           if (a[1].equals("grant")) {
@@ -2751,7 +3007,7 @@ final class AdbShell {
       default -> {
         if (Main.HAS_PLUGINS && a[0].equals("plugin")) return onMain(() -> ServicePlugins.command(a));
         String r = Plugins.ACTIVE ? onMain(() -> Plugins.runCommand(a)) : null;
-        return r != null ? r : "error: " + a[0] + " is not available in a test run";
+        return r != null ? r : Answers.failed("error: " + a[0] + " is not available in a test run");
       }
     }
   }

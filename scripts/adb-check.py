@@ -13,7 +13,7 @@ Runs against the test app (phone device): it opens the Home tab, reads it with `
 `apksim://edittext` with injected keys; then `pm list features`
 and `svc bluetooth disable|enable` on the app's apksim://bluetooth screen; then opens dialogs from `apksim://dialogs` and
 checks which windows UiAutomation, `uiautomator dump --windows` and `nodes` report; and opens its `apksim-qa://` links with
-`open`, `restart` and `am start` (deep_links); and sets and reads its App Links with `pm` (app_links). With APP_APK (the
+`open`, `restart` and `am start` (deep_links); and sets and reads its App Links with `pm` (app_links); and checks that `adb shell` exits with the command's status (exit_statuses). With APP_APK (the
 APK the instance runs), `adb install -g` of it grants its runtime permissions, pushed or in an install session, and a plain install does not. Exits non-zero with the reason on the
 first failure. adb comes from PATH, or $ADB.
 
@@ -58,6 +58,10 @@ def adb(serial, *args, check=True):
 
 
 LOG = None  # an instance's own (--update)
+
+
+def adb_bytes(serial, *args):
+    return subprocess.run([ADB, "-s", serial, *args], capture_output=True, timeout=120, check=True).stdout
 
 
 def fail(why):
@@ -838,6 +842,102 @@ def main_activity_alone(serial):
         fail(f"expected only MainActivity after clearing the task, got {stack[:300]!r}")
 
 
+def background_record(serial, run):
+    """`screenrecord FILE & echo $!`: a recorder that outlives its shell, found in /proc and ended by kill -2."""
+    movie = "/sdcard/exit-check.mp4"
+    code, out = run(f"screenrecord --bit-rate 8000000 '{movie}' >/dev/null 2>'{movie}.err' & echo pid:$!")
+    pid = out.strip().removeprefix("pid:")
+    if code or not pid.isdigit():
+        fail(f"screenrecord & gave no process id: {code} {out!r}")
+    code, out = run(f"cat /proc/{pid}/cmdline")
+    if code or out.split("\0")[0] != "screenrecord" or movie not in out:
+        fail(f"/proc/{pid}/cmdline is {out!r}")
+    if f"{pid} screenrecord" not in run("ps -A -o pid=,name=")[1]:
+        fail("ps does not list the recorder")
+    if run("pidof screenrecord") != (0, pid + "\n"):
+        fail("pidof does not find the recorder")
+    time.sleep(1)
+    if run(f"kill -2 {pid}")[0]:
+        fail("kill -2 of the recorder failed")
+    for _ in range(40):
+        if run(f"test -d /proc/{pid}")[0] == 1:
+            break
+        time.sleep(0.25)
+    else:
+        fail("the recorder outlived kill -2")
+    code, out = run(f"stat -c %s {movie}")
+    subprocess.run([ADB, "-s", serial, "pull", movie, pulled := os.path.join(tempfile.gettempdir(), f"exit-check-{os.getpid()}.mp4")], capture_output=True)
+    with open(pulled, "rb") as f:
+        head = f.read(8)
+    os.remove(pulled)
+    if code or int(out) < 1000 or head[4:] != b"ftyp":
+        fail(f"no movie: {out!r}; {run(f'cat {movie}.err')[1]!r}")
+    run(f"rm -f {movie} {movie}.err")
+
+
+def exit_statuses(serial):
+    """`adb shell CMD` exits with CMD's status (the shell protocol, `shell_v2`; issue 1058): an `am start` nothing
+    resolves is not a success. Commands come from standard input without a command, and `-x` is the old protocol."""
+    def run(*args, stdin=None):
+        r = subprocess.run([ADB, "-s", serial, "shell", *args], input=stdin or b"", capture_output=True, timeout=120)
+        return r.returncode, (r.stdout + r.stderr).decode(errors="replace")
+
+    view = "am start -W -a android.intent.action.VIEW -d"
+    for status, command, says in (
+            (0, "true", ""), (1, "false", ""), (3, "exit 3", ""), (1, "false; exit", ""), (0, "false || true", ""),
+            (127, "nosuchcommand", "not found"),
+            (1, f"{view} nosuchscheme:///home", "unable to resolve"),
+            (1, f"{view} nosuchscheme:///home -p {APP}", "unable to resolve"),
+            (1, "am start -n com.example.other/.Main", "does not exist"),
+            (1, f"am startservice -n {APP}/.NoSuchService", "no service started"),
+            (1, "am startservice -n com.example.other/.Service", "no service started"),
+            (1, "pm path com.example.other", ""),
+            # Finding none is an answer: a device exits 0 for this one.
+            (0, "cmd package resolve-activity --brief -a nosuch.ACTION", "No activity found")):
+        code, out = run(command)
+        if code != status or says not in out:
+            fail(f"adb shell '{command}' exited {code}, not {status}: {out[:300]!r}")
+    tmp = "/data/local/tmp/exit-check"
+    for status, command, says in (
+            (1, "echo x > /system/x; exit", "Read-only"), (0, "echo one # a comment; false", "one\n"), (0, "echo a#b", "a#b\n"),
+            (0, f"printf %s 'a b' > {tmp} && mv -f {tmp} {tmp}.2 && cat {tmp}.2", "a b"),
+            (1, f"test -e {tmp}", ""), (0, f"test -e {tmp}.2", ""), (0, f"[ -s {tmp}.2 ]", ""), (1, f"[ -d {tmp}.2 ]", ""),
+            (2, "[ a", "missing ]"), (0, "test 3 -gt 2", ""), (0, "test ! -e /nosuch", ""),
+            (0, f"stat -c %s {tmp}.2", "3\n"), (0, f"head -c 1 {tmp}.2", "a"), (1, f"grep -q zzz {tmp}.2", ""),
+            (0, f"grep -c 'zzz\\|a' {tmp}.2", "1\n"), (1, "ps -p 999999999 -o pid=", ""), (0, "ps -A -o PID,RSS,NAME", APP),
+            (1, "apksim nosuchcommand", "unknown command"), (0, "apksim ping", ""),
+            (0, "grep -c ' /storage/emulated ' /proc/mounts", "1\n"), (0, "cat /proc/uptime", "."),
+            (1, "kill -2 999999999", "No such process"), (1, "test -d /proc/999999999", ""), (0, f"rm -f {tmp}.2", "")):
+        code, out = run(command)
+        if code != status or says not in out:
+            fail(f"adb shell '{command}' exited {code}, not {status}: {out[:300]!r}")
+    code, out = run(stdin=b"nosuchcommand\nsleep x\necho on\n")
+    if code != 0 or not out.endswith("on\n"):
+        fail(f"a failing line ended adb shell < FILE: {code} {out[:300]!r}")
+    background_record(serial, run)
+    code, out = run(stdin=b"echo one\nexit 7\necho two\n")
+    if code != 7 or out != "one\n":
+        fail(f"adb shell < FILE exited {code} (7 expected): {out[:300]!r}")
+    # Input a command never reads must not hold up its end, nor the client's.
+    code, out = run("false", stdin=bytes(2 << 20))
+    if code != 1:
+        fail(f"adb shell false with 2 MB of unread input exited {code}: {out[:300]!r}")
+    # A terminal's Ctrl-C ends a command that waits.
+    began = time.time()
+    p = subprocess.Popen([ADB, "-s", serial, "shell", "-t", "-t", "sleep 20; touch /data/local/tmp/not-after-ctrl-c"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    time.sleep(1)
+    p.stdin.write(b"\x03")
+    p.stdin.flush()
+    code = p.wait(30)
+    if code != 130 or time.time() - began > 15:
+        fail(f"Ctrl-C on adb shell -t sleep: exited {code} after {time.time() - began:.1f} s")
+    mark = "/data/local/tmp/not-after-ctrl-c"
+    if run(f"ls {mark}")[0] != 1:
+        fail("the rest of a line ran after Ctrl-C")
+    if run("-x", "false")[0] != 0 or run("-x", "echo", "old")[1] != "old\n":
+        fail("adb shell -x (the protocol without exit statuses) changed")
+
+
 def deep_links(serial):
     """VIEW links by what their filter takes (issues 1046 and 1058): `open`, `restart`, `am start -d`, and that with
     `-p PACKAGE` or the package as its last argument agree on a filter with DEFAULT alone and one with BROWSABLE too, and all refuse an unmatched host. A
@@ -928,7 +1028,7 @@ def app_links(serial):
             (f"set-app-links --package {APP} 1", "No domains specified"),
             ("set-app-links 1 all", "Error: no package specified"),
             (f"set-app-links --package {APP}", f'IllegalArgumentException: Argument expected after "{APP}"')):
-        # `adb shell` passes no exit status on here, so the device's shell is asked for it.
+        # The device's shell is asked for the status, which works with and without the v2 protocol.
         out = pm(command + " || echo it failed").strip()
         if want not in out or not out.endswith("it failed"):
             fail(f"pm {command}: {out}")
@@ -1011,6 +1111,73 @@ def dumpsys(serial):
         fail(f"dumpsys notification lacks the posted notification's record: {out[:800]!r}")
     if "Can't find service: nope" not in adb(serial, "shell", "dumpsys", "nope"):
         fail("dumpsys of an unknown service did not say so")
+    device_reads(serial, pkg)
+
+
+def device_reads(serial, pkg):
+    """What agent-device reads besides: the launcher activities, the display, frame times and memory; and the display
+    turned by `settings put system user_rotation`, which a device does only while auto-rotate is off."""
+    query = "cmd package query-activities %s -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
+    out = adb(serial, "shell", query % "--brief")
+    if not re.match(r"[1-9]\d* activities found:\n  Activity #0:\n    priority=", out) or f"\n    {pkg}/.MainActivity\n" not in out:
+        fail(f"cmd package query-activities --brief: {out[:400]!r}")
+    if f"{pkg}/.MainActivity" not in adb(serial, "shell", query % "--components").splitlines():
+        fail("cmd package query-activities --components does not list the launcher activity")
+    if adb(serial, "shell", "cmd package query-activities --brief -a nosuch.ACTION").strip() != "No activities found":
+        fail("cmd package query-activities of an unknown action found something")
+
+    def turned():
+        out = adb(serial, "shell", "dumpsys", "display")
+        found = re.findall(r"mCurrentOrientation=(\d)", out)
+        if len(found) != 1 or not re.search(r"mActiveRenderFrameRate=[1-9]", out):
+            fail(f"dumpsys display: {out[:400]!r}")
+        shot = adb_bytes(serial, "exec-out", "screencap")
+        size = struct.unpack("<II", shot[:8])
+        if len(set(shot[16::997])) < 3:
+            fail(f"the screen is blank at rotation {found[0]}")
+        return found[0], size[0] > size[1]
+
+    # The data slot keeps what an earlier run put.
+    adb(serial, "shell", "settings put system accelerometer_rotation 1; settings put system user_rotation 0")
+    if turned() != ("0", False):
+        fail(f"the phone is not upright to begin with: {turned()}")
+    adb(serial, "shell", "settings put system user_rotation 1")
+    if turned() != ("0", False):
+        fail("user_rotation turned the display while auto-rotate is on")
+    try:
+        for command, want in (("settings put system accelerometer_rotation 0", ("1", True)),
+                              ("settings put system user_rotation 3", ("3", True)),
+                              ("settings put system user_rotation 2", ("2", False)),
+                              ("settings put system user_rotation 0", ("0", False))):
+            adb(serial, "shell", command)
+            if turned() != want:
+                fail(f"{command}: (rotation, landscape) is {turned()}, not {want}")
+    finally:
+        adb(serial, "shell", "settings put system user_rotation 0; settings put system accelerometer_rotation 1")
+
+    def frames(*args):
+        out = adb(serial, "shell", "dumpsys", "gfxinfo", pkg, *args)
+        found = re.search(r"^Total frames rendered: (\d+)\nJanky frames: (\d+) \([\d.]+%\)$", out, re.M)
+        if not found or int(found[2]) > int(found[1]):
+            fail(f"dumpsys gfxinfo: {out[:600]!r}")
+        return int(found[1])
+
+    if frames("reset") < 5:
+        fail("dumpsys gfxinfo counted hardly any frame since the launch")
+    left = frames()
+    adb(serial, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "apksim://bluetooth")
+    if frames() <= left:
+        fail("dumpsys gfxinfo did not count a new screen's frames")
+    memory = re.search(r"TOTAL PSS:\s+(\d+)", adb(serial, "shell", "dumpsys", "meminfo", pkg))
+    pid = adb(serial, "shell", "pidof", pkg).strip()
+    if "TOTAL PSS:" not in adb(serial, "shell", "dumpsys", "meminfo", pid):
+        fail("dumpsys meminfo PID found no process")
+    if not memory or not 20_000 < int(memory[1]) < 20_000_000:
+        fail(f"dumpsys meminfo: {memory and memory[0]}")
+    for service in ("gfxinfo", "meminfo"):
+        if "No process found for: no.such.pkg" not in adb(serial, "shell", "dumpsys", service, "no.such.pkg"):
+            fail(f"dumpsys {service} of a package that does not run did not say so")
+    print("ok   query-activities, dumpsys display, gfxinfo and meminfo, user_rotation")
 
 
 def wait_texts(port, want, seconds=10):
@@ -1087,31 +1254,54 @@ def several_fingers(serial, port):
     two, three = "0/1 1/1", "0/1 1/1 2/1"
     check("three fingers, the first lifted last", ("motion 0 1", "motion 5 2", "motion 5 3", "motion 2 3", "motion 6 3", "motion 6 2", "motion 1 1"),
           ["DOWN 0 0/1", f"POINTER_DOWN 1 {two}", f"POINTER_DOWN 2 {three}", f"MOVE 0 {three}", f"POINTER_UP 2 {three}", f"POINTER_UP 1 {two}", "UP 0 0/1"])
-    # The first finger lifts first, as UiAutomator's pinch does it: its lift is held until the other one has lifted.
+    # The first finger lifts first, as UiAutomator's pinch does it.
     down = ("motion 0 1", "motion 5 2", "motion 2 2", "motion 6 2 0")
-    began = ["DOWN 0 0/1", f"POINTER_DOWN 1 {two}", f"MOVE 0 {two}"]
+    began = ["DOWN 0 0/1", f"POINTER_DOWN 1 {two}", f"MOVE 0 {two}", f"POINTER_UP 0 {two}"]
     check("the first finger lifted first", (*down, "motion 2 1 0 1", "motion 1 1 0 1"),
-          [*began, f"POINTER_UP 1 {two}", "UP 0 0/1"])
-    check("a cancel after the first finger lifted", (*down, "motion 3 1 0 1"), [*began, f"CANCEL 0 {two}"])
+          [*began, "MOVE 0 1/1", "UP 0 1/1"])
+    check("a cancel after the first finger lifted", (*down, "motion 3 1 0 1"), [*began, "CANCEL 0 1/1"])
     check("a new touch after the first finger lifted", (*down, "motion 0 1", "motion 1 1"),
-          [*began, f"CANCEL 0 {two}", "DOWN 0 0/1", "UP 0 0/1"])
+          [*began, "CANCEL 0 1/1", "DOWN 0 0/1", "UP 0 0/1"])
+    check("the first finger's id again", (*down, "motion 5 2 0", "motion 6 2 0", "motion 1 1 0 1"),
+          [*began, f"POINTER_DOWN 0 {two}", f"POINTER_UP 0 {two}", "UP 0 1/1"])
 
-    # A new finger with the id of the held one: the app still has that id down, so the touch is cancelled.
-    received = touches(serial, port, "the first finger's id again", [*((line, "true") for line in down), ("motion 5 2 0", "false")])
-    if received != [*began, f"CANCEL 0 {two}"]:
-        fail(f"a further finger with the lifted first one's id: the app received {received}")
+    # What does not fit the fingers that are down is refused, and they stay: the lifted first finger's release is not the other's.
+    requests = [*((line, "true") for line in down), ("motion 1 1", "false"), ("motion 6 2 0", "false"), ("motion 6 1 0 1", "false"),
+                ("motion 2 1 0 1", "true"), ("motion 1 1 0 1", "true"), ("motion 1 1 0 1", "false")]
+    received = touches(serial, port, "out of sequence", requests)
+    if received != [*began, "MOVE 0 1/1", "UP 0 1/1"]:
+        fail(f"events of the lifted first finger: the app received {received}")
+    requests = [("motion 0 1", "true"), ("motion 5 2", "true"), ("motion 5 2", "false"), ("motion 1 1", "false"), ("motion 6 2", "true"), ("motion 1 1", "true")]
+    received = touches(serial, port, "a finger down twice", requests)
+    if received != ["DOWN 0 0/1", f"POINTER_DOWN 1 {two}", f"POINTER_UP 1 {two}", "UP 0 0/1"]:
+        fail(f"a finger that is down twice: the app received {received}")
+    # Nor does an event go out for the fingers in it that are down, when another in it is not.
+    requests = [*((line, "true") for line in down), ("motion 2 1", "false"), ("motion 2 2", "false"), ("motion 5 3", "false"), ("motion 2 1 0 2", "false"),
+                ("motion 1 1 0 1", "true"), ("motion 2 1 0 1", "false")]
+    received = touches(serial, port, "moves of a lifted finger", requests)
+    if received != [*began, "UP 0 1/1"]:
+        fail(f"moves of a finger that has lifted: the app received {received}")
 
     def restart():  # the port forward goes to the socket's name, which the new server takes
         adb(serial, "shell", "am", "force-stop", PKG)
         start_server(serial)
 
     received = touches(serial, port, "the server ends", [(line, "true") for line in down], restart)
-    if received != [*began, f"CANCEL 0 {two}"]:
+    if received != [*began, "CANCEL 0 1/1"]:
         fail(f"a server ended after the first finger lifted: the app received {received}")
+
+    def taken_over():  # by a touch from elsewhere, which the server's end leaves alone
+        adb(serial, "shell", "apksim", "touch", "down", "300", "500")
+        restart()
+        adb(serial, "shell", "apksim", "touch", "up", "300", "500")
+
+    received = touches(serial, port, "a touch from elsewhere", [("motion 0 1", "true")], taken_over)
+    if received != ["DOWN 0 0/1", "CANCEL 0 0/1", "DOWN 0 0/1", "UP 0 0/1"]:
+        fail(f"a server ended after another touch had taken its touch's place: the app received {received}")
 
     for direction in ("open", "close"):  # UiAutomator's own, through UiObject2
         received = touches(serial, port, f"pinch {direction}", [(f"pinch {direction}", "ok")])
-        want = [*began, f"POINTER_UP 1 {two}", "UP 0 0/1"]
+        want = [*began, "UP 0 1/1"]
         if received != want:
             fail(f"UiObject2.pinch{direction.title()}: the app received {received}, not {want}")
 
@@ -1393,7 +1583,7 @@ def update(serial, apk, uiserver):
                 fail(f"after {how} ps still lists the app, on {build}: {out.strip()}")
 
         now, replaced = path(), sum("MY_PACKAGE_REPLACED" in l for l in lines)
-        adb(serial, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "apksim://trips")
+        adb(serial, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", "apksim://composeapp")
         server, said = follow("shell", "am", "instrument", "-w", "-r", f"{PKG}/{PKG}.UiServer")
         heard("the server", said, "INSTRUMENTATION_STATUS_CODE: 200")
         silent("am force-stop of the app", "am", "force-stop", APP)
@@ -1448,7 +1638,7 @@ def update(serial, apk, uiserver):
             if "Success" not in adb(serial, "install", "-r", new) or path() != now:
                 fail(f"the build that runs, installed again after {args[0]} started it, did not stay")
         # `flutter run` stops the app as it quits, too: started again, it is not started over.
-        for args in (("apksim", "restart"), ("am", "start", "-a", "android.intent.action.VIEW", "-d", "apksim://trips")):
+        for args in (("apksim", "restart"), ("am", "start", "-a", "android.intent.action.VIEW", "-d", "apksim://composeapp")):
             adb(serial, "shell", "am", "force-stop", APP)
             adb(serial, "shell", *args)
             time.sleep(0.5)
@@ -1701,7 +1891,7 @@ def own_instances(apk, uiserver):
         os.rename(java + ".gone", java)
         version("6", "the same update, once it can restart", "-r", six)
         out = shell.communicate("echo still here\nexit\n", timeout=30)[0]
-        if "\nstill here" not in out:
+        if "still here" not in out.splitlines():
             fail(f"a shell from before both: {out}")
         quit(p, control, serial)
         print("ok   an update whose restart fails: the client hears why, and the instance goes on")
@@ -1732,6 +1922,7 @@ def main():
     screenrecord(serial)
     logcat_formats(serial)
     activity_flags(serial)
+    exit_statuses(serial)
     deep_links(serial)
     app_links(serial)
 
@@ -1819,7 +2010,7 @@ def main():
     if len(sys.argv) == 4:
         granting_install(serial, sys.argv[3])
     print("adb check passed: uiautomator dump, install, am instrument, am force-stop, am broadcast, forward to a local socket, its file descriptor,"
-          " UiAutomation read, tap and typed keys, input swipe hold, clear-task, no-history and clear-top starts, deep links, pm list features, svc bluetooth, dumpsys, windows covered by dialogs")
+          " UiAutomation read, tap and typed keys, input swipe hold, clear-task, no-history and clear-top starts, exit statuses, deep links, pm list features, svc bluetooth, dumpsys, windows covered by dialogs")
 
 
 if __name__ == "__main__":

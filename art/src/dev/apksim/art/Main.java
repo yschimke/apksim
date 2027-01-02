@@ -497,7 +497,7 @@ public final class Main {
       throw new IllegalArgumentException("--network replay cannot control host native code");
     if (allowNative && noNetwork && !translateArm && !Boolean.getBoolean("apksim.sandbox"))
       throw new IllegalArgumentException("--allow-native grants host access and cannot enforce --no-network outside the Mac sandbox");
-    if (apkSpec == null || (!ArtDownloader.isUrl(apkSpec) && (apk == null || !Files.isRegularFile(apk))))
+    if (apkSpec == null || (!ArtDownloader.isUrl(apkSpec) && (apk == null || !Files.isRegularFile(apk) && !Files.isDirectory(apk))))
       throw new IllegalArgumentException("expected a local APK, got " + apkSpec);
     if (!arguments.isEmpty() && testApk == null) throw new IllegalArgumentException("-e needs --instrument TEST.apk");
     if ((bundlesDir != null || coverageDir != null || testOutputs != null || testWorker || pooled || realtimeClock || preciseWaits != null) && testApk == null)
@@ -781,7 +781,8 @@ public final class Main {
     if (ArtDownloader.isUrl(apkSpec)) {
       apk = ArtDownloader.download(apkSpec, downloadHeaders, downloadNetrc, networkTrust);
     }
-    nativeMode = chooseNative();
+    InstalledApks inputs = new InstalledApks(apk);
+    nativeMode = chooseNative(inputs);
     dev.apksim.net.HarFile.MatchConfig matchConfig = buildMatchConfig();
     Environment environment = new Environment(soft, nightMode, fontScale, location, sensors, dataFiles, sdcardFiles,
         bluetooth, peripherals, health, loadReplay(matchConfig), clockSpec, timezone, animScale, broadcasts, maxFps, identity,
@@ -791,6 +792,7 @@ public final class Main {
         recConfig.active() ? recConfig : null, java.util.List.copyOf(skipLibraries), realtimeClock, gles);
     boolean allowWebNet = onlineWebView && !noNetwork && (recording == null || unmatchedPolicy() == HarReplay.UnmatchedPolicy.FETCH);
     if (testApk == null && !waiting) Pacing.raise();
+    Apk archive = Apk.read(inputs);
     if (testApk != null) {
       if (nativeWebView) dev.apksim.webview.Mac.require(onlineWebView, allowWebNet);
       TestBundles.Config bundleConfig = bundlesDir == null ? null
@@ -798,14 +800,13 @@ public final class Main {
       var options = new InstrumentationRun.Options(bundleConfig, coverageDir, testOutputs, testWorker, pooled, running, nativeWebView, moveSharedData,
           declaredProcesses ? testChildFlags() : null, movieDir == null ? null
               : new TestMovies.Config(movieDir, movieMode.equals("all"), movieWidth, movieHeight, movieFps));
-      int code = InstrumentationRun.run(apk, testApk, arguments, locale, device, permissions, profile, nativeMode,
+      int code = InstrumentationRun.run(archive, apk, testApk, arguments, locale, device, permissions, profile, nativeMode,
           plugins, environment, options);
       ArtRecorder.resetStaticFlags();
       if (Boolean.getBoolean("apksim.exitMarks")) exitMarks(code, watchdog);
       Standby.exit(code);
       return;
     }
-    Apk archive = Apk.read(apk);
     // Keep the watchdog and the control socket across guest restarts. A new guest gets
     // its own classes, threads and Application. No host arguments come from the guest.
     try (Control control = new Control(port, token); AppRestarts restarts = new AppRestarts()) {
@@ -883,11 +884,14 @@ public final class Main {
     }
     // A thread's failure ends the app also while its main thread waits for something, perhaps for that thread.
     vm.threads.fatal = t -> die(vm, t);
-    vm.resources.configure(apk, archive.index(), locale);
+    vm.resources.install(archive.installed(), locale);
     vm.framework.gaps.on = !gapsFail;
     environment.initialize(vm, profile);
     if (control != null) {
+      vm.framework.onCancelInput = control.stream::cancelInput;
       if (port >= 0 && !mic.equals("off")) control.microphone = Microphone.of(vm);
+      if (port >= 0 && Camera.enabled(vm)) control.cameras = vm;
+      if (port >= 0) control.radio = vm;
       if (control.inspector != null) vm.net.inspector.adopt(control.inspector);
       control.inspector = vm.net.inspector;
     }
@@ -909,19 +913,23 @@ public final class Main {
     DisplayControls.device(app, device, environment.deviceKind());
     if (launcher && !child) app.launcher.enable();
     ArtSkin.of(vm).launch(app, environment.skin(), environment.explicitDevice(), environment.deviceKind());
+    java.util.List<Path> hostPlugins = new java.util.ArrayList<>(plugins);
+    GuestPlugins guestPlugins = plugins.isEmpty() ? null : GuestPlugins.take(hostPlugins);
     try (Database databases = app.database;
          AutoCloseable data = restarts.enter(vm, child ? null : slots, fresh,
              !noRelaunch && !once && !allowNative && !translateArm && !nativeWebView && plugins.isEmpty()
                  && vm.processes == null && adbPort < 0 && recording == null);
          GuestThreads threads = vm.threads;
-         ServicePlugins installed = plugins.isEmpty() ? null : ServicePlugins.open(vm, plugins);
+         ServicePlugins installed = hostPlugins.isEmpty() ? null : ServicePlugins.open(vm, hostPlugins);
+         AutoCloseable guests = guestPlugins == null ? null : () -> app.guestPlugins.close();
          ArtProcesses others = vm.processes) { // they end before the data slot is saved
+      if (guestPlugins != null) guestPlugins.attach(vm);
       // Share the control wait with guest loopers. A full queue already guarantees a wakeup.
       Control.Request wake = new Control.Request(null);
       vm.wakeup = () -> { if (!control.requests.contains(wake)) control.requests.offer(wake); };
       if (nativeMode != GuestNatives.Mode.OFF) {
         vm.natives.moveSharedData = moveSharedData;
-        vm.natives.enable(apk, nativeMode);
+        vm.natives.enable(archive.installed().libraries(), nativeMode);
         if (!vm.natives.translates())
           System.err.println("[apksim] APK native code has " +
               (Boolean.getBoolean("apksim.sandbox") ? "this account's access to the host, inside the sandbox" : "unrestricted access to this host"));
@@ -1119,6 +1127,7 @@ public final class Main {
     if (line.equals("uiautomator dump --compressed")) return AdbShell.dump(vm.framework, true);
     if (line.equals("uiautomator dump")) return AdbShell.dump(vm.framework);
     if (line.startsWith("settings ")) return DeviceSettings.shell(vm, AdbShell.words(line)).stripTrailing();
+    if (line.equals("gfxinfo") || line.equals("gfxinfo reset")) return AdbTools.graphics(vm.framework, line.endsWith("reset"));
     if (line.equals("screencap -p")) return AdbShell.capture(vm.framework);
     if (line.startsWith("am start -n ")) return AdbShell.start(vm.framework, line.substring(12));
     if (line.startsWith("am start -d ")) return AdbShell.view(vm.framework, line.substring(12));
@@ -1129,11 +1138,13 @@ public final class Main {
    * As on a phone, and on the default engine, an app's libraries load without an option: on a Mac's processor inside the
    * sandbox, else in the interpreter, which gives them no access to the host.
    */
-  GuestNatives.Mode chooseNative() throws IOException {
+  GuestNatives.Mode chooseNative() throws IOException { return chooseNative(new InstalledApks(apk)); }
+
+  private GuestNatives.Mode chooseNative(InstalledApks installed) throws IOException {
     // Leave the parsed options alone. Children get the same options and restarts reuse the same mode.
     if (translateArm) return GuestNatives.Mode.INTERPRET;
     if (allowNative) return GuestNatives.Mode.ALLOW_HOST;
-    if (noNative || java.util.Arrays.stream(new ApkIndex(apk).list("lib/arm64-v8a/")).noneMatch(name -> name.endsWith(".so")))
+    if (noNative || !installed.hasArm64())
       return GuestNatives.Mode.OFF;
     return recording == null && HostArm.possible() && Boolean.getBoolean("apksim.sandbox")
         ? GuestNatives.Mode.ARM64 : GuestNatives.Mode.INTERPRET;

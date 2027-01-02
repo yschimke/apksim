@@ -23,7 +23,7 @@ import org.robolectric.util.ReflectionHelpers;
 
 /**
  * H.264, HEVC and VP9 MediaCodec decoders on VideoToolbox, rendering to the Surface they were configured with, and AAC,
- * MP3 and Opus decoders on AudioToolbox, as media players (Media3/ExoPlayer) use them. Robolectric's MediaCodec does the buffer
+ * MP3 and Opus decoders on AudioToolbox and a FLAC one ({@link Flac}), as media players (Media3/ExoPlayer) use them. Robolectric's MediaCodec does the buffer
  * bookkeeping (both modes) and calls a process function per buffer; each codec here gets its own decoder. A video
  * output buffer carries a reference to its decoded picture, drawn into the Surface's TextureView when the app
  * releases the buffer with render=true; an audio one carries 16-bit PCM, for AudioTrack ({@link ShadowSimAudioTrack}).
@@ -38,6 +38,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
   static final String AAC_DECODER = "apksim.aac.decoder";
   static final String MP3_DECODER = "apksim.mp3.decoder";
   static final String OPUS_DECODER = "apksim.opus.decoder";
+  static final String FLAC_DECODER = "apksim.flac.decoder";
   static final String AAC_ENCODER = "apksim.aac.encoder";
   static final String AVC_ENCODER = "apksim.avc.encoder";
 
@@ -46,7 +47,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
    * each is its own object (one lambda would be a single shared instance).
    */
   private static final CodecConfig.Codec AVC = new Placeholder(), HEVC = new Placeholder(), VP9 = new Placeholder(), AAC = new Placeholder(), MP3 = new Placeholder(),
-      OPUS = new Placeholder(), AAC_OUT = new Placeholder(), AVC_OUT = new Placeholder();
+      OPUS = new Placeholder(), FLAC = new Placeholder(), AAC_OUT = new Placeholder(), AVC_OUT = new Placeholder();
 
   private static final class Placeholder implements CodecConfig.Codec {
     @Override
@@ -130,6 +131,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
         System.err.println("[apksim] MediaCodec video/avc: no encoder on this host (no VideoToolbox or OpenH264)");
       }
     }
+    if (dev.apksim.Features.audio() != dev.apksim.Features.Audio.OFF) audio(FLAC_DECODER, MediaFormat.MIMETYPE_AUDIO_FLAC, FLAC);
     if (SimAudio.decodersAvailable()) {
       try {
         audio(AAC_DECODER, MediaFormat.MIMETYPE_AUDIO_AAC, AAC, MediaCodecInfo.CodecProfileLevel.AACObjectLC,
@@ -183,7 +185,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     MediaFormat format = MediaFormat.createAudioFormat(mime, 48000, 8);
     // What AudioCapabilities reads, so players see every common rate rather than only 48 kHz.
     boolean opus = placeholder == OPUS;
-    format.setString("sample-rate-ranges", opus ? "8000,12000,16000,24000,48000" : "7350-96000");
+    format.setString("sample-rate-ranges", opus ? "8000,12000,16000,24000,48000" : placeholder == FLAC ? "1-655350" : "7350-96000");
     format.setString("max-channel-count", opus ? "2" : "8");
     ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
         .setName(name)
@@ -195,7 +197,8 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
             .setProfileLevels(levels)
             .build())
         .build());
-    // An access unit in; up to 8 channels of 1152 16-bit frames out (an MP3 frame; AAC has 1024), or 120 ms of Opus.
+    // An access unit in; up to 8 channels of 1152 16-bit frames out (an MP3 frame; AAC has 1024), or 120 ms of Opus. FLAC's can
+    // be longer (sizeBuffers).
     CodecConfig config = new CodecConfig(1 << 16, 1 << 16, placeholder);
     ShadowMediaCodec.addDecoder(mime, config);
     ShadowMediaCodec.addDecoder(name, config);
@@ -290,10 +293,11 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     StringBuilder b = new StringBuilder();
     for (Decoder d : LIVE) {
       Surface s = d.surface;
-      SurfaceTexture t = VideoSurfaces.textureOf(s);
+      SurfaceTarget target = d.target();
+      SurfaceTexture t = target == null || target.view() == null ? null : target.texture();
       int[] view = VideoSurfaces.viewSize(t);
       b.append(" [").append(d.kind == VideoToolbox.CODEC_VP9 ? "vp9" : d.kind == VideoToolbox.CODEC_HEVC ? "hevc" : "avc").append(d.blank ? " blank" : "").append(" -> ")
-          .append(s == null || !s.isValid() ? "no surface" : t == null ? "untracked " + ReflectionHelpers.getField(s, "mName")
+          .append(s == null || target == null && !s.isValid() ? "no surface" : t == null ? "untracked " + ReflectionHelpers.getField(s, "mName")
               : view == null ? "view not laid out" : view[0] + "x" + view[1]).append(']');
     }
     return b.toString();
@@ -309,8 +313,8 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       decoder = new Decoder(codec == VP9 ? VideoToolbox.CODEC_VP9 : codec == HEVC ? VideoToolbox.CODEC_HEVC : VideoToolbox.CODEC_AVC, this);
       LIVE.add(decoder);
       ReflectionHelpers.setField(this, "fakeCodec", decoder);
-    } else if (codec == AAC || codec == MP3 || codec == OPUS) {
-      audio = new AudioDecoder(codec == MP3 ? SimAudio.MP3 : codec == OPUS ? SimAudio.OPUS : SimAudio.AAC, this);
+    } else if (codec == AAC || codec == MP3 || codec == OPUS || codec == FLAC) {
+      audio = new AudioDecoder(codec == MP3 ? SimAudio.MP3 : codec == OPUS ? SimAudio.OPUS : codec == FLAC ? AudioDecoder.LOSSLESS : SimAudio.AAC, this);
       ReflectionHelpers.setField(this, "fakeCodec", audio);
     } else if (codec == AAC_OUT || codec == AVC_OUT) {
       SimEncoder.Events events = (callback, index, what) -> postEvent(callback, index, what);
@@ -342,7 +346,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
 
   /**
    * The name of a codec made by a type with no decoder here: a listed one's (a test may add its own to Robolectric's
-   * list), else one made up from the type ("apksim.flac.decoder"), as a device would have refused to make the codec and
+   * list), else one made up from the type ("apksim.flac.encoder"), as a device would have refused to make the codec and
    * Robolectric's copies its input to its output.
    */
   private static String nameOfType(String type, boolean encoder) {
@@ -387,6 +391,16 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       if (inputs[i] == null || inputs[i].capacity() != size) inputs[i] = ByteBuffer.allocateDirect(size);
     }
   }
+
+  /** Makes room for the longest frame of a FLAC stream, where the usual buffers have none: for its PCM, and for it too before the app has the buffers. */
+  private void sizeBuffers(Flac flac, boolean in) {
+    for (String side : in ? new String[] {"inputBuffers", "outputBuffers"} : new String[] {"outputBuffers"}) {
+      ByteBuffer[] buffers = ReflectionHelpers.getField(this, side);
+      int size = flac.most(side.startsWith("input"));
+      for (int i = 0; i < buffers.length; i++) if (buffers[i].capacity() < size) buffers[i] = ByteBuffer.allocateDirect(size);
+    }
+  }
+
   /**
    * A new output format from an audio decoder that has started (HE-AAC found in the stream): what the app's next
    * dequeueOutputBuffer returns as INFO_OUTPUT_FORMAT_CHANGED in synchronous mode, or the onOutputFormatChanged callback
@@ -417,7 +431,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
 
   @Implementation
   protected void native_setSurface(Surface surface) {
-    if (decoder != null) decoder.surface = surface;
+    if (decoder != null) decoder.output(surface);
     VideoSurfaces.codecMoved(surface);
   }
 
@@ -698,7 +712,8 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     private final int kind;
     private final String name;
     private long handle;
-    volatile Surface surface;
+    private volatile Surface surface;
+    private volatile SurfaceTarget.Producer producer;
     /** KEY_ROTATION: how many degrees clockwise a view showing the Surface turns the pictures (0, 90, 180 or 270). */
     private volatile int rotation;
     /** A picture before it is turned. */
@@ -730,11 +745,21 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       name = kind == VideoToolbox.CODEC_VP9 ? VP9_DECODER : kind == VideoToolbox.CODEC_HEVC ? HEVC_DECODER : AVC_DECODER;
     }
 
+    void output(Surface surface) {
+      producer = surface == null ? null : new SurfaceTarget.Producer(surface);
+      this.surface = surface;
+    }
+
+    SurfaceTarget target() {
+      SurfaceTarget.Producer p = producer;
+      return p == null ? null : p.target();
+    }
+
     @Override
     public void onConfigured(MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
       System.err.println("[apksim] MediaCodec " + name + " configured: " + format + (surface == null ? ", no surface" : ""));
       codec.sizeInputs(format);
-      this.surface = surface;
+      output(surface);
       int degrees = format.getInteger(MediaFormat.KEY_ROTATION, 0);
       rotation = degrees % 90 == 0 ? Math.floorMod(degrees, 360) : 0;  // as AOSP's setNativeWindowRotation takes them
       VideoSurfaces.codecConfigured(surface);
@@ -967,7 +992,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
 
     private void draw(long picture, long timestampNs) {
       Surface s = surface;
-      SurfaceTarget target = SurfaceTarget.of(s);
+      SurfaceTarget target = target();
       if (target == null && !(s instanceof ShadowSimMediaSync.Input)) {
         STATS.incrementAndGet(5);
         if (!drewOne) System.err.println("[apksim] MediaCodec output surface " + s + " has no consumer");
@@ -1100,6 +1125,9 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
 
   /** One codec's decoder (AudioToolbox's converter on a Mac, libavcodec on Linux): an access unit in, 16-bit interleaved PCM out. */
   static final class AudioDecoder implements CodecConfig.Codec {
+    /** FLAC, which needs no library: beside SimAudio's kinds. */
+    static final int LOSSLESS = -1;
+    private Flac flac;
     private final int kind;
     final String name;
     private final ShadowSimMediaCodec codec;
@@ -1121,7 +1149,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
 
     AudioDecoder(int kind, ShadowSimMediaCodec codec) {
       this.kind = kind;
-      name = kind == SimAudio.MP3 ? MP3_DECODER : kind == SimAudio.OPUS ? OPUS_DECODER : AAC_DECODER;
+      name = kind == SimAudio.MP3 ? MP3_DECODER : kind == SimAudio.OPUS ? OPUS_DECODER : kind == LOSSLESS ? FLAC_DECODER : AAC_DECODER;
       this.codec = codec;
     }
 
@@ -1130,11 +1158,22 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       close();
       rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
       channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+      if (format.getInteger(MediaFormat.KEY_PCM_ENCODING, 2) != 2) sixteenBits(format);
       if (kind == SimAudio.OPUS) {
         opus(format);
         return;
       }
       ByteBuffer csd = format.getByteBuffer("csd-0");
+      if (kind == LOSSLESS) {
+        flac = null;
+        curRate = rate;
+        curChannels = channels;
+        if (csd != null && !lossless(csd.duplicate())) throw new IllegalArgumentException(name + ": csd-0 is not a FLAC stream's header");
+        if (flac != null) codec.sizeBuffers(flac, true);
+        if (curRate != rate || curChannels != channels) outputFormat(format, curRate, curChannels);
+        System.err.println("[apksim] MediaCodec " + name + " configured: " + curRate + " Hz, " + curChannels + " ch");
+        return;
+      }
       config = null;
       sniffLeft = 0;
       if (csd != null) {
@@ -1212,8 +1251,45 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
       skip = (h[at + 10] & 0xff) | (h[at + 11] & 0xff) << 8;
     }
 
+    private boolean lossless(ByteBuffer csd) {
+      byte[] head = new byte[csd.remaining()];
+      csd.get(head);
+      Flac f = Flac.codec(head);
+      if (f == null) return false;
+      flac = f;
+      curRate = f.rate;
+      curChannels = f.channels;
+      return true;
+    }
+
+    private void lossless(ByteBuffer in, ByteBuffer out) {
+      byte[] frame = new byte[in.remaining()];
+      in.get(frame);
+      STATS.incrementAndGet(6);
+      short[] sound = null;
+      try {
+        if (flac != null) sound = flac.frame(frame);
+      } catch (java.io.IOException e) {
+        throw new AssertionError(e);  // it reads the array
+      }
+      if (sound == null || sound.length * 2 > out.capacity()) {
+        STATS.incrementAndGet(7);
+        return;
+      }
+      STATS.addAndGet(8, sound.length * 2);
+      out.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer().put(sound);
+      out.position(sound.length * 2);
+    }
+
     /** Configuration that came in an input buffer, before the sound. */
     void config(ByteBuffer csd) {
+      if (kind == LOSSLESS) {
+        int r = curRate, c = curChannels;
+        if (!lossless(csd)) return;
+        codec.sizeBuffers(flac, false);
+        if (curRate != r || curChannels != c) codec.outputFormatChanged(curRate, curChannels);
+        return;
+      }
       if (kind == SimAudio.OPUS) {
         int was = channels;
         opusConfig(configs++, csd);
@@ -1303,6 +1379,15 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
      * is the one Robolectric returns from getOutputFormat in synchronous mode; in asynchronous mode (Media3's) it sends
      * one rebuilt from the configure call's own keys and values, which are changed too.
      */
+    /** A player may ask for floats, and reads what the output format says. */
+    private void sixteenBits(MediaFormat format) {
+      format.setInteger(MediaFormat.KEY_PCM_ENCODING, 2);
+      String[] keys = ReflectionHelpers.getField(codec, "initialPendingOutputFormatKeys");
+      Object[] values = ReflectionHelpers.getField(codec, "initialPendingOutputFormatValues");
+      if (keys == null || values == null) return;
+      for (int i = 0; i < keys.length && i < values.length; i++) if (MediaFormat.KEY_PCM_ENCODING.equals(keys[i])) values[i] = 2;
+    }
+
     void outputFormat(MediaFormat format, int rate, int channels) {
       format.setInteger(MediaFormat.KEY_SAMPLE_RATE, rate);
       format.setInteger(MediaFormat.KEY_CHANNEL_COUNT, channels);
@@ -1319,6 +1404,7 @@ public class ShadowSimMediaCodec extends ShadowMediaCodec {
     public void process(ByteBuffer in, ByteBuffer out) {
       out.clear();
       int n = in.remaining();
+      if (kind == LOSSLESS && n > 0) lossless(in, out);
       if (handle == 0 || n == 0) return;
       STATS.incrementAndGet(6);
       if (input == null || input.capacity() < n) input = ByteBuffer.allocateDirect(Math.max(n, 1 << 14));

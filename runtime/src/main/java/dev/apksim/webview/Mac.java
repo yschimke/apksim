@@ -51,7 +51,8 @@ public final class Mac {
 
   static final int GOES_MAIN = BrowserProvider.GOES_MAIN, GOES_REDIRECT = BrowserProvider.GOES_REDIRECT,
       GOES_GESTURE = BrowserProvider.GOES_GESTURE, GOES_HISTORY = BrowserProvider.GOES_HISTORY,
-      GOES_NEW_WINDOW = BrowserProvider.GOES_NEW_WINDOW, GOES_FILE = BrowserProvider.GOES_FILE;
+      GOES_NEW_WINDOW = BrowserProvider.GOES_NEW_WINDOW, GOES_FILE = BrowserProvider.GOES_FILE,
+      GOES_TEXT = BrowserProvider.GOES_TEXT;
 
   /** apksim-test: and apksim-test-hang: load, pages that take their time (webview.m, TestPages). For webview-check.py. */
   static final boolean TEST_PAGES = Boolean.getBoolean("apksim.webview.testPages");
@@ -64,7 +65,8 @@ public final class Mac {
 
   /** Pages' way to the web, once one of them has needed it ({@link #open}). */
   static volatile PageProxy proxy;
-  private static boolean opening;
+  private static boolean opening;  // the proxy lives across tests
+  private static boolean openedSinceReset;
 
   private static Boolean available;
   private static BrowserProvider provider;
@@ -125,6 +127,7 @@ public final class Mac {
    * gets here has neither the proxy's threads nor its keys. What is asked of pages after this waits until they have it.
    */
   static synchronized void open(boolean internet) {
+    openedSinceReset = true;
     if (opening) return;
     opening = true;
     nativeOpening();
@@ -256,9 +259,27 @@ public final class Mac {
     else saver.execute(profile.cookies::flush);
   }
 
+  /** Once it is there, which takes a moment after `open`; null: it is not to be. Not on the main thread. */
+  static PageProxy proxy() {
+    for (int i = 0; i < 100 && proxy == null; i++) {
+      try {
+        Thread.sleep(100);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return null;
+      }
+    }
+    return proxy;
+  }
+
   /** Whether pages have the web by now, or will before what is asked of them next. */
   static synchronized boolean opened() {
     return opening;
+  }
+
+  /** Whether something but an icon has wanted the web since the last test began: an icon alone does not open it. */
+  static synchronized boolean wanted() {
+    return openedSinceReset;
   }
 
   private static Thread daemon(Runnable r, String name) {
@@ -391,7 +412,7 @@ public final class Mac {
     savedPosts.clear();
     PageProxy.clearPosts();
     synchronized (Mac.class) {
-      asking = false;
+      asking = openedSinceReset = false;
       if (proxy != null) proxy.ask(null);
     }
     if (proxy != null) proxy.closeConnections();
@@ -439,7 +460,7 @@ public final class Mac {
         case EV_BRIDGE -> onBridge(() -> {
           String result = null;
           try {
-            if (v != null) result = v.bridge.call(s[0]);
+            if (v != null) result = v.asked(s[0], s.length > 1 ? s[1] : null, n[3] != 0);
           } finally {
             nativeAnswer(key, result);
           }
@@ -513,10 +534,10 @@ public final class Mac {
    * move in the page there. `form`: what is sent to the address is what the page posted, by the decision on that; 0: nothing.
    * `item`: one of WebKit's list to go to, by the number EV_COMMITTED and EV_PLACE gave it; `data` is loaded where it is there no more.
    * `anew`: the app takes the page there for gone, so this is no move in it. `headers`: names and values to ask for the address with, or null.
-   * `encoding`: of a page that does not say its own.
+   * `encoding`: of a page that does not say its own. `files`: with a base, that the text may show the app's files whatever the base.
    */
   static native void nativeLoad(long id, long token, byte[] data, String mime, String base, String userAgent, String script, boolean javaScript, boolean dark,
-      long form, long item, boolean anew, String[] headers, String encoding);
+      long form, long item, boolean anew, String[] headers, String encoding, boolean files);
 
   /** What the app posts to `url` (UTF-8), kept as a page's form is, by a number of Java's: nativeLoad's `form`. */
   static native void nativePost(long id, long form, byte[] url, byte[] body);

@@ -9,6 +9,20 @@ code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's i
   Follow known app classes, stopping at the first declaration or a Java or Android parent. A missing class outside
   that chain leaves the call unchanged. No constructor is added for reflection. Checked on Android 13 and the JVM
   with `elided-init.dex` (two missing levels, a declared overload, arguments and a platform parent).
+- Methods without code (issue 1836, MT Manager 2.26.2: 53 native `<clinit>`, left by its protector). HotSpot keeps
+  only `static` of a `<clinit>`'s flags, and looks for a missing Code attribute only in classes it verifies. apksim's are
+  not verified, so the interpreter ran what memory held and the process ended in `MacroAssembler::debug64` (134) or a
+  SIGSEGV. Android 16 (android-16.0.0_r1) takes a native `<clinit>` or `<init>` in DEX files below version 037
+  (`dex_file_verifier.cc`, `CheckMethodAccessFlags`) and runs the first as any native method (`class_linker.cc`).
+  `ClassTranslator` makes a native `<clinit>` a method that calls the native `$apksim$clinit`. Without a library that has
+  it, the class fails to initialize with an UnsatisfiedLinkError that names it ([native.md](native.md), "A native `<clinit>`").
+  Any other method with neither code nor a `native` or `abstract` flag, or an abstract `<clinit>`, throws an
+  AbstractMethodError that names it, as on the ART engine. Code that falls or branches to its end throws a VerifyError
+  there (`MethodTranslator.leavesCode`, ART's `Interpreter.outside`). In a split method the driver throws it: a chunk
+  returned -1, for done, or block 0, which ran the method again. A phone refuses the whole DEX file of the former and the class of
+  the latter; here the call fails. `no-code.dex` (shapes that no compiler writes, made by `no-code/Patch.java`) checks each
+  on both engines (`scripts/check-translator.sh`, `InterpreterTest`). Not done: a native `<clinit>` in a DEX file of
+  version 037 or later, which a phone refuses, is taken; `$apksim$clinit` shows in reflection and stack traces.
 - DEX `const-class` for a primitive emits the wrapper's `TYPE` field. An `ldc` of the descriptor would make
   HotSpot look for a class named e.g. `I`. `primitive-class.dex` exercises a primitive literal passed to
   `Array.newInstance` to make a multidimensional array.
@@ -686,10 +700,10 @@ with several APKs.
   installs the device's own and fetches the rest on a change). bundletool's `.apks` may hold several variants (the test
   app's: `base-master.apk` for SDK 26-28, `base-master_2.apk` for 29+): its `toc.pb` is read with a bare protobuf
   wire-format reader (`Splits.Toc`; no protobuf library on the class path) and the variant with the highest minimum SDK
-  not above 36 is taken; without a table, `standalones/`, `instant/` and `system/` are left out. An archive is unpacked
+  not above 37 is taken; without a table, `standalones/`, `instant/` and `system/` are left out. An archive is unpacked
   into its `ApkCache` entry's `splits-1/` (base.apk, split_NAME.apk, named from the manifests, never from the archive's
   entry names), once: the entry is keyed by the archive's central directory, which holds every inner APK's CRC and size,
-  and a folder's by every APK's own key in name order (`Splits.folderKey`), so the entry and its manifest, libraries
+  and a folder's by every APK's own key in name order (`ApkCache.folderKey`), so the entry and its manifest, libraries
   and inflated DEX are the set's. The folder's name changes with how a launch chooses what to unpack, so a newer
   apksim never takes an older one's choice. An entry whose set was refused (no manifest written) is still swept.
 - **Resources.** `ShadowSimPackageParser` gives the package Robolectric parses from the base its splits
@@ -704,6 +718,15 @@ with several APKs.
   by CRC as before. A resource's URL has a device's path, `file:/…/base.apk!/NAME` (the split's file for a split's): libraries
   read their own APK's path out of it, and `substring` up to a missing `!` threw. The protocol stays `apksim:` where a device
   has `jar:`, as `URLStreamHandler.setURL` cannot change it. Checked by `JavaResourceTest`.
+- **ART** (issue 1879): `InstalledApks` uses the same `Splits.open` with ARM64 even when interpreting on another CPU.
+  A standby can stage only one APK, so sets launch cold. The Mac sandbox grants a folder listing and the individual
+  APKs. Archives unpack in the launch's scratch directory and go away on normal exit. `Apk.read` keeps one DEX size
+  budget across the set. Each `Resources.Source` owns a string pool (22 bits per index within an installed APK),
+  so a file comes from the table that won the `ResConfig` comparison. Java resources search base first, assets last
+  split first. `GuestFiles` exposes each APK under its guest name. When several supply native code, both ELF backends
+  use a temporary ZIP of just the library entries for cross-split dependencies. The common single ABI split needs no copy.
+  Checked headless with `scripts/art-check.py`'s split fixture in all four formats, including asset listing, split names,
+  translated ARM64 and rejection of duplicate bases and features.
 - **Libraries.** `ElfLoader` extracts `lib/<abi>/` from the base and then each split into the entry's `lib/`.
 - **adb.** `pm path` lists the base and each split. `adb install-multiple` (`pm install-create/-write/-commit` with
   several APKs, or `pm install-multiple`) of the running app succeeds when every APK is the one it runs (a split for
@@ -773,8 +796,13 @@ but `dalvik.system.DexFile`'s natives, where ART opens the files and defines a c
   `Class.getClassLoader()` in the APK's code answers it too for the app's own classes (`AppLoader.of`, a rewritten call),
   as a device's does: SoLoader's `SysUtil.getClassLoaderLdLoadLibrary` threw for the JVM's, which ended a React Native app
   in `Application.onCreate`. `Proxy.newProxyInstance` is rewritten with it, since the JVM takes an interface that is not
-  public only with the loader that defines it. Byte Buddy and Mockito are left the JVM's. Not done: reflection on
-  `getClassLoader` itself, and a class asked before anything asked the Context for its loader.
+  public only with the loader that defines it. Byte Buddy and Mockito are left the JVM's. By reflection the
+  answer is the same: `JniNames.method`, which app code's `Method.invoke` passes through, puts `AppLoader.of` in place of
+  `Class.getClassLoader`. An obfuscated SDK asked that way for its class's loader and then, by reflection again, for
+  `findLibrary`: the JVM's loader answers null, and `System.load(null)` ended the app
+  (`DexLoadingTest.anAppClassHasTheContextsLoaderByReflection`). Not done: a method handle on `getClassLoader`, the other
+  calls the translator rewrites when they are made by reflection (`System.loadLibrary`, `mapLibraryName`, `exit`,
+  `KeyStore.getDefaultType` and more: issue 1863), and a class asked before anything asked the Context for its loader.
 - **Hot fixes at the next launch** (`ReplacedClasses`): load-ahead and the per-APK AOT cache give the JVM the classes
   an app used last time before the app's code runs, so a fix installed in `attachBaseContext` would come too late from
   the second launch on. The names a file ahead of the APK replaces are written to

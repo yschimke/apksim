@@ -3087,6 +3087,7 @@ static void do_create_ready(void *arg) {
   webkit_settings_set_allow_top_navigation_to_data_urls(s, TRUE);
   webkit_settings_set_media_playback_requires_user_gesture(s, TRUE);
   webkit_settings_set_enable_smooth_scrolling(s, FALSE);
+  webkit_settings_set_enable_page_cache(s, FALSE);  // a page left is gone, as on a Mac and a device: going back loads it again
   webkit_settings_set_default_charset(s, "utf-8");
   disable_webview_features(s);
   webkit_web_view_set_is_muted(v->web, TRUE);
@@ -3544,13 +3545,6 @@ static void run_load_now(void *arg) {
       webkit_web_view_reload(v->web);
     }
   } else if (a->base) {
-    if (starts_ci(a->base, "javascript:")) {
-      emit1(EV_STARTED, v->ident, 0, a->token, 0, a->base);
-      emit3(EV_ERROR, v->ident, -1, 0, 1, a->base, "NSURLErrorDomain", "Unsupported base URL");
-      v->app_undecided = FALSE;
-      free_load_arg(a);
-      return;
-    }
     v->starting = TRUE;
     v->begun = FALSE;
     free(v->address); v->address = strdup(a->base);
@@ -3722,8 +3716,9 @@ static void do_load(void *arg) { when_ready(do_load_ready, arg); }
 JNIEXPORT void JNICALL Java_dev_apksim_webview_Mac_nativeLoad(
     JNIEnv *env, jclass c, jlong ident, jlong token, jbyteArray jdata, jstring jmime,
     jstring jbase, jstring juserAgent, jstring jscript, jboolean javaScript, jboolean dark,
-    jlong form, jlong item, jboolean anew, jobjectArray jheaders, jstring jencoding) {
+    jlong form, jlong item, jboolean anew, jobjectArray jheaders, jstring jencoding, jboolean files) {
   (void)c;
+  (void)files;  // a text has none here but with a file's base
   LoadArg *a = calloc(1, sizeof(LoadArg));
   a->ident = (int64_t)ident;
   a->token = (int64_t)token;

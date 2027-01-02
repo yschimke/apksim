@@ -11,6 +11,7 @@ final class Behind {
   private final List<Screen> visible = new ArrayList<>(); // what was started when the app left, top first
   boolean away, locked;
   private Screen launcherBack;
+  private final List<Runnable> held = new ArrayList<>(); // until the phone is unlocked
 
   void resumeScenario() {
     if (launcherBack != null && launcherBack == fw.stack.peek() && away && !locked
@@ -23,6 +24,7 @@ final class Behind {
   void lock() {
     launcherBack = null;
     locked = true;
+    fw.cancelStreamInput(); // also when the launcher was on the screen
     fw.launcher.hideForLock();
     if (!away) leave(false);
     else if (fw.vm.processes != null) fw.vm.processes.processStateChanged();
@@ -36,6 +38,7 @@ final class Behind {
       if (user && !locked && fw.launcher.enabled()) fw.launcher.enter(true);
       return;
     }
+    fw.cancelStreamInput();
     if (top == null) {
       if (fw.launcher.enabled()) {
         away = true;
@@ -43,6 +46,9 @@ final class Behind {
       }
       return;
     }
+    // No finger stays on what is no longer there. The app hears of it while it is still on the screen.
+    fw.commands.cancelInput();
+    fw.windows.cancelInput();
     away = true;
     if (user) top.leaving = true;
     fw.keyboard(false);
@@ -61,13 +67,14 @@ final class Behind {
     if (!away) return;
     if (fw.stack.isEmpty() && fw.launcher.enabled()) {
       if (locked) {
-        locked = false;
+        unlock();
         fw.launcher.showDefault();
       }
       return;
     }
     fw.launcher.leave();
-    away = locked = false;
+    away = false;
+    unlock();
     for (int i = visible.size() - 1; i >= 0; i--) if (fw.stack.contains(visible.get(i)) && !visible.get(i).recreate) fw.restart(visible.get(i));
     Screen top = fw.stack.peek();
     if (top != null && !top.recreate) { // otherwise a new one is made on the next turn
@@ -76,6 +83,47 @@ final class Behind {
     }
     fw.dirty = true;
     if (fw.vm.processes != null) fw.vm.processes.processStateChanged();
+  }
+
+  /** On the app's word: its task comes up from behind the home screen, but the lock screen stays. */
+  void front() {
+    if (!locked) back();
+  }
+
+  /** Every way out of the lock screen: what waits for it goes on with the next turn. */
+  void unlock() {
+    locked = false;
+    for (Runnable r : held) fw.loopers.postMain(() -> unlocked(r));
+    held.clear();
+  }
+
+  /** Now, or once the phone is unlocked. */
+  void unlocked(Runnable task) {
+    if (locked) held.add(task);
+    else task.run();
+  }
+
+  /** On the user's word, who has just tapped or asked for something: if that starts an activity, the phone is unlocked for it. */
+  void open() {
+    if (!fw.pending.isEmpty()) back();
+    fw.tick();
+  }
+
+  /**
+   * An activity that the app started behind the lock screen is stopped behind it, and comes up with the unlocking: AOSP 16's
+   * KeyguardController lets one over the keyguard only for showWhenLocked. It has resumed in passing, as one that is launched to be stopped does there.
+   */
+  void cover() {
+    Screen top = fw.stack.peek();
+    if (top == null) return;
+    fw.pause(top);
+    visible.clear();
+    for (Screen s : fw.stack) {
+      if (s.finishing) continue;
+      visible.add(s);
+      fw.stop(s);
+      if (!s.translucent() && (fw.manifest == null || !fw.manifest.dialog(s.activity.type))) break;
+    }
   }
 
   /** Back leaves the first screen of an app that the launcher opened alive, and shows the launcher (Android 12 and later). */

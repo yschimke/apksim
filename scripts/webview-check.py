@@ -12,6 +12,7 @@ tests    WebViewPageTest: a page from memory with its callbacks in order, its sc
          clipboard. WebViewNavigationTest: where a page goes and what the app is asked and hears of it, many loads in a row.
          WebViewFilesTest: pages from the app's assets, resources, files and providers.
          WebViewInterceptTest: pages and their parts that the app answers itself (shouldInterceptRequest), of addresses no server has.
+         WebViewMessageListenerTest: androidx.webkit's addWebMessageListener, with pages like those.
          WebViewLocalhostTest: an app's own pages at https://localhost and http://localhost, and what they ask of servers.
          WebViewTreeTest: the page in the accessibility tree, and what is done through it.
          WebViewDialogsTest: alert, confirm and prompt, answered by the app and in the framework's dialogs.
@@ -58,6 +59,7 @@ FILES_TEST = "dev.apksim.composeapp.WebViewFilesTest"
 INPUT_TEST = "dev.apksim.composeapp.WebViewInputTest"
 NAVIGATION_TEST = "dev.apksim.composeapp.WebViewNavigationTest"
 INTERCEPT_TEST = "dev.apksim.composeapp.WebViewInterceptTest"
+MESSAGE_TEST = "dev.apksim.composeapp.WebViewMessageListenerTest"
 LOCALHOST_TEST = "dev.apksim.composeapp.WebViewLocalhostTest"
 TREE_TEST = "dev.apksim.composeapp.WebViewTreeTest"
 DIALOGS_TEST = "dev.apksim.composeapp.WebViewDialogsTest"
@@ -120,7 +122,7 @@ def cost(out, port):
               and "Page untouched" in nodes and node in classes.read_text(), (state, read, nodes))
 
 
-def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},{TREE_TEST},{DIALOGS_TEST},dev.apksim.composeapp.WebViewProviderTest", least=138, skips=12, extras=(), app=APP):
+def suite(out, name, *options, tests=f"{PAGE_TEST},{INPUT_TEST},{NAVIGATION_TEST},{FILES_TEST},{INTERCEPT_TEST},{MESSAGE_TEST},{TREE_TEST},{DIALOGS_TEST},dev.apksim.composeapp.WebViewProviderTest", least=149, skips=12, extras=(), app=APP):
     r = subprocess.run([str(ROOT / "apksim"), "--headless", *options, "--instrument", str(TEST), "-e", "class",
                         tests, "-e", "webview", "true", *extras, str(app)],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=900)
@@ -324,7 +326,7 @@ def web(out, port):
         return settled, " ".join(lines[:2])
 
     with servers(out) as (ports, options, asked):
-        log = suite(out, "web", *options, tests=NETWORK_TEST, least=63, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
+        log = suite(out, "web", *options, tests=NETWORK_TEST, least=65, skips=0, extras=("-e", "webviewWeb", str(ports["http"])))
         said = log.count("known gaps: the app called WebViewClient.shouldInterceptRequest. WebView does not call")
         check(f"and the log says once that shouldInterceptRequest is not called for this machine's own servers ({said})", said == 1)
         check("and once that a page from a file has read what its server does not allow", log.count("which does not allow it (no Access-Control-Allow-Origin)") == 1)

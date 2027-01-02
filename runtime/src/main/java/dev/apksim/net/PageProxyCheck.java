@@ -724,6 +724,17 @@ final class PageProxyCheck {
     same("HTTP/1.1 502 Bad Gateway BLOCKED", () -> refused(NO_LOOKUP + "y.test", 80), "any other name");
     same("HTTP/1.1 502 Bad Gateway BLOCKED", () -> refused("203.0.113.9", 80), "any other address");
     same("HTTP/1.1 502 Bad Gateway BLOCKED", () -> refused("127.0.0.1", plain), "this machine by its address");
+    same("200 /i", () -> fetched("http://" + address + "/i"), "but not where the request is made here for a page, which has a server of this machine without the proxy");
+    InetAddress six = InetAddress.getByName("::1");
+    if (NetworkInterface.getByInetAddress(six) != null) {  // a container may have none
+      ServerSocket ss = new ServerSocket(0, 200, six);
+      serve(ss, PageProxyCheck::http1);
+      same("200 /j", () -> fetched("http://[::1]:" + ss.getLocalPort() + "/j"), "and by its IPv6 address");
+    }
+    for (String far : new String[] {"http://203.0.113.9:80/", "http://[::ffff:203.0.113.9]:80/", "https://127.0.0.1:" + local + "/", "http://0.0.0.0:" + plain + "/"}) broken(far, PageProxy.Reason.BLOCKED, far);
+    for (InetAddress a : Collections.list(NetworkInterface.getNetworkInterfaces()).stream().flatMap(NetworkInterface::inetAddresses).filter(a -> a instanceof Inet4Address && !a.isLoopbackAddress()).toList()) {
+      broken("http://" + a.getHostAddress() + ":" + plain + "/", PageProxy.Reason.BLOCKED, "this machine by an address others have for it");
+    }
     check(!Net.command(new String[] {"network", "failures"}).contains("DNS lookup"), "no name was looked up: " + Net.command(new String[] {"network", "failures"}));
     check(got(() -> whose("my_app.test:443", "my_app.test")).contains("Exception") && proxy.failure("my_app.test", 443, 0).reason() == PageProxy.Reason.TLS,
         "a name Java's TLS does not take gets no server's certificate here: " + proxy.failure("my_app.test", 443, 0));
@@ -1192,6 +1203,7 @@ final class PageProxyCheck {
       check(!got(() -> one(tunnel(u.getHost() + ":" + to[1]), "/other")).startsWith("200"), "nothing else of " + to[0].replaceAll(":[0-9]+$", ""));
       if (!to[0].startsWith("https")) check(proxy.failure(u.getHost(), 80, since).reason() == PageProxy.Reason.BLOCKED, "for want of the permission");
     }
+    broken("http://127.0.0.1:" + plain + "/", PageProxy.Reason.BLOCKED, "nor a server of this machine, for a request made here for a page");
     proxy.ask(null);
     proxy.closeConnections();
     same("HTTP/1.1 502 Bad Gateway BLOCKED", () -> refused("shop.test", 443), "nor with nobody to ask");

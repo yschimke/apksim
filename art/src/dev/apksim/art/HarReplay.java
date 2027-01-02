@@ -28,7 +28,8 @@ final class HarReplay {
   private final UnmatchedPolicy policy;
   private final Path fetchOut;
   private final List<String> misses = new ArrayList<>();
-  private final Map<String, Reply> fetchedCache = new HashMap<>();
+  private record Fetched(Reply first, Reply repeat) {}
+  private final Map<String, Fetched> fetchedCache = new HashMap<>();
   private final Map<String, java.util.concurrent.CompletableFuture<Reply>> inFlightFetch = new HashMap<>();
   private final List<HarFile.Entry> fetchedEntries = new ArrayList<>();
   private final Map<String, List<byte[]>> fetchedCerts = new LinkedHashMap<>();
@@ -144,15 +145,19 @@ final class HarReplay {
         new Header("Content-Type", "text/plain; charset=utf-8"), new Header("Content-Length", Integer.toString(body.length))), body);
   }
 
+  private String fetchKey(String method, String url, byte[] body) {
+    return method.toUpperCase(Locale.ROOT) + " " + HarFile.normalize(url, file.config().ignoreQuery()) + " " + HarFile.hash(body);
+  }
+
   private Reply fetchUnmatched(Vm vm, String method, String url, List<Header> reqHeaders, byte[] body, SSLSocketFactory sslFactory) {
-    String cacheKey = method.toUpperCase(Locale.ROOT) + " " + HarFile.normalize(url, file.config().ignoreQuery()) + " " + HarFile.hash(body);
+    String cacheKey = fetchKey(method, url, body);
     java.util.concurrent.CompletableFuture<Reply> pending = null;
     java.util.concurrent.CompletableFuture<Reply> mine = null;
     synchronized (this) {
-      Reply cached = fetchedCache.get(cacheKey);
+      Fetched cached = fetchedCache.get(cacheKey);
       if (cached != null) {
         served++;
-        return cached;
+        return cached.repeat();
       }
       pending = inFlightFetch.get(cacheKey);
       if (pending == null) {
@@ -173,9 +178,10 @@ final class HarReplay {
       }
     }
     Reply result = null;
+    Fetched kept = null;
     try {
       long wallStart = System.currentTimeMillis();
-      GuestHttp.LiveResult res = GuestHttp.executeLive(vm, method, url, reqHeaders, body, sslFactory, null, 30_000, 30_000, false, MAX_FETCH_BODY, null);
+      GuestHttp.LiveResult res = GuestHttp.executeLive(vm, method, url, reqHeaders, body, sslFactory, null, 30_000, 30_000, MAX_FETCH_BODY, null);
       String site = siteOf(url);
       Boolean hadSecret = site == null ? null : redactedSites.get(site);
       boolean lostCred = hadSecret != null && (res.status() == 401 || (!hadSecret && res.status() == 403));
@@ -240,7 +246,8 @@ final class HarReplay {
           List<Header> repeatHeaders = new ArrayList<>(outHeaders);
           repeatHeaders.removeIf(h -> h.name().equalsIgnoreCase("X-Apksim-Replay"));
           if (file.config().replayMark()) repeatHeaders.add(new Header("X-Apksim-Replay", "recorded"));
-          fetchedCache.put(cacheKey, new Reply(res.status(), res.reason(), List.copyOf(repeatHeaders), answerBody));
+          Reply repeat = new Reply(res.status(), res.reason(), List.copyOf(repeatHeaders), answerBody);
+          kept = new Fetched(reply, repeat);
           fetchDirty = true;
         }
       }
@@ -251,32 +258,40 @@ final class HarReplay {
       System.err.println("[apksim] network fetch failed for " + method + " " + url + ": " + e);
       return null;
     } finally {
-      synchronized (this) { inFlightFetch.remove(cacheKey, mine); }
+      // Publish only when a follower can no longer join this same pending redirect.
+      synchronized (this) {
+        if (result != null && kept != null) fetchedCache.put(cacheKey, kept);
+        inFlightFetch.remove(cacheKey, mine);
+      }
       if (mine != null) mine.complete(result);
     }
   }
 
+  // A follow-up to the same key must get the next answer. A slower follower must never
+  // evict the newer answer another connection has already fetched.
+  private synchronized void follow(GuestRequest next, Reply redirect) {
+    String key = fetchKey(next.method, next.url.toExternalForm(), new byte[0]);
+    Fetched cached = fetchedCache.get(key);
+    if (cached != null && (cached.first() == redirect || cached.repeat() == redirect)) fetchedCache.remove(key);
+  }
+
+  // Fetches of different keys may finish together. Serialize publication, not the requests.
+  private final Object writer = new Object();
+
   void flushFetched() {
-    if (!hasFetchFile() || !fetchDirty) return;
-    List<HarFile.Entry> entries;
-    Map<String, List<byte[]>> certs;
-    List<Map<String, Object>> nk;
-    synchronized (this) {
-      fetchDirty = false;
-      entries = new ArrayList<>(fetchedEntries);
-      certs = new LinkedHashMap<>(fetchedCerts);
-      nk = new ArrayList<>(notKept);
-    }
-    try {
-      HarFile.write(fetchOut, entries, certs, file.config().redact(), nk, true);
-    } catch (IOException e) {
-      fetchDirty = true;
-      System.err.println("[apksim] network fetch: cannot write " + fetchOut + ": " + e);
+    synchronized (writer) {
+      if (hasFetchFile() && fetchDirty) writeFetched(true);
     }
   }
 
   String saveFetchedCommand() {
-    if (!hasFetchFile()) return "error: not recording to a file";
+    synchronized (writer) {
+      if (!hasFetchFile()) return "error: not recording to a file";
+      return writeFetched(false);
+    }
+  }
+
+  private String writeFetched(boolean background) {
     List<HarFile.Entry> entries;
     Map<String, List<byte[]>> certs;
     List<Map<String, Object>> nk;
@@ -291,6 +306,7 @@ final class HarReplay {
       return "saved " + count + " entries to " + fetchOut;
     } catch (IOException e) {
       fetchDirty = true;
+      if (background) System.err.println("[apksim] network fetch: cannot write " + fetchOut + ": " + e);
       return "error: cannot write " + fetchOut + ": " + e;
     }
   }
@@ -333,7 +349,7 @@ final class HarReplay {
     final GuestRequest request;
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
     boolean output; // the app asked for OUT
-    List<Header> reqHeaders = List.of();
+    private volatile IOException failure;
     Reply reply;
     Traffic traffic;
     InputStream in;
@@ -343,35 +359,51 @@ final class HarReplay {
 
     void check() throws IOException {
       if (closed) throw new IOException("disconnected");
-      if (!Connectivity.online(vm)) throw new UnknownHostException(url.getHost());
+      if (failure != null) throw failure;
+      if (!Connectivity.online(vm)) throw failure = new UnknownHostException(url.getHost());
     }
     void connect(HttpURLConnection connection) throws IOException {
       check();
-      List<Header> captured = new ArrayList<>();
-      connection.getRequestProperties().forEach((k, vs) -> {
-        if (k != null && vs != null) for (String v : vs) captured.add(new Header(k, v));
-      });
-      reqHeaders = List.copyOf(captured);
-      if (!Connectivity.track(vm, connection)) throw new UnknownHostException(url.getHost());
-      traffic = Connectivity.traffic(vm, connection);
-      if (traffic != null) traffic.connect(connection.getConnectTimeout());
-      check();
+      request.capture(connection);
+      try {
+        if (!Connectivity.track(vm, connection)) throw new UnknownHostException(url.getHost());
+        traffic = Connectivity.traffic(vm, connection);
+        if (traffic != null) traffic.connect(connection.getConnectTimeout());
+        check();
+      } catch (IOException e) {
+        throw failure = e;
+      }
     }
 
     OutputStream upload() { output = true; return traffic == null ? out : traffic.output(out); }
 
     synchronized Reply answer(HttpURLConnection connection, SSLSocketFactory sf) throws IOException {
       check();
-      if (reply == null) {
+      if (reply == null) try {
         connection.connect();
-        if (traffic != null) traffic.reply(connection.getReadTimeout());
-        check();
-        List<Header> sent = request.first(connection, reqHeaders, output ? out.toByteArray() : null);
-        reply = vm.replay.request(vm, connection.getRequestMethod(), url.toExternalForm(), sent, out.toByteArray(), sf);
-        in = new ByteArrayInputStream(reply.body());
-        if (traffic != null) in = traffic.input(in, connection.getReadTimeout());
-        request.answer(reply.headers());
+        byte[] body = output ? out.toByteArray() : null;
+        List<Header> sent = request.first(connection, body);
+        while (true) {
+          if (traffic != null) traffic.reply(connection.getReadTimeout());
+          check();
+          Reply response = vm.replay.request(vm, request.method, request.url.toExternalForm(), sent,
+              body == null ? new byte[0] : body, sf);
+          check();
+          sent = request.next(connection, response.status(), response.headers());
+          if (sent != null && vm.replay.policy == UnmatchedPolicy.FETCH) vm.replay.follow(request, response);
+          body = null;
+          if (sent == null) {
+            reply = response;
+            in = new ByteArrayInputStream(reply.body());
+            if (traffic != null) in = traffic.input(in, connection.getReadTimeout());
+            break;
+          }
+        }
+      } catch (IOException e) {
+        failure = e;
+        throw e;
       }
+      request.tooMany();
       return reply;
     }
     String header(HttpURLConnection connection, SSLSocketFactory sf, String name) {
@@ -408,6 +440,10 @@ final class HarReplay {
     // A null value is ignored, as on a phone.
     @Override public void setRequestProperty(String name, String value) { if (value != null) super.setRequestProperty(name, value); }
     @Override public void addRequestProperty(String name, String value) { if (value != null) super.addRequestProperty(name, value); }
+    @Override public URL getURL() { return x.request.url; }
+    @Override public String getRequestProperty(String key) {
+      return connected ? x.request.property(key) : super.getRequestProperty(key);
+    }
     @Override public void connect() throws IOException {
       if (connected) x.check();
       else { x.connect(this); connected = true; }
@@ -423,7 +459,7 @@ final class HarReplay {
     @Override public int getResponseCode() throws IOException { return x.answer(this, null).status(); }
     @Override public String getResponseMessage() throws IOException { return x.answer(this, null).reason(); }
     @Override public InputStream getInputStream() throws IOException {
-      if (getResponseCode() >= 400) throw new FileNotFoundException(url.toString());
+      if (getResponseCode() >= 400) throw new FileNotFoundException(getURL().toString());
       return x.in;
     }
     @Override public InputStream getErrorStream() { return x.reply != null && x.reply.status() >= 400 ? x.in : null; }
@@ -441,6 +477,10 @@ final class HarReplay {
     @Override public void setRequestProperty(String name, String value) { if (value != null) super.setRequestProperty(name, value); }
     @Override public void addRequestProperty(String name, String value) { if (value != null) super.addRequestProperty(name, value); }
     @Override public void setSSLSocketFactory(SSLSocketFactory sf) { super.setSSLSocketFactory(sf); customFactory = sf; }
+    @Override public URL getURL() { return x.request.url; }
+    @Override public String getRequestProperty(String key) {
+      return connected ? x.request.property(key) : super.getRequestProperty(key);
+    }
     @Override public void connect() throws IOException {
       if (connected) x.check();
       else { x.connect(this); connected = true; }
@@ -456,7 +496,7 @@ final class HarReplay {
     @Override public int getResponseCode() throws IOException { return x.answer(this, customFactory).status(); }
     @Override public String getResponseMessage() throws IOException { return x.answer(this, customFactory).reason(); }
     @Override public InputStream getInputStream() throws IOException {
-      if (getResponseCode() >= 400) throw new FileNotFoundException(url.toString());
+      if (getResponseCode() >= 400) throw new FileNotFoundException(getURL().toString());
       return x.in;
     }
     @Override public InputStream getErrorStream() { return x.reply != null && x.reply.status() >= 400 ? x.in : null; }
@@ -466,6 +506,6 @@ final class HarReplay {
     @Override public Map<String, List<String>> getHeaderFields() { return x.headers(this, customFactory); }
     @Override public String getCipherSuite() { throw new UnsupportedOperationException("cipher suite not stored in HAR"); }
     @Override public Certificate[] getLocalCertificates() { return null; }
-    @Override public Certificate[] getServerCertificates() throws SSLPeerUnverifiedException { return x.vm.replay.certificates(url.getHost()); }
+    @Override public Certificate[] getServerCertificates() throws SSLPeerUnverifiedException { return x.vm.replay.certificates(getURL().getHost()); }
   }
 }

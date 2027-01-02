@@ -107,7 +107,7 @@ final class Services {
     }
     Info info = resolve(peer);
     if (info == null) return null;
-    Obj intent = Intents.copy(peer);
+    Obj intent = Intents.arrived(vm, Intents.copy(peer), vm.loaders.app());
     Component component = new Component(vm.framework.context.pkg, info.name());
     vm.framework.loopers.postMain(() -> {
       Running r = create(info.name(), intent);
@@ -122,7 +122,7 @@ final class Services {
   void startFromRemote(Obj peer, boolean foreground) {
     Info info = resolve(peer);
     if (info == null) return;
-    Obj intent = Intents.copy(peer);
+    Obj intent = Intents.arrived(vm, Intents.copy(peer), vm.loaders.app());
     java.util.concurrent.CompletableFuture<Void> marked = new java.util.concurrent.CompletableFuture<>();
     vm.framework.loopers.postMain(() -> {
       Running r = create(info.name(), intent);
@@ -234,6 +234,17 @@ final class Services {
         return true;
       }
     }
+    Object[] own = vm.framework.guestPlugins == null ? null : vm.framework.guestPlugins.bind(peer);
+    if (own != null) {
+      if (own[1] == null) return refused(connection);
+      Client client;
+      synchronized (this) { client = clients.computeIfAbsent(connection, k -> new Client()); }
+      Tasks.execute(vm, executor, () -> {
+        synchronized (this) { if (clients.get(connection) != client) return; }
+        vm.call(connection, "onServiceConnected", "(" + Component.TYPE + BINDER + ")V", own[0], own[1]);
+      });
+      return true;
+    }
     Component component = Intents.of(peer).component;
     if (JsSandbox.COMPONENT.equals(component)) {
       var engine = JsSandbox.engine();
@@ -276,7 +287,7 @@ final class Services {
   boolean bindLocal(Obj peer, Object connection, long flags, Object executor) {
     Info info = resolve(peer);
     if (info == null) return refused(connection);
-    Obj intent = Intents.copy(peer);
+    Obj intent = Intents.arrived(vm, Intents.copy(peer), vm.loaders.app());
     boolean create = (flags & 1) != 0;
     synchronized (this) { clients.computeIfAbsent(connection, k -> new Client()); }
     vm.framework.loopers.postMain(() -> {

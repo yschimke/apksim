@@ -246,18 +246,24 @@ methods for supported primitive, string and array signatures. Guest app code sta
 uses a typed method handle to re-enter the interpreter, preserving return values and Java exceptions. What comes out of a
 native method or `JNI_OnLoad` is the app's exception, whatever its type: the library may have made it, and a platform method
 may throw `UnsupportedOperationException` as Android's does. Only a call back into Java that the engine cannot answer is not.
-`Callback` marks it (`Failed`), so it ends the run and the app cannot catch it, unless the native code clears it (`NativeTest`).
+It is marked (`GuestStack.failed`, launch.md), so it ends the run and the app cannot catch it, unless the native code clears it (`NativeTest`).
 `run_onload` clears it too, on the Linux ELF bridge: a `JNI_OnLoad` that returns `JNI_ERR` gives an `UnsatisfiedLinkError` in its place.
-Looking up a peer class leaves the guest's static initializer untouched. Native calls cache a method handle
+Looking up a peer class leaves the guest's static initializer untouched. Native `<clinit>` and `<init>`
+declarations (issue 1855) are emitted on the peer as `$apksim$clinit` and `$apksim$init` because HotSpot
+rejects `ACC_NATIVE` on `<clinit>` and verified `<init>`, and `target` looks them up under those names.
+Native calls cache a method handle
 and marshal raw DEX words through the interpreter's primitive conversions. The receiver and its peer hold
 each other directly so a JNI global reference keeps the guest alive, without a VM-wide map that could
-invoke guest equals or hashCode. Guest fields and guest constructors remain unavailable to JNI.
+invoke guest equals or hashCode. Guest fields and JNI object construction (`NewObject`) remain unavailable to JNI.
 
 On Linux `scripts/build-art-elf.sh` builds `work/art-elf.so` from the Docker loader sources with
-`APKSIM_STANDALONE_ART`. In that build `nativeLoad` leaves the global JNI table intact and skips bindings
-to the default framework's classes. The interpreter's separate `dev.apksim.ElfLoader` has the same
+`APKSIM_STANDALONE_ART`. In that build `nativeLoad` skips bindings to the default framework's classes and
+its class-lookup hooks; `nativeInstallInitHook` installs a once-per-process `RegisterNatives` wrapper
+(pinning its bridge copy with `RTLD_NODELETE`) that only rewrites `"<clinit>"` and `"<init>"` to
+`"$apksim$clinit"` and `"$apksim$init"`. The interpreter's separate `dev.apksim.ElfLoader` has the same
 binary name to match the existing JNI entry points and lives only on the standalone class path.
-The bridge and ABI directory are private copies per loader. The loader binds exports before `JNI_OnLoad`,
+The bridge and ABI directory are private copies per loader. The loader binds exports before `JNI_OnLoad`
+(including `Java_...__0003cclinit_0003e` and `_0003cinit_0003e`),
 dependencies first, recording which modules have already been bound. The existing Linux ABI supports
 direct JNI function pointers. Windows and macOS take host builds on this path.
 
@@ -286,8 +292,8 @@ belong to the default engine (its JNI bridge, windows, GL, assets, audio). `artb
 - **A stub may be on a stack the JVM does not know:** a coroutine's, one the app gave a thread, or the small one a raw `svc`
   runs on. HotSpot checks sp against the thread's stack, so `on_java_stack` moves to the thread's own: below the sp
   the `svc` came from, or else half way down. Threads that a library starts get 512 KB more than it asked for.
-- **Threads** attach as daemons at their first call and detach in a key destructor. Thread ids are `0x3fffffff - id` in both ways:
-  a PI futex keeps its owner in 30 bits.
+- **Threads** attach as daemons at their first call and detach in a key destructor. Thread ids count down from 2^22, Linux's
+  limit, in both ways (`GuestThreads.tidOf`; on Linux they are the kernel's): a PI futex keeps its owner in 30 bits.
 - **Signals:** `bionic_signals.c` remembers handlers and answers `sigaction`, as in the default engine. HotSpot's own are the ones installed.
   Native ARM64 uses that same library for `sigpending`, `sigwait`, `sigwaitinfo`, `sigtimedwait` and their 64 forms. The
   interpreter has its own queue and cannot see a signal that native `raise` or `pthread_kill` left pending.
@@ -342,6 +348,10 @@ the application's global ELF group. Native libraries stay mapped for the VM's li
 `ALooper_prepare`. Pipe, socket-pair, eventfd and timerfd callbacks run on the owning Java
 queue or in `ALooper_pollOnce`. Each registration checks readiness again at dispatch and a
 zero return removes only that registration. Closing or replacing an fd cancels queued work.
+When a worker exits, its Java queue stops receiving callbacks. An acquired native looper
+keeps its registrations until removal, close or final release. Final release also drops any wake
+sent after the worker exited, so a new looper at that address starts idle. Flutter removes its timer
+after joining the worker during activity recreation (Sossoldi, checked by ArmLibcTest).
 Guest network sockets and inotify still need an explicit native poll. On a HandlerThread,
 `ALooper_pollOnce` can deliver them even though its Java queue cannot (`ArmLibcTest`).
 
@@ -666,6 +676,18 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   Not done: classes of an instrumentation installed over adb (`LiveInstrumentation`), an array whose functions are all outside the
   app's libraries (libc's, or code made at run time), whose class is not asked about, and natives registered without a
   signature that matches the DEX file's, which fail anyway.
+- **A native `<clinit>`** (issue 1836, 1855): protectors leave static initializers native in the DEX file and register them in
+  `JNI_OnLoad`. HotSpot has no native `<clinit>`, so the translated one calls `$apksim$clinit` (translator-and-caches.md "Code
+  notes"), and both bridges give HotSpot that name for it (`hotspot_name` in `native/criticalnative.h`). Before, `RegisterNatives`
+  refused it. An exported `Java_..._0003cclinit_0003e` or `..._0003cinit_0003e` is bound too:
+  `ElfLoader.nativeMethods` reads these two from the DEX file, as reflection does not list them. ART's ARM64 interpreter and Mac
+  native ARM64 (`HostArm`) took all of these already; on the host JNI path (`--allow-native`, issue 1855), `GuestNatives.findClass`
+  and `NativeClass` now emit native `<clinit>` and `<init>` as `$apksim$clinit` and `$apksim$init`, standalone `ElfLoader` binds
+  their exports, and `art-elf.so` rewrites `RegisterNatives` for them on Linux (host JNI builds loaded directly through `System.load`
+  without `art-elf.so` do not rewrite `"<clinit>"`/`"<init>"` in HotSpot). Tests: `initfixture.c` /
+  `DexLoadingTest.nativeInitializersRun` on both engines (ART needs `--translate-arm64 --no-network`), `scripts/art-jni-check.py`
+  (`NativeTest.nativeInitializers`) on Linux with `work/art-elf.so`, and `scripts/critical-thunk-check.sh`
+  for the name on Linux. The Mac's bridge was not built for this change.
 - `ioctl` (Mac only; Linux has glibc's) translates Linux request numbers: TIOCOUTQ/SIOCOUTQ
   (0x5411, SO_NWRITE on sockets and host TIOCOUTQ on other descriptors, checked on TCP and a pseudo-terminal by `tiocoutq.c`), FIONBIO, FIONREAD, FIOASYNC, and FIOCLEX/
   FIONCLEX as `fcntl(F_SETFD)` without reading the third argument, which those two do not take (libuv's `uv__cloexec`
@@ -1145,7 +1167,7 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   the live activity under a mutex, release the mutex before calling Java, and post finish, window format, window
   flags (add and remove as a mask) or show/hide IME to the main looper. Queued work checks NativeActivity's
   own mDestroyed field, even when the app's subclass declares a field of the same name.
-  `AInputQueue` callbacks remain no-ops (`KnownGaps.note`), and `AConfiguration_*` and Vulkan remain missing.
+  `AInputQueue` callbacks remain no-ops (`KnownGaps.note`), and Vulkan remains missing (`AConfiguration_*` works via `aconfig.c`).
   Fixture `testapks/nativeactivity-fixture` and `scripts/nativeactivity-check.py` check load, create, window callback
   order and thread, posted pixels across Home and rotation, Surface round trips, late posts and swaps, all five helpers,
   the main lifecycle, focus, content-rect, configuration, low-memory, saved state across a recreate, and the
@@ -1190,6 +1212,20 @@ through JNI, content and focus, a recreation with three saved bytes and the fina
   both to any subsequent crash. `codefixture.c` `mprotect_self_code` / `NativeLoaderTest.mprotectDoesNotStripExecuteFromActiveCodePages`
   and `CrashCheck` (`scripts/check-crash.sh`).
 - `jnigraphics.c` (Mac and Linux): libjnigraphics' `AndroidBitmap_*` for ELF code, through `NativeBitmaps` (see "Video").
+- `aconfig.c` (Mac and Linux): all 50 libandroid `<android/configuration.h>` (`AConfiguration_*`) symbols exported by
+  NDK `libandroid.so` (`new`, `delete`, `copy`, `fromAssetManager`, `diff`, `match`, `isBetterThan`, and all
+  getter/setter pairs including `getScreenRound` and API 34 `get`/`setGrammaticalGender`; `AConfiguration_setScreenRound`
+  is declared in the NDK header without an export in `libandroid.map.txt` and is absent from `libandroid.so` and the
+  census). `AConfiguration_fromAssetManager` reads the Java `AssetManager`'s active `ResTable_config` under the
+  `AssetManager`'s lock (including BCP-47 `localeScript`, `localeVariant`, `localeNumberingSystem`, and
+  `localeScriptWasComputed`, plus per-`AssetManager` grammatical gender stored on `CppAssetManager2` by apksim's
+  `ShadowArscAssetManager14`) via `assets.c` / `dev.apksim.NativeAssets` (including from native pthreads via daemon
+  attach), and resets to zeroed `ACONFIGURATION_*_ANY` defaults when `am` is NULL or detached. `AConfiguration_isBetterThan`
+  follows AOSP's `configuration.cpp` direction (`base->isBetterThan(*test, requested)`, answering whether `base` is better
+  than `test`). Locale matching and ranking in `match` / `isBetterThan` are an approximation that compares language,
+  explicit script, country, variant, and numbering system directly without AOSP's CLDR likely-script or region-distance
+  tables. Default engine only (the standalone ART loader builds without `aconfig.c` under `APKSIM_STANDALONE_ART`).
+  `aconfigfixture.c` / `NativeConfigurationTest`.
 - `atrace.c` (Mac and Linux): libandroid's `<android/trace.h>` (`ATrace_isEnabled`, `ATrace_beginSection`, `ATrace_endSection`, `ATrace_beginAsyncSection`, `ATrace_endAsyncSection`, `ATrace_setCounter`), through `NativeTrace` into `PerfettoTracer`; `ATrace_isEnabled` is a single atomic load when tracing is off.
 - `sharedmem.c` (Mac and Linux), "Shared memory" (issue 1173): the NDK's `ASharedMemory_create`, `getSize`, `setProt` and
   `dupFromJava`, all four missing imports before. A region is an unlinked file in the scratch folder (`Storage.scratch`, which

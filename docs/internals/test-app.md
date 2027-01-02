@@ -48,7 +48,7 @@ behind it: Material Components' BottomSheetDialog (the test app's only use of th
 framework Dialog with BOTTOM gravity (`ci-smoke.sh` checks it ends at the navigation bar); its sheet has a "Count" button; `--feature dev.apksim.testapp.launch_overlay` has its
 Application add an empty 0x0 overlay window before any activity, and `--feature dev.apksim.testapp.frame_monitor` has it post a
 frame callback that posts itself again for as long as it lives, as performance SDKs do (`ci-smoke.sh`: the first frame still comes with either). `snapshots/` has its screenshot-test specs
-  (`spec.json`: 5 screens × 16 combinations; `ci.json`, the CI's). Build with `./gradlew :app:assembleDebug` inside it. `apksim://touches` is a pad whose text is the touches it received (`adb-check.py`, `PinchTest`). `ContainersActivity` (reached from Settings > Containers) holds a label inside a layout with `importantForAccessibility=no` (`maestro-containers-check.py`). Its `uiserver` module is an instrumentation-only APK, a
+  (`spec.json`: 5 screens × 16 combinations; `ci.json`, the CI's). Build with `./gradlew :app:assembleDebug` inside it. `apksim://touches` is a pad whose text is the touches it received (`adb-check.py`, `PinchTest`), and whose log has where the fingers were (`input-merge-check.py`). `ContainersActivity` (reached from Settings > Containers) holds a label inside a layout with `importantForAccessibility=no` (`maestro-containers-check.py`). Its `uiserver` module is an instrumentation-only APK, a
   tool's on-device server in miniature, for `scripts/adb-check.py` (`./gradlew :uiserver:assembleDebug`). Its `peer` module
   (`dev.apksim.peer`, plain views, no libraries) is a second app for cross-app activities: an exported ANSWER activity that
   shows the question it was asked and answers or declines (a request with a `token` extra is answered with that token,
@@ -101,7 +101,7 @@ folder and a one-byte `b2.bin` in another folder intact. The test cleans up by i
 `apksim://webview?profile=NAME&url=URL` selects an AndroidX profile before the first load, or shows that profiles are unavailable.
 `webview-check.py` uses this for cookie persistence across launches, since instrumentation gives each test a fresh data directory.
 
-`WebViewPageTest`, `WebViewFilesTest`, `WebViewInputTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`, `WebViewNavigationTest`, `WebViewTreeTest`, `WebViewDialogsTest` and `WebViewNetworkTest` in `src/androidTest` skip themselves without the `-e` arguments
+`WebViewPageTest`, `WebViewFilesTest`, `WebViewInputTest`, `WebViewInterceptTest`, `WebViewLocalhostTest`, `WebViewMessageListenerTest`, `WebViewNavigationTest`, `WebViewTreeTest`, `WebViewDialogsTest` and `WebViewNetworkTest` in `src/androidTest` skip themselves without the `-e` arguments
 `scripts/webview-check.py` gives them (CI's Linux WebView run in `scripts/ci-tests.sh` gives them for all but `WebViewNetworkTest` and four video and part tests): they need a Mac's WebKit or the Linux image's WebKitGTK, and the last the servers of `scripts/webview-fixture.py`. `noNetworkForAnyAddress` and `noNetworkWhereTheAppMayAnswer` need an app
 without the INTERNET permission; the check makes one of the test app by changing that name in its binary manifest.
 
@@ -147,7 +147,7 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   The original four cases logged the same 14 events here and on an Android 13 phone. The additional
   focus checks and nested return have run on the Mac only.
   Its `Outside` activity starts another app's activity in every way there is, for `scripts/service-plugin-check.sh`, whose plugin answers
-  (`Ticket` is compiled into both). `result-fixture-test.apk` does the same in a test run.
+  (`Ticket` is compiled into both), and its widget's settings (`Client$Forward`) hand their answer on to one. `result-fixture-test.apk` does the same in a test run.
   With 150 ms and 100 ms respectively, the phone still had the caller paused for both opaque returns
   and destroyed several children together. The fixture checks settled transitions, not animation timing.
 
@@ -167,7 +167,7 @@ so a failure on a newer runtime is either the platform's change (look it up in t
   decoded wrong, out of order, mirrored or not shown is caught; audio is checked by pitch and output rate. The script
   compares every line with an expected table per platform (apksim on the Mac, the API 36 emulator) and, under apksim,
   checks the `--rec net` recording holds the gRPC trailers, WebSocket messages and HLS segments. Known apksim gaps it
-  records: no VP8, AV1 or FLAC decoders, and no HEVC, VP8 or VP9 encoders.
+  records: no VP8 or AV1 decoders, and no HEVC, VP8 or VP9 encoders.
 - The owner's own app (R8 and debug builds, the latter 179 MB and exercising method splitting): see
   `~/.config/apksim/NOTES.md`.
 - An app whose native libraries are 4 KB-aligned (a debug build with Flipper): libflipper and libc++_shared load, but
@@ -175,7 +175,9 @@ so a failure on a newer runtime is either the platform's change (look it up in t
 - `testapks/sound-fixture`: a button for each way to play a sound (AudioTrack, MediaPlayer by format, a loop, seek, speed and next
   player, SoundPool) and for recording one (AudioRecord, MediaRecorder), each tone of its own pitch; the `do` extra of an intent does the same.
   `make-sounds.sh` makes the tones with FFmpeg, `build.sh` the APK; both are committed. `scripts/sound-check.py`.
+- `testapks/ble-feed-fixture`: connects to the first BLE peripheral that a scan finds, with a button for each GATT request, and shows what it was told. `scripts/blewatch-check.py`.
 - `testapks/mic-fixture`: records three seconds, or a memo with MediaRecorder, and shows the pitch and peak of each. `scripts/mic-check.py`.
+- `testapks/camera-feed-fixture`: looks through Camera2, the old Camera or the camera app, and shows the mean colour it sees. `scripts/camera-check.py`.
 - `testapks/library-fixture`: an app that brings its own `com.google.common.base.Joiner`, with a `(String, int)`
   constructor the runtime's Guava lacks (the shape R8 left in a Media3 player), and its own small
   `org.bouncycastle.jce.provider.BouncyCastleProvider`, which it puts in the place of the platform's; built by its `build.sh` (D8, aapt2,

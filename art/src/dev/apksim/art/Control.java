@@ -58,10 +58,25 @@ final class Control implements AutoCloseable {
   /** The running app's: an app that starts again brings another. */
   volatile GuestInspector inspector;
   volatile Microphone microphone;  // null without --mic
+  volatile Vm cameras;  // null without --camera
+  private volatile Camera camera;  // once a program asked for it
+  volatile Vm radio;  // null before the app is there
   final ScreenStream stream = new ScreenStream(this);
 
+  private void hangUp() {
+    Vm vm = radio;
+    radio = null;
+    if (vm == null) return;
+    Bluetooth.le(vm).hangUp();
+    Bluetooth.classic(vm).devices.sockets.hangUp();
+  }
+
   void restarted() {
+    stream.cancelInput(); // the connection stays, a press on the old app's screen does not
     if (microphone != null) microphone.close();
+    Vm old = cameras;  // whether or not a program had asked: one that comes before the new app is up would get the old one's
+    if (old != null) Camera.of(old).close();
+    hangUp();
     for (Request request : pending) {
       String prefix = request.line.startsWith("checked ") ? "failed " : "";
       request.answer.complete(prefix + "error: app restarted");
@@ -200,6 +215,15 @@ final class Control implements AutoCloseable {
           out.println("ok");
           continue;
         }
+        if (line.equals("rfcommwatch")) {
+          Vm vm = radio;
+          if (vm == null) {
+            out.println("error: the app has not started yet");
+            continue;
+          }
+          Bluetooth.classic(vm).devices.sockets.serve(s, in, out);
+          return;
+        }
         boolean checked = line.startsWith("checked ");
         String[] args = (checked ? line.substring(8) : line).strip().split("\\s+", 4);
         String decision = leases.admit(client, args);
@@ -215,6 +239,24 @@ final class Control implements AutoCloseable {
             continue;
           }
           mic.serve(s, in, out);
+          return;
+        }
+        if (line.equals("camerawatch")) {
+          Vm vm = cameras;
+          if (vm == null) {
+            out.println("error: no camera (launch with --camera fake)");
+            continue;
+          }
+          (camera = Camera.of(vm)).serve(s, in, out);
+          return;
+        }
+        if (line.equals("blewatch")) {
+          Vm vm = radio;
+          if (vm == null) {
+            out.println("error: the app has not started yet");
+            continue;
+          }
+          Bluetooth.le(vm).serve(s, in, out);
           return;
         }
         Request r = new Request(line, client);
@@ -241,5 +283,7 @@ final class Control implements AutoCloseable {
   @Override public void close() throws IOException {
     if (server != null) server.close();
     if (microphone != null) microphone.close();
+    if (camera != null) camera.close();
+    hangUp();
   }
 }

@@ -1,7 +1,7 @@
 # Bluetooth headphones and serial devices
 
 Connect simulated headphones, a headset or a serial (RFCOMM) device to the app, in a running instance and in
-instrumented tests. For Bluetooth LE peripherals see [Bluetooth LE](ble.md).
+instrumented tests, on both engines. For Bluetooth LE peripherals see [Bluetooth LE](ble.md).
 
 ```bash
 apksim --control 7400 app.apk
@@ -10,7 +10,8 @@ python3 scripts/drive.py 7400 'bluetooth disconnect 00:11:22:33:44:55'
 ```
 
 In a test, the same commands go through the shell: `uiAutomation.executeShellCommand("apksim bluetooth connect ...")`. Each
-test starts with nothing paired.
+test starts with nothing paired. With [`--engine art`](art.md) `executeShellCommand` throws an `IOException` with the message of
+a command that failed.
 
 ## The `bluetooth` command
 
@@ -52,6 +53,7 @@ to mean the serial port, whatever the channel. The test plays the device:
 
 A control connection that sends `rfcommwatch` is told what the app does, a line each: `rfcomm open 3 ADDR UUID`,
 `rfcomm write 3 ADDR UUID HEX`, `rfcomm close 3 ADDR UUID`, and `rfcomm refused ADDR UUID` for a `connect()` that failed.
+A write of more than 65,536 bytes is several lines.
 `scripts/bluetooth-check.py` is a small example.
 
 After the end of the link a read throws, or returns -1 for an app that targets Android 17, as `BluetoothSocket` does there.
@@ -63,4 +65,6 @@ After the end of the link a read throws, or returns -1 for an app that targets A
 - `rfcomm` and `rfcommwatch` reach the sockets of the app's main process. Its other processes know the devices too.
 - The microphone of a headset as an audio input, `startBluetoothSco` and its broadcasts, codecs, LE Audio, the media keys.
 - Other profiles, such as `HID_DEVICE`.
-- The Mac's own Bluetooth devices.
+- `restart` and a new launch start with nothing paired. A process of the app that starts later hears the connection again.
+- With `--engine art`: the headphones' route in `MediaRouter`.
+- The computer's own Bluetooth devices.

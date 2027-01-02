@@ -503,6 +503,27 @@ class DexLoadingTest {
     assertTrue(hidden.isInstance(proxy))
   }
 
+  // An obfuscated SDK asks everything by reflection: where its native library is, of the loader its own class has.
+  @Test
+  fun anAppClassHasTheContextsLoaderByReflection() {
+    val getClassLoader = Class::class.java.getMethod("getClassLoader")
+    val app = MainActivity::class.java
+    assertSame(appLoader, getClassLoader.invoke(app))
+    assertSame("null arguments", appLoader, ReflectiveCalls.withNullArguments(getClassLoader, app))
+    val findLibrary = ClassLoader::class.java.getDeclaredMethod("findLibrary", String::class.java).apply { isAccessible = true }
+    val library = findLibrary.invoke(getClassLoader.invoke(app), "loaderfixture") as String?
+    assertEquals((appLoader as PathClassLoader).findLibrary("loaderfixture"), library)
+    assertNotNull(library)
+    assertNull(findLibrary.invoke(getClassLoader.invoke(app), "nosuchlibrary"))
+    for (other in listOf(android.app.Activity::class.java, Int::class.javaPrimitiveType!!, DexClassLoader(pluginApk().path, null, null, host).loadClass(GREETER))) {
+      assertSame("$other", other.classLoader, getClassLoader.invoke(other))
+    }
+    // What Method.invoke refuses stays refused.
+    assertThrows(IllegalArgumentException::class.java) { getClassLoader.invoke(app, "one too many") }
+    assertThrows(IllegalArgumentException::class.java) { getClassLoader.invoke("not a class") }
+    assertThrows(NullPointerException::class.java) { getClassLoader.invoke(null) }
+  }
+
   @Test
   fun resourcesOfSharedLibrariesAreListed() {
     // A loader with shared libraries (<uses-library>) lists theirs, its own and those of the libraries after it. Only
@@ -603,6 +624,23 @@ class DexLoadingTest {
     assertEquals(1, natives.getMethod("loads").invoke(null))
     // The app's own library of the name the plugin's other one has is still the app's.
     System.loadLibrary("onloadgrand")
+  }
+
+  /**
+   * Static initializers and a constructor that the DEX file declares native, as a protector leaves them (issue 1836), with
+   * their code registered by JNI_OnLoad or exported. Android's DexFileVerifier takes them below version 037, as this file is.
+   */
+  @Test
+  fun nativeInitializersRun() {
+    val dex = File(dir, "native-init.dex")
+    instrumentation.context.assets.open("native-init.dex").use { from -> dex.outputStream().use { from.copyTo(it) } }
+    assertTrue(dex.setReadOnly())
+    ZipFile(instrumentation.targetContext.applicationInfo.sourceDir).use { zip ->
+      val library = zip.getEntry("lib/$ABI/libinitfixture.so")
+      File(dir, "libinitfixture.so").outputStream().use { to -> zip.getInputStream(library).use { it.copyTo(to) } }
+    }
+    val loader = DexClassLoader(dex.path, null, dir.path, host)
+    assertEquals("1 1 face 7", loader.loadClass("fixture.NativeInit").getMethod("run").invoke(null))
   }
 
   /**

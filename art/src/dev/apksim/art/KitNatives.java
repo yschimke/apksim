@@ -42,7 +42,9 @@ final class KitNatives {
       case Web.GLUE + ".browser()Z" -> Packages.hasWebView(vm) ? 1 : 0;
       case "Landroid/os/ServiceManager;.getService(Ljava/lang/String;)Landroid/os/IBinder;" -> {
         ServicePlugins plugins = vm.framework.plugins;
-        yield plugins == null ? null : plugins.systemService((String) Interpreter.identity(a[0]));
+        String service = (String) Interpreter.identity(a[0]);
+        Vm.Obj found = plugins == null ? null : plugins.systemService(service);
+        yield found != null || vm.framework.guestPlugins == null ? found : vm.framework.guestPlugins.systemService(service);
       }
       case Web.GLUE + ".profiles()Z" -> vm.nativeWebView && Mac.profiles() ? 1 : 0;
       case Web.GLUE + ".managers(Ljava/lang/String;)[Ljava/lang/Object;" -> Web.managers(vm, (String) Interpreter.identity(a[0]));
@@ -161,6 +163,7 @@ final class KitNatives {
       case "Landroid/media/CamcorderProfile;.dimensions(I)[I" ->
           Camera.enabled(vm) && ((int) a[0] == 0 || (int) a[0] == 1) ? Camera.of(vm).sizes.clone() : new int[0];
       case "Landroid/media/ImageReader;.open(II)Landroid/view/Surface;" -> Textures.reader(vm, a[0], (int) a[1], (int) a[2]);
+      case "Landroid/media/ImageReader;.end(Landroid/view/Surface;)V" -> { ((GuestSurface) ((Vm.Obj) a[0]).data).end(); yield null; }
       case "Landroid/media/ImageWriter;.size(Landroid/view/Surface;)J" -> a[0] instanceof Vm.Obj s && s.data instanceof GuestSurface to && to.valid() ? (long) to.width() << 32 | to.height() : 0L;
       case "Landroid/media/ImageWriter;.producer(Landroid/view/Surface;)Landroid/view/Surface;" -> a[0] instanceof Vm.Obj s && s.data instanceof GuestSurface to ? to.wrapper() : a[0];
       case "Landroid/media/ImageWriter;.post(Landroid/view/Surface;[BII)V" -> { ((GuestSurface) ((Vm.Obj) a[0]).data).post((byte[]) a[1], (int) a[2], (int) a[3]); yield null; }

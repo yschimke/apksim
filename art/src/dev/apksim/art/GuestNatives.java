@@ -163,8 +163,13 @@ final class GuestNatives {
       return;
     }
     // Also by its place in nativeLibraryDir, which is where the system extracts a compressed library to.
-    String prefix = path.contains("!") ? vm.framework.context.sourceDir() + "!/lib/arm64-v8a/lib"
-        : vm.framework.context.sourceDir().replaceFirst("/[^/]*$", "/lib/arm64/lib");
+    String prefix = vm.framework.context.sourceDir().replaceFirst("/[^/]*$", "/lib/arm64/lib");
+    if (path.contains("!")) {
+      String apk = path.substring(0, path.indexOf('!'));
+      if (!apk.equals(vm.framework.context.sourceDir()) && vm.resources.archive(apk) == null)
+        throw failure("expected an ARM64 library inside the installed APK");
+      prefix = apk + "!/lib/arm64-v8a/lib";
+    }
     if (!translates() || !path.startsWith(prefix) || !path.endsWith(".so") || path.length() <= prefix.length() + 3)
       throw failure("expected an ARM64 library inside the installed APK");
     load(path.substring(prefix.length(), path.length() - 3));
@@ -280,6 +285,8 @@ final class GuestNatives {
       }
     }
 
+    private static boolean elfInitHookInstalled;
+
     private void initElf(Path bridge, ZipFile zip, String prefix) throws Throwable {
       Path dir = Files.createTempDirectory("apksim-art-elf-").toAbsolutePath();
       dir.toFile().deleteOnExit();
@@ -297,6 +304,13 @@ final class GuestNatives {
       copy.toFile().deleteOnExit();
       load.invokeExact(copy.toString());
       Class<?> helper = helper("dev.apksim.ElfLoader");
+      synchronized (GuestNatives.class) {
+        if (!elfInitHookInstalled) {
+          MethodHandles.publicLookup().findStatic(helper, "nativeInstallInitHook", MethodType.methodType(void.class))
+              .invokeExact();
+          elfInitHookInstalled = true;
+        }
+      }
       MethodHandles.publicLookup().findStatic(helper, "nativeMainTid", MethodType.methodType(void.class, int.class))
           .invokeExact(mainTid);
       elf = MethodHandles.publicLookup().findStatic(helper, "open",
@@ -361,8 +375,13 @@ final class GuestNatives {
         String key = method.getKey();
         int at = key.indexOf('(');
         String descriptor = key.substring(at);
-        if (key.startsWith("<") || key.equals("finalize()V")) { it.remove(); continue; }
-        if (Modifier.isNative(method.getValue())) continue;
+        int flags = method.getValue();
+        if (key.equals("finalize()V")) { it.remove(); continue; }
+        if (key.startsWith("<")) {
+          if (!NativeClass.isNativeInitializer(key, flags)) it.remove();
+          continue;
+        }
+        if (Modifier.isNative(flags)) continue;
         if (!CALLBACK.matcher(descriptor).matches()) { it.remove(); continue; }
         MethodType type = MethodType.fromMethodDescriptorString(descriptor, this);
         int slots = 0;
@@ -370,7 +389,7 @@ final class GuestNatives {
         if (slots > 252) { it.remove(); continue; }
         signatures.put(key, type);
         callbacks.add(new Callback(vm, owner, key.substring(0, at), descriptor, type,
-            Modifier.isStatic(method.getValue())).handle());
+            Modifier.isStatic(flags)).handle());
       }
       byte[] bytes = NativeClass.emit(internal, methods, signatures);
       Class<?> peer = defineClass(name, bytes, 0, bytes.length);
@@ -390,12 +409,12 @@ final class GuestNatives {
       Class<?> type = loadClass(owner.substring(1, owner.length() - 1).replace('/', '.'));
       if (type.getClassLoader() != this) throw failure("unexpected JNI owner " + owner);
       int start = key.indexOf('(');
-      String name = key.substring(0, start);
+      boolean isStatic = Modifier.isStatic(flags);
+      String name = NativeClass.peerMethodName(key.substring(0, start), isStatic);
       MethodType signature = MethodType.fromMethodDescriptorString(key.substring(start), this);
       for (Class<?> param : signature.parameterArray()) supported(param);
       supported(signature.returnType());
       MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-      boolean isStatic = Modifier.isStatic(flags);
       MethodHandle handle = isStatic ? lookup.findStatic(type, name, signature) : lookup.findVirtual(type, name, signature);
       Target target = new Target(handle, isStatic ? null : type, signature);
       targets.put(id, target);
@@ -424,16 +443,11 @@ final class GuestNatives {
     }
   }
 
-  /** The engine's own failure in a call that native code made, on its way out through that code. */
-  private static final class Failed extends RuntimeException {
-    Failed(Throwable own) { super(own); }
-  }
-
-  /** All else that native code ends with is the app's, whoever made it: a type or a trace does not tell. */
+  /** All that native code ends with is the app's, whoever made it, but for the engine's own failure in a call that it made. */
   private static RuntimeException ended(Vm vm, Throwable t) {
-    if (!(t instanceof Failed)) return vm.bridge.app(t);
-    if (t.getCause() instanceof Error own) throw own;
-    return (RuntimeException) t.getCause();
+    if (!Boolean.TRUE.equals(vm.stack.failure(t))) return vm.bridge.app(t);
+    if (t instanceof Error own) throw own;
+    return (RuntimeException) t;
   }
 
   private record Callback(Vm vm, String owner, String name, String descriptor, MethodType type, boolean isStatic) {
@@ -462,7 +476,8 @@ final class GuestNatives {
         if (thrown.value instanceof Throwable error) throw error;
         throw thrown;
       } catch (RuntimeException | Error own) {
-        throw new Failed(own);
+        vm.stack.failed(own);
+        throw own;
       }
     }
   }
