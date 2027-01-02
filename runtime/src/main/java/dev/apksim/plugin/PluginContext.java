@@ -103,16 +103,6 @@ public interface PluginContext {
   }
 
   /**
-   * Runs one of apksim's own control commands, or another plugin's, and returns its answer: {@code command("watchface", "show", file)}. On
-   * the main thread only. One that fails throws IllegalStateException with the answer as its message, and so does each one until the app's first
-   * activity is about to start ("the app is still starting"): in {@link ApksimPlugin#onInstall} and the app's own start there are none. In a test run
-   * there are only the plugins' own. What apksim answers off the main thread, as a command whose {@code background} is true, is not to be had here.
-   */
-  default String command(String... args) throws Exception {
-    throw new UnsupportedOperationException("command");
-  }
-
-  /**
    * Has the Wear SDK's {@code Sdk.getWearManager} answer an app that asks for {@code className} with what {@code manager} returns for the
    * app's context, each time it asks. The class is the plugin's own, in a package that its descriptor's {@code appPackages} names, so that the app and
    * the plugin have the same one. For the managers apksim has itself, apksim's are answered. Only a watch has the Wear SDK.
@@ -219,6 +209,24 @@ public interface PluginContext {
    * With {@code --engine art} only code that asks ServiceManager itself gets it, as the managers there call no service.
    */
   void addSystemService(String name, IBinder service);
+
+  /**
+   * The manager TYPE of the Wear SDK's, one that apksim lacks: {@code Sdk.getWearManager(context, TYPE)} gives the app what MANAGER makes of its
+   * context, each time it asks. On a watch only, and apksim's own managers come first. The app names TYPE, so its package is one that
+   * the descriptor's {@code shares} names. Each type has one plugin.
+   */
+  default <T> void addWearManager(Class<T> type, Function<Context, T> manager) {
+    throw new UnsupportedOperationException("a Wear SDK manager");
+  }
+
+  /**
+   * Runs a control command, {@code command("watchface", "show", path)} say, and returns its answer. On the main thread only, and also after
+   * onInstall. IllegalStateException for a command that fails, for any before the app takes commands, which is some time after onInstall,
+   * and in a test run for one that the test's shell doesn't have.
+   */
+  default String command(String... args) {
+    throw new UnsupportedOperationException("control commands");
+  }
 
   /** Optional ART host for a plugin that renders a Watch Face Format resource package. */
   default void addWatchFaceRenderer(WatchFaceRenderer renderer) {

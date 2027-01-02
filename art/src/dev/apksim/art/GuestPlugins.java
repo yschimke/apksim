@@ -2,6 +2,7 @@ package dev.apksim.art;
 
 import dev.apksim.art.Vm.Obj;
 import dev.apksim.ArtManifest.Kind;
+import dev.apksim.dex.DexFile;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
@@ -18,7 +19,7 @@ import java.util.jar.JarFile;
  * A plugin reaches what the app reaches and no more: no host class, file or connection.
  */
 final class GuestPlugins {
-  private record Spec(String id, String entry, List<byte[]> code, Map<String, List<String>> services) {}
+  private record Spec(String id, String entry, List<byte[]> code, Map<String, List<String>> services, List<String> shares) {}
   private static final String DESCRIPTOR = "META-INF/apksim-plugin.properties";
   private static final String S = "Ljava/lang/String;", INTENT = Intents.TYPE, INFO = "Landroid/content/pm/PackageInfo;",
       IN_MEMORY = "Ldalvik/system/InMemoryDexClassLoader;", LOADER = "Ljava/lang/ClassLoader;";
@@ -63,7 +64,7 @@ final class GuestPlugins {
         Map<String, List<String>> services = new HashMap<>();
         for (var e : java.util.Collections.list(jar.entries())) if (e.getName().startsWith("META-INF/services/") && !e.isDirectory())
           try (var in = jar.getInputStream(e)) { services.put(e.getName(), GuestLoaders.providers(in)); }
-        spec = new Spec(id, entry, code, services);
+        spec = new Spec(id, entry, code, services, dev.apksim.PluginShares.read(p));
       } catch (java.util.zip.ZipException e) {
         continue;
       } catch (IOException | IllegalArgumentException e) {
@@ -92,6 +93,7 @@ final class GuestPlugins {
 
     void install() {
       Obj loader = vm.construct(IN_MEMORY, "(Ljava/nio/ByteBuffer;" + LOADER + ")V", JarFiles.plugin(), vm.loaders.boot());
+      for (Spec spec : specs) if (!spec.shares.isEmpty()) share(spec);
       plugins = ((Vm.Type) vm.call(loader, "loadClass", "(" + S + ")Ljava/lang/Class;", "dev.apksim.artguest.Plugins")).descriptor();
       for (Spec spec : specs) {
         try {
@@ -99,12 +101,51 @@ final class GuestPlugins {
           for (int i = 0; i < spec.code.size(); i++) Interpreter.arrayPut(vm, code, i, ByteBuffer.wrap(spec.code.get(i)));
           Obj own = vm.construct(IN_MEMORY, "([Ljava/nio/ByteBuffer;" + LOADER + ")V", code, loader);
           loaders.put(own, spec);
-          ask("install", "(Landroid/app/Application;" + S + S + LOADER + ")V", vm.framework.app, spec.id, spec.entry, own);
+          ask("install", "(Landroid/app/Application;" + S + S + LOADER + "Ljava/util/function/Function;)V", vm.framework.app, spec.id, spec.entry, own,
+              (java.util.function.Function<Object, Object>) this::control);
         } catch (RuntimeException e) {
           close();
           throw new IllegalStateException("cannot install service plugin " + spec.id, e);
         }
       }
+    }
+
+    /** A control command of a plugin's (PluginContext.command), and its answer. */
+    private Object control(Object line) {
+      if (!vm.threads.isMain()) return "error: command: only on the main thread";
+      if (vm.framework.stack.isEmpty() && !vm.framework.launcher.isShown()) return "error: the app is still starting";
+      try {
+        return vm.framework.command((String) line);
+      } catch (IOException e) {
+        return "error: " + e;
+      }
+    }
+
+    /** Puts the classes that SPEC shares behind the app's own. The rest of its DEX gets names that nobody asks for. */
+    private void share(Spec spec) {
+      List<DexFile> files = new ArrayList<>();
+      for (byte[] code : spec.code) {
+        DexFile file = new DexFile(ByteBuffer.wrap(code).order(java.nio.ByteOrder.LITTLE_ENDIAN));
+        java.util.Set<String> own = new java.util.HashSet<>();
+        for (int i = 0; i < file.classDefsSize; i++) own.add(file.className(i));
+        files.add(file.withTypeNames(type -> own.contains(type) && !shares(spec, type) ? "L\2" + type.substring(1) : type));
+      }
+      vm.appendPath(files);
+    }
+
+    private boolean shares(Spec spec, String type) {
+      return dev.apksim.PluginShares.has(spec.shares, type.substring(1, type.length() - 1).replace('/', '.'));
+    }
+
+    /** Whether TYPE is a class that the app has from a plugin, whose own loader then takes it from there. */
+    boolean shared(String type) {
+      if (!type.startsWith("L")) return false;
+      for (Spec spec : specs) if (!spec.shares.isEmpty() && shares(spec, type) && vm.inApk(type)) return true;
+      return false;
+    }
+
+    Object wearManager(Obj context, Object type) {
+      return ask("wearManager", "(Landroid/content/Context;Ljava/lang/Class;)Ljava/lang/Object;", context, type);
     }
 
     void close() {

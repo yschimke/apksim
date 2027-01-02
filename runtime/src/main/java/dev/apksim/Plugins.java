@@ -308,7 +308,7 @@ public final class Plugins {
   }
 
   /** {@link PluginContext#command}: as from the control channel, but for the thread and the policy. */
-  private static String command(String[] args) throws Exception {
+  private static String command(String[] args) {
     if (args.length == 0) throw new IllegalArgumentException("no command");
     if (!Looper.getMainLooper().isCurrentThread()) throw new IllegalStateException("command: only on the main thread");
     // It may run inside a call of the app's, whose StrictMode policy is not for what apksim reads and writes (as in run).
@@ -506,7 +506,7 @@ public final class Plugins {
       }
 
       @Override
-      public String command(String... args) throws Exception {
+      public String command(String... args) {
         return Plugins.command(args);
       }
 
